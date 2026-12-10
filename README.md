@@ -390,6 +390,10 @@ BSD 3-Clause, текст лицензии - `backend/core/tracker/LICENSE.OpenMP
 
 **Изменилось:**
 
+- **ПЗУ DivMMC больше не встроено в прошивку** (в 0.50 там было esxDOS
+  0.8.9). Чтобы DivMMC работал, запишите образ ПЗУ (8 КБ, например esxDOS)
+  в плату из Setup Utility: `MACHINE` - `DIVMMC ROM`. Без него вариант
+  `DIVMMC` в `DISK SYSTEM` не выбирается.
 - **Провода `DOS_N` и `/WAIT` поменялись местами:** `DOS_N` теперь на
   GPIO34, `/WAIT` на GPIO36; по старой схеме Beta Disk платы не работает
   ([install.md](docs/install.md)).

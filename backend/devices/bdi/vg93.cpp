@@ -5,7 +5,7 @@ namespace devices::bdi {
 
 namespace {
 
-// Времена фаз, полупериоды; замер Vg93w на дорожке TR-DOS.
+// Времена фаз, полупериоды.
 constexpr uint64_t kBusyAt    = 32;   // BUSY и сброс флагов после записи команды
 constexpr uint64_t kCmpSeek   = 192;  // тип I: первое сравнение TRK с целью
 constexpr uint64_t kCmpRest   = 264;  // у Restore - после FF в TRK
@@ -34,7 +34,7 @@ constexpr uint64_t kIdxLen    = 125 * kByte; // импульс индекса 4 
 constexpr uint64_t kIdxSeen   = 4;           // статус видит индекс с конца микрослова
 constexpr uint64_t kUnloadLag = 24;          // HLD снимается после 15-го индекса простоя
 constexpr int kIdxTimeout     = 6;           // поиск - до шестого индекса
-constexpr int kMaxCyl         = 83;          // головка встаёт на упор за 80-м цилиндром
+constexpr int kMaxCyl         = 83;          // упор головки: цилиндр 83 (диск длиннее - его последний)
 constexpr uint32_t kLastCmp   = ~0u;         // k_ типа I: следующее сравнение - конец команды
 
 // Ближайший момент не раньше t, когда начинается байт p оборота.
@@ -77,7 +77,7 @@ void Vg93::reset(uint64_t t) {
 }
 
 Track* Vg93::track() {
-    if (!selected()) return nullptr;
+    if (!ready()) return nullptr;
     bool started   = false;
     Track* const t = drv().track(side(), now_, started);
     if (started) st_.waits++;
@@ -158,11 +158,11 @@ void Vg93::read(unsigned reg, uint64_t t) {
 }
 
 uint8_t Vg93::status(uint64_t t) const {
-    uint8_t s = static_cast<uint8_t>(flags_ | (busy_ ? kStBusyBit : 0) | (!selected() ? kStNotReadyBit : 0));
+    uint8_t s = static_cast<uint8_t>(flags_ | (busy_ ? kStBusyBit : 0) | (!ready() ? kStNotReadyBit : 0));
     if (!t1_) return static_cast<uint8_t>(s | (drq_ ? kStDrqBit : 0));
     const Drive& d = drv();
-    if (selected() && d.write_protect()) s |= kStWprotBit;
-    if (selected() && (sys_ & kSysHltBit) != 0) s |= kStHeadBit;
+    if (ready() && d.write_protect()) s |= kStWprotBit;
+    if (hld_ && selected() && (sys_ & kSysHltBit) != 0) s |= kStHeadBit;
     if (selected() && d.cyl == 0) s |= kStTr00Bit;
     if ((sys_ & kSysHltBit) == 0 || (spins() && (t + kRev - kIdxSeen) % kRev < kIdxLen)) s |= kStIndexBit;
     return s;
@@ -407,10 +407,11 @@ void Vg93::start(uint64_t t) {
         return;
     }
     const bool wr = is_write(c) || is_wtrack(c);
-    if (!selected()) {
+    if (!ready()) {
         finish(t0 + kNotReady, 0);
         return;
     }
+    hld_ = true; // типы II и III загружают головку сами
     if (wr && drv().write_protect()) {
         finish(t0 + kNotReady, kStWprotBit);
         return;
@@ -561,10 +562,11 @@ void Vg93::source_ready(int drive, uint64_t t) {
 }
 
 void Vg93::swap(uint64_t t) {
+    // Через insert обоим: смену видит тот, кто сравнивает прежний диск с новым.
     Disk* const a = drv_[0].disk;
-    drv_[0].disk  = drv_[1].disk;
-    drv_[1].disk  = a;
-    insert(cur_, drv().disk, t);
+    Disk* const b = drv_[1].disk;
+    insert(0, b, t);
+    insert(1, a, t);
 }
 
 } // namespace devices::bdi

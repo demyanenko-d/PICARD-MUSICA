@@ -3,9 +3,10 @@
 
 #include <cstring>
 
-#include "core/config/config_fields.h"
+#include "player/config/config_fields.h"
+#include "player/config/rom_areas.h"
 
-namespace soundsinth::config {
+namespace player::config {
 
 // Поле страницы за ключами таблицы - клавиша действия джойстика.
 namespace {
@@ -42,7 +43,7 @@ const char* config_field_text(const Settings& s, uint32_t i) {
 PageFieldInfo config_field_info(uint32_t i) {
     if (i >= kTextFieldFirst) {
         const TextDesc& t = kTextKeys[i - kTextFieldFirst];
-        return {t.name, Kind::Number, t.file ? PageKind::File : PageKind::Text, static_cast<uint8_t>(t.secret ? 1u : 0u), t.max};
+        return {t.name, Kind::Number, PageKind::Text, static_cast<uint8_t>(t.secret ? 1u : 0u), t.max};
     }
     if (i >= kKeyCount) return {kJoyKeyFieldNames[i - kKeyCount], Kind::Key, PageKind::Key, 0, 0};
     const KeyDesc& k = kKeys[i];
@@ -65,11 +66,21 @@ uint8_t config_field_by_name(const char* name) {
     return kNoField;
 }
 
-// Вместо SLOT1..3 - имя файла области, если оно задано: в списке выбора
-// ПЗУ человек ищет файл, а не номер.
-const char* config_choice_name(const Settings& s, Kind kind, uint32_t n) {
+bool config_choice_allowed(Kind kind, uint8_t value) {
+    if (kind != Kind::DiskSys || value != static_cast<uint8_t>(DiskSys::DivMmc)) return true;
+    return rom_image(RomArea::Divmmc) != nullptr || rom_stage_name(RomArea::Divmmc) != nullptr;
+}
+
+// Вместо SLOT1 и SLOT2 - имя прошитого в область файла: в списке выбора
+// ПЗУ человек ищет файл, а не номер. Недоступный вариант - с причиной.
+const char* config_choice_name(const Settings&, Kind kind, uint32_t n) {
     const NameTable t = names_of(kind);
-    if (kind == Kind::Rom && n != 0 && n <= kRomSlots && s.rom_file[n - 1u][0] != 0) return s.rom_file[n - 1u];
+    if (t.items != nullptr && n < t.count && !config_choice_allowed(kind, t.items[n].value)) return "DIVMMC: NO ROM";
+    // В файле TRDOS_EXT, в меню - словами.
+    if (kind == Kind::DiskSys && t.items != nullptr && n < t.count && t.items[n].value == static_cast<uint8_t>(DiskSys::TrDosExt)) return "TRDOS EXT BDI";
+    if (kind == Kind::Rom && n != 0 && n <= kRomSlots) {
+        if (const char* f = rom_name(static_cast<RomArea>(static_cast<uint32_t>(RomArea::Slot1) + n - 1u)); f[0] != 0) return f;
+    }
     return t.items != nullptr && n < t.count ? t.items[n].name : nullptr;
 }
 
@@ -85,15 +96,13 @@ uint64_t settings_active_mask(const Settings& s) {
         if (f == &Settings::reset_signal) on = !divmmc_selected(s);
         // Своё ПЗУ подставляет DivMMC: выбор ПЗУ - без него.
         if (f == &Settings::rom) on = custom_rom_allowed(s);
-        // Раскладка модификаторов и скорость мыши ни к чему при выключенном
-        // устройстве.
+        // Модификаторы и настройки мыши ни к чему при выключенном устройстве.
         if (f == &Settings::mod_right_shift || f == &Settings::mod_left_ctrl || f == &Settings::mod_right_ctrl || f == &Settings::mod_left_alt ||
             f == &Settings::mod_right_alt) {
             on = keyboard_enabled(s);
         }
         if (f == &Settings::mouse_speed || f == &Settings::mouse_swap_buttons || f == &Settings::mouse_autoswap) on = s.usb_mouse != 0;
-        // Провод MIDI занимает вывод, который забирает Wi-Fi; при нём поле
-        // остаётся правимым, но значение WIRE отсекает settings_clamp.
+        if (f == &Settings::ay_stereo) on = s.ay_emulation != static_cast<uint8_t>(AyEmulation::None);
         if (!on) mask &= ~(uint64_t{1} << i);
     }
     // Привязки - клавиатуры: без неё их не нажать. Кнопки 2..4 - только у
@@ -103,12 +112,11 @@ uint64_t settings_active_mask(const Settings& s) {
         const bool on        = keyboard_enabled(s) && (!wide_only || s.joy_8bit != 0);
         if (!on) mask &= ~(uint64_t{1} << (kKeyCount + k));
     }
-    // Сеть - только при включённом Wi-Fi, файлы ПЗУ - как поле ROM.
+    // Сеть - только при включённом Wi-Fi.
     for (uint32_t k = 0; k < kTextKeyCount; ++k) {
-        const bool on = kTextKeys[k].file ? custom_rom_allowed(s) : s.wifi != 0;
-        if (!on) mask &= ~(uint64_t{1} << (kTextFieldFirst + k));
+        if (s.wifi == 0) mask &= ~(uint64_t{1} << (kTextFieldFirst + k));
     }
     return mask;
 }
 
-} // namespace soundsinth::config
+} // namespace player::config

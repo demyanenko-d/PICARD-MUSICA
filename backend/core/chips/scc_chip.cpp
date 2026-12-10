@@ -20,7 +20,7 @@ void SccChip::write(uint32_t port, uint8_t reg, uint8_t data) {
         case 1: {
             if (reg >= 2u * kChannels) return;
             Voice& v = v_[reg >> 1];
-            // Стоящий канал после записи начинает с целого отсчёта волны.
+            // Запись периода обнуляет дробь места в волне; разряд 5 проверки - волна с начала.
             if ((test_ & 0x20u) != 0) {
                 v.counter = ~0u;
             } else if (v.period < 9) {

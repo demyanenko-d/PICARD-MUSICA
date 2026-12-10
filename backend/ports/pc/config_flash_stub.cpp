@@ -7,12 +7,12 @@
 
 #include "platform/config_flash.h"
 
-#include "core/config/config_store.h"
+#include "player/config/config_store.h"
 
 namespace {
 
-constexpr uint32_t kPages = soundsinth::config::kPageCount;
-constexpr uint32_t kBytes = soundsinth::config::kPageBytes;
+constexpr uint32_t kPages = player::config::kPageCount;
+constexpr uint32_t kBytes = player::config::kPageBytes;
 
 uint8_t s_page[kPages][kBytes];
 bool s_ready = false;
@@ -42,24 +42,40 @@ bool platform::config_flash_write(uint32_t slot, const uint8_t* page, uint32_t b
     return true;
 }
 
-// Области своих ПЗУ на ПК - в памяти, как блоки настроек.
+// Области ПЗУ на ПК - в памяти, как блоки настроек; пустые - стёртый флеш.
 namespace {
-uint8_t s_rom[3][platform::kRomSlotBytes];
+struct RomAreas {
+    uint8_t area[platform::kRomAreas][platform::kRomSlotBytes];
+    uint8_t index[platform::kRomIndexBytes];
+};
+RomAreas s_rom;
 bool s_rom_ready = false;
-} // namespace
 
-const uint8_t* platform::rom_slot_view(uint32_t slot) {
-    if (slot >= 3u) return nullptr;
+RomAreas& rom_areas() {
     if (!s_rom_ready) {
-        std::memset(s_rom, 0xFF, sizeof(s_rom));
+        std::memset(&s_rom, 0xFF, sizeof(s_rom));
         s_rom_ready = true;
     }
-    return s_rom[slot];
+    return s_rom;
+}
+} // namespace
+
+const uint8_t* platform::rom_area_view(RomArea a) {
+    if (a >= RomArea::Count) return nullptr;
+    return rom_areas().area[static_cast<uint32_t>(a)];
 }
 
-bool platform::rom_slot_write(uint32_t slot, uint32_t sector, const uint8_t* data) {
-    if (slot >= 3u || sector >= kRomSlotBytes / kRomSectorBytes || data == nullptr) return false;
-    (void)rom_slot_view(slot);
-    std::memcpy(s_rom[slot] + sector * kRomSectorBytes, data, kRomSectorBytes);
+bool platform::rom_area_write(RomArea a, uint32_t sector, const uint8_t* data) {
+    if (a >= RomArea::Count || sector >= rom_area_bytes(a) / kRomSectorBytes || data == nullptr) return false;
+    std::memcpy(rom_areas().area[static_cast<uint32_t>(a)] + sector * kRomSectorBytes, data, kRomSectorBytes);
+    return true;
+}
+
+const uint8_t* platform::rom_index_view() {
+    return rom_areas().index;
+}
+
+bool platform::rom_index_write(const uint8_t* index) {
+    std::memcpy(rom_areas().index, index, kRomIndexBytes);
     return true;
 }

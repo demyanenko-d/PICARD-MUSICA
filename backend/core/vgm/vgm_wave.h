@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+// Обвязка чипов плеера VGM: волновые и прямоугольные чипы приставок - NES
+// APU (с FDS), HuC6280, Game Boy, Virtual Boy, WonderSwan, Atari POKEY.
+#pragma once
+
+#include <cstdint>
+#include <type_traits>
+
+#include "core/chips/gb_apu.h"
+#include "core/chips/huc6280.h"
+#include "core/chips/nes_apu.h"
+#include "core/chips/pokey.h"
+#include "core/chips/pokey_hw.h"
+#include "core/chips/vsu.h"
+#include "core/chips/ws_audio.h"
+#include "core/vgm/vgm_unit.h"
+
+namespace soundsinth::vgm {
+
+using soundsinth::chips::GbApu;
+using soundsinth::chips::Huc6280;
+using soundsinth::chips::NesApu;
+using soundsinth::chips::Pokey;
+using soundsinth::chips::PokeyHw;
+using soundsinth::chips::Vsu;
+using soundsinth::chips::WsAudio;
+
+// NES APU: регистр - первый байт команды без разряда 7 (второй чип), память
+// DMC - записи в память вида 0xC2. Счёт на частоте вход / 4.
+struct Nes : Unit {
+    NesApu chip;
+    Box<1> box;
+    const Blocks& blocks;
+    uint32_t last = 0;
+
+    Nes(const Unit& u, const Blocks& b);
+    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) { reg8_write(*this, at, a, b); }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// HuC6280 (PC Engine): регистр - младшие 4 разряда первого байта команды,
+// разряд 7 - второй чип. Счёт сразу на частоте выхода, стерео.
+struct Huc : Unit {
+    Huc6280 chip;
+
+    Huc(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate, spec.ym); }
+    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t);
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// Game Boy: регистр - первый байт команды без разряда 7 (второй чип). Счёт
+// на частоте вход / 64, стерео.
+struct Dmg : Unit {
+    GbApu chip;
+    Box<2> box;
+
+    Dmg(const Unit& u, const Blocks&) : Unit(u) {
+        chip.init(spec.clock, spec.ym);
+        set_span(*this, 64);
+    }
+    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) { reg8_write(*this, at, a, b); }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// Virtual Boy VSU: команда - порт (разряд 7 - второй чип), регистр, данные.
+// Счёт на частоте вход / 120, к выходу - прямой между отсчётами.
+struct VirtualBoy : Unit {
+    Vsu chip;
+    Lerp<2> lerp;
+
+    VirtualBoy(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock); }
+    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t d) { reg16_write(*this, at, a, b, d); }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// WonderSwan: 0xBC - порт 0x80 + первый байт (разряд 7 - второй чип), 0xC6 -
+// запись в ОЗУ волн (адрес в 15 разрядах, разряд 15 - второй чип). Счёт сразу
+// на частоте выхода.
+struct Wonder : Unit {
+    WsAudio chip;
+
+    Wonder(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate); }
+    void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d);
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// Atari POKEY: регистр - первый байт 0xBB без разряда 7 (второй чип). Выход -
+// среднее ступенек за отсчёт, моно; разряд 31 частоты (ym) - стерео SAP,
+// первый чип слева. Pokey - ядро для VGM (MAME 0.144, как у VGMPlay), PokeyHw -
+// для SAP (по ASAP).
+//
+// Выход PokeyHw: среднее по четвертям отсчёта, КИХ 64 отвода прореживает в
+// 44100 Гц (среднее по целому отсчёту даёт -3.9 дБ у 22 кГц), срез постоянной
+// около 20 Гц.
+struct PokeyHwOut {
+    static constexpr uint32_t kTaps = 64;
+    int32_t hist[2 * kTaps]         = {}; // уровни четвертей, дважды: окно без деления по модулю
+    uint32_t pos                    = 0;
+    int64_t dc                      = 0; // постоянная составляющая, Q16
+    uint64_t recip                  = 0; // 2^34 / clock: среднее четверти без деления
+};
+struct NoPokeyHwOut {};
+
+template <class C>
+struct AtariT : Unit {
+    static constexpr bool kHw = std::is_same_v<C, PokeyHw>;
+    C chip;
+    [[no_unique_address]] std::conditional_t<kHw, PokeyHwOut, NoPokeyHwOut> out;
+    uint32_t span_ticks = 0;     // длина текущего участка без событий, тактов
+    uint32_t left       = 0;     // его остаток, в 1/44100 такта
+    uint32_t hold       = 0;     // остаток такта, начатого до записи, в 1/44100 такта
+    int32_t held        = 0;     // его уровень - до записи
+    bool lead           = false; // остаток - начальная выдержка, уровень текущий
+
+    AtariT(const Unit& u, const Blocks&);
+    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t);
+    void run(int32_t* l, int32_t* r, uint32_t n);
+
+private:
+    // Сумма уровня по времени за need долей (1/44100 такта).
+    int64_t take(uint32_t need);
+};
+using Atari   = AtariT<Pokey>;
+using AtariHw = AtariT<PokeyHw>;
+
+} // namespace soundsinth::vgm

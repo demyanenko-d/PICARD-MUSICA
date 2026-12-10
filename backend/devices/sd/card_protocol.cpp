@@ -12,7 +12,7 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
-#include "core/util/fnv1a.h"
+#include "util/fnv1a.h"
 
 #include "devices/hal/media.h"
 #include "devices/hal/spi.h"
@@ -63,15 +63,24 @@ struct HandshakeReport {
     uint8_t r8           = 0xff; // ответ на CMD8
     uint8_t r58          = 0xff; // ответ на CMD58 в покое
     uint8_t last_r41     = 0xff; // последний ответ ACMD41 или CMD1
+    uint8_t r59          = 0xff; // ответ на CMD59 (включить CRC)
     bool v2              = false;
     bool mmc             = false;
     SdKind kind          = SdKind::None;
     uint32_t sectors     = 0;
-    uint32_t volt_window = 0; // окно напряжений, как его сообщила карта
-    uint32_t init_khz    = 0; // частота в режиме опознания
-    uint32_t work_khz    = 0; // рабочая частота
-    uint32_t acmd41_ms   = 0; // сколько карта выходила из покоя
+    uint32_t volt_window = 0;     // окно напряжений, как его сообщила карта
+    uint32_t init_khz    = 0;     // частота в режиме опознания
+    uint32_t work_khz    = 0;     // рабочая частота
+    uint32_t acmd41_ms   = 0;     // сколько карта выходила из покоя
+    uint32_t start_ms    = 0;     // начало опознания от сброса платы
+    uint16_t polls       = 0;     // опросов ACMD41 или CMD1
+    uint8_t r55          = 0xff;  // последний ответ CMD55
+    bool plain           = false; // опознание как у esxDOS
 };
+
+// Опознание как у esxDOS и FatFs: без CMD58 в покое, ACMD41 с одним HCS,
+// опрос через 1 мс. Ставит sd_card_init(true) - третья попытка на старте.
+bool s_plain = false;
 HandshakeReport s_hs;
 
 // --- Обслуживание хоста из ожиданий карты ---
@@ -102,8 +111,7 @@ void SOUNDSINTH_HOT_PATH(serve_while_waiting)(uint32_t& last_service_us) {
 }
 
 // Пауза, которая отдаёт время шине: занятое ожидание кусками по сроку
-// обслуживания. Пауз по десять миллисекунд за проход рукопожатия до
-// трёхсот, и всё это время хост обслуживается.
+// обслуживания.
 void serve_during_pause(uint32_t total_us, uint32_t& last_service_us) {
     const uint32_t t0 = platform::mono_us();
     while (platform::mono_us() - t0 < total_us) {
@@ -189,8 +197,8 @@ void read_bytes(uint8_t* dst, uint32_t n) {
     }
 }
 
-// Два байта CRC16 блока тактируются 0xFF: при чтении CSD, CID и CMD6 их
-// не проверяем, при записи карта их не проверяет.
+// Два байта CRC16 принятого блока тактируются 0xFF: у CSD, CID и CMD6 их не
+// проверяем.
 void SOUNDSINTH_HOT_PATH(clock_crc)() {
     xfer(sd::kIdleByte);
     xfer(sd::kIdleByte);
@@ -231,43 +239,28 @@ bool handshake_fail(HandshakeStep step) {
 }
 
 // Опрос выхода из покоя: ACMD41 (app) или CMD1, пока карта не ответит
-// "готова" или не выйдет limit_ms. Пауза между опросами обязательна: карта
-// отвечает 0x01 мгновенно, без задержки она получает тысячи команд в
-// секунду, и часть карт от такого темпа не продвигает внутреннюю
-// инициализацию. Исправная карта выходит из idle за десятки шагов по 10 мс.
+// "готова" или не выйдет limit_ms. Пауза между опросами обязательна: от
+// тысяч команд в секунду часть карт не продвигает внутреннюю инициализацию.
 SOUNDSINTH_NOINLINE bool poll_op_cond(bool app, uint32_t arg, uint32_t limit_ms, uint32_t& last_service_us) {
     const uint32_t t0 = platform::mono_us();
     for (;;) {
-        if (app) send_cmd(sd::kCmd55, 0);
+        if (app) s_hs.r55 = send_cmd(sd::kCmd55, 0);
         s_hs.last_r41 = send_cmd(app ? sd::kAcmd41 : sd::kCmd1, arg);
+        ++s_hs.polls;
         if (s_hs.last_r41 == sd::kR1Ready) return true;
         if (platform::mono_us() - t0 >= limit_ms * 1000u) return false;
-        serve_during_pause(10u * 1000u, last_service_us);
+        serve_during_pause((s_plain ? 1u : 10u) * 1000u, last_service_us);
     }
 }
 
-// Выводы и блок SPI заново (и при переинициализации - как при старте),
-// затем обмен с картой: CMD0 ... CSD и рабочая частота. Сведения - в
-// out, s_info не трогается: при неудачной переинициализации остаются
-// прежние. Номер карты в out - прежний, пока CID не прочитан: отказ CMD10
-// не объявляет машине смену носителя.
 // Вход в состояние покоя: CMD0 с растущей промывкой. true - карта в idle,
 // ответ последней попытки в s_hs.r0.
 bool enter_idle(uint32_t& last_service_us) {
-    // CMD0 с повторами, число холостых тактов между ними растёт.
-    //
-    // 80 тактов хватает только что включённой карте. Тёплый сброс платы
-    // карту не обесточивает: если её застали посреди блока данных, она держит
-    // линию и досылает 512 байт, не слушая команд, а восемь попыток по 80
-    // тактов блок не доматывают.
-    //
-    // Поэтому холостых байт перед CMD0 на каждой попытке вдвое больше: 10,
-    // 20, 40 и так до 640 (5120 тактов) - карта успевает дослать блок с
-    // контрольной суммой и снова слушает. Исправная карта отвечает с первой
-    // попытки.
+    // Тёплый сброс платы карту не обесточивает: застигнутая посреди блока,
+    // она досылает 512 байт и команд не слушает. Поэтому холостых байт перед
+    // CMD0 вдвое больше на каждой попытке, от 10 до 640.
     for (uint8_t attempt = 0; attempt < 8; ++attempt) {
         cs_high();
-        // 10 байт на первой попытке, дальше вдвое больше, потолок 640.
         const uint16_t flush = static_cast<uint16_t>(10u << (attempt < 6u ? attempt : 6u));
         for (uint16_t i = 0; i < flush; ++i) {
             xfer(sd::kIdleByte);
@@ -293,15 +286,22 @@ bool read_csd_cid(SdInfo& out, uint8_t* csd) {
         clock_crc();
         out.cid_valid = true;
         // Свёртка CID: другая карта - другой номер.
-        out.serial = soundsinth::util::fnv1a(soundsinth::util::kFnvSeed, out.cid, sd::kRegisterBytes);
+        out.serial = util::fnv1a(util::kFnvSeed, out.cid, sd::kRegisterBytes);
     }
     return true;
 }
 
+// Выводы и блок SPI заново (и при переинициализации - как при старте),
+// затем обмен с картой: CMD0 ... CSD и рабочая частота. Сведения - в
+// out, s_info не трогается: при неудачной переинициализации остаются
+// прежние. Номер карты в out - прежний, пока CID не прочитан: отказ CMD10
+// не объявляет машине смену носителя.
 bool card_handshake(SdInfo& out) {
-    out        = SdInfo{};
-    out.serial = s_info.serial;
-    s_hs       = HandshakeReport{};
+    out           = SdInfo{};
+    out.serial    = s_info.serial;
+    s_hs          = HandshakeReport{};
+    s_hs.start_ms = platform::mono_ms();
+    s_hs.plain    = s_plain;
     // Рукопожатие идёт под живой шиной: отметка нужна с первой же паузы.
     uint32_t last_service_us = platform::mono_us();
 
@@ -341,8 +341,10 @@ bool card_handshake(SdInfo& out) {
     // жива; мусор или нули - проблема в обмене, а не в инициализации.
     const uint32_t acmd41_t0_us = platform::mono_us();
     uint8_t ocr_idle[4]         = {0, 0, 0, 0};
-    s_hs.r58                    = send_cmd(sd::kCmd58, 0);
-    if (s_hs.r58 <= sd::kR1Idle) read_bytes(ocr_idle, 4);
+    if (!s_plain) {
+        s_hs.r58 = send_cmd(sd::kCmd58, 0);
+        if (s_hs.r58 <= sd::kR1Idle) read_bytes(ocr_idle, 4);
+    }
     // Младшие три байта OCR - окно напряжений, ниже возвращается карте в
     // аргументе ACMD41/CMD1. Спецификация разрешает нулевое окно, но часть
     // карт на нём не встаёт.
@@ -354,11 +356,19 @@ bool card_handshake(SdInfo& out) {
     // ведёт себя 4-гигабайтная карта); ошибка версии стоит 1.5 с на старте, а
     // не отказа. Запасной путь - MMC: внешне как SD, но ACMD41 не понимает и
     // остаётся в idle; ей CMD1.
-    last_service_us    = platform::mono_us();
-    const uint32_t hcs = v2 ? sd::kOpCondHcsBit : 0u;
-    bool ready =
-        poll_op_cond(true, hcs | volt_window, 1500u, last_service_us) || poll_op_cond(true, (hcs ^ sd::kOpCondHcsBit) | volt_window, 1500u, last_service_us);
-    if (!ready) {
+    //
+    // Карте v2 - один проход в 1 с, предел спецификации: HCS она принимает
+    // при любой ёмкости, MMC на CMD8 не отвечает. Не вышла - повтор всего
+    // опознания с CMD0 (Phison 32 ГБ на холодном старте держала idle
+    // 4 с, полное опознание позже - 11 мс).
+    last_service_us = platform::mono_us();
+    bool ready      = false;
+    if (v2) {
+        ready = poll_op_cond(true, sd::kOpCondHcsBit | volt_window, 1000u, last_service_us);
+    } else {
+        ready = poll_op_cond(true, volt_window, 1500u, last_service_us) || poll_op_cond(true, sd::kOpCondHcsBit | volt_window, 1500u, last_service_us);
+    }
+    if (!ready && !v2) {
         ready    = poll_op_cond(false, sd::kOpCondHcsBit | volt_window, 1000u, last_service_us);
         s_hs.mmc = ready;
     }
@@ -377,6 +387,12 @@ bool card_handshake(SdInfo& out) {
     }
 
     if (out.kind == SdKind::Sdsc && send_cmd(sd::kCmd16, sd::kBlockBytes) != sd::kR1Ready) return handshake_fail(HandshakeStep::BlockLen);
+
+    // CRC данных - включить: в SPI она по умолчанию выключена, и карта вправе
+    // слать вместо неё что угодно (бывают нули - тогда отвергнут любой
+    // ненулевой сектор). Команды и так идут с верной CRC7. Отказ карты не
+    // мешает: дальше как без CMD59.
+    s_hs.r59 = send_cmd(sd::kCmd59, 1);
 
     uint8_t csd[sd::kRegisterBytes];
     if (!read_csd_cid(out, csd)) return handshake_fail(HandshakeStep::Csd);
@@ -583,9 +599,13 @@ bool SOUNDSINTH_HOT_PATH(write_sector_locked)(uint32_t lba, const uint8_t* src) 
     }
 
     xfer(sd::kIdleByte); // пустой такт перед токеном, требование спецификации
+    // CRC16 - настоящая: CRC включена (CMD59), с пустышкой карта отвергла бы
+    // блок.
+    const uint16_t crc = sd::crc16(src, sd::kBlockBytes);
     xfer(sd::kTokenStartBlock);
     hal::spi_write(src, sd::kBlockBytes);
-    clock_crc(); // карта его не проверяет, пока CRC не включён
+    xfer(static_cast<uint8_t>(crc >> 8));
+    xfer(static_cast<uint8_t>(crc));
 
     // Ответ на данные: младшие пять бит, 0b00101 - принято.
     const uint8_t resp = static_cast<uint8_t>(xfer(sd::kIdleByte) & sd::kDataRespMask);
@@ -603,7 +623,7 @@ bool SOUNDSINTH_HOT_PATH(write_sector_locked)(uint32_t lba, const uint8_t* src) 
     return ok;
 }
 
-// Запись сектора с учётом времени - тем же видом, что read_timed.
+// Запись сектора под защитой транзакции, со счётом времени.
 bool SOUNDSINTH_HOT_PATH(write_timed)(uint32_t lba, const uint8_t* src) {
     if (!s_info.present || src == nullptr || s_in_transaction) return false;
     s_in_transaction  = true;
@@ -621,14 +641,133 @@ bool SOUNDSINTH_HOT_PATH(write_timed)(uint32_t lba, const uint8_t* src) {
 
 // --- Публичное ---
 
-bool sd_card_init() {
+bool sd_card_probe(uint8_t cmd, uint32_t lba, uint32_t count, uint8_t* dst, SdProbe& out) {
+    out = SdProbe{};
+    if (!s_info.present || s_in_transaction || dst == nullptr || count == 0 || count > kProbeBlocks) return false;
+    s_in_transaction     = true;
+    const bool reg       = cmd == sd::kCmd9 || cmd == sd::kCmd10;
+    const uint32_t bytes = reg ? sd::kRegisterBytes : sd::kBlockBytes;
+    cs_low();
+    out.r1 = send_cmd(cmd, reg ? 0u : block_arg(lba));
+    for (uint32_t i = 0; out.r1 == sd::kR1Ready && i < (reg ? 1u : count); ++i) {
+        SdProbeBlock& b          = out.block[out.count++];
+        b.token                  = sd::kIdleByte;
+        const uint32_t t0        = platform::mono_us();
+        uint32_t last_service_us = t0;
+        // Правило пробы - первый не 0xFF, а не токен драйвера: мусор вместо
+        // токена виден в журнале.
+        while (platform::mono_us() - t0 < kTokenTimeoutMs * 1000u) {
+            const uint8_t t = xfer(sd::kIdleByte);
+            if (t != sd::kIdleByte) {
+                b.token = t;
+                break;
+            }
+            if (b.waited < 0xffffu) ++b.waited;
+            serve_while_waiting(last_service_us);
+        }
+        if (b.token != sd::kTokenStartBlock) break;
+        uint8_t* const p = dst + i * bytes;
+        hal::spi_read(sd::kIdleByte, p, bytes);
+        const uint8_t hi = xfer(sd::kIdleByte);
+        const uint8_t lo = xfer(sd::kIdleByte);
+        b.crc_card       = static_cast<uint16_t>((hi << 8) | lo);
+        b.crc_calc       = sd::crc16(p, bytes);
+    }
+    if (cmd == sd::kCmd18 && out.r1 == sd::kR1Ready) stop_transmission();
+    cs_high();
+    s_in_transaction = false;
+    return true;
+}
+
+namespace {
+bool s_detect_armed = false;
+// Карты нет, но CMD0 она отвечает: встаёт. Ставит неудачное опознание после
+// CMD0, снимают удачное и молчание на CMD0.
+bool s_pending = false;
+} // namespace
+
+bool sd_card_pending() {
+    return s_pending;
+}
+
+bool sd_card_init(bool plain) {
     if (s_in_transaction) return false;
     s_in_transaction = true;
     SdInfo info;
-    const bool ok    = card_handshake(info);
-    s_info           = info;
+    s_plain       = plain;
+    const bool ok = card_handshake(info);
+    s_plain       = false;
+    if (ok) {
+        // Карта могла смениться (тест карты): снимок носителя - событием.
+        s_info               = info;
+        s_need_reinit        = false;
+        s_reinit_interval_ms = kReinitIntervalMs;
+        s_detect_armed       = false;
+        s_pending            = false;
+        hal::media_state_publish(hal::Medium::Card);
+    } else if (s_info.present) {
+        // Была карта - сведения прежние, дальше переинициализация по интервалу:
+        // с "нет карты" storage перестал бы к ней ходить.
+        s_need_reinit = true;
+    } else {
+        s_info = info;
+        // Карты не было и нет: дальше её ищет sd_card_detect_step.
+        s_detect_armed = true;
+        s_pending      = s_hs.step != HandshakeStep::Cmd0;
+        hal::media_state_publish(hal::Medium::Card);
+    }
     s_in_transaction = false;
     return ok;
+}
+
+namespace {
+// Поиск карты, которой не было при sd_card_init: раз в секунду один CMD0 на
+// частоте опознания, около 0.5 мс без карты. Ответ "покой" - полное
+// опознание. Карта, не вышедшая из покоя, держит его до 1 с (v1 - 4 с).
+// Первые 30 с от сброса после такого отказа срок прежний: карта, встающая
+// секунды после включения (Phison 32 ГБ - 7.5..11.5 с), нужна машине, пока
+// esxDOS ждёт её в покое. Дальше срок вдвое больше, до 32 с.
+constexpr uint32_t kDetectIntervalUs    = 1000u * 1000u;
+constexpr uint32_t kDetectIntervalMaxUs = 32u * kDetectIntervalUs;
+constexpr uint32_t kDetectFastMs        = 30u * 1000u;
+uint32_t s_detect_us                    = 0;
+uint32_t s_detect_interval_us           = kDetectIntervalUs;
+
+// Во флеше: сюда цикл приходит, только пока карты нет.
+SOUNDSINTH_NOINLINE void detect_probe() {
+    if (s_info.present || s_in_transaction) return;
+    const uint32_t now = platform::mono_us();
+    if (now - s_detect_us < s_detect_interval_us) return;
+    s_detect_us      = now;
+    s_in_transaction = true;
+    (void)hal::spi_open(kBaudInit);
+    hal::spi_select(false);
+    for (uint8_t i = 0; i < 10; ++i) {
+        xfer(sd::kIdleByte);
+    }
+    cs_low();
+    const uint8_t r0 = send_cmd(sd::kCmd0, 0);
+    cs_high();
+    s_in_transaction = false;
+    if (r0 != sd::kR1Idle) {
+        // Карту вынули, пока она вставала: машине - "нет карты".
+        if (s_pending) {
+            s_pending = false;
+            hal::media_state_publish(hal::Medium::Card);
+        }
+        return;
+    }
+    const bool ok = sd_card_init();
+    debug_logf("sd: card answered after boot, handshake %s\n", ok ? "passed" : "failed");
+    sd_card_log_handshake();
+    if (!ok && platform::mono_ms() >= kDetectFastMs && s_detect_interval_us < kDetectIntervalMaxUs) s_detect_interval_us *= 2u;
+    // Время опознания в срок не входит: отсчёт - от его конца.
+    s_detect_us = platform::mono_us();
+}
+} // namespace
+
+void SOUNDSINTH_HOT_PATH(sd_card_detect_step)() {
+    if (s_detect_armed) detect_probe();
 }
 
 const SdInfo& sd_card_info() {
@@ -649,16 +788,26 @@ uint32_t sd_card_faults() {
     return s.r1 + s.token + s.crc + s.crc_retry + s.reinit;
 }
 
+namespace {
+// Когда и как шло опознание: время от сброса платы отличает ранний старт,
+// CMD55 и число опросов - непринятую команду от долгого покоя.
+void log_handshake_method(const HandshakeReport& hs) {
+    debug_logf("sd:   started %" PRIu32 " ms after reset, method %s, CMD55 0x%02X, polls %u\n", hs.start_ms, hs.plain ? "plain" : "standard", hs.r55,
+               static_cast<unsigned>(hs.polls));
+}
+} // namespace
+
 void sd_card_log_handshake() {
     const HandshakeReport hs = s_hs;
     char m[192];
     if (hs.step == HandshakeStep::Ok) {
         std::snprintf(m, sizeof(m),
                       "sd: %s%s, sectors %" PRIu32 " (%" PRIu32 " MB), SCK %" PRIu32 " kHz at init -> %" PRIu32 " kHz, OCR %08" PRIX32 ", init %" PRIu32
-                      " ms\n",
+                      " ms, CRC on: R1 %02X\n",
                       (hs.kind == SdKind::Sdhc) ? "SDHC" : "SDSC", hs.mmc ? " (MMC)" : "", hs.sectors, hs.sectors / 2048u, hs.init_khz, hs.work_khz,
-                      hs.volt_window, hs.acmd41_ms);
+                      hs.volt_window, hs.acmd41_ms, hs.r59);
         debug_log(m);
+        log_handshake_method(hs);
         return;
     }
     // Отказ: шаг, на котором карта замолчала, и числа этого шага. Уровень
@@ -697,6 +846,7 @@ void sd_card_log_handshake() {
                   "0x%02X, OCR %08" PRIX32 ", last ACMD41/CMD1 0x%02X after %" PRIu32 " ms\n",
                   hs.miso_idle, hs.init_khz, hs.r0, hs.r8, hs.v2 ? "v2" : "v1", hs.r58, hs.volt_window, hs.last_r41, hs.acmd41_ms);
     debug_log(m);
+    log_handshake_method(hs);
 }
 
 void sd_card_set_wait_service(hal::WaitServiceFn fn, void* user) {
@@ -704,11 +854,19 @@ void sd_card_set_wait_service(hal::WaitServiceFn fn, void* user) {
     s_wait_service_user = user;
 }
 
+SdHealthMark sd_card_health_mark() {
+    const SdCardStats& re = s_card_stats;
+    return {re.reinit, re.r1, re.token, re.crc_retry};
+}
+
 void sd_card_log_health() {
-    // Прошлый период - только поля приростов, не весь SdCardStats.
-    static struct {
-        uint32_t reinit, r1, token, crc_retry;
-    } last{};
+    // Прошлый период Core0 - своя отметка; у теста карты - своя.
+    static SdHealthMark last{};
+    sd_card_log_health_since(last);
+    last = sd_card_health_mark();
+}
+
+void sd_card_log_health_since(const SdHealthMark& last) {
     const SdCardStats re = s_card_stats;
     char sm[320];
     std::snprintf(sm, sizeof(sm),
@@ -731,7 +889,6 @@ void sd_card_log_health() {
     }
     // Была переинициализация - её итог.
     if (re.reinit != last.reinit) sd_card_log_handshake();
-    last = {re.reinit, re.r1, re.token, re.crc_retry};
 }
 
 bool SOUNDSINTH_HOT_PATH(sd_card_read_sector)(uint32_t lba, uint8_t* dst) {

@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Пометка "держать в SRAM, а не во флеше". На RP2350 (SOUNDSINTH_RP2350_HOT_PATH,
-// задаётся только прошивкой) - секция линковщика __not_in_flash_func, на PC
-// пустой макрос.
-//
-// Причина: флеш (XIP) и PSRAM сидят на одной шине QMI. Код, выполняемый из
-// флеша, ждёт освобождения шины, пока другое ядро читает сэмплы из PSRAM.
-// Поэтому в SRAM держится то, что обязано работать без этой конкуренции:
-// рендер звука (декодирование голоса, TrackerEngine::render_add, тик
-// секвенсора и непрерывных эффектов, ревербератор; разбор строки паттерна -
-// во флеше, раз на строку) и обработка шины Z80 на Core1 (HostProtocol,
-// эмуляция SD и Z-Controller).
+// Пометка "держать в SRAM": флеш (XIP) и PSRAM на одной шине QMI, код из
+// флеша ждёт, пока другое ядро читает сэмплы. В SRAM - рендер звука и
+// обработка шины Z80 на Core1. Прошивка задаёт SOUNDSINTH_RP2350_HOT_PATH,
+// на ПК макрос пустой.
 
 #if SOUNDSINTH_RP2350_HOT_PATH
 #include "pico.h" // pico/platform.h напрямую не включается (#error), только через pico.h
@@ -20,7 +13,12 @@
 // SOUNDSINTH_HOT_PATH даёт невалидный синтаксис. section_name - суффикс
 // .time_critical.
 #define SOUNDSINTH_HOT_PATH_ATTR(section_name) __not_in_flash(section_name)
+// Код окна сменного кода: в SRAM, только пока играет трек, которому он
+// нужен. section_name - суффикс .hotswap; новый суффикс добавляется в
+// OVERLAY section_extra_post_text.incl.
+#define SOUNDSINTH_HOT_SWAP(section_name) __attribute__((section(".hotswap." section_name)))
 #else
 #define SOUNDSINTH_HOT_PATH(func_name) func_name
 #define SOUNDSINTH_HOT_PATH_ATTR(section_name)
+#define SOUNDSINTH_HOT_SWAP(section_name)
 #endif

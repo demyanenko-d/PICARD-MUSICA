@@ -5,8 +5,6 @@
 #include "wifi/esp_link.h"
 
 #include <cinttypes>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <new>
@@ -25,7 +23,6 @@
 #include "net/hal/net.h"
 #include "net/zxart/zxart.h"
 
-#include "bus.h"
 #include "wifi/esp_link_internal.h"
 
 namespace rp2350::wifi {
@@ -60,20 +57,13 @@ constexpr uint32_t kBaudBoot = 115200;
 constexpr uint32_t kBaudFast = 921600;
 // Скорости, на которых модуль мог остаться с прошлой загрузки.
 constexpr uint32_t kBaudProbe[] = {kBaudBoot, kBaudFast, 2000000};
-// Активный приём: модуль шлёт данные сам ("+IPD,<n>:"), без запроса на
-// каждый кусок; его понимает и AT ESP8266. Линий управления потоком нет:
-// пока Core1 не забрал тело, данные копит кольцо тела (64 КБ в PSRAM).
-// Пассивный (false): AT+CIPRECVLEN? и AT+CIPRECVDATA на каждый кусок;
-// модуль не шлёт сверх запрошенного, но закачка вдвое медленнее: 640 КБ
-// за 16.0 с (40 КБ/с) против 8.0 с (81 КБ/с) у активного, ESP32-C3 на
-// 921600 без сна радио.
-constexpr uint32_t kUartRing   = 4096; // степень двойки
-constexpr uint32_t kRecvChunk  = 2048; // байт за один AT+CIPRECVDATA
-constexpr uint32_t kLineMax    = 128;
-constexpr uint32_t kPathMax    = 512;
-constexpr uint32_t kQuietMs    = 20000;
-constexpr uint32_t kBodyWaitMs = 10000; // место в кольце тела, активный приём
-constexpr const char* kHost    = "zxart.ee";
+constexpr uint32_t kUartRing    = 4096; // степень двойки
+constexpr uint32_t kRecvChunk   = 2048; // байт за один AT+CIPRECVDATA
+constexpr uint32_t kLineMax     = 128;
+constexpr uint32_t kPathMax     = 512;
+constexpr uint32_t kQuietMs     = 20000;
+constexpr uint32_t kBodyWaitMs  = 10000; // место в кольце тела, активный приём
+constexpr const char* kHost     = "zxart.ee";
 
 // Разбор ответа по байтам: строка состояния, заголовки, тело - как есть,
 // по Content-Length или кусками (chunked).
@@ -99,13 +89,13 @@ struct State {
     char req[kPathMax + 160];
     Http http;
     char rx[kLineMax]; // начатая строка переживает срок: следующий вызов её продолжит
-    char ssid[soundsinth::config::kWifiSsidMax + 1];
-    char pass[soundsinth::config::kWifiPassMax + 1];
+    char ssid[player::config::kWifiSsidMax + 1];
+    char pass[player::config::kWifiPassMax + 1];
     // Последняя строка ответа модуля, кроме OK и ERROR: причина отказа
     // ("ALREADY CONNECTED", "busy p...") для журнала.
     char last_line[40];
 };
-static_assert(sizeof(State) <= kLinkBlockBytes - kBodyRingBytes, "wifi state fits the block tail");
+static_assert(sizeof(State) <= kLinkStateBytes, "wifi state fits the block tail");
 State* s_st = nullptr;
 
 // --- Приём UART1: голову двигает прерывание, хвост - задача ---
@@ -180,8 +170,7 @@ volatile uint32_t s_end_seq    = 0;
 volatile bool s_end_ok         = false;
 volatile bool s_joined         = false;
 
-// Кольцо тела - блок PSRAM (esp_link_attach); без него модуль не
-// поднимается.
+// Кольцо тела - блок esp_link_attach; без него модуль не поднимается.
 uint8_t* s_body               = nullptr;
 uint32_t s_body_mask          = 0;
 volatile uint32_t s_body_head = 0; // пишет Core0
@@ -591,8 +580,10 @@ const char* receive_active(uint32_t seq) {
     return nullptr;
 }
 
-// Режим приёма модуля: активный - модуль шлёт сам, быстрее вдвое;
-// пассивный - отдаёт по запросу, и сеть ждёт, пока поставщику некуда класть.
+// Режим приёма: активный - модуль шлёт сам (+IPD), пассивный - по запросу,
+// и сеть ждёт, пока поставщику некуда класть. Активный вдвое быстрее: 640 КБ
+// за 8.0 с против 16.0 с (ESP32-C3, 921600, без сна радио). Линий управления
+// потоком нет: в активном режиме до разбора данные копит кольцо тела в PSRAM.
 // CIPRECVTYPE - ESP-AT 3.x и новее, CIPRECVMODE - ESP-AT 2.x и AT ESP8266.
 // Ставится до соединения; модуль помнит его и после перезагрузки платы.
 bool recv_mode(bool passive) {
@@ -705,8 +696,6 @@ void speed_up(uint32_t from) {
     uart_set_baudrate(uart1, from);
 }
 
-// Скорость, на которой модуль ответил. Модуль не сбрасывается вместе с
-// платой: после прошлой загрузки он мог остаться на другой скорости.
 // Сброс платы посреди запроса оставляет модуль в AT+CIPSEND: он ждёт байты
 // запроса и команды принимает за них. 8192 байта - предел длины CIPSEND
 // ESP-AT (у AT ESP8266 - 2048): после них модуль отвечает SEND OK или
@@ -726,6 +715,8 @@ void fill_send(uint32_t baud) {
     rx_flush();
 }
 
+// Скорость, на которой модуль ответил: он не сбрасывается с платой и мог
+// остаться на скорости прошлой загрузки.
 SOUNDSINTH_NOINLINE uint32_t find_module() {
     Reply r{};
     uint32_t baud = kBaudBoot;
@@ -833,11 +824,14 @@ void link_task(void*) {
     const bool awake  = at("AT+SLEEP=0", 1000).ok;
     debug_logf("wifi: sleep mode was %s, off: %s\n", sleep.info[0] != '\0' ? sleep.info : sleep.ok ? "no value" : "command refused", awake ? "yes" : "REFUSED");
     at("AT+CIPMUX=0", 1000);
-    // Режим приёма: CIPRECVTYPE - ESP-AT 3.x и новее, CIPRECVMODE - ESP-AT
-    // 2.x и AT ESP8266. Модуль не сбрасывается с платой и помнит режим
-    // прошлой загрузки, поэтому активный ставится явно.
+    // Модуль помнит режим прошлой загрузки: true заставляет recv_mode
+    // поставить активный явно.
     s_passive_on = true;
-    if (!recv_mode(false)) debug_log("wifi: receive mode command refused, active by default\n");
+    if (!recv_mode(false)) {
+        // Команд нет - модуль знает только активный приём.
+        s_passive_on = false;
+        debug_log("wifi: receive mode command refused, active by default\n");
+    }
     if (baud == kBaudFast) {
         debug_logf("wifi: module already at %" PRIu32 "\n", kBaudFast);
     } else {
@@ -854,10 +848,14 @@ void link_task(void*) {
             continue;
         }
         __dmb();
-        const uint32_t start  = platform::mono_ms();
-        const char* const why = http_get(seq);
-        s_feed_seq            = 0;
-        const bool ok         = why == nullptr;
+        const uint32_t start = platform::mono_ms();
+        const uint32_t lost0 = s_uart_dropped + s_uart_overrun;
+        const char* why      = http_get(seq);
+        // Байт, потерянный в UART, сдвигает тело: ответ без него - сбой, а не
+        // файл с дырой.
+        if (why == nullptr && s_uart_dropped + s_uart_overrun != lost0) why = "uart lost bytes";
+        s_feed_seq    = 0;
+        const bool ok = why == nullptr;
         if (!ok) at("AT+CIPCLOSE", 500);
         // Обрыв по нашей воле (взято начало файла) - не сбой.
         const bool cut = !ok && std::strcmp(why, "cancelled") == 0;
@@ -896,11 +894,11 @@ constexpr uint32_t kPumpMax = 2048; // байт тела за вызов
 
 } // namespace
 
-void esp_link_attach(uint8_t* block) {
+void esp_link_attach(uint8_t* block, uint32_t ring_bytes) {
     if (block == nullptr) return;
     s_body      = block;
-    s_body_mask = kBodyRingBytes - 1u;
-    s_st        = new (block + kBodyRingBytes) State{};
+    s_body_mask = ring_bytes - 1u;
+    s_st        = new (block + ring_bytes) State{};
 }
 
 namespace {
@@ -910,7 +908,7 @@ TaskHandle_t s_task = nullptr;
 // UART и задача; задача одна на оба режима, стек у неё общий.
 void start(TaskFunction_t task) {
     if (s_body == nullptr) {
-        debug_log("wifi: no PSRAM for the receive ring, the module is not started\n");
+        debug_log("wifi: no memory for the receive ring, the module is not started\n");
         return;
     }
     uart_init(uart1, kBaudBoot);
@@ -932,8 +930,8 @@ uint32_t esp_link_stack_free() {
     return s_task != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_task)) * sizeof(StackType_t) : 0u;
 }
 
-void esp_link_start(const soundsinth::config::Settings& s) {
-    // Без PSRAM состояния нет: start() скажет об этом строкой и не запустит.
+void esp_link_start(const player::config::Settings& s) {
+    // Без блока состояния нет: start() скажет об этом строкой и не запустит.
     if (s_st != nullptr) {
         std::memcpy(s_st->ssid, s.wifi_ssid, sizeof(s_st->ssid));
         std::memcpy(s_st->pass, s.wifi_pass, sizeof(s_st->pass));

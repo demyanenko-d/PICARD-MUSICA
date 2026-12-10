@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT
-// Реализация bus.h. Разделы в том же порядке: пины, плагинная шина,
-// эмуляция ПЗУ.
 
 #include "bus.h"
 
@@ -20,16 +18,13 @@
 
 #include "platform/log.h"
 
-#include "core/live_midi/ay_midi.h"
+#include "machine/nav/nav_page.h"
 
-#include "player/nav/nav_page.h"
-
-#include "player/live/ay_live.h"
-#include "player/live/ay_port.h"
-#include "player/live/live_tap.h"
-#include "player/live/dac_live.h"
-#include "player/live/saa_live.h"
-#include "player/protocol/host_frame.h"
+#include "machine/live/ay_port.h"
+#include "machine/live/live_tap.h"
+#include "machine/live/dac_live.h"
+#include "machine/live/saa_live.h"
+#include "machine/protocol/host_frame.h"
 
 #include "bus_setup.h"
 #include "divmmc.h"
@@ -41,17 +36,15 @@
 #include "pentagon.pio.h"    // IRQ_DOS
 #include "rom_image_nav.h"
 
-namespace bus {
+namespace rp2350::hostlink {
 
 // --- Пины и режим ---
 //
 
-// Анонимного пространства имён нет: монтаж в bus_setup.cpp, регистры,
-// таблицы и обработчики должны быть видны оттуда. Имена в namespace bus с
-// префиксом s_ или k.
+// Общее с bus_setup.cpp - вне анонимного пространства: монтаж там, регистры,
+// таблицы и обработчики должны быть видны оттуда. Имена с префиксом s_ или
+// k.
 
-// Режим ставится один раз при загрузке, дальше все спрашивают флаг: на
-// ходу он не меняется.
 extern bool s_rom_emu;
 extern bool s_trdos;
 extern bool s_config_rom;
@@ -86,8 +79,9 @@ bool reset_watch_enabled() {
     return s_reset_watch;
 }
 
-void trdos_set_enabled(bool on) {
-    s_trdos = on;
+void trdos_set_enabled(bool on, bool ext) {
+    s_trdos     = on;
+    s_trdos_ext = on && ext;
 }
 
 void pentagon_rom_set_enabled(bool on, bool drive_dos) {
@@ -126,7 +120,7 @@ bool trdos_enabled() {
 // одном QMI: при догрузке сэмплов промах кэша XIP в обработчике длится до
 // 6.8 мкс против 0.3 мкс работы, и RX FIFO записи переполняется.
 
-player::protocol::HostProtocol* s_protocol = nullptr;
+machine::protocol::HostProtocol* s_protocol = nullptr;
 
 // Определение ниже: байт слова ответа - в ячейку ответа порта.
 __force_inline void set_rd_word(uint8_t port, uint32_t word);
@@ -136,9 +130,9 @@ PioStats s_stats;
 // --- Выставленный кадр ---
 //
 // Протокол отдаёт команду целиком (код и аргументы), слова ответа на все
-// её байты кодируются один раз (host_frame.h). Дальше ISR чтения протокол
+// её байты кодируются один раз. Дальше ISR чтения протокол
 // не спрашивает: сдвинула индекс, положила готовое слово.
-uint32_t s_frame_words[player::protocol::host_frame::kWords];
+uint32_t s_frame_words[machine::protocol::host_frame::kWords];
 volatile uint8_t s_frame_pos = 0; // двигает ISR чтения, обнуляет arm_frame
 
 // Приёмник кадра: слово ответа - в ячейку ответа порта.
@@ -158,20 +152,20 @@ struct FrameSink {
 
 void __not_in_flash_func(arm_frame)(void*, uint8_t code, const uint8_t* args, uint8_t n) {
     FrameSink sink;
-    player::protocol::host_frame::arm(sink, s_frame_words, s_frame_pos, code, args, n);
+    machine::protocol::host_frame::arm(sink, s_frame_words, s_frame_pos, code, args, n);
 }
 
 // Байт команды хоста пришёл во время выставления: команду протокол вернёт
 // после разбора кадра хоста.
 void __not_in_flash_func(hide_frame)(void*) {
     FrameSink sink;
-    player::protocol::host_frame::hide(sink);
+    machine::protocol::host_frame::hide(sink);
 }
 
 PortWriteFn s_wr_table[256];
 
 // Хуки "чтение состоялось" - только для портов, зарегистрированных
-// снаружи (bus.h). Для порта данных своя ветка в ISR, чтобы не удлинять
+// снаружи. Для порта данных своя ветка в ISR, чтобы не удлинять
 // самый горячий путь.
 PortReadFn s_rd_done_table[256];
 
@@ -180,6 +174,8 @@ PortReadFn s_rd_done_table[256];
 bool s_rom_emu = false;
 // Триггер TR-DOS включён. Вместе с DivMMC не бывает: дисковая система одна.
 bool s_trdos = false;
+// Триггер TR-DOS без вывода DOS_N: рядом Beta Disk машины (TRDOS EXT BDI).
+bool s_trdos_ext = false;
 // Своё ПЗУ Пентагона: выбрано настройками и ведёт ли DOS_N.
 bool s_pentagon           = false;
 bool s_pentagon_drive_dos = false;
@@ -202,14 +198,14 @@ uint32_t s_wr_ring_at = 0; // следующее слово для ядра
 bool s_config_rom = false;
 
 // Единственное место, где слово ответа попадает на шину: байт - в ячейку
-// ответа порта (путь портов один на оба режима).
+// ответа порта (путь портов один на все режимы).
 __force_inline void __not_in_flash_func(set_rd_word)(uint8_t port, uint32_t word) {
     port_answer(port, rd_word_byte(word));
 }
 
-// Разбор записи в порт - один на оба режима: bus_wr_isr без DivMMC,
+// Разбор записи в порт - один на оба пути: bus_wr_isr без DivMMC,
 // divmmc_on_bus_write для чужих ей портов в режиме DivMMC. Счёт команд и
-// данных плагина здесь же, один набор на оба режима. Счётчики после
+// данных плагина здесь же, один набор на все режимы. Счётчики после
 // обработки: Z80 на OUT ответа не ждёт.
 void __not_in_flash_func(dispatch_port_write)(uint8_t port, uint8_t data) {
     const PortWriteFn fn = s_wr_table[port];
@@ -225,7 +221,7 @@ void __not_in_flash_func(dispatch_port_write)(uint8_t port, uint8_t data) {
 
 void __not_in_flash_func(port_write_cmd)(uint8_t, uint8_t data) {
     FrameSink sink;
-    player::protocol::host_frame::command_byte(sink, s_protocol, data);
+    machine::protocol::host_frame::command_byte(sink, s_protocol, data);
 }
 void __not_in_flash_func(port_write_dat)(uint8_t, uint8_t data) {
     s_protocol->on_data_byte(data);
@@ -237,10 +233,9 @@ uint32_t host_status_read_us() {
     return s_host_status_read_us;
 }
 
-// Чтение порта состоялось - общее тело для обоих путей. Кадр порта данных
-// продвигается здесь: путь портов эмуляции ПЗУ зовёт только эту функцию,
-// мимо s_rd_done_table. Не встраивается: копия у divmmc всё равно нужна,
-// а SRAM на счету.
+// Чтение порта состоялось - общее тело для всех режимов, зовёт port_rd_isr.
+// Кадр порта данных продвигается здесь, обработчики портов - по
+// s_rd_done_table.
 __noinline void __not_in_flash_func(dispatch_port_read_done)(uint8_t addr) {
     // Клиент хоста в своём цикле всё время читает порт состояния: тишина на
     // нём - хост ушёл из плеера.
@@ -251,7 +246,7 @@ __noinline void __not_in_flash_func(dispatch_port_read_done)(uint8_t addr) {
         return;
     }
     FrameSink sink;
-    player::protocol::host_frame::read_done(sink, s_frame_words, s_frame_pos);
+    machine::protocol::host_frame::read_done(sink, s_frame_words, s_frame_pos);
 }
 
 void port_on_write(uint8_t port, PortWriteFn fn) {
@@ -280,20 +275,15 @@ PioStats bus_stats() {
 // или ноль (не наше); заполняется при сбросе, в работе меняется только
 // вариант. Половина по M1 - ради окна 0x3D00-0x3DFF: выборка команды
 // оттуда наша, чтение данных (знакогенератор) - машины.
-//
-// Выровнено на 512 байт (вариант): адрес собирается склейкой (in x,23 /
-// in y,1 / in pins,6 / in null,2).
 static_assert(sizeof(uint32_t) * PAGE_TAB_HALVES * PAGES_PER_TABLE == 1u << PAGE_TABLE_BASE_SHIFT,
               "the page table variant is exactly the address window rom_detect assembles");
-// Выравнивание вдвое больше варианта: младший разряд базы в X - номер
-// варианта по чётности, он же ROM_BLK_N (rom_detect, mov pins, x).
+// Вариант - 512 байт: адрес записи собирается склейкой (in x,23 / in y,1 /
+// in pins,6 / in null,2). Выравнивание вдвое больше: младший разряд базы
+// в X - чётность варианта, она же ROM_BLK_N.
 alignas(2u << PAGE_TABLE_BASE_SHIFT) SOUNDSINTH_BUSMEM("pagetabs") uint32_t s_pagetabs[PAGE_TAB_VARIANTS][PAGE_TAB_HALVES][PAGES_PER_TABLE];
 uint32_t s_page_variant = 0;
 
-// Откуда брать байт ответа на порт, ноль - порт не наш. Старший разряд
-// записи - маршрут склейщика: ноль значит готовый адрес ячейки, единица -
-// база страницы на 256 байт, сдвинутая вправо на 8. Адреса SRAM младше
-// 2^31, разряд свободен.
+// Откуда брать байт ответа на порт, ноль - порт не наш.
 //
 // Таблица выровнена на 1024: адрес записи собирается склейкой в детекторе
 // (in x,22 / in pins,8 / in null,2).
@@ -350,22 +340,18 @@ int s_dma_trap_note   = -1; // адрес отданного слова -> s_tra
 // копирует канал, которого запускает только настоящий трап.
 volatile uint32_t s_trap_last = 0;
 
-// Наибольшее число слов, разобранных обработчиком записей за один вызов.
 // Пишет bus_wr_isr, читает log_task.
 uint32_t s_bus_wr_peak = 0;
 uint32_t bus_wr_peak() {
     return s_bus_wr_peak;
 }
 
-// Худший проход bus_wr_isr в тактах ядра (DWT CYCCNT, включает setup_bus_wr)
-// и сколько слов он разобрал. Применение записи ВГ93 будет жить в этом
-// обработчике - это базовая строка его бюджета.
+// Худший проход bus_wr_isr в тактах ядра (DWT CYCCNT) и сколько слов он разобрал.
 uint32_t s_bus_wr_cyc_max     = 0;
 uint32_t s_bus_wr_cyc_drained = 0;
 
 // Записи в порты звуковых чипов - в кольцо отвода, разбор на Core0. Штамп -
-// часы шины в полумикросекундах, как bus_clock_stamp (та - в банках BDI,
-// без BDI её нет).
+// время в полумикросекундах.
 //
 // AY: #FFFD выбор регистра, #BFFD данные - A15 = 1, младший байт #FD, A14
 // различает. Та же запись ведёт тень регистров для ответа на чтение #FFFD.
@@ -373,14 +359,14 @@ uint32_t s_bus_wr_cyc_drained = 0;
 // SAA1099 MultiSound, пока включён живой SAA: младший байт #FF, A8 = 1 -
 // номер регистра, 0 - данные. При включённом ПЗУ TR-DOS порт #FF -
 // системный регистр Beta Disk, и запись в него чипу не идёт - в любом
-// режиме с DOS, как у Soundrive: своё ПЗУ без DOS_N не исключение.
+// режиме с DOS, своё ПЗУ без DOS_N тоже.
 constexpr uint16_t kAyPortMask    = 0x80ffu;
 constexpr uint16_t kAyPortMatch   = 0x80fdu;
 constexpr uint16_t kAyDataSelect  = 0x4000u; // A14: ноль - данные, единица - выбор регистра
 constexpr uint16_t kSaaPortLow    = 0x00ffu;
 constexpr uint16_t kSaaAddrSelect = 0x0100u; // A8: ноль - данные, единица - номер регистра
 
-// Цифровой звук машины (dac_live.h), пока что-то включено - в своё кольцо.
+// Цифровой звук машины, пока что-то включено - в своё кольцо.
 // ULA - любой чётный порт: бипер кладёт запись, только когда сменились
 // слышные разряды (бордюр пишется в тот же порт). Soundrive - младший байт
 // по маске #AF равен #0F: #0F, #1F, #4F, #5F; при ПЗУ TR-DOS #1F и #5F -
@@ -391,7 +377,7 @@ constexpr uint8_t kSdMatch   = 0x0fu;
 constexpr uint8_t kSdDosBit  = 0x10u; // #1F и #5F
 uint8_t s_fe_heard           = 0;
 __force_inline void tap_dac_write(uint16_t addr, uint8_t data) {
-    using namespace player::live;
+    using namespace machine::live;
     const uint8_t on = g_dac_on;
     if (on == 0u) return;
     const auto lo = static_cast<uint8_t>(addr);
@@ -418,15 +404,15 @@ __force_inline void tap_chip_write(uint32_t raw) {
     const uint16_t addr = addr_of(raw);
     if ((addr & kAyPortMask) == kAyPortMatch) {
         const bool select = (addr & kAyDataSelect) != 0;
-        player::live::tap_push(timer_hw->timerawl * 2u, select ? player::live::TapPort::AySelect : player::live::TapPort::AyData, data_of(raw));
-        player::live::ay_port_write(select, data_of(raw));
+        machine::live::tap_push(timer_hw->timerawl * 2u, select ? machine::live::TapPort::AySelect : machine::live::TapPort::AyData, data_of(raw));
+        machine::live::ay_port_write(select, data_of(raw));
         return;
     }
     tap_dac_write(addr, data_of(raw));
-    if ((addr & 0xffu) != kSaaPortLow || !player::live::g_saa_live_on) return;
+    if ((addr & 0xffu) != kSaaPortLow || !machine::live::g_saa_live_on) return;
     if ((PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u) return;
-    const auto port = (addr & kSaaAddrSelect) ? player::live::TapPort::SaaAddr : player::live::TapPort::SaaData;
-    player::live::tap_push(timer_hw->timerawl * 2u, port, data_of(raw));
+    const auto port = (addr & kSaaAddrSelect) ? machine::live::TapPort::SaaAddr : machine::live::TapPort::SaaData;
+    machine::live::tap_push(timer_hw->timerawl * 2u, port, data_of(raw));
 }
 
 // Запись в порт 0x7FFD (A15 = 0, A1 = 0) - для триггера TR-DOS: бит 4
@@ -512,14 +498,18 @@ uint32_t nav_prepare() {
     uint8_t* const block = reinterpret_cast<uint8_t*>(s_pagetabs);
     std::memcpy(block, kNavRom, kZ80BankBytes);
     std::memcpy(block + 2u * kZ80BankBytes, kNavRom, kZ80BankBytes);
-    nav_bank(1)[player::nav_page::kBank] = 1;
-    port_on_write(player::nav_page::kBankPort, nav_bank_write);
+    nav_bank(1)[machine::nav::page::kBank] = 1;
+    port_on_write(machine::nav::page::kBankPort, nav_bank_write);
     s_nav_word = addr32(block) >> kNavWordShift;
     return s_nav_word;
 }
 
 uint8_t* nav_page() {
     return s_nav_word != 0u ? nav_bank(0) : nullptr;
+}
+
+uint8_t* nav_data() {
+    return s_nav_word != 0u ? nav_bank(1) : nullptr;
 }
 
 bool __not_in_flash_func(nav_open)() {
@@ -537,9 +527,6 @@ void __not_in_flash_func(bus_wr_isr)() {
     // не ставит: его пробуждение - непустая очередь, оно гаснет само.
     pio_interrupt_clear(PIO_WATCH, 0);
 
-    // Без DivMMC автомат ловит только записи в порт: разбор - сразу по
-    // таблице обработчиков.
-    //
     // Цикл, а не по слову: между двумя записями Z80 бывает меньше времени,
     // чем вход в прерывание.
     uint32_t drained = 0;
@@ -577,8 +564,6 @@ void __not_in_flash_func(bus_wr_isr)() {
         }
         ++drained;
     }
-    // Пик очереди за вызов: близко к восьми - обработчик не успевает, что-то
-    // его держит.
     if (drained > s_bus_wr_peak) s_bus_wr_peak = drained;
     if (drained > s_stats.wr_fifo_max_level) s_stats.wr_fifo_max_level = static_cast<uint8_t>(drained);
 
@@ -627,11 +612,8 @@ void __not_in_flash_func(port_rd_isr)() {
     }
 }
 
-// Зовётся только из build_pagetabs при сбросе - потому и во флеше, а не в
-// SRAM. Завести вызов с пути шины нельзя: там флеша быть не должно.
-// Область - регион 8 КБ, как у divmmc; гранула 256 байт раскладывается
-// здесь. На пути трапа таблицы не трогаются: меняется вариант, одно слово
-// в регистре детектора.
+// Только при сбросе - поэтому во флеше, с пути шины не звать. Регион 8 КБ
+// раскладывается по страницам 256 байт; трап таблицу не трогает.
 void rom_emu_fill_pages(uint32_t variant, uint32_t region, const void* page) {
     // Регионов в таблице два: она покрывает только 0x0000-0x3FFF.
     if (variant >= PAGE_TAB_VARIANTS || region >= PAGE_TAB_REGIONS) return;
@@ -659,28 +641,19 @@ void rom_emu_fill_pages(uint32_t variant, uint32_t region, const void* page) {
 // Чтение данных из того же окна остаётся машине: в тех же 8 КБ
 // знакогенератор 0x3C00-0x3FFF, иначе пропал бы шрифт.
 //
-// Как и rom_emu_fill_pages, зовётся только при сбросе - потому во флеше.
+// Зовётся только при сбросе - потому во флеше.
 void rom_emu_set_fetch_page(uint32_t variant, uint32_t page, const void* mem) {
     if (variant >= PAGE_TAB_VARIANTS || page >= PAGES_PER_TABLE) return;
     s_pagetabs[variant][kFetchHalf][page] = mem == nullptr ? kPageNotOurs : page_entry(addr32(mem) >> 8);
 }
 
-// База таблицы - слово в очередь детектора, X он переписывает сам в начале
-// чтения памяти (rom_detect). Команды через INSTR не подсовываются: автомат
-// в эту минуту может держать в OSR снимок шины.
-//
-// Очередь разбирается на каждом чтении памяти, у Z80 оно есть в каждой
-// команде. В очередь пишут двое: этот путь (ядро, порт 0xE3 из bus_wr_isr)
-// и канал слова цепочки трапов - без темпа, слово в полную очередь
-// отбрасывается молча (TXOVER, счётчик detect). Поэтому ядро ждёт запаса в
-// две ячейки: одну слову цепочки в полёте, одну второму заходу ядра.
-//
-// Нет места дольше kVariantWaitUs - машина не читает память (сброс,
-// остановка, /WAIT): самое редкое чтение у Z80 - выборка раз в ~7 мкс
-// (23 такта на 3.5 МГц), четыре слова уходят за ~28 мкс. Без чтений циклов
-// нет и RX пуст, чистка обоих FIFO безопасна; прежний безусловный
-// pio_sm_clear_fifos при работающей машине сносил из RX адрес записи
-// таблицы живого цикла - байт не выдавался, машина читала мусор.
+// База таблицы - слово в очередь детектора, X он берёт сам в начале чтения
+// памяти; через INSTR нельзя - в OSR может стоять снимок шины. В очередь
+// пишет и цепочка трапов, слово в полную очередь теряется (TXOVER), поэтому
+// ядро ждёт двух свободных ячеек: одну слову цепочки в полёте, одну второму
+// заходу ядра. Нет места дольше kVariantWaitUs - машина не читает память
+// (сброс, /WAIT; выборка у Z80 не реже ~7 мкс, четыре слова уходят за
+// ~28 мкс), циклов нет и чистка обоих FIFO безопасна.
 namespace {
 std::atomic<uint32_t> s_variant_waits{0};  // ожидания места в очереди детектора
 std::atomic<uint32_t> s_variant_clears{0}; // чистки очереди: машина не читала дольше срока
@@ -712,7 +685,7 @@ void __not_in_flash_func(rom_emu_select_pages)(uint32_t variant) {
     queue_page_base(variant);
 }
 
-// Слово в очереди детектора - база варианта >> сдвиг (как queue_page_base).
+// Слово в очереди детектора - база варианта >> сдвиг.
 namespace {
 __force_inline uint32_t variant_word(uint32_t variant) {
     return addr32(&s_pagetabs[variant][0][0]) >> PAGE_TABLE_BASE_SHIFT;
@@ -774,15 +747,11 @@ void rom_emu_trap_set(uint16_t addr, TrapKind kind) {
             if (s_trap_sub_used >= kTrapSubTables) {
                 panic("rom_emu: trap sub-tables exhausted at 0x%04x", static_cast<unsigned>(addr));
             }
-            sub = trap_sub(s_trap_sub_used++);
-            // Маршрут в младшем бите: единица - идти во второй уровень.
+            sub                   = trap_sub(s_trap_sub_used++);
             s_trap_lo_storage[lo] = trap_lo_route_entry(addr32(sub));
         }
         sub[hi] = ptr;
     } else if (addr < 0x4000u) {
-        // Путь страницы проходит ту же ступень "адрес ячейки -> указатель",
-        // поэтому в карте лежит адрес ячейки, сдвинутый влево: младший бит
-        // ноль - маршрут "насквозь".
         trap_page_map()[(addr >> 8) & (kTrapPageMapEntries - 1u)] = trap_page_entry(addr32(&s_trap_word_ptr[k]));
     }
 }
@@ -855,20 +824,25 @@ bool port_dos_cell(uint8_t port, const uint8_t* cell) {
     return true;
 }
 
+// Слово таблицы - 32 разряда: DMA склейщика видит прежний ответ или новый.
+void __not_in_flash_func(port_dos_route)(uint8_t port, const uint8_t* cell) {
+    s_dos_mirror[port]    = 0;
+    bus_porttab_dos[port] = cell != nullptr ? addr32(cell) : 0u;
+}
+
 void port_dos_on_read_done(PortReadFn fn) {
     s_dos_rd_done = fn;
 }
 
 namespace {
 
-// Хуки удержания: порт Beta Disk при DOS - один на все, обычной таблицы -
-// тоже один (порт он получает аргументом): пользователя у него сейчас нет,
-// таблица на 256 портов стоила 1 КБ .bss.
-// Удержаний с запуска: сторож сброса не верит отметкам периода, в котором
-// Z80 стоял по воле платы.
+// Удержаний с запуска: пока плата держит /WAIT, отметки слежения за
+// сбросом не считаются.
 volatile uint32_t s_holds = 0;
-PortReadFn s_hold_dos_fn  = nullptr;
-PortReadFn s_hold_fn      = nullptr;
+// Хуки удержания, по одному: порты Beta Disk при DOS и обычные (порт -
+// аргументом); таблица на 256 портов стоила бы 1 КБ .bss.
+PortReadFn s_hold_dos_fn = nullptr;
+PortReadFn s_hold_fn     = nullptr;
 
 // Склейщик держит /WAIT. Источник флага - выключить до ответа: линия
 // прерывания уровнем, а ответ может дать и поток позже.
@@ -985,12 +959,7 @@ int32_t port_answer_state(uint8_t port) {
     return static_cast<int32_t>(s_portval[port] & 0xffu);
 }
 
-// Жив ли Z80 - без инструкций в горячем пути. Канал уровня 1 цепочки
-// чтения памяти хранит адрес записи таблицы страниц, прочитанной
-// последней, - это адрес последнего чтения памяти ниже 0x4000,
-// пересчитанный в запись таблицы. Регистр DMA читается только при печати;
-// число меняется, пока процессор что-то исполняет; замерло - не
-// исполняет.
+// read_addr канала уровня 1 цепочки чтения памяти; регистр читается только при печати.
 uint32_t last_memory_read_ptr() {
     if (s_dma_tab_data < 0) return 0u;
     return dma_hw->ch[s_dma_tab_data].read_addr;
@@ -1012,7 +981,7 @@ std::atomic<uint8_t> s_trdos_state{0};
 // любой длины без включения прерываний; числа - опросов, заставших
 // фронт, как у очередей трапов.
 std::atomic<uint32_t> s_sig_edges[8]{};
-uint32_t s_serve_late_full = 0; // пишет и читает Core0
+uint32_t s_serve_late_full = 0; // пишет Core0, читает bus_measurements
 
 // Единственный писатель - Core0: relaxed, без чтения-изменения-записи.
 void count_lost(std::atomic<uint32_t>& c) {
@@ -1090,7 +1059,7 @@ void reset_watch_poll() {
         (void)pio_sm_get(PIO_DETECT, sm);
         marks = true;
     }
-    // Отметки периода с удержанием /WAIT - не сброс: M1 нет по воле платы.
+    // Отметки периода, когда плата держала /WAIT, - не сброс.
     static uint32_t s_holds_seen = 0;
     if (s_holds != s_holds_seen || port_hold_active()) {
         s_holds_seen = s_holds;
@@ -1109,7 +1078,7 @@ void reset_watch_poll() {
     s_in_reset = marks;
 }
 
-// Своё ПЗУ и TR-DOS: pio0 занят, сторожа сброса там нет. Спады M1 считает
+// Своё ПЗУ и TR-DOS: pio0 занят, reset_watch там нет. Спады M1 считает
 // блок PWM (вход B), опрос - отсюда: счётчик стоит дольше kM1ResetUs -
 // машина в сбросе.
 constexpr uint32_t kM1ResetUs = 50;
@@ -1137,7 +1106,7 @@ void m1_reset_poll() {
     static bool s_in_reset       = false;
     const uint16_t now_count     = static_cast<uint16_t>(pwm_get_counter(pwm_gpio_to_slice_num(PIN_M1_N)));
     const uint32_t now           = time_us_32();
-    // Под своим /WAIT M1 нет по вине платы: это не сброс.
+    // Пока плата держит /WAIT, M1 нет: это не сброс.
     if (now_count != s_last || port_hold_active()) {
         s_last       = now_count;
         s_changed_us = now;
@@ -1170,7 +1139,7 @@ void trdos_release() {
     }
 }
 
-// Зовётся на каждом обороте витка Core1: в SRAM, без выборки из флеша.
+// Зовётся на каждом обороте цикла Core1: в SRAM, без выборки из флеша.
 uint32_t __not_in_flash_func(machine_resets_seen)() {
     return s_machine_resets.load(std::memory_order_relaxed);
 }
@@ -1223,4 +1192,4 @@ GenericPortsState generic_ports_state() {
     return g;
 }
 
-} // namespace bus
+} // namespace rp2350::hostlink

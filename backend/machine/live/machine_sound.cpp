@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT
+#include "machine/live/machine_sound.h"
+
+#include "core/audio/mixbus.h"
+
+#include "core/chips/ay_chip.h"
+#include "player/base/config.h"
+#include "player/config/config_service.h"
+#include "player/state/track.h"
+
+#include "machine/gs/fx_player.h"
+#include "machine/gs/gs_bridge.h"
+#include "machine/live/ay_live.h"
+#include "machine/live/dac_live.h"
+#include "machine/live/live_clock.h"
+#include "machine/live/live_tap.h"
+#include "machine/live/saa_live.h"
+
+namespace machine::live {
+
+// Холостая пауза цикла цепочки короче ёмкости отвода AY: поток начинается
+// под играющим треком, и пауза длиннее теряет его начало.
+static_assert(player::audio::kAudioPollIdleMs < kTapSpanMs, "the idle pause is longer than the AY tap ring: the first writes of the stream will be lost");
+
+namespace {
+
+// Один раз на всю работу, мимо паузы, конца и уровня трека. Эффекты GS - в
+// рендере, в одной шкале времени с модулем, чей канал они глушат; живые
+// чипы - на последней ступени вывода, с короткой задержкой.
+void attach(soundsinth::audio::MixBus& mix) {
+    mix.add_machine_source(gs::fx_player().as_sound_source());
+    mix.add_live_source(ay_live_source());
+    mix.add_live_source(saa_live_source());
+    mix.add_live_source(dac_live_source());
+}
+
+uint32_t heard() {
+    return ay_live_heard() + saa_live_heard();
+}
+
+bool active() {
+    return ay_live_enabled() || saa_live_enabled() || dac_live_enabled() || gs::fx_player().wants_render();
+}
+
+// Эффекты General Sound отнимают канал у модуля, как у карты: маску занятых
+// каналов держит мост, а глушит их движок. Громкость модуля GS (#2A/#35) -
+// усилением трека.
+uint32_t channel_mute() {
+    return gs::bridge_fx_mute_mask();
+}
+
+uint16_t track_gain() {
+    return gs::bridge_track_gain();
+}
+
+const player::audio::MachineSound kBus = {&attach, &live_chips_configure, &live_clock_set_out_rate, &heard, &active, &channel_mute, &track_gain};
+
+} // namespace
+
+const player::audio::MachineSound& bus_machine_sound() {
+    return kBus;
+}
+
+void live_chips_configure(bool on) {
+    const auto& s = player::config::settings();
+    ay_live_configure(on ? s.ay_emulation : 0, soundsinth::chips::kAyClockHz, s.ay_stereo, player::state::g_track_memory.resident);
+    saa_live_configure(on && s.saa1099 != 0, player::state::g_track_memory.resident);
+    dac_live_configure(on && (s.dac & static_cast<uint8_t>(player::config::Dac::Covox)) != 0,
+                       on && (s.dac & static_cast<uint8_t>(player::config::Dac::Soundrive)) != 0, on ? SOUNDSINTH_BEEPER : 0u,
+                       player::state::g_track_memory.resident);
+}
+
+} // namespace machine::live

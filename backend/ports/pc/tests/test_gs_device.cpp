@@ -7,8 +7,8 @@
 #include <vector>
 
 #include "devices/gs/gs_device.h"
-#include "player/gs/fx_player.h"
-#include "player/gs/midi_sched.h"
+#include "machine/gs/fx_player.h"
+#include "machine/gs/midi_sched.h"
 
 using namespace devices;
 using gs::GsDevice;
@@ -1095,7 +1095,7 @@ void test_fx_player_renders() {
     b.sc(0xD2);
     d.set_fx_length(1, 0, sizeof(pcm));
 
-    player::gs::FxPlayer fx;
+    machine::gs::FxPlayer fx;
     fx.attach(&d, pcm);
     fx.set_fx_volume(0x40);
 
@@ -1107,9 +1107,9 @@ void test_fx_player_renders() {
     gs::fx_snapshot(cmd, d.fx_sample(cmd.handle));
     fx.request_start(cmd);
 
-    int32_t l[16]                        = {};
-    int32_t r[16]                        = {};
-    soundsinth::mixbus::SoundSource* src = fx.as_sound_source();
+    int32_t l[16]                       = {};
+    int32_t r[16]                       = {};
+    soundsinth::audio::SoundSource* src = fx.as_sound_source();
     src->render_add(src->self, l, r, 16);
 
     // Канал 0 - левый, и только левый. Уровень - как у голоса трекера на
@@ -1388,7 +1388,7 @@ void test_midi_sched() {
     MidiFile f;
     build_synthetic_mid(f, 96);
 
-    static uint8_t work[player::gs::kMidiWorkSize];
+    static uint8_t work[machine::gs::kMidiWorkSize];
     static uint8_t state[gs::kMidiStateBytes];
     gs::MidiFileFacts facts;
     facts.division    = 96;
@@ -1396,7 +1396,7 @@ void test_midi_sched() {
     facts.track_count = 2;
     facts.file_length = static_cast<uint16_t>(f.n);
 
-    player::gs::MidiSched sched;
+    machine::gs::MidiSched sched;
     CHECK(sched.begin(f.bytes, f.n, facts, work, state));
     CHECK(sched.track_count() == 2);
 
@@ -1472,7 +1472,7 @@ void test_midi_sched() {
     fast.bytes[14 + 8 + 8 + 4] = 0x03; // 250000 = #03D090
     fast.bytes[14 + 8 + 8 + 5] = 0xD0;
     fast.bytes[14 + 8 + 8 + 6] = 0x90;
-    player::gs::MidiSched quick;
+    machine::gs::MidiSched quick;
     CHECK(quick.begin(fast.bytes, fast.n, facts, work, state));
     quick.next_frame();
     CHECK(quick.tempo_us() == 250000);
@@ -1489,7 +1489,7 @@ void test_midi_sched() {
     // Разрешение SMPTE не поддерживаем, и это отказ, а не мусор.
     gs::MidiFileFacts smpte = facts;
     smpte.division          = 0xE278;
-    player::gs::MidiSched no;
+    machine::gs::MidiSched no;
     CHECK(!no.begin(f.bytes, f.n, smpte, work, state));
     CHECK(!no.ready());
 }
@@ -1562,8 +1562,8 @@ void test_midi_blob_serves() {
     CHECK(b.gd() != 0);
 
     // Платформа разобрала файл и отдала таблицы.
-    static uint8_t work[player::gs::kMidiWorkSize];
-    static player::gs::MidiSched sched;
+    static uint8_t work[machine::gs::kMidiWorkSize];
+    static machine::gs::MidiSched sched;
     // Блок состояния автомат держит у себя: первые его байты собираются по
     // аргументу команды, то есть в прерывании.
     CHECK(sched.begin(f.bytes, f.n, d.midi_facts(), work, d.midi_state_buffer()));
@@ -1613,10 +1613,10 @@ void test_midi_blob_serves() {
         block[i] = b.gd();
     }
     CHECK((d.read_status() & gs::kDataBit) == 0);
-    CHECK(block[player::gs::kMidiStatePlaying] != 0);
+    CHECK(block[machine::gs::kMidiStatePlaying] != 0);
     // Столбик ноты: нота 60 по модулю 36 - это двадцать четвёртый, а
     // высота - скорость 100 пополам.
-    CHECK(block[player::gs::kMidiStateBars + (60u % player::gs::kMidiBars)] == 50);
+    CHECK(block[machine::gs::kMidiStateBars + (60u % machine::gs::kMidiBars)] == 50);
     // Первая дорожка только что взяла ноту - её строка горит. Аргумент
     // был ноль, значит окно начинается с неё, и выше ничего нет.
     CHECK(block[1] != 0);
@@ -1660,8 +1660,8 @@ void test_midi_blob_serves() {
     // октава рисунка, первый полутон. Три пикселя подсветки и один
     // полоски; сняли ноту - погасло.
     {
-        const uint8_t* rows = sched.state() + player::gs::kMidiStateKeys;
-        const uint16_t x    = (36u / 12u) * player::gs::kMidiOctavePx + player::gs::kMidiKeyPixel[0];
+        const uint8_t* rows = sched.state() + machine::gs::kMidiStateKeys;
+        const uint16_t x    = (36u / 12u) * machine::gs::kMidiOctavePx + machine::gs::kMidiKeyPixel[0];
         bool lit            = false;
         for (uint16_t d = 0; d < 3; ++d) {
             const uint16_t px = static_cast<uint16_t>(x + d);
@@ -1670,28 +1670,28 @@ void test_midi_blob_serves() {
         CHECK(lit); // нота первого кадра ещё звучит
         // Белая клавиша - полоска в первом ряду, не во втором.
         const uint16_t mark = static_cast<uint16_t>(x + 1u);
-        CHECK((rows[player::gs::kMidiKeyRow + (mark >> 3)] & (0x80u >> (mark & 7u))) != 0);
-        CHECK((rows[2u * player::gs::kMidiKeyRow + (mark >> 3)] & (0x80u >> (mark & 7u))) == 0);
+        CHECK((rows[machine::gs::kMidiKeyRow + (mark >> 3)] & (0x80u >> (mark & 7u))) != 0);
+        CHECK((rows[2u * machine::gs::kMidiKeyRow + (mark >> 3)] & (0x80u >> (mark & 7u))) == 0);
     }
 
     // Положение идёт вперёд: по нему плеер печатает строку Ticks, и
     // стоячее число выглядит как замерший трек.
     const uint8_t* st         = sched.state();
-    const uint32_t before_pos = (static_cast<uint32_t>(st[player::gs::kMidiStatePos + 1]) << 16) |
-                                (static_cast<uint32_t>(st[player::gs::kMidiStatePos + 2]) << 8) | st[player::gs::kMidiStatePos + 3];
+    const uint32_t before_pos = (static_cast<uint32_t>(st[machine::gs::kMidiStatePos + 1]) << 16) |
+                                (static_cast<uint32_t>(st[machine::gs::kMidiStatePos + 2]) << 8) | st[machine::gs::kMidiStatePos + 3];
     for (uint16_t i = 0; i < 10; ++i)
         sched.next_frame();
-    const uint32_t after_pos = (static_cast<uint32_t>(st[player::gs::kMidiStatePos + 1]) << 16) |
-                               (static_cast<uint32_t>(st[player::gs::kMidiStatePos + 2]) << 8) | st[player::gs::kMidiStatePos + 3];
+    const uint32_t after_pos = (static_cast<uint32_t>(st[machine::gs::kMidiStatePos + 1]) << 16) |
+                               (static_cast<uint32_t>(st[machine::gs::kMidiStatePos + 2]) << 8) | st[machine::gs::kMidiStatePos + 3];
     CHECK(after_pos > before_pos);
-    CHECK(st[player::gs::kMidiStateConst] == 0x78);
+    CHECK(st[machine::gs::kMidiStateConst] == 0x78);
 
     // Расписание кончилось - признак гаснет кадром позже последних событий,
     // и плеер уходит сам.
     while (!sched.finished())
         sched.next_frame();
     sched.next_frame();
-    CHECK(sched.state()[player::gs::kMidiStatePlaying] == 0);
+    CHECK(sched.state()[machine::gs::kMidiStatePlaying] == 0);
 
     // Чужой код кончает блоб: дальше команды разбирает прошивка.
     b.sc(0x20); // Get total memory
@@ -2427,8 +2427,8 @@ void test_command_sweep_golden() {
         }
     }
     std::printf("  single %08X pairs %08X\n", single.h, pairs.h);
-    CHECK_EQ(single.h, 0x08DF44B3u);
-    CHECK_EQ(pairs.h, 0x91B55725u);
+    CHECK_EQ(single.h, 0x976EAD63u); // с #65 - играть с позиции
+    CHECK_EQ(pairs.h, 0xB4CFACF1u);
 
     // Регулятор Z-Player 3.x/5.x: громкость в регистре данных, затем #EF
     // резиденту - громкость модуля, как от #2A прошивки.
@@ -2438,6 +2438,12 @@ void test_command_sweep_golden() {
     r.write_command(0xEF);
     std::printf("  resident #EF with 0x20: module volume %02X\n", r.module_volume());
     CHECK_EQ(r.module_volume(), 0x20u);
+    // Второй #EF берёт свою громкость, а не первую: аргумент съеден и на
+    // выходе резидента. #FF между ними - отказ от паттерна, как у плеера.
+    r.write_command(0xFF);
+    r.write_data(0x10);
+    r.write_command(0xEF);
+    CHECK_EQ(r.module_volume(), 0x10u);
 
     // Брошенный блок не закрывает ответ следующей команды: блок состояния
     // #01 начат и не дочитан, #20 обязан ответить, как на чистой карте.

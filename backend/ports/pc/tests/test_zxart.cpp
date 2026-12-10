@@ -130,13 +130,13 @@ void mount(bool cache = false) {
     g_cancels = 0;
     g_requests.clear();
     g_has_pending = false;
-    platform_pc::mount_sector_reader(&reader);
+    pc::mount_sector_reader(&reader);
     CHECK_EQ(f_mount(&g_fs, "", 1), FR_OK);
 }
 
 void unmount() {
     f_mount(nullptr, "", 0);
-    platform_pc::mount_sector_reader(nullptr);
+    pc::mount_sector_reader(nullptr);
     g_replies.clear();
 }
 

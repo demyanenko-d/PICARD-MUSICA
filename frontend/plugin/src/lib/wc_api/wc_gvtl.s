@@ -11,7 +11,7 @@ _wc_gvtl::
         ld      a, #0x46
         call    WC_ENTRY
         pop     ix
-        ; callee cleans 1 byte (page)
+        ; 1 байт (page) со стека снимает функция
         pop     hl
         inc     sp
         jp      (hl)

@@ -26,11 +26,11 @@
 #include <set>
 #include <vector>
 
-#include "core/formats/it.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/it.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "player/load/sample_prefetch.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
@@ -76,7 +76,7 @@ Reference build_reference(const Song& song, memory::PsramStore& psram) {
 
         std::set<uint16_t> here;
         PatternCell row[64];
-        const patterns::PatternReader reader(memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        const codec::PatternReader reader(memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, pat.channel_count);
         const uint8_t channels = std::min<uint8_t>(pat.channel_count, 64);
         for (uint16_t r = 0; r < pat.row_count; ++r) {
             reader.read_row(r, row);
@@ -99,7 +99,7 @@ Reference build_reference(const Song& song, memory::PsramStore& psram) {
 }
 
 struct FormatOps {
-    bool (*load)(formats::ByteSource, memory::TrackMemory&, Song&, const char**, bool);
+    bool (*load)(io::ByteSource, memory::TrackMemory&, Song&, const char**, bool);
 };
 
 void check_planner(const FormatOps& ops, const char* path) {
@@ -112,7 +112,7 @@ void check_planner(const FormatOps& ops, const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
     if (!ops.load(src.as_byte_source(), mem, song, &err, false)) {
         CHECK(false);
@@ -269,9 +269,9 @@ void test_repeated_pattern_marks_last_occurrence() {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
-    if (!formats::it::load(src.as_byte_source(), mem, song, &err)) {
+    if (!tracker::it::load(src.as_byte_source(), mem, song, &err)) {
         CHECK(false);
         memory::track_memory_destroy(mem);
         return;
@@ -346,9 +346,9 @@ void test_capacity_and_prefetch_positions() {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
-    CHECK(formats::it::load(src.as_byte_source(), mem, song, &err));
+    CHECK(tracker::it::load(src.as_byte_source(), mem, song, &err));
     const uint16_t n = song.sample_count;
     std::vector<uint16_t> full(n), full_last(n), small(n), small_last(n);
     const player::load::PlaybackPlan all = player::load::plan_playback_order(song, mem.psram, full.data(), n, full_last.data());
@@ -422,10 +422,10 @@ void test_plan_collect_row_extremes() {
 
 void test_sample_prefetch_matches_independent_walk() {
     std::printf("test_sample_prefetch_matches_independent_walk\n");
-    const FormatOps kIt{&formats::it::load};
-    const FormatOps kS3m{&formats::s3m::load};
-    const FormatOps kXm{&formats::xm::load};
-    const FormatOps kMod{&formats::mod::load};
+    const FormatOps kIt{&tracker::it::load};
+    const FormatOps kS3m{&tracker::s3m::load};
+    const FormatOps kXm{&tracker::xm::load};
+    const FormatOps kMod{&tracker::mod::load};
     check_planner(kIt, "SD/test_music/it/00009.it");
     check_planner(kIt, "SD/test_music/it/ivi-lite__v61.it");
     check_planner(kS3m, "SD/test_music/s3m/2nd_reality.s3m");

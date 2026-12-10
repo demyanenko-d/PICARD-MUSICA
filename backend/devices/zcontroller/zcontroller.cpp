@@ -13,8 +13,7 @@
 namespace devices::zcontroller {
 namespace {
 
-// Запись в порт управления: бит SSEL, ноль выбирает карту. Номера портов и
-// значения чтения - в заголовке: их сверяет тест.
+// Запись в порт управления: бит SSEL, ноль выбирает карту.
 constexpr uint8_t kCtrlSselBit = 0x02;
 
 // -1 - ещё не публиковали: первая публикация нужна при любом состоянии.
@@ -23,8 +22,8 @@ bool s_running             = false;
 
 // --- Защёлка ответа ---
 //
-// Конвейер 0x57 (заголовок) совпадает с шиной: ответ на чтение PIO берёт
-// из таблицы, байт там лежит заранее. Один обмен на одно обращение:
+// Чтение 0x57 отдаёт результат прошлого обмена: PIO берёт ответ из
+// таблицы, байт лежит заранее. Один обмен на одно обращение:
 // лишний обмен на чтении превращает команду в CMD0 с аргументом 0xFF00FF00.
 //
 // Ячейку пишут оба обработчика. Вытесненный между обменом и записью
@@ -48,8 +47,8 @@ void SOUNDSINTH_HOT_PATH(port_write_data)(uint8_t, uint8_t data) {
 }
 
 void SOUNDSINTH_HOT_PATH(port_write_ctrl)(uint8_t, uint8_t data) {
-    // Бит 1: ноль выбирает карту. Обмена порт управления не делает, только
-    // двигает CS; защёлку не трогает: в ней результат последнего обмена.
+    // Обмена не делает, только двигает CS; защёлку не трогает: в ней результат
+    // последнего обмена.
     sd::sd_spi_select(sd::SdOwner::ZController, (data & kCtrlSselBit) == 0u);
 }
 
@@ -69,15 +68,12 @@ void SOUNDSINTH_HOT_PATH(port_read_data_done)(uint8_t) {
 } // namespace
 
 void zcontroller_init() {
-    // Эмулятор карты поднимает только первый хозяин.
     sd::sd_spi_emu_ensure_up();
 
     hal::z80_port_on_write(kPortData, &port_write_data);
     hal::z80_port_on_write(kPortCtrl, &port_write_ctrl);
     hal::z80_port_on_read_done(kPortData, &port_read_data_done);
 
-    // Состояние карты в порту управления: драйвер WC смотрит только бит 1,
-    // но чужой софт может смотреть и остальные.
     publish_presence(storage::storage_emulator_state(sd::SdOwner::ZController).present);
 
     // До первого обмена защёлка пуста - отдаётся то же, что невыбранная
@@ -88,9 +84,6 @@ void zcontroller_init() {
 
 void SOUNDSINTH_HOT_PATH(zcontroller_tick)() {
     if (!s_running) return;
-    // Опрос, а не событие: проверка читает готовый снимок носителя, к
-    // самому носителю не обращается. Публикация - запись байта в таблицу
-    // ответов, шину она не задерживает.
     publish_presence(storage::storage_emulator_state(sd::SdOwner::ZController).present);
 }
 

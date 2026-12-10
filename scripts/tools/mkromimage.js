@@ -21,9 +21,8 @@ if (!src || !dst || !name || !sizeArg) {
 const size = parseInt(sizeArg, 10);
 let raw = fs.readFileSync(src);
 
-// С картой компоновщика образ можно брать целиком: что лежит выше ПЗУ -
-// это данные в ОЗУ машины, им в образе не место. Без карты образ обязан
-// уложиться сам.
+// С картой образ обрезается по размеру ПЗУ: выше лежат данные в ОЗУ машины.
+// Без карты образ обязан уложиться сам.
 if (mapFile && fs.existsSync(mapFile)) {
     let over = 0;
     const ramEnd = ramEndArg ? parseInt(ramEndArg, 16) : Infinity;

@@ -1,21 +1,48 @@
-add_library(soundsinth_core STATIC
+# Ядро синтезатора: общая основа и модули. Каждый модуль - своя
+# статическая библиотека; soundsinth_core - сборная, подключает включённые
+# модули и выставляет SOUNDSINTH_WITH_*=0/1 для выбора форматов в плеере.
+#
+#   soundsinth_core_common  audio, memory, codec, model, io
+#   soundsinth_voice        голоса, микшер голосов, фильтр, хорус, реверб
+#   soundsinth_sequencer    секвенсер, эффекты, каналы, tracker_engine
+#   soundsinth_tracker      MOD, S3M, XM, IT
+#   soundsinth_midi         .mid, конвертер, банк SoundFont, живой MIDI
+#   soundsinth_chips        ядра PSG и PCM-чипов, таблицы FM
+#   soundsinth_vgm          плеер VGM и обвязка чипов
+#   soundsinth_chiptune     форматы чиптюна, распаковщики, Z80, 6502, 68000
+#   soundsinth_mp3          MP3 (декодер minimp3)
+
+option(SOUNDSINTH_WITH_TRACKER "MOD, S3M, XM, IT" ON)
+option(SOUNDSINTH_WITH_MIDI "MIDI files, SoundFont bank, live MIDI" ON)
+option(SOUNDSINTH_WITH_VGM "VGM logs" ON)
+option(SOUNDSINTH_WITH_CHIPTUNE "chip tracker formats (play through VGM)" ON)
+option(SOUNDSINTH_WITH_MP3 "MP3 files" ON)
+if(SOUNDSINTH_WITH_CHIPTUNE AND NOT SOUNDSINTH_WITH_VGM)
+    message(FATAL_ERROR "SOUNDSINTH_WITH_CHIPTUNE needs SOUNDSINTH_WITH_VGM: chip modules play as VGM logs")
+endif()
+
+# Общие свойства модуля ядра. Без исключений и RTTI: в коде их нет, на МК они
+# стоят unwind-таблиц и type_info. Ключи только для C++; у MSVC /GR- снимает
+# лишь RTTI.
+set(SOUNDSINTH_CORE_TARGETS "")
+function(soundsinth_core_module name)
+    add_library(${name} STATIC ${ARGN})
+    target_compile_features(${name} PUBLIC cxx_std_17)
+    target_compile_options(${name} PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/GR->
+        $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
+    )
+    set(SOUNDSINTH_CORE_TARGETS ${SOUNDSINTH_CORE_TARGETS} ${name} PARENT_SCOPE)
+endfunction()
+
+soundsinth_core_module(soundsinth_core_common
     audio/mixbus.cpp
     audio/meter.cpp
-    util/inflate.cpp
-    chips/blep.cpp
-    chips/ay_chip.cpp
-    chips/sn_chip.cpp
-    chips/saa_chip.cpp
-    chips/scc_chip.cpp
     memory/psram_alloc.cpp
     memory/psram_store.cpp
     memory/sample_cache_catalog.cpp
     memory/arena.cpp
     memory/track_memory.cpp
-    bank/bank_reader.cpp
-    formats/midi.cpp
-    formats/midi_convert.cpp
-    formats/midi_live.cpp
     codec/dpcm8.cpp
     codec/block_locate.cpp
     codec/sample_pack.cpp
@@ -24,56 +51,185 @@ add_library(soundsinth_core STATIC
     model/amiga_period.cpp
     model/envelope.cpp
     codec/loop_unroll.cpp
-    codec/pack_file_pcm.cpp
-    formats/mod.cpp
-    formats/s3m.cpp
-    formats/xm.cpp
-    formats/it_decompress.cpp
-    formats/it.cpp
-    engine/sequencer.cpp
-    engine/effect_dispatch.cpp
-    engine/resonant_filter.cpp
-    engine/reverb.cpp
-    engine/chorus.cpp
-    engine/voice.cpp
-    engine/tracker_engine.cpp
-    engine/voice_mixer.cpp
-    engine/voice_arbiter.cpp
-    engine/voice_link.cpp
-    engine/song_duration.cpp
-    live_midi/ay_midi.cpp
-    config/config.cpp
-    config/config_store.cpp
-    config/config_ini.cpp
 )
-
 # Корень включений - родительский каталог: .h и .cpp лежат рядом, пути
-# вида "core/engine/voice.h" разрешаются от backend/. Заголовки все
+# вида "core/voice/voice.h" разрешаются от backend/. Заголовки все
 # публичные, оба потребителя (прошивка и ПК-плеер) собираются из этого
 # дерева, отдельный include/ не нужен.
-target_include_directories(soundsinth_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-# FatFs ядру не нужен: FatFsByteSource живёт в backend/ports/pc, прошивка
-# подключает fatfs сама (носитель, банк с карты).
-target_link_libraries(soundsinth_core PUBLIC platform)
-target_compile_features(soundsinth_core PUBLIC cxx_std_17)
+target_include_directories(soundsinth_core_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+# FatFs ядру не нужен: носитель и банк с карты подключает прошивка.
+target_link_libraries(soundsinth_core_common PUBLIC platform soundsinth_util)
+# Основа - в цикле с реализацией платформы (platform_rp2350), и модули ядра
+# ссылаются на неё после себя: компоновщик берёт архивы по разу слева
+# направо, поэтому основа повторяется в строке компоновки.
+set_property(TARGET soundsinth_core_common APPEND PROPERTY LINK_INTERFACE_MULTIPLICITY 3)
 
-# soundsinth_core собирается и в прошивку: исключения и RTTI на МК - лишний
-# вес (unwind-таблицы, type_info), а в коде их нет (SoundSource - структура
-# с указателями на функции, а не виртуальный класс). PRIVATE - только для
-# этой библиотеки, ПК-часть (platform_pc, pc_player) не ограничена.
-target_compile_options(soundsinth_core PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-rtti>
+soundsinth_core_module(soundsinth_voice
+    voice/resonant_filter.cpp
+    voice/reverb.cpp
+    voice/chorus.cpp
+    voice/voice.cpp
+    voice/voice_mixer.cpp
+    voice/voice_link.cpp
 )
-# Только C++: в прошивке ядро собирает и C-исходники pico_platform (они
-# приходят интерфейсными исходниками через platform), -fno-rtti у C -
-# предупреждение компилятора.
-# У MSVC нет аналога -fno-exceptions: /GR- запрещает только RTTI. Отсутствие
-# исключений на ПК держится на коде (throw/try/catch нет), компилятором оно
-# проверяется в сборке прошивки (GCC, -fno-exceptions).
+target_link_libraries(soundsinth_voice PUBLIC soundsinth_core_common)
 
+soundsinth_core_module(soundsinth_sequencer
+    sequencer/sequencer.cpp
+    sequencer/effect_dispatch.cpp
+    sequencer/tracker_engine.cpp
+    sequencer/voice_arbiter.cpp
+    sequencer/song_duration.cpp
+)
+target_link_libraries(soundsinth_sequencer PUBLIC soundsinth_voice)
 # Цикл по каналам в apply_continuous_effects GCC раздваивает по признакам
 # песни (модель частоты, таблица LFO IT), и копии лежат в SRAM. Без
 # раздвоения код тика в SRAM меньше, цена - проверка признаков на канал.
-set_source_files_properties(engine/effect_dispatch.cpp PROPERTIES COMPILE_OPTIONS
+set_source_files_properties(sequencer/effect_dispatch.cpp PROPERTIES COMPILE_OPTIONS
     "$<$<CXX_COMPILER_ID:GNU>:-fno-unswitch-loops>")
+
+soundsinth_core_module(soundsinth_tracker
+    tracker/pack_file_pcm.cpp
+    tracker/mod.cpp
+    tracker/s3m.cpp
+    tracker/xm.cpp
+    tracker/it_decompress.cpp
+    tracker/it.cpp
+)
+target_link_libraries(soundsinth_tracker PUBLIC soundsinth_core_common)
+
+soundsinth_core_module(soundsinth_midi
+    midi/bank_reader.cpp
+    midi/midi.cpp
+    midi/midi_convert.cpp
+    midi/midi_live.cpp
+    midi/ay_midi.cpp
+)
+target_link_libraries(soundsinth_midi PUBLIC soundsinth_core_common)
+
+soundsinth_core_module(soundsinth_chips
+    chips/blep.cpp
+    chips/ay_chip.cpp
+    chips/ay_chip_st.cpp
+    chips/sn_chip.cpp
+    chips/saa_chip.cpp
+    chips/scc_chip.cpp
+    chips/nes_apu.cpp
+    chips/huc6280.cpp
+    chips/gb_apu.cpp
+    chips/oki_adpcm.cpp
+    chips/okim6295.cpp
+    chips/okim6258.cpp
+    chips/k054539.cpp
+    chips/c140.cpp
+    chips/x1_010.cpp
+    chips/ga20.cpp
+    chips/k053260.cpp
+    chips/vsu.cpp
+    chips/ws_audio.cpp
+    chips/rf5c.cpp
+    chips/segapcm.cpp
+    chips/c352.cpp
+    chips/multipcm.cpp
+    chips/ymz280b.cpp
+    chips/pokey.cpp
+    chips/pokey_hw.cpp
+    chips/fm_tables.cpp
+)
+# FM-ядра: таблицы FM и обвязка VGM.
+target_link_libraries(soundsinth_chips PUBLIC soundsinth_core_common ymfm)
+
+soundsinth_core_module(soundsinth_vgm
+    vgm/vgm.cpp
+    vgm/vgm_header.cpp
+    vgm/vgm_unit.cpp
+    vgm/vgm_psg.cpp
+    vgm/vgm_wave.cpp
+    vgm/vgm_pcm.cpp
+    vgm/vgm_opn.cpp
+    vgm/vgm_fm.cpp
+    vgm/vgm_track.cpp
+)
+target_link_libraries(soundsinth_vgm PUBLIC soundsinth_chips)
+
+soundsinth_core_module(soundsinth_chiptune
+    chiptune/ay_tables.cpp
+    chiptune/pt2.cpp
+    chiptune/pt3.cpp
+    chiptune/stc.cpp
+    chiptune/asc.cpp
+    chiptune/stp.cpp
+    chiptune/psm.cpp
+    chiptune/gtr.cpp
+    chiptune/pt1.cpp
+    chiptune/sqt.cpp
+    chiptune/psc.cpp
+    chiptune/ftc.cpp
+    chiptune/etracker.cpp
+    chiptune/tfe.cpp
+    chiptune/dump.cpp
+    chiptune/lh5.cpp
+    cpu/z80.cpp
+    chiptune/ayemul.cpp
+    chiptune/kss.cpp
+    cpu/m6502.cpp
+    chiptune/sap.cpp
+    cpu/m68k.cpp
+    chiptune/sndh.cpp
+    chiptune/tfm.cpp
+    chiptune/unpack.cpp
+    chiptune/chiptune_track.cpp
+)
+target_link_libraries(soundsinth_chiptune PUBLIC soundsinth_vgm)
+# Плееры трекеров и записей регистров работают только при загрузке (модуль
+# переводится в журнал VGM, играет плеер VGM) - по размеру, не по скорости.
+# Z80, .ay, KSS, 6502, 68000 и машина ST - с уровнем сборки по умолчанию:
+# исполняются по ходу игры (у машины ST - таймеры MFP и записи YM до 30 тысяч
+# в секунду). SAP - разбор заголовка и запись POKEY - по размеру.
+set_source_files_properties(
+    chiptune/asc.cpp
+    chiptune/ay_tables.cpp
+    chiptune/etracker.cpp
+    chiptune/ftc.cpp
+    chiptune/gtr.cpp
+    chiptune/psc.cpp
+    chiptune/psm.cpp
+    chiptune/pt1.cpp
+    chiptune/pt2.cpp
+    chiptune/pt3.cpp
+    chiptune/sqt.cpp
+    chiptune/stc.cpp
+    chiptune/stp.cpp
+    chiptune/tfe.cpp
+    chiptune/tfm.cpp
+    chiptune/unpack.cpp
+    chiptune/dump.cpp
+    chiptune/lh5.cpp
+    chiptune/sap.cpp
+    PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
+# Заголовок VGM и заведение чипов - раз на трек: по размеру, не по скорости.
+set_source_files_properties(vgm/vgm_header.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
+soundsinth_core_module(soundsinth_mp3
+    mp3/mp3.cpp
+    mp3/mp3_track.cpp
+)
+# Заголовок декодера нужен и в core/mp3/mp3.h.
+target_link_libraries(soundsinth_mp3 PUBLIC soundsinth_core_common minimp3)
+
+# Сборная: включённые модули и признаки для плеера. Голоса, секвенсер и
+# чипы - всегда: движок играет и трекеры, и MIDI, и модуль GS, чипы нужны
+# живым устройствам шины.
+add_library(soundsinth_core INTERFACE)
+target_link_libraries(soundsinth_core INTERFACE soundsinth_core_common soundsinth_sequencer soundsinth_chips)
+foreach(opt TRACKER MIDI VGM CHIPTUNE MP3)
+    string(TOLOWER ${opt} mod)
+    if(SOUNDSINTH_WITH_${opt})
+        target_link_libraries(soundsinth_core INTERFACE soundsinth_${mod})
+        target_compile_definitions(soundsinth_core INTERFACE SOUNDSINTH_WITH_${opt}=1)
+    else()
+        target_compile_definitions(soundsinth_core INTERFACE SOUNDSINTH_WITH_${opt}=0)
+    endif()
+endforeach()
+set(SOUNDSINTH_CORE_TARGETS ${SOUNDSINTH_CORE_TARGETS} PARENT_SCOPE)

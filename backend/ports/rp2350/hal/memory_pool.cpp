@@ -1,44 +1,71 @@
 // SPDX-License-Identifier: MIT
 #include <cstdint>
+#include <cstring>
 
 #include "hardware/sync.h" // __dsb, __isb
 #include "pico.h"          // panic()
 
+#include "hardware/xip_cache.h"
+
 #include "platform/memory.h"
+#include "platform/psram_tune.h"
 
 #include "core/memory/track_memory.h" // kResidentMetadataBytes, kArenaBaseAlign
 
+#include "psram/psram_driver.h"
 #include "psram/psram_pins.h"
 
-// Без кучи. Резидентная арена трека - статический пул: отказ
-// выделения из кучи виден только в работе и плохо (pico_malloc паникует
-// "Out of memory" без указания, кто и сколько просил), а переполнение
-// статического пула - ошибка линковки с конкретными байтами. Фрагментации
-// нет, занятость одинакова с треком и без.
+// Без кучи: арена - статический пул, переполнение - ошибка линковки, а не
+// паника pico_malloc в работе.
 //
 // PSRAM на МК - фиксированный адрес QMI XIP; QMI настраивает psram_init()
-// один раз при старте (Core0, до multicore_launch_core1), здесь только
-// отдаётся указатель.
+// при старте (Core0, до multicore_launch_core1), после записи флеша его
+// восстанавливает config_flash; здесь только отдаётся указатель.
+
+// Пул арены, окно сменного кода в его верхе и образы кода, загружаемого в
+// окно, во флеше: символы компоновщика.
+extern "C" uint8_t __arena_pool_start__[], __hot_window_start__[], __hot_window_end__[];
+extern "C" const uint8_t __load_start_hot_z80[], __load_stop_hot_z80[], __load_start_hot_opm[], __load_stop_hot_opm[], __load_start_hot_m68k[],
+    __load_stop_hot_m68k[];
 
 namespace platform {
 
 namespace {
 
-alignas(soundsinth::memory::kArenaBaseAlign) uint8_t s_resident_pool[soundsinth::memory::kResidentMetadataBytes];
 bool s_resident_taken = false;
+
+size_t span(const uint8_t* from, const uint8_t* to) {
+    return static_cast<size_t>(reinterpret_cast<uintptr_t>(to) - reinterpret_cast<uintptr_t>(from));
+}
 
 } // namespace
 
 uint8_t* resident_storage_acquire(size_t bytes) {
-    // Пул один и берётся один раз: track_memory_create() вызывается однажды
-    // (до multicore_launch_core1). Второй запрос или запрос крупнее
-    // пула - ошибка бюджета; nullptr превратился бы в неработающую загрузку
-    // трека без внятной причины.
-    if (s_resident_taken || bytes > sizeof(s_resident_pool)) {
-        panic("resident_storage_acquire: pool %zu B, requested %zu B, taken=%d", sizeof(s_resident_pool), bytes, static_cast<int>(s_resident_taken));
+    // Пул берётся один раз, ровно своего размера; размер окна - как в ядре.
+    // Иначе panic: nullptr дал бы неработающую загрузку трека без причины, а
+    // чужой размер - арену в чужой памяти.
+    const size_t pool   = span(__arena_pool_start__, __hot_window_end__);
+    const size_t window = span(__hot_window_start__, __hot_window_end__);
+    if (s_resident_taken || bytes != pool || window != soundsinth::memory::kHotWindowBytes) {
+        panic("resident_storage_acquire: pool %zu B with the window %zu B, requested %zu B, taken=%d", pool, window, bytes, static_cast<int>(s_resident_taken));
     }
     s_resident_taken = true;
-    return s_resident_pool;
+    // Секция пула при старте не обнуляется.
+    std::memset(__arena_pool_start__, 0, pool);
+    return __arena_pool_start__;
+}
+
+void hot_code_load(HotCode which) {
+    const uint8_t* from = __load_start_hot_opm;
+    const uint8_t* to   = __load_stop_hot_opm;
+    if (which == HotCode::Z80) {
+        from = __load_start_hot_z80;
+        to   = __load_stop_hot_z80;
+    } else if (which == HotCode::M68k) {
+        from = __load_start_hot_m68k;
+        to   = __load_stop_hot_m68k;
+    }
+    std::memcpy(__hot_window_start__, from, static_cast<size_t>(to - from));
 }
 
 void resident_storage_release(uint8_t* /*storage*/) {
@@ -46,12 +73,12 @@ void resident_storage_release(uint8_t* /*storage*/) {
     // повторный запрос упрётся в panic выше, а не выдаст чужую память.
 }
 
-// Размер не проверяется: чип один, его объём - psram::kSizeBytes.
+// Размер не проверяется: чип один, его объём - rp2350::psram::kSizeBytes.
 uint8_t* psram_base_acquire(size_t /*total_bytes*/) {
     // QMI/XIP уже настроены psram_init() на Core0 до
     // track_memory_create() и запуска Core1; здесь отдаётся кэшируемый
     // write-back алиас.
-    return reinterpret_cast<uint8_t*>(psram::kXipBase);
+    return reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase);
 }
 
 void psram_base_release(uint8_t* /*base*/) {
@@ -72,6 +99,30 @@ uint8_t* __not_in_flash_func(psram_write_alias)(uint8_t* p, size_t bytes) {
     __dsb();
     __isb();
     return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(p) + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE));
+}
+
+PsramTiming psram_timing() {
+    uint32_t div = 0, rx = 0;
+    rp2350::psram::psram_get_timing(div, rx);
+    return {static_cast<uint8_t>(div), static_cast<uint8_t>(rx)};
+}
+
+void psram_timing_set(PsramTiming t) {
+    rp2350::psram::psram_set_timing(t.clkdiv, t.rxdelay);
+}
+
+PsramTestWindow psram_test_window() {
+    return {reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase), reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)),
+            static_cast<uint32_t>(rp2350::psram::kSizeBytes)};
+}
+
+// Кэш общий, в нём и код флеша: в конфигураторе звука нет, лишние промахи
+// не слышны.
+void psram_test_sync() {
+    __dsb();
+    xip_cache_clean_all();
+    __dsb();
+    __isb();
 }
 
 } // namespace platform

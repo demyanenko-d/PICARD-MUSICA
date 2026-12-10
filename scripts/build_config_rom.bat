@@ -5,7 +5,7 @@ REM
 REM ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns
 REM into garbage that breaks command parsing.
 REM
-REM Memory map (see frontend/config_rom/crt0.s):
+REM Memory map:
 REM   0x0000 reset            0x0038 IM 1        0x0066 NMI
 REM   0x0068 code             0x1800 font, 2 KB
 REM   0x2000 settings page    0x4000 screen

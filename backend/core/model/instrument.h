@@ -31,14 +31,9 @@ enum class SampleEncoding : uint8_t {
 // Резидентное хранение сэмпла в PSRAM (SampleEncoding - исходный файл).
 enum class ResidentEncoding : uint8_t {
     Raw8,  // 8-битные исходники как есть, 1 байт на отсчёт
-    Dpcm8, // 16-битные исходники: 8-битная линейная (не адаптивная) дельта
-    Raw16, // 16-битные исходники как есть, 2 байта на отсчёт, без кодека
+    Dpcm8, // 16-битные исходники: 8-битная дельта с масштабом из восьми ступеней
+    Raw16, // 16-битные как есть, если влезает весь трек: Dpcm8 на высоком питче - несколько распаковок на отсчёт
 };
-
-// Raw16 - 16-битный сэмпл как есть, 2 байта на отсчёт. Dpcm8 последователен:
-// на высоком питче выходной отсчёт стоит нескольких распаковок
-// (000h_cara_mia.xm: 6.75, 11 голосов - 97% ядра), точки через 256 отсчётов
-// не помогают. Выбирается, если трек помещается целиком.
 
 // Сколько байт занимает один отсчёт в резидентном потоке.
 inline constexpr uint32_t resident_bytes_per_sample(ResidentEncoding e) {
@@ -117,12 +112,11 @@ struct SampleDescriptor {
     // развёрнутые, исходный конец - loop_end_before_unroll().
     LoopUnroll loop_unroll = LoopUnroll::None;
     // loop_* - петля удержания (IT): играет до Note-Off, после него голос
-    // переводится на обычную петлю из Song::sus_release
-    // (voice_release_sustain). Байт из дырки перед file_offset.
+    // переходит на обычную петлю из Song::sus_release.
     bool sus_loop = false;
     // Автовибрато сэмпла (IT - поля IMPS, XM - поля инструмента на все его
     // сэмплы), шкалы OpenMPT (ModSample): rate - прирост фазы за тик, depth
-    // 0..127, sweep - развёртка (семантики IT и XM разные, auto_vibrato_units),
+    // 0..127, sweep - развёртка (у IT и XM смысл разный),
     // type - форма волны. depth 0 - автовибрато нет.
     enum class VibType : uint8_t { Sine = 0, Square = 1, RampUp = 2, RampDown = 3, Random = 4 };
     uint8_t vib_rate     = 0;
@@ -138,8 +132,7 @@ struct SampleDescriptor {
 };
 
 // Самая крупная статья арены у трекеров (gk-funky.xm - 778 сэмплов): рост
-// должен ловить компилятор. 40 -> 44 с автовибрато (2026-11-08): дырок не
-// осталось, четыре байта легли новым словом (gk-funky +3.1 КБ арены).
+// должен ловить компилятор.
 static_assert(sizeof(SampleDescriptor) == 44, "SampleDescriptor: 44 bytes, a new field must land in a hole");
 
 // Сколько байт сэмпл занимает в исходном файле. Длина - исходная, до
@@ -165,8 +158,7 @@ inline constexpr bool sample_is_16bit(SampleEncoding e) {
     return e == SampleEncoding::Pcm16 || e == SampleEncoding::XmDelta16 || e == SampleEncoding::ItCompressed16;
 }
 
-// Сэмпл, который загрузчик кладёт в PSRAM. Нерезидентны пустые, стерео и
-// кодировки, которые загрузчик не распаковывает.
+// Сэмпл, который загрузчик кладёт в PSRAM: непустой, моно, с распаковываемой кодировкой.
 inline constexpr bool sample_is_resident(const SampleDescriptor& sd) {
     return sd.length_samples > 0 && sd.channels == 1 && !sd.unsupported_codec && sd.encoding != SampleEncoding::S3mAdpcm4;
 }
@@ -207,7 +199,7 @@ inline constexpr uint16_t kNoSample = 0xffff;
 struct KeymapRange {
     uint8_t start_note = 0; // первая нота диапазона включительно (биты 0..6); диапазоны по возрастанию покрывают весь [0,120)
     uint16_t sample_index = 0;
-    int8_t note_offset    = 0; // target_note = queried_note + note_offset, ограничение - за вызывающим (apply_relative_note)
+    int8_t note_offset    = 0; // target_note = queried_note + note_offset, ограничивает вызывающий
 };
 #pragma pack(pop)
 static_assert(sizeof(KeymapRange) == 4, "KeymapRange must pack without padding - see the comment above");
@@ -220,8 +212,7 @@ inline uint8_t keymap_range_start(const KeymapRange& r) {
 }
 
 // note + SampleDescriptor::relative_note с ограничением 0..119 вместо
-// переполнения на патологических смещениях реальных файлов. Единая точка
-// для всего кода, считающего питч из ноты (Voice, диспетчер питч-эффектов).
+// переполнения.
 inline uint8_t apply_relative_note(uint8_t note, int8_t relative_note) {
     // Нулевое смещение - нота как есть: так приходит .mid, и клавиши 120..127
     // не упираются в шкалу трекеров. Ограничение 119 остаётся там, где
@@ -297,15 +288,8 @@ struct Instrument {
     DuplicateCheckType dct   = DuplicateCheckType::Off;
     DuplicateCheckAction dca = DuplicateCheckAction::Cut;
 
-    // Панорама и Pitch-Pan Separation - только новый формат IT-инструмента
-    // (cmwt >= 2.00), у старого этих полей нет. В заголовке инструмента pps и
-    // ppc - между fadeout и global_volume, панорама - за ним.
-    //
-    // instrument_panning - панорама самого инструмента. Панорама сэмпла её
-    // перебивает, если заданы обе: сначала инструментная, потом сэмпла поверх
-    // (как у OpenMPT). -1 - своей нет, иначе 0..64. В файле
-    // у инструмента старший бит байта DfP означает "игнорировать", у сэмпла -
-    // "включить"; загрузчик это уже учёл.
+    // Только IT, новый формат инструмента (cmwt >= 2.00). Панорама инструмента:
+    // -1 - своей нет, иначе 0..64; панорама сэмпла её перебивает, как у OpenMPT.
     int8_t instrument_panning = -1;
     // pitch_pan_separation (pps, знаковый): сдвиг панорамы на полутон
     // отклонения ноты от pitch_pan_center (ppc). Прибавляется к уже

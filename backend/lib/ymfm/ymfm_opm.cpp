@@ -285,14 +285,16 @@ void opm_registers::cache_operator_data(uint32_t choffs, uint32_t opoffs, opdata
 //  compute_phase_step - compute the phase step
 //-------------------------------------------------
 
+// coarse detune delta; the table uses the cents of the manual, converted
+// into 1/64ths
+static const int16_t s_detune2_delta[4] = { 0, (600*64+50)/100, (781*64+50)/100, (950*64+50)/100 };
+
 uint32_t opm_registers::compute_phase_step(uint32_t choffs, uint32_t opoffs, opdata_cache const &cache, int32_t lfo_raw_pm)
 {
 	// OPM logic is rather unique here, due to extra detune
 	// and the use of key codes (not to be confused with keycode)
 
-	// start with coarse detune delta; table uses cents value from
-	// manual, converted into 1/64ths
-	static const int16_t s_detune2_delta[4] = { 0, (600*64+50)/100, (781*64+50)/100, (950*64+50)/100 };
+	// start with coarse detune delta
 	int32_t delta = s_detune2_delta[op_detune2(opoffs)];
 
 	// add in the PM delta
@@ -318,6 +320,97 @@ uint32_t opm_registers::compute_phase_step(uint32_t choffs, uint32_t opoffs, opd
 
 	// apply frequency multiplier (which is cached as an x.1 value)
 	return (phase_step * cache.multiple) >> 1;
+}
+
+void opm_registers::fill_key_code_steps()
+{
+	// block 7, key code 0: the delta is the index of the table
+	for (uint32_t i = 0; i < 768; i++)
+		m_kc_steps[i] = uint16_t(opm_key_code_to_phase_step(7 << 10, int32_t(i)) >> 5);
+}
+
+BATCH_SRAM uint32_t const *opm_registers::key_code_steps(uint32_t dt2, int8_t const *pm, uint32_t n)
+{
+	if (m_kc_pm != pm || m_kc_n != n)
+	{
+		m_kc_pm = pm;
+		m_kc_n = n;
+		m_kc_have = 0;
+	}
+	uint32_t *const kc = m_kc[dt2];
+	if (!bitfield(m_kc_have, dt2))
+	{
+		m_kc_have |= 1 << dt2;
+		uint32_t const pm_sensitivity = ch_lfo_pm_sens(m_kc_ch);
+		uint32_t const block_freq = m_kc_block_freq;
+		// the key code with the detune 2; the PM adds (pm * mul) >> shr: the
+		// shift of the sensitivity, zero without it
+		int32_t const freq = int32_t(((bitfield(block_freq, 6, 4) - bitfield(block_freq, 8, 2)) << 6) | bitfield(block_freq, 0, 6)) + s_detune2_delta[dt2];
+		int32_t const mul = (pm_sensitivity == 0) ? 0 : (pm_sensitivity < 6) ? 1 : 1 << (pm_sensitivity - 5);
+		uint32_t const shr = (pm_sensitivity != 0 && pm_sensitivity < 6) ? 6 - pm_sensitivity : 0;
+		int32_t last = 0x100;
+		uint32_t v = 0;
+		for (uint32_t j = 0; j < n; j++)
+		{
+			int32_t const p = pm[j];
+			if (p != last)
+			{
+				// opm_key_code_to_phase_step() on m_kc_steps
+				last = p;
+				uint32_t block = bitfield(block_freq, 10, 3);
+				int32_t eff_freq = freq + ((p * mul) >> shr);
+				if (uint32_t(eff_freq) >= 768)
+				{
+					if (eff_freq < 0)
+					{
+						eff_freq += 768;
+						if (block-- == 0)
+						{
+							v = (uint32_t(m_kc_steps[0]) << 5) >> 7;
+							kc[j] = v;
+							continue;
+						}
+					}
+					else
+					{
+						eff_freq -= 768;
+						if (eff_freq >= 768)
+							block++, eff_freq -= 768;
+						if (block++ >= 7)
+						{
+							v = uint32_t(m_kc_steps[767]) << 5;
+							kc[j] = v;
+							continue;
+						}
+					}
+				}
+				v = (uint32_t(m_kc_steps[eff_freq]) << 5) >> (block ^ 7);
+			}
+			kc[j] = v;
+		}
+	}
+	return kc;
+}
+
+BATCH_SRAM uint32_t const *opm_registers::key_code_row(void *self, uint32_t dt2, int8_t const *pm, uint32_t n)
+{
+	return static_cast<opm_registers *>(self)->key_code_steps(dt2, pm, n);
+}
+
+// compute_phase_step() is (((kc + detune) * multiple) >> 1) and then
+// ((step << 12) * ratio) >> 24. The multiple is 1 or even: the first is
+// (kc + detune) >> 1 or (kc + detune) * (multiple / 2) - kc is 324 and up, a
+// detune above -324 does not wrap; the second is (step * ratio) >> 12, the
+// product stays below 2^58.
+bool opm_registers::pm_step_params(opdata_cache const &cache, uint32_t ratio, batch_pm &out) const
+{
+	uint32_t const multiple = cache.multiple;
+	if (cache.detune < -324 || (multiple != 1 && (multiple & 1) != 0) || multiple > 30)
+		return false;
+	out.det = uint32_t(cache.detune);
+	out.sh = multiple & 1;
+	out.mul = (multiple == 1) ? ratio : (multiple >> 1) * ratio;
+	return true;
 }
 
 

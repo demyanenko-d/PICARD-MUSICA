@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/saa_chip.h"
 
+#include "core/chips/lfsr_jump.h"
+
 namespace soundsinth::chips {
 
 namespace {
@@ -43,51 +45,20 @@ uint8_t shape_level(Shape s, uint8_t pos) {
     }
 }
 
-// Шум: k шагов регистра Галуа разом - матрица M^k по 18 разрядам. Разряды
-// выше 17 (начальное 0xffffffff) уходят за первые 14 шагов - их шагами.
-constexpr uint32_t kNoiseBits   = 18;
-constexpr uint32_t kNoisePeriod = (1u << kNoiseBits) - 1u;
+// Шум - регистр Галуа на 18 разрядов. Разряды выше 17 (начальное 0xffffffff)
+// уходят за первые 14 шагов - их по одному, без прыжка.
+constexpr uint32_t kNoiseBits = 18;
 
 constexpr uint32_t noise_step(uint32_t s) {
     return (s & 1u) ? (s >> 1) ^ 0x20400u : s >> 1;
 }
-
-constexpr uint32_t noise_apply(const uint32_t* col, uint32_t s) {
-    uint32_t r = 0;
-    for (uint32_t j = 0; j < kNoiseBits; ++j) {
-        if ((s >> j) & 1u) r ^= col[j];
-    }
-    return r;
-}
-
-struct NoiseJump {
-    uint32_t col[kNoiseBits][kNoiseBits];
-};
-
-constexpr NoiseJump make_noise_jump() {
-    NoiseJump t{};
-    for (uint32_t j = 0; j < kNoiseBits; ++j) {
-        t.col[0][j] = noise_step(1u << j);
-    }
-    for (uint32_t i = 1; i < kNoiseBits; ++i) {
-        for (uint32_t j = 0; j < kNoiseBits; ++j) {
-            t.col[i][j] = noise_apply(t.col[i - 1], noise_apply(t.col[i - 1], 1u << j));
-        }
-    }
-    return t;
-}
-
-constexpr NoiseJump kNoiseJump = make_noise_jump();
+constexpr LfsrJump<kNoiseBits, noise_step> kNoiseJump{};
 
 uint32_t noise_jump(uint32_t s, uint64_t k) {
     for (; k != 0 && (s >> kNoiseBits) != 0; --k) {
         s = noise_step(s);
     }
-    k %= kNoisePeriod;
-    for (uint32_t i = 0; i < kNoiseBits; ++i) {
-        if ((k >> i) & 1u) s = noise_apply(kNoiseJump.col[i], s);
-    }
-    return s;
+    return kNoiseJump(s, k);
 }
 
 } // namespace

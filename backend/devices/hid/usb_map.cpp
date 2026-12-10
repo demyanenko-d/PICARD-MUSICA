@@ -2,17 +2,19 @@
 #include "devices/hid/usb_map.h"
 
 #include <array>
+#include <cinttypes>
 #include <cstring>
 
 #include "platform/compiler.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
-#include "devices/bdi/bdi.h"
 #include "devices/hal/host_signals.h"
+#include "devices/hal/z80_ports.h"
 #include "devices/hid/joystick.h"
 #include "devices/hid/keyboard.h"
 #include "devices/hid/mouse.h"
+#include "devices/hid/pad_profile.h"
 
 namespace devices::hid {
 namespace {
@@ -205,10 +207,19 @@ constexpr KeyboardMap boot_keyboard_map() {
 constexpr KeyboardMap kBootKeyboardMap = boot_keyboard_map();
 
 ModifierRoles s_roles = ModifierRoles{};
-// Нажатий по кодам без записи в раскладке. Строка журнала с ненулевым
-// числом сразу говорит, что дело в раскладке, а не в дескрипторе.
+// Нажатий по кодам без записи в раскладке.
 uint32_t s_unmapped = 0;
 MouseTuning s_mouse;
+
+// Предел скорости мыши: программа читает счётчик раз в кадр, и разность
+// больше 127 для неё - ход назад. Запас оси - kPaceCap плюс kPaceRate за
+// 20 мс: 52 за кадр, 126 за три; излишек отбрасывается. Запас в долях
+// 1/kPaceWindowUs отсчёта: при опросе 8 кГц прибавка за отчёт меньше
+// отсчёта.
+constexpr uint32_t kPaceWindowUs = 20000;
+constexpr uint32_t kPaceRate     = 36;
+constexpr uint32_t kPaceCap      = 16;
+constexpr uint32_t kPaceFull     = kPaceCap * kPaceWindowUs;
 
 // Состояние мыши между отчётами; usb_map_set_mouse его сбрасывает.
 struct MouseState {
@@ -221,8 +232,39 @@ struct MouseState {
     uint32_t both_since_us = 0;
     bool both_held         = false;
     bool autoswap_done     = false;
+    // Прошлое положение абсолютных осей в отсчётах Kempston; до первого
+    // отчёта его нет.
+    int32_t abs_x = 0;
+    int32_t abs_y = 0;
+    bool abs_seen = false;
+    // Запас скорости по осям и время прошлого пополнения.
+    uint32_t pace_us  = 0;
+    uint32_t budget_x = kPaceFull;
+    uint32_t budget_y = kPaceFull;
 };
 MouseState s_ms;
+
+// Абсолютная ось: положение переводится в отсчёты Kempston (весь диапазон
+// поля - 256), приращение - разность с выданным: дробь и излишек сверх
+// запаса скорости не теряются, курсор догоняет руку. Первый отчёт только
+// запоминается. Значение вне Logical Min..Max (Null State, перо оторвано)
+// положением не считается: false.
+bool absolute_delta(const Field& f, int32_t v, int32_t prev, int32_t& delta) {
+    delta              = 0;
+    const int64_t span = static_cast<int64_t>(f.logical_max) - f.logical_min + 1;
+    if (span <= 0 || v < f.logical_min || v > f.logical_max) return false;
+    const auto p = static_cast<int32_t>((static_cast<int64_t>(v) - f.logical_min) * 256 / span);
+    delta        = p - prev;
+    return true;
+}
+
+// Приращение в пределах запаса; запас уменьшается на взятое.
+int32_t pace(int32_t delta, uint32_t& budget) {
+    const auto can   = static_cast<int32_t>(budget / kPaceWindowUs);
+    const int32_t v  = delta > can ? can : delta < -can ? -can : delta;
+    budget          -= static_cast<uint32_t>(v < 0 ? -v : v) * kPaceWindowUs;
+    return v;
+}
 
 // --- Обмен кнопок жестом ---
 //
@@ -230,10 +272,18 @@ MouseState s_ms;
 // нужны, чтобы жест не ловился случайно: обе кнопки разом нажимают и в
 // играх, но коротко.
 //
-// Срок считается по отчётам, а не отдельными часами: мышь шлёт их, пока
-// кнопки держат, и этого довольно. Повторно жест не срабатывает, пока
-// кнопки не отпустят, иначе обмен щёлкал бы без конца.
+// Неподвижная мышь отчётов не шлёт (SET_IDLE 0): срок проверяется и
+// отчётом, и проходом цикла USB (usb_map_mouse_tick). Повторно жест не
+// срабатывает, пока кнопки не отпустят, иначе обмен щёлкал бы без конца.
 constexpr uint32_t kAutoSwapHoldUs = 500000;
+
+void autoswap_check(uint32_t now) {
+    if (!s_ms.both_held || s_ms.autoswap_done || !s_mouse.autoswap) return;
+    if (now - s_ms.both_since_us < kAutoSwapHoldUs) return;
+    s_ms.autoswap_done   = true;
+    s_mouse.swap_buttons = !s_mouse.swap_buttons;
+    debug_logf("hid: mouse buttons %s\n", s_mouse.swap_buttons ? "swapped" : "normal");
+}
 
 void note_both_buttons(bool both) {
     if (!both) {
@@ -247,11 +297,7 @@ void note_both_buttons(bool both) {
         s_ms.both_since_us = now;
         return;
     }
-    if (s_ms.autoswap_done || !s_mouse.autoswap) return;
-    if (now - s_ms.both_since_us < kAutoSwapHoldUs) return;
-    s_ms.autoswap_done   = true;
-    s_mouse.swap_buttons = !s_mouse.swap_buttons;
-    debug_logf("hid: mouse buttons %s\n", s_mouse.swap_buttons ? "swapped" : "normal");
+    autoswap_check(now);
 }
 
 // Приращение в четвертях с накоплением остатка. Остаток того же
@@ -279,6 +325,8 @@ constexpr uint8_t kSignalCodes[] = {
     0x3b,        // F2 - стрелки как Kempston
     0x3c,        // F3 - дисководы A и B местами
     0x43,        // F10 - остановка музыки
+    0x3d,        // F4..F9 - профили геймпадов, по три на гнездо
+    0x3e,        0x3f, 0x40, 0x41, 0x42,
 };
 
 // Нажатые сигнальные клавиши и модификаторы - разрядами.
@@ -290,10 +338,12 @@ constexpr Signals kSigModeNormal   = 1u << 3;
 constexpr Signals kSigModeKempston = 1u << 4;
 constexpr Signals kSigSwapAB       = 1u << 5;
 constexpr Signals kSigMusicStop    = 1u << 6;
-constexpr Signals kSigCtrl         = 1u << 7;
-constexpr Signals kSigAlt          = 1u << 8;
-constexpr Signals kSigGui          = 1u << 9;
-static_assert(sizeof(kSignalCodes) == 7, "signal keys fill bits 0..6");
+constexpr Signals kSigPadProfile   = 1u << 7; // и пять следом
+constexpr Signals kSigCtrl         = 1u << 13;
+constexpr Signals kSigAlt          = 1u << 14;
+constexpr Signals kSigGui          = 1u << 15;
+static_assert(sizeof(kSignalCodes) == 13, "signal keys fill bits 0..12");
+static_assert(kPadSlots * kPadProfiles == 6, "Win+F4..F9 cover every slot and profile");
 
 // Полный сброс - тройкой, как на ПК: одной клавишей такое не вешают.
 constexpr Signals kHardCombo = kSigCtrl | kSigAlt | kSigDel;
@@ -356,8 +406,7 @@ void capture_report_end() {
     if (s_capture == Capture::WaitRelease && !s_capture_seen) s_capture = Capture::Listen;
 }
 
-// Вне линии: fire_signals зовёт её из трёх мест, копия в каждом стоила
-// 450 Б.
+// Не встраивается: зовётся из пяти мест.
 SOUNDSINTH_NOINLINE void set_key_mode(KeyMode mode) {
     if (mode == s_key_mode) return;
     s_key_mode = mode;
@@ -396,11 +445,9 @@ void fire_signals(Signals now) {
     const bool config = rose(kConfigCombo);
     const bool reset  = rose(kSigReset) && (now & kSigGui) == 0;
     const bool nmi    = rose(kSigNmi);
-    // Любой сброс и NMI снимают переназначение стрелок, Enter и пробела:
-    // после них машина ждёт обычную клавиатуру. Сброс по Ctrl+Alt+Del и вход в
-    // конфигуратор перезапускают плату, и режим обычный и так; F12 плату не
-    // перезапускает. Снимается и при RESET_SIGNAL=0, когда сброса не будет:
-    // нажатие - намерение пользователя сбросить.
+    // Сброс и NMI возвращают обычный режим клавиш: машина после них ждёт
+    // клавиатуру. Снимается и при RESET_SIGNAL=0: нажатие - намерение
+    // сбросить.
     if (hard | config | reset | nmi) set_key_mode(KeyMode::Normal);
     if (hard) hal::host_hard_reset_request();
     if (nmi) hal::host_nmi_request();
@@ -410,15 +457,39 @@ void fire_signals(Signals now) {
     // не значат, но занимать их молча всё равно нельзя.
     if (rose(kSigGui | kSigModeNormal)) set_key_mode(KeyMode::Normal);
     if (rose(kSigGui | kSigModeKempston)) set_key_mode(KeyMode::KempstonArrows);
+    // Win+F4..F6 - профиль 1..3 первого геймпада, Win+F7..F9 - второго.
+    for (uint8_t i = 0; i < kPadSlots * kPadProfiles; ++i) {
+        if (!rose(static_cast<Signals>(kSigGui | (kSigPadProfile << i)))) continue;
+        pad_slot_select(i / kPadProfiles, i % kPadProfiles);
+        debug_logf("hid: gamepad %u profile %u\n", i / kPadProfiles + 1u, i % kPadProfiles + 1u);
+    }
     // Win+F3 - образы дисководов A и B местами (Beta Disk платы).
-    if (rose(kSigGui | kSigSwapAB)) bdi::bdi_swap_ab();
+    if (rose(kSigGui | kSigSwapAB)) hal::host_drive_swap_request();
     // F10 - остановить музыку платы, машину не сбрасывая. У Спектрума F10 нет.
     if (rose(kSigMusicStop)) hal::host_music_stop_request();
     s_signals = now;
 }
 
-// Приращение мыши обрезается байтом: счётчик Kempston восьмиразрядный,
-// а поле в отчёте бывает и шире.
+} // namespace
+
+// Сочетание с системной кнопкой геймпада: те же действия, что у клавиш.
+void pad_action(uint8_t slot, PadAction a) {
+    const auto n = static_cast<uint8_t>(a);
+    debug_logf("hid: gamepad %u combo %u\n", slot + 1u, n);
+    if (n < kPadProfiles) {
+        pad_slot_select(slot, n);
+        return;
+    }
+    set_key_mode(KeyMode::Normal);
+    if (a == PadAction::Nmi) hal::host_nmi_request();
+    if (a == PadAction::Reset) hal::host_reset_request();
+    if (a == PadAction::FullReset) hal::host_hard_reset_request();
+    if (a == PadAction::Configurator) hal::host_configurator_request();
+}
+
+namespace {
+
+// Щелчки колеса - байтом: поле в отчёте бывает шире.
 int8_t clamp_i8(int32_t v) {
     if (v > 127) return 127;
     if (v < -128) return -128;
@@ -453,9 +524,7 @@ bool press_code(uint8_t rows[kKeyboardRows], uint8_t code, bool shifted) {
         index = static_cast<uint16_t>(kShifted | code);
     }
     const Combo& c = kKeymap[index];
-    // Записи нет - клавиша не нажимается, и это неотличимо от промаха
-    // дескриптора и от потери отчёта. Таких кодов много: F1..F10, Pause,
-    // PrintScreen, Menu, часть цифровой клавиатуры, всё выше 0x63.
+    // Записи нет: клавиша не нажимается, нажатие считается.
     if (c.first == kNoKey && c.second == kNoKey) {
         ++s_unmapped;
         return true;
@@ -607,6 +676,10 @@ void usb_map_set_mouse(const MouseTuning& t) {
     s_ms = MouseState{};
 }
 
+void usb_map_mouse_attached() {
+    s_ms.abs_seen = false;
+}
+
 bool usb_map_mouse_swapped() {
     return s_mouse.swap_buttons;
 }
@@ -617,6 +690,23 @@ ModifierRoles usb_map_modifiers() {
 
 uint32_t usb_map_unmapped_presses() {
     return s_unmapped;
+}
+
+void usb_map_log_health() {
+    // Kempston: режим клавиатуры, кто держит порт и что порт 0x1F отвечает
+    // на шине на самом деле (ячейка таблицы портов, а не состояние
+    // устройства). Только когда порт кто-то держит или режим включён.
+    const bool arrows = s_key_mode == KeyMode::KempstonArrows;
+    const bool keys   = joystick_keys_held();
+    const bool pad    = joystick_pad_held();
+    if (arrows || keys || pad) {
+        const int32_t a = hal::z80_port_answer(kJoystickPort);
+        debug_logf("usb: kempston mode %s, held keys %u pad %u, bits %02X, port 1F answers %s%02X\n", arrows ? "arrows" : "normal", keys ? 1u : 0u,
+                   pad ? 1u : 0u, joystick_state(), a == hal::kPortAnswerMachine ? "NOTHING " : (a == hal::kPortAnswerPage ? "PAGE " : ""),
+                   a < 0 ? 0u : static_cast<unsigned>(a));
+    }
+    // Нажатия без раскладки - только когда они есть.
+    if (s_unmapped != 0) debug_logf("usb: keys without a keymap entry %" PRIu32 "\n", s_unmapped);
 }
 
 KeyMode usb_map_key_mode() {
@@ -637,7 +727,13 @@ void usb_map_keyboard_release_all() {
     keyboard_reset();
 }
 
-void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len) {
+void usb_map_mouse_tick() {
+    autoswap_check(platform::mono_us());
+}
+
+void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len, uint8_t source) {
+    // Пустой отчёт (ZLP) - не "всё отпущено": перетаскивание не рвётся.
+    if (len == 0) return;
     // Отчёт не того номера: он не про мышь, состояние не трогаем. Жест тоже:
     // чужой отчёт не значит, что кнопки отпустили.
     if (!report_id_matches(pointer_report_id(map), report, len)) return;
@@ -647,10 +743,32 @@ void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len) {
     const bool down_1 = map.button_count > 1 && report_button_read(map.button[1], report, len);
     const bool down_2 = map.button_count > 2 && report_button_read(map.button[2], report, len);
 
-    int32_t dx = 0;
-    int32_t dy = 0;
-    (void)report_field_read(map.field(Axis::X), report, len, dx);
-    (void)report_field_read(map.field(Axis::Y), report, len, dy);
+    int32_t dx       = 0;
+    int32_t dy       = 0;
+    const bool got_x = report_field_read(map.field(Axis::X), report, len, dx);
+    const bool got_y = report_field_read(map.field(Axis::Y), report, len, dy);
+    // Абсолютная ось - без скорости MOUSE_SPEED: весь диапазон поля и так
+    // ровно 256 отсчётов, иначе курсор не доходил бы до краёв или
+    // упирался раньше.
+    const bool abs_x = got_x && map.absolute != 0 && map.is_absolute(Axis::X);
+    const bool abs_y = got_y && map.absolute != 0 && map.is_absolute(Axis::Y);
+    if (abs_x || abs_y) {
+        const bool seen    = s_ms.abs_seen;
+        int32_t ax         = 0;
+        int32_t ay         = 0;
+        const bool valid_x = abs_x && absolute_delta(map.field(Axis::X), dx, s_ms.abs_x, ax);
+        const bool valid_y = abs_y && absolute_delta(map.field(Axis::Y), dy, s_ms.abs_y, ay);
+        if (!seen) {
+            // Первое положение - точка отсчёта, хода нет.
+            s_ms.abs_x += ax;
+            s_ms.abs_y += ay;
+            ax          = 0;
+            ay          = 0;
+        }
+        if (abs_x) dx = ax;
+        if (abs_y) dy = ay;
+        s_ms.abs_seen = seen || valid_x || valid_y;
+    }
 
     // Жест смотрит нажатое на самом деле, до обмена: иначе он опознавался бы
     // по тому, что сам и меняет.
@@ -663,83 +781,31 @@ void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len) {
     if (down_1) zx_buttons &= static_cast<uint8_t>(~second);
     if (down_2) zx_buttons &= static_cast<uint8_t>(~kMouseButtonMiddle);
 
-    mouse_set_buttons(zx_buttons);
-    // Y у Kempston растёт вверх, у USB вниз. Приращение обрезается байтом:
-    // счётчик у Kempston восьмиразрядный.
-    dx = scale_with_remainder(dx, s_ms.rem_x);
-    dy = scale_with_remainder(dy, s_ms.rem_y);
-    mouse_move(clamp_i8(dx), clamp_i8(-dy));
+    mouse_set_buttons(zx_buttons, source);
+    // Y у Kempston растёт вверх, у USB вниз. Приращение - в пределах запаса
+    // скорости, он же держит его в байте.
+    if (!abs_x) dx = scale_with_remainder(dx, s_ms.rem_x);
+    if (!abs_y) dy = scale_with_remainder(dy, s_ms.rem_y);
+    const uint32_t now = platform::mono_us();
+    uint32_t elapsed   = now - s_ms.pace_us;
+    s_ms.pace_us       = now;
+    elapsed            = elapsed < kPaceWindowUs ? elapsed : kPaceWindowUs;
+    const uint32_t add = elapsed * kPaceRate;
+    s_ms.budget_x      = kPaceFull - s_ms.budget_x < add ? kPaceFull : s_ms.budget_x + add;
+    s_ms.budget_y      = kPaceFull - s_ms.budget_y < add ? kPaceFull : s_ms.budget_y + add;
+    const int32_t mx   = pace(dx, s_ms.budget_x);
+    const int32_t my   = pace(-dy, s_ms.budget_y);
+    // Абсолютная ось помнит выданное, а не положение: излишек сверх запаса
+    // выйдет следующими отчётами.
+    if (abs_x) s_ms.abs_x += mx;
+    if (abs_y) s_ms.abs_y -= my;
+    mouse_move(static_cast<int8_t>(mx), static_cast<int8_t>(my));
 
     // Колесо - в старшую половину порта кнопок.
     int32_t wheel = 0;
     if (report_field_read(map.field(Axis::Wheel), report, len, wheel)) {
         mouse_wheel(clamp_i8(wheel));
     }
-}
-
-namespace {
-
-// Направление по оси: середина считается из логических границ, мёртвая
-// зона - их восьмая часть. Поэтому правило одно на ось любой разрядности.
-uint8_t axis_bits(const Field& f, int32_t value, uint8_t low_bit, uint8_t high_bit) {
-    if (!f.present() || f.logical_max <= f.logical_min) return 0;
-    const int32_t centre = f.logical_min + (f.logical_max - f.logical_min) / 2;
-    const int32_t dead   = (f.logical_max - f.logical_min) / 8;
-    if (value < centre - dead) return low_bit;
-    if (value > centre + dead) return high_bit;
-    return 0;
-}
-
-// Шляпка: восемь положений по часовой стрелке от "вверх", всё прочее -
-// покой. Логический минимум сдвигает отсчёт: у одних геймпадов он ноль, у
-// других единица.
-constexpr uint8_t kHatBits[8] = {
-    kJoyUp, kJoyUp | kJoyRight, kJoyRight, kJoyDown | kJoyRight, kJoyDown, kJoyDown | kJoyLeft, kJoyLeft, kJoyUp | kJoyLeft,
-};
-uint8_t hat_bits(const Field& f, int32_t value) {
-    const int32_t dir = value - f.logical_min;
-    return dir >= 0 && dir < 8 ? kHatBits[dir] : 0;
-}
-
-} // namespace
-
-void usb_map_gamepad(const ReportMap& map, const uint8_t* report, uint16_t len) {
-    if (report == nullptr) return;
-
-    uint8_t bits = 0;
-    bool seen    = false;
-
-    const Field& fx = map.field(Axis::X);
-    const Field& fy = map.field(Axis::Y);
-    int32_t v       = 0;
-    if (report_field_read(fx, report, len, v)) {
-        bits |= axis_bits(fx, v, kJoyLeft, kJoyRight);
-        seen  = true;
-    }
-    if (report_field_read(fy, report, len, v)) {
-        bits |= axis_bits(fy, v, kJoyUp, kJoyDown);
-        seen  = true;
-    }
-    // Шляпка дополняет оси, а не заменяет: на геймпадах с обоими работают оба.
-    if (report_field_read(map.hat, report, len, v)) {
-        bits |= hat_bits(map.hat, v);
-        seen  = true;
-    }
-
-    for (uint8_t i = 0; i < map.button_count; ++i) {
-        if (!report_button_read(map.button[i], report, len)) continue;
-        bits |= kJoyFire;
-        seen  = true;
-        break;
-    }
-
-    // Отчёт не того номера: ни одно поле не прочиталось, состояние прежнее.
-    if (!seen) return;
-    joystick_set_pad(bits);
-}
-
-void usb_map_gamepad_release_all() {
-    joystick_set_pad(0);
 }
 
 } // namespace devices::hid

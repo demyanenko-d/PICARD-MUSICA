@@ -10,9 +10,9 @@
 #include "task.h"
 
 #include "platform/os.h"
-#include "player/config.h"
+#include "player/base/config.h"
 
-namespace platform_pc {
+namespace pc {
 namespace {
 
 using player::audio::BufferPool;
@@ -144,4 +144,4 @@ void sdl_sink_stop() {
     state->device = 0;
 }
 
-} // namespace platform_pc
+} // namespace pc

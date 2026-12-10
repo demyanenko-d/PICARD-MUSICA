@@ -3,40 +3,39 @@
 
 // Драйвер PSRAM AP Memory APS6404L-3SQR (8 МБ, QPI, QMI XIP CS1).
 //
-// Подключение: CS - GPIO psram::kCsGpio, функция
+// Подключение: CS - GPIO rp2350::psram::kCsGpio, функция
 // GPIO_FUNC_XIP_CS1; SCK/DQ0-3 - встроенные пины QMI, драйвер их не
 // трогает.
 //
-// Адрес (XIP M1): psram::kXipBase, кэшируемый write-back алиас 0x11000000.
-// Читает и пишет PSRAM ядро (через platform::psram_base_acquire), у
-// драйвера - только старт, сброс кэша и самотест.
+// Адрес (XIP M1): rp2350::psram::kXipBase, кэшируемый write-back алиас 0x11000000.
+// Читает и пишет PSRAM ядро, у драйвера - только старт, сброс кэша и
+// самотест.
 //
 // psram_init() - один раз при старте на Core0, после установки
 // системной частоты (тайминги QMI считаются от clock_get_hz(clk_sys)) и
-// до multicore_launch_core1 (psram_base_acquire() на Core1 должен видеть
-// готовую PSRAM).
-//
-// Выполняется целиком из SRAM (__not_in_flash_func): пока QMI в direct
-// mode (сброс и настройка чипа), флеш XIP (M0) недоступен, а прошивка не
-// использует copy_to_ram.
+// до multicore_launch_core1: Core1 должен видеть готовую PSRAM.
 
 #include <cstdint>
 
-namespace psram {
+namespace rp2350::psram {
 
-void psram_init();
+// clkdiv - делитель SCK от sys, rxdelay - сдвиг выборки в полутактах sys.
+void psram_init(uint32_t clkdiv, uint32_t rxdelay);
 
-// Сбрасывает грязные строки кэша XIP в PSRAM. Сейчас не зовётся: кэш общий на
-// оба ядра, мимо кэша PSRAM не читает никто. Через xip_cache_clean_all она
-// инвалидирует весь кэш, и код Core0 во флеше тоже: под звуком щелчки.
+// Сменить делитель и сдвиг выборки, прочие поля тайминга - как были. Только
+// когда PSRAM никто не читает и не пишет.
+void psram_set_timing(uint32_t clkdiv, uint32_t rxdelay);
+void psram_get_timing(uint32_t& clkdiv, uint32_t& rxdelay);
+
+// Сбрасывает грязные строки кэша XIP в PSRAM. Не зовётся: xip_cache_clean_all
+// инвалидирует весь кэш, и код Core0 во флеше тоже - под звуком щелчки.
 void psram_flush();
 
 // Сколько 16-битных слов проверяет psram_selftest (256 байт).
 inline constexpr uint32_t kSelftestWords = 128;
 
-// Проверка записи и чтения первых 256 байт PSRAM (не всего чипа): чип
-// подключён и отвечает. Возвращает число
+// Проверка записи и чтения первых 256 байт PSRAM. Возвращает число
 // несовпавших слов, 0 - чип исправен.
 uint32_t psram_selftest();
 
-} // namespace psram
+} // namespace rp2350::psram

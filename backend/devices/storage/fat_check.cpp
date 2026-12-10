@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-#include "core/util/le_bytes.h"
+#include "util/le_bytes.h"
 
 #include "devices/storage/fat_layout.h"
 #include "devices/storage/partition.h"
@@ -13,9 +13,9 @@ namespace {
 
 constexpr uint32_t kSector = hal::kSectorBytes;
 
-using soundsinth::util::le16;
-using soundsinth::util::le32;
-using soundsinth::util::put_le32;
+using util::le16;
+using util::le32;
+using util::put_le32;
 
 bool fsinfo_sector(const uint8_t* s) {
     return le32(s + kFsiLeadSig) == kFsiLead && le32(s + kFsiStructSig) == kFsiStruct && le32(s + kFsiTrailSig) == kFsiTrail;

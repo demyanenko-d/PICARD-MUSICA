@@ -7,7 +7,7 @@ _wc_key_bspc::
         ld      a, #0x18
         call    WC_ENTRY
         pop     ix
-        ; WC returns the key in Z (NZ = pressed), A is garbage: Z -> 0/1 in A.
+        ; WC отдаёт клавишу флагом Z (NZ - нажата), в A мусор: переводим в 0/1.
         ld      a, #0x00
         ret     z
         inc     a

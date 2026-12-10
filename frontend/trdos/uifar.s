@@ -1,0 +1,169 @@
+;; uifar.s - вызовы интерфейса в странице UI_PAGE.
+;;
+;; Код экрана, картинки и шрифт живут в окне 0xC000 страницы
+;; UI_PAGE (область _UIBANK и _FONT с 0xC000). Снаружи их зовут переходники
+;; под именами без суффикса _b, реализации - с ним (ui_init_b). Код
+;; страницы не переключает окно сам и не зовет того, кто переключает: он
+;; выключил бы себя.
+;;
+;; ui_far подменяет адрес возврата, поэтому аргументы на стеке остаются там,
+;; где их ждет вызываемая функция. Ячейки одни: зовет только основной поток;
+;; ui_frame_isr прерывания держит страницу на стеке.
+
+        .module uifar
+        .globl  _fat_port_shadow
+        .globl  s__UIBANK
+        .globl  l__UIBANK
+        .globl  s__DATA
+        .globl  _ui_init_b, _ui_update_b, _ui_draw_path_b, _ui_draw_entry_b
+        .globl  _ui_entry_attr_b, _ui_scroll_list_b, _ui_set_file_b
+        .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _plat_track_meta_b
+        .globl  _ui_frame
+
+UI_PAGE .equ    1
+PORT    .equ    0x7FFD
+
+        .area   _DATA
+far_a:          .ds 1           ; A вызова и возврата
+far_old:        .ds 1           ; теневая копия 0x7FFD до вызова
+far_ret:        .ds 2           ; адрес возврата вызывающего
+
+        .area   _CODE
+
+_ui_init::          ld bc, #_ui_init_b
+                    jr ui_far
+_ui_update::        ld bc, #_ui_update_b
+                    jr ui_far
+_ui_draw_path::     ld bc, #_ui_draw_path_b
+                    jr ui_far
+_ui_draw_entry::    ld bc, #_ui_draw_entry_b
+                    jr ui_far
+_ui_entry_attr::    ld bc, #_ui_entry_attr_b
+                    jr ui_far
+_ui_scroll_list::   ld bc, #_ui_scroll_list_b
+                    jr ui_far
+_ui_set_file::      ld bc, #_ui_set_file_b
+                    jr ui_far
+_ui_set_repeat::    ld bc, #_ui_set_repeat_b
+                    jr ui_far
+_ui_flash::         ld bc, #_ui_flash_b
+                    jr ui_far
+_ui_alarm::         ld bc, #_ui_alarm_b
+                    jr ui_far
+_ui_help::          ld bc, #_ui_help_b
+                    jr ui_far
+_ui_volume::        ld bc, #_ui_volume_b
+                    jr ui_far
+_ui_scrollbar::     ld bc, #_ui_scrollbar_b
+                    jr ui_far
+_ui_plate_counts::  ld bc, #_ui_plate_counts_b
+                    jr ui_far
+_ui_plate_pos::     ld bc, #_ui_plate_pos_b
+                    jr ui_far
+_plat_track_meta::  ld bc, #_plat_track_meta_b
+
+;; BC - функция в странице; A, HL, DE и стек - ее аргументы. BC в sdcccall(1)
+;; не несет ни аргументов, ни результата.
+ui_far:
+        ld      (far_a), a
+        ld      a, (_fat_port_shadow)
+        ld      (far_old), a
+        and     #0xF8
+        or      #UI_PAGE
+        push    bc
+        ld      bc, #PORT
+        ld      (_fat_port_shadow), a
+        out     (c), a
+        pop     bc
+        ex      (sp), hl                ; HL - адрес возврата, на стеке - HL
+        ld      (far_ret), hl
+        ld      hl, #far_back
+        ex      (sp), hl
+        push    bc
+        ld      a, (far_a)
+        ret                             ; в функцию; вернется она в far_back
+
+;; Результат - в A, DE, HL: их не трогаем.
+far_back:
+        ld      (far_a), a
+        ld      a, (far_old)
+        ld      bc, #PORT
+        ld      (_fat_port_shadow), a
+        out     (c), a
+        ld      a, (far_a)
+        push    hl
+        ld      hl, (far_ret)
+        ex      (sp), hl
+        ret
+
+;; Хук прерывания (fw_irq_hook): страница - на время ui_frame, потом та, что
+;; была в порту при входе. Теневую копию не пишет: основной поток мог
+;; прерваться между ее записью и выводом в порт.
+_ui_frame_isr::
+        ld      a, (_fat_port_shadow)
+        push    af
+        and     #0xF8
+        or      #UI_PAGE
+        ld      bc, #PORT
+        out     (c), a
+        call    _ui_frame
+        pop     af
+        ld      bc, #PORT
+        out     (c), a
+        ret
+
+;; Из crt0 до обнуления переменных: страница лежит в файле с s__DATA,
+;; переписать ее в 0xC000 страницы UI_PAGE. Хвост файла за
+;; 0xC000 загрузка положила в страницу 0: он идет через место ниже 0xC000,
+;; уже переписанное. Окно - назад в страницу 0.
+_ui_bank_load::
+        ld      a, #0x10 | UI_PAGE
+        call    bank_out
+        ld      hl, #0xC000
+        ld      de, #s__DATA
+        or      a
+        sbc     hl, de
+        ld      b, h
+        ld      c, l                    ; BC - место до 0xC000
+        ld      hl, #s__UIBANK
+        ld      de, #l__UIBANK
+        add     hl, de
+        ld      de, #0xC000
+        or      a
+        sbc     hl, de                  ; HL - длина страницы
+        sbc     hl, bc
+        jr      nc, 00001$              ; HL - хвост за 0xC000
+        add     hl, bc
+        ld      b, h
+        ld      c, l
+        ld      hl, #0
+00001$:
+        push    hl
+        ld      hl, #s__DATA
+        ld      de, #0xC000
+        ldir
+        pop     bc
+        ld      a, b
+        or      c
+        jr      z, 00002$
+        push    de
+        push    bc
+        ld      a, #0x10
+        call    bank_out
+        ld      hl, #0xC000
+        ld      de, #s__DATA
+        ldir
+        ld      a, #0x10 | UI_PAGE
+        call    bank_out
+        pop     bc
+        pop     de
+        ld      hl, #s__DATA
+        ldir
+00002$:
+        ld      a, #0x10
+bank_out:
+        push    bc
+        ld      bc, #PORT
+        out     (c), a
+        pop     bc
+        ret

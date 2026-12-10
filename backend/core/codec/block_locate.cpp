@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace soundsinth::dpcm8 {
+namespace soundsinth::codec::dpcm8 {
 
 namespace {
 // Байт на отсчёт, блок - ровно kCheckpointIntervalSamples байт; 4 блока
@@ -38,4 +38,4 @@ BlockPosition locate_block(memory::PsramStore& psram, uint16_t first_page, uint1
     return pos;
 }
 
-} // namespace soundsinth::dpcm8
+} // namespace soundsinth::codec::dpcm8

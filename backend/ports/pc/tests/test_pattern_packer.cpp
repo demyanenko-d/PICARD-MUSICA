@@ -47,7 +47,7 @@ void test_roundtrip_exact() {
     rows[5][1] = make_cell(60, 3, Effect::Vibrato, 0x84);
 
     uint8_t buffer[soundsinth::memory::kPatternPackBufferBytes] = {};
-    patterns::PatternPacker packer(buffer, sizeof(buffer), kRowCount, kChannelCount);
+    codec::PatternPacker packer(buffer, sizeof(buffer), kRowCount, kChannelCount);
     for (uint16_t r = 0; r < kRowCount; ++r) {
         CHECK(packer.add_row(rows[r].data()));
     }
@@ -58,7 +58,7 @@ void test_roundtrip_exact() {
     const uint32_t offset = packer.finish(psram);
     CHECK(offset != memory::kPatternAllocFailed);
 
-    patterns::PatternReader reader(memory::psram_pattern_ptr(psram, offset), kRowCount, kChannelCount);
+    codec::PatternReader reader(memory::psram_pattern_ptr(psram, offset), kRowCount, kChannelCount);
     for (uint16_t r = 0; r < kRowCount; ++r) {
         std::vector<PatternCell> decoded(kChannelCount);
         reader.read_row(r, decoded.data());
@@ -93,7 +93,7 @@ void test_empty_rows_share_one_body_and_high_channels_roundtrip() {
     }
 
     uint8_t buffer[soundsinth::memory::kPatternPackBufferBytes] = {};
-    patterns::PatternPacker packer(buffer, sizeof(buffer), kRowCount, kChannelCount);
+    codec::PatternPacker packer(buffer, sizeof(buffer), kRowCount, kChannelCount);
     for (uint16_t r = 0; r < kRowCount; ++r)
         CHECK(packer.add_row(rows[r].data()));
 
@@ -113,7 +113,7 @@ void test_empty_rows_share_one_body_and_high_channels_roundtrip() {
         }
     }
 
-    patterns::PatternReader reader(block, kRowCount, kChannelCount);
+    codec::PatternReader reader(block, kRowCount, kChannelCount);
     std::vector<PatternCell> decoded(kChannelCount);
     for (uint16_t r = 0; r < kRowCount; ++r) {
         reader.read_row(r, decoded.data());
@@ -141,7 +141,7 @@ void test_packer_failure_branches() {
     const PatternCell b = make_cell(48, 2, Effect::PortaUp, 7);
     std::vector<uint8_t> buf(4096);
     auto fits = [&](uint32_t size, const PatternCell& second) {
-        patterns::PatternPacker p(buf.data(), size, 2, 1);
+        codec::PatternPacker p(buf.data(), size, 2, 1);
         return p.add_row(&a) && p.add_row(&second);
     };
     uint32_t size = 1;
@@ -154,7 +154,7 @@ void test_packer_failure_branches() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     {
-        patterns::PatternPacker p(buf.data(), size, 2, 1);
+        codec::PatternPacker p(buf.data(), size, 2, 1);
         CHECK(p.add_row(&a));
         CHECK(!p.add_row(&b)); // новая ячейка словаря не влезает
         CHECK(!p.ok());
@@ -162,14 +162,14 @@ void test_packer_failure_branches() {
     }
     {
         // Зона паттернов не тронута отказом: удачная упаковка встаёт с нуля.
-        patterns::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 2, 1);
+        codec::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 2, 1);
         CHECK(p.add_row(&a));
         CHECK(p.add_row(&a));
         CHECK(!p.add_row(&a)); // третья строка при row_count 2
         CHECK(!p.ok());
     }
     {
-        patterns::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 2, 1);
+        codec::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 2, 1);
         CHECK(p.add_row(&a));
         CHECK(p.add_row(&b));
         CHECK_EQ(p.finish(psram), 0u);
@@ -191,14 +191,14 @@ void test_packer_rate_and_last_channel_roundtrip() {
     const std::vector<PatternCell>* rows[3] = {&row0, &row1, &row2};
 
     std::vector<uint8_t> buf(soundsinth::memory::kPatternPackBufferBytes);
-    patterns::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 3, kCh);
+    codec::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), 3, kCh);
     for (const auto* r : rows)
         CHECK(p.add_row(r->data()));
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t off = p.finish(psram);
     CHECK(off != memory::kPatternAllocFailed);
-    patterns::PatternReader reader(memory::psram_pattern_ptr(psram, off), 3, kCh);
+    codec::PatternReader reader(memory::psram_pattern_ptr(psram, off), 3, kCh);
     for (uint16_t r = 0; r < 3; ++r) {
         std::vector<PatternCell> got(kCh);
         reader.read_row(r, got.data());
@@ -228,14 +228,14 @@ void test_dict_lookup_word_collisions_roundtrip() {
         c = make_cell(static_cast<uint8_t>(40 + ((x >> 8) & 3)), 1, ((x >> 12) & 1) ? Effect::PortaUp : Effect::PortaDown, static_cast<uint8_t>((x >> 16) & 7));
     }
     std::vector<uint8_t> buf(soundsinth::memory::kPatternPackBufferBytes);
-    patterns::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), kRows, kCh);
+    codec::PatternPacker p(buf.data(), static_cast<uint32_t>(buf.size()), kRows, kCh);
     for (uint16_t r = 0; r < kRows; ++r)
         CHECK(p.add_row(&cells[r * kCh]));
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t off = p.finish(psram);
     CHECK(off != memory::kPatternAllocFailed);
-    patterns::PatternReader reader(memory::psram_pattern_ptr(psram, off), kRows, kCh);
+    codec::PatternReader reader(memory::psram_pattern_ptr(psram, off), kRows, kCh);
     uint32_t bad = 0;
     std::vector<PatternCell> got(kCh);
     for (uint16_t r = 0; r < kRows; ++r) {
@@ -256,7 +256,7 @@ void test_dict_lookup_word_collisions_roundtrip() {
 void test_cell_codec_instrument_9_bits() {
     std::printf("test_cell_codec_instrument_9_bits\n");
     int bad = 0;
-    for (uint32_t inst = 0; inst <= patterns::kMaxCellInstrument; ++inst) {
+    for (uint32_t inst = 0; inst <= codec::kMaxCellInstrument; ++inst) {
         for (uint32_t vt = 0; vt <= static_cast<uint32_t>(VolumeColumnType::Offset); ++vt) {
             PatternCell c;
             c.instrument   = static_cast<uint16_t>(inst);
@@ -265,9 +265,9 @@ void test_cell_codec_instrument_9_bits() {
             c.volume.param = static_cast<uint8_t>(inst ^ 0x5A);
             c.effect.type  = Effect::SetPanning;
             c.effect.param = static_cast<uint8_t>(inst * 7);
-            uint8_t enc[patterns::kEncodedCellBytes];
-            patterns::encode_cell(c, enc);
-            const PatternCell d = patterns::decode_cell(enc);
+            uint8_t enc[codec::kEncodedCellBytes];
+            codec::encode_cell(c, enc);
+            const PatternCell d = codec::decode_cell(enc);
             if (d.instrument != c.instrument || d.note != c.note || d.volume.type != c.volume.type || d.volume.param != c.volume.param ||
                 d.effect.type != c.effect.type || d.effect.param != c.effect.param) {
                 ++bad;

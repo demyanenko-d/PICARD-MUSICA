@@ -10,7 +10,7 @@
 #include <arm_acle.h>
 #endif
 
-namespace soundsinth::mixbus {
+namespace soundsinth::audio {
 
 namespace {
 
@@ -208,8 +208,8 @@ void Meter::count(uint32_t end) {
     }
     hold_.store(false, std::memory_order_release);
     // Вещественные отсчёты 2n и 2n + 1 - комплексное z[n]: БПФ на kHalf точек
-    // на месте, потом разделение. Слово читается через memcpy - work_
-    // выровнен на 4.
+    // на месте, потом разделение. memcpy - без нарушения алиасинга; work_
+    // выровнен на 4, это одна загрузка слова.
     auto at = [this](uint32_t n) {
         uint32_t v;
         std::memcpy(&v, work_ + 2 * n, sizeof(v));
@@ -284,4 +284,4 @@ bool Meter::take_spectrum(uint8_t bands[kSpectrumBands]) {
     return true;
 }
 
-} // namespace soundsinth::mixbus
+} // namespace soundsinth::audio

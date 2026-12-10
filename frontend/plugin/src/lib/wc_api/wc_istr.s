@@ -6,14 +6,14 @@ _wc_istr::
         push    ix
         ld      ix, #0
         add     ix, sp
-        ld      a, 4(ix)                ; A = mode (from stack)
+        ld      a, 4(ix)                ; A = mode (со стека)
         ex      af, af'                 ; A' = mode
         push    hl
-        pop     ix                      ; IX = win (HL = 1st arg)
+        pop     ix                      ; IX = win (HL = 1-й аргумент)
         ld      a, #0x09
         call    WC_ENTRY
         pop     ix
-        ; callee cleans 1 byte (mode)
+        ; 1 байт (mode) со стека снимает функция
         pop     hl
         inc     sp
         jp      (hl)

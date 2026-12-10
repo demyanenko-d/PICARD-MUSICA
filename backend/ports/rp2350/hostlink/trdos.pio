@@ -12,14 +12,15 @@
 ; и решает по A8..A15 - они в окне обоих. Ни ядра, ни DMA.
 ;
 ; Навигатор - своё ПЗУ на 0x0000-0x1FFF и банк ОЗУ на 0x2000-0x3FFF с
-; выборки 0x0066 до чтения 0x1FFF (второй байт RETN на 0x1FFE).
+; выборки 0x0066 до чтения 0x1FFF (второй байт RETN).
 ;
 ;   trdos_fetch   (pio0) отметка выборки; выборка 0x0066 - флаг навигатора
 ;   trdos_nav     (pio0) отдача чтений ниже 0x4000, пока флаг навигатора стоит
 ;   trdos_gate    (pio2) DOS по старшему байту адреса выборки
+;   dos_follow    (pio2) DOS по линии DOS_N машины вместо trdos_gate
 ;
 ; DOS - флаг IRQ_DOS блока pio0: по нему port_detect_dos выбирает таблицу
-; портов, dos_drive (pentagon.pio) ведёт вывод.
+; портов, dos_drive ведёт вывод.
 
 .pio_version rp2350
 
@@ -146,6 +147,21 @@ top:
     irq next set TRDOS_IRQ_DOS
 .wrap
 
+; --- DOS по линии машины ---
+;
+; Рядом Beta Disk машины (TRDOS EXT BDI): DOS_N ведёт его триггер, вывод
+; платы - вход. Флаг повторяет уровень линии каждые два такта: сброс флага
+; ядром по сбросу машины поправляется сам.
+;
+;   JMP_PIN = DOS_N
+.program dos_follow
+off:
+    irq next clear TRDOS_IRQ_DOS
+.wrap_target
+    jmp pin, off                ; единица - DOS выключен
+    irq next set TRDOS_IRQ_DOS
+.wrap
+
 % c-sdk {
 #include "hardware/pio.h"
 
@@ -196,5 +212,12 @@ static inline void trdos_gate_program_init(PIO pio, uint sm, uint offset, uint p
     pio_sm_put_blocking(pio, sm, window_hi);
     pio_sm_exec(pio, sm, pio_encode_pull(false, true));
     pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+}
+
+static inline void dos_follow_program_init(PIO pio, uint sm, uint offset, uint pin_dos_n) {
+    pio_sm_config c = dos_follow_program_get_default_config(offset);
+    sm_config_set_jmp_pin(&c, pin_dos_n);
+    sm_config_set_clkdiv(&c, 1.0f);
+    pio_sm_init(pio, sm, offset + dos_follow_wrap_target, &c);
 }
 %}

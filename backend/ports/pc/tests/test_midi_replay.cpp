@@ -17,9 +17,9 @@
 #include <fstream>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
-#include "core/formats/midi.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/midi/bank_reader.h"
+#include "core/midi/midi.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 
 namespace {
@@ -41,7 +41,7 @@ bool same_cell(const PatternCell& a, const PatternCell& b) {
            a.effect.type == b.effect.type && a.effect.rate == b.effect.rate && a.effect.param == b.effect.param;
 }
 
-void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
+void check_replay_is_repeatable(const midi::bank::Bank& bank, const char* path) {
     const std::vector<uint8_t> bytes = read_whole_file(path);
     if (bytes.empty()) {
         std::printf("  SKIP (file not found): %s\n", path);
@@ -51,9 +51,9 @@ void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
-    if (!formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(bytes.size()), mem, bank, song, &err)) {
+    if (!midi::load(src.as_byte_source(), static_cast<uint32_t>(bytes.size()), mem, bank, song, &err)) {
         std::printf("  SKIP (did not load: %s): %s\n", err ? err : "no reason", path);
         memory::track_memory_destroy(mem);
         return;
@@ -66,8 +66,8 @@ void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
         rows_in_patterns += song.patterns[p].row_count;
         CHECK_EQ(song.patterns[p].psram_offset, soundsinth::model::Pattern::kInvalidOffset);
     }
-    CHECK_EQ(formats::midi::replay_row_count(), rows_in_patterns);
-    CHECK(formats::midi::last_total_frames() > 0);
+    CHECK_EQ(midi::replay_row_count(), rows_in_patterns);
+    CHECK(midi::last_total_frames() > 0);
     CHECK(song.row_fetch != nullptr);
 
     const uint8_t channels = song.patterns[0].channel_count;
@@ -75,9 +75,9 @@ void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
     // Первый прогон - в память, второй сверяется с ним.
     std::vector<PatternCell> first;
     first.reserve(static_cast<size_t>(rows_in_patterns) * channels);
-    formats::midi::replay_rewind();
+    midi::replay_rewind();
     for (uint32_t r = 0; r < rows_in_patterns; ++r) {
-        const PatternCell* cells = formats::midi::replay_next_row();
+        const PatternCell* cells = midi::replay_next_row();
         if (cells == nullptr) {
             CHECK(false); // строки кончились раньше времени
             break;
@@ -85,12 +85,12 @@ void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
         for (uint8_t c = 0; c < channels; ++c)
             first.push_back(cells[c]);
     }
-    CHECK(formats::midi::replay_next_row() == nullptr);
+    CHECK(midi::replay_next_row() == nullptr);
 
     uint32_t bad_cells = 0, bad_rows = 0, first_bad_row = 0;
-    formats::midi::replay_rewind();
+    midi::replay_rewind();
     for (uint32_t r = 0; r < rows_in_patterns; ++r) {
-        const PatternCell* cells = formats::midi::replay_next_row();
+        const PatternCell* cells = midi::replay_next_row();
         if (cells == nullptr) {
             CHECK(false);
             break;
@@ -110,7 +110,7 @@ void check_replay_is_repeatable(const bank::Bank& bank, const char* path) {
 
     CHECK_EQ(bad_rows, 0u);
     CHECK_EQ(bad_cells, 0u);
-    std::printf("  %s: rows %u, channels %u, duration %u s, differences %u%s\n", path, rows_in_patterns, channels, formats::midi::last_total_frames() / 44100u,
+    std::printf("  %s: rows %u, channels %u, duration %u s, differences %u%s\n", path, rows_in_patterns, channels, midi::last_total_frames() / 44100u,
                 bad_cells, bad_rows ? "" : " - the repeat matched");
     if (bad_rows != 0) std::printf("    first row that differs: %u\n", first_bad_row);
 
@@ -124,9 +124,9 @@ void test_replay_is_repeatable() {
         std::printf("  SKIP: bank release/banks/GeneralUser-GS.ssb not found\n");
         return;
     }
-    bank::Bank bank;
+    midi::bank::Bank bank;
     const char* berr = nullptr;
-    if (!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bank, &berr)) {
+    if (!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bank, &berr)) {
         std::printf("  SKIP: bank rejected (%s)\n", berr ? berr : "no reason");
         return;
     }

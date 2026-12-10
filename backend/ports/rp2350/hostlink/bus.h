@@ -14,11 +14,11 @@
 
 #include "hw_config.h"
 
-namespace player::protocol {
+namespace machine::protocol {
 class HostProtocol;
-} // namespace player::protocol
+} // namespace machine::protocol
 
-namespace bus {
+namespace rp2350::hostlink {
 
 // --- Пины и режим ---
 
@@ -61,12 +61,9 @@ constexpr uint PIN_NMI_N   = 35;
 constexpr uint PIN_RESET_N = 47;
 
 // Признак ПЗУ TR-DOS для машины с интерфейсом Beta: ноль - страничено ПЗУ
-// TR-DOS. Плата ведёт его всегда, даже когда триггер выключен: там за ним
-// вход, а плавающий вход это неопределённость.
-//
-// При TR-DOS и своём ПЗУ с DOS_N вывод ведёт dos_drive в pio2 (окно
-// 16..47), иначе SIO.
-constexpr uint PIN_DOS_N = 36;
+// TR-DOS. С загрузки - вход с подтяжкой; выходом его делает только dos_drive
+// в pio2 (TR-DOS без EXT BDI, своё ПЗУ с DOS_N).
+constexpr uint PIN_DOS_N = 34;
 
 // Перемычка режима загрузки: замкнута на землю - плата поднимает
 // конфигуратор. Вывод уже несёт перемычку на плате и прошивкой больше
@@ -77,7 +74,7 @@ constexpr uint PIN_BOOT_JUMPER = 37;
 // тянет вниз включение выхода, отпускает выключение. Единицу плата не
 // выдаёт никогда: к ней линию тянет машина. Вывод берут Wi-Fi (через SIO;
 // CTS модуля на нём не используется) и TR-DOS (автомат port_join_hold).
-constexpr uint PIN_WAIT_N = 34;
+constexpr uint PIN_WAIT_N = 36;
 
 inline void wait_line_init() {
     gpio_init(PIN_WAIT_N);
@@ -94,8 +91,7 @@ inline void release_wait() {
     sio_hw->gpio_hi_oe_clr = 1u << (PIN_WAIT_N - 32u);
 }
 
-// Снять признак ПЗУ TR-DOS. Зовётся при сбросе машины: после сброса Beta
-// стоит в исходном, и признак обязан совпасть.
+// Единица в выходной регистр DOS_N; пока вывод - вход, линия не меняется.
 inline void release_host_trdos() {
     gpio_put(PIN_DOS_N, 1);
 }
@@ -109,8 +105,10 @@ void rom_emu_set_enabled(bool on);
 bool rom_emu_enabled();
 
 // Включить или выключить триггер TR-DOS. Ставится там же и тогда же, что
-// и DivMMC: дисковая система одна, и автоматы у них общие.
-void trdos_set_enabled(bool on);
+// и DivMMC: дисковая система одна, и автоматы у них общие. ext - рядом
+// Beta Disk машины (TRDOS EXT BDI): DOS_N плата не ведёт, вывод - вход с
+// подтяжкой; флаг DOS повторяет линию, без провода DOS не включается.
+void trdos_set_enabled(bool on, bool ext);
 bool trdos_enabled();
 
 // Навигатор образов по NMI в режиме TR-DOS: включает загрузка, если поднят
@@ -119,22 +117,24 @@ void nav_set_enabled(bool on);
 // Страница обмена навигатора - начало банка N0, у Z80 0x2000; nullptr -
 // навигатора на шине нет.
 uint8_t* nav_page();
+// Банк N1 навигатора: сохранённый экран, данные запуска программы.
+uint8_t* nav_data();
 // Меню навигатора открыто: флаг NMI до второго байта его RETN.
 bool nav_open();
 // Последняя запись машины в 7FFD целиком, после сброса ноль.
 uint8_t port_7ffd();
 
-// Слежение за сбросом машины: нет выборки M1 - машина в сбросе. Без
-// дисковой системы и своего ПЗУ - автомат в pio0 (50 тактов Z80 на 3.5 МГц),
-// с ними - счётчик M1 на PWM и опрос с Core0 (дольше 50 мкс). Ставится там
-// же и тогда же, что режим шины.
+// Слежение за сбросом машины автоматом в pio0 (нет M1 - машина в сбросе):
+// только без дисковой системы и своего ПЗУ. При TR-DOS и своём ПЗУ сброс
+// ловит счётчик M1 на PWM, в режиме DivMMC слежения нет.
 void reset_watch_set_enabled(bool on);
 bool reset_watch_enabled();
 // Сколько сбросов машины замечено с загрузки.
 uint32_t machine_resets_seen();
 
-// Снять ПЗУ TR-DOS по сбросу машины: флаги DOS, ПЗУ 48, закрытия 7FFD и
-// навигатора. Без триггера - уровень вывода через SIO.
+// Состояние после сброса машины: TR-DOS - флаги DOS, ПЗУ 48, закрытия 7FFD
+// и навигатора сняты; своё ПЗУ - DOS включён, страница 0. Без них - только
+// выходной регистр DOS_N.
 void trdos_release();
 
 // Режим конфигуратора настроек. Ставится до rom_emu_set_enabled и вместе с
@@ -172,11 +172,11 @@ inline void release_host_reset() {
 }
 
 // --- Плагинная шина ---
-// Порты протокола и свои порты. Путь один на оба режима: детектор порта,
+// Порты протокола и свои порты. Путь один на все режимы: детектор порта,
 // склейщик и общий ответчик rom_serve. Без DivMMC этот путь и поднимает
 // шину, с ним - его поднимает эмуляция ПЗУ.
 
-void plugin_ports_init(player::protocol::HostProtocol& protocol);
+void plugin_ports_init(machine::protocol::HostProtocol& protocol);
 
 // --- Свои порты поверх шины ---
 //
@@ -210,7 +210,7 @@ using PortReadFn = void (*)(uint8_t port);
 void port_on_read_done(uint8_t port, PortReadFn fn);
 
 // Счётчики с загрузки. Команды и данные считает dispatch_port_write, очередь
-// записи - bus_wr_isr (оба режима). В ISR чтения счётчиков
+// записи - bus_wr_isr (все режимы). В ISR чтения счётчиков
 // нет, чтобы не задерживать вход в следующее прерывание.
 struct PioStats {
     uint32_t cmd_bytes = 0; // байтов в порт команд
@@ -220,8 +220,7 @@ struct PioStats {
     // выбрасывает слово при полной RX FIFO. Должен быть 0. Ненулевое - разбор
     // записи не успевает за процессором.
     uint32_t wr_fifo_overruns = 0;
-    // Наибольшее число слов, разобранных bus_wr_isr за вызов: цикл дочитывает
-    // пришедшее по ходу, поэтому бывает больше глубины FIFO (8).
+    // Наибольшее число слов, разобранных bus_wr_isr за вызов.
     uint8_t wr_fifo_max_level = 0;
 };
 
@@ -259,17 +258,10 @@ struct GenericPortsState {
 };
 GenericPortsState generic_ports_state();
 
-// Замеры шины, которые снимает Core0 (bus_queues_poll).
-//   serve_late_full - опрос застал очередь отметок опоздания полной: число
-//                     опозданий выдачи байта занижено.
-//   *_lost          - потерянные слова в очередях трапов с push noblock:
-//                     rom_trap (pio0), первый уровень и путь страницы
-//                     (склейщик, pio2), маршрут и второй уровень (pio2).
-//                     Потеря здесь - несработавший вход или выход DivMMC,
-//                     то есть машина исполняет чужую память; по остальным
-//                     счётчикам это неотличимо от нормы.
-// Очереди трапов: числа - опросов, заставших флаг потери (флаги липкие,
-// опрос раз в 1-10 мс), а не слов.
+// Замеры шины, которые снимает Core0 (bus_queues_poll). serve_late_full -
+// опрос застал очередь отметок опоздания полной, число опозданий занижено.
+// *_lost - несработавший вход или выход DivMMC; числа - опросов, заставших
+// липкий флаг, а не слов.
 struct BusMeasurements {
     uint32_t serve_late_full;
     uint32_t trap_lost;   // rom_trap: push noblock в полную RX
@@ -295,7 +287,7 @@ struct BusMeasurements {
 };
 BusMeasurements bus_measurements();
 
-// Ответ на чтение порта, путь один на оба режима. Значение заранее лежит в
+// Ответ на чтение порта, путь один на все режимы. Значение заранее лежит в
 // таблице, процессор в цикле шины не участвует. Порт, которому ответ не
 // ставили (или сняли port_release), не обслуживается: отвечает машина.
 void port_answer(uint8_t port, uint8_t value);
@@ -312,6 +304,9 @@ void port_release(uint8_t port);
 // ячейки устройства, вне DOS - прежним ответом; nullptr снимает. Чтение
 // такого порта при DOS зовёт один хук на все порты, мимо port_on_read_done.
 bool port_dos_cell(uint8_t port, const uint8_t* cell);
+// То же на ходу, с пути шины: nullptr - при DOS порт молчит, отвечает
+// машина. Только после port_dos_cell.
+void port_dos_route(uint8_t port, const uint8_t* cell);
 void port_dos_on_read_done(PortReadFn fn);
 // Чтение порта при DOS держит /WAIT, где склейщик это умеет: fn(порт) - из
 // обработчика шины, пока Z80 стоит; ответ - port_hold_answer, из
@@ -333,4 +328,4 @@ inline constexpr int32_t kPortReleased = -1;
 inline constexpr int32_t kPortPaged    = -2;
 int32_t port_answer_state(uint8_t port);
 
-} // namespace bus
+} // namespace rp2350::hostlink

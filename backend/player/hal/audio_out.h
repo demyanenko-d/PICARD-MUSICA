@@ -12,8 +12,11 @@
 
 #include <cstdint>
 
-#include "player/audio/buffer_pool.h"
-#include "player/config.h"
+#include "player/base/config.h"
+
+namespace player::audio {
+class BufferPool;
+}
 
 namespace player::hal {
 
@@ -24,6 +27,10 @@ void audio_out_start(player::audio::BufferPool& pool, uint32_t sample_rate_hz);
 // Тишина вместо зацикленных буферов, когда трек снят. Можно звать до
 // audio_out_start.
 void audio_out_set_silent(bool silent);
+
+// Сменить частоту вывода на ходу (генератор проверки выхода): только делитель,
+// буферы те же. До audio_out_start - ничего.
+void audio_out_set_rate(uint32_t sample_rate_hz);
 
 // Фактическая частота вывода, мГц: делитель тактов не даёт номинальную ровно.
 uint64_t audio_out_rate_mhz();

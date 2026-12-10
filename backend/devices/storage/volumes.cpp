@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "devices/storage/volumes.h"
 
+#include "platform/compiler.h"
+
+#include "devices/storage/partition.h"
+#include "devices/storage/storage.h"
+
 namespace devices::storage {
 
 namespace {
@@ -16,8 +21,26 @@ hal::Medium volume_medium(uint8_t drive) {
     return kMedium[drive];
 }
 
-const hal::Medium* volume_medium_ptr(uint8_t drive) {
-    return &kMedium[drive];
+// Отдельной функцией: FIL вызова и FILINFO обхода каталога у того, кто
+// зовёт, в одном кадре стека не помещаются в предел.
+SOUNDSINTH_NOINLINE int file_extents(uint8_t drive, const char* path, hal::MediaExtent* out, int max, FileMapWord* map, uint32_t& size, uint8_t* head,
+                                     uint32_t head_bytes) {
+    FIL f;
+    if (f_open(&f, path, FA_READ) != FR_OK) return 0;
+    UINT got = 0;
+    if (head != nullptr) f_read(&f, head, head_bytes, &got);
+    map[0]              = file_map_words(max);
+    f.cltbl             = map;
+    const bool chain    = f_lseek(&f, CREATE_LINKMAP) == FR_OK;
+    size                = static_cast<uint32_t>(f_size(&f));
+    const FATFS& fs     = *f.obj.fs;
+    const uint32_t base = fat_volume_base(drive) + static_cast<uint32_t>(fs.database);
+    int n               = 0;
+    for (const FileMapWord* p = map + 1; chain && *p != 0 && n < max; p += 2, n++) {
+        out[n] = hal::MediaExtent{base + static_cast<uint32_t>((p[1] - 2u) * fs.csize), static_cast<uint32_t>(p[0] * fs.csize)};
+    }
+    f_close(&f);
+    return chain ? n : -1;
 }
 
 bool volume_present(uint8_t drive) {
@@ -36,17 +59,21 @@ bool volume_same_medium(uint8_t drive) {
 }
 
 // Том уже смонтирован: окно FatFs - копия сектора с прошлого обращения, а
-// машина через эмулятор карты и CHECK CARD сырой записью могли его
+// машина через эмулятор карты и CHECK DISK SD-CARD сырой записью могли его
 // переписать. Чистое окно сбрасывается (сектор перечитается), число
 // свободных кластеров - неизвестно; иначе сброс окна или FSINFO вернул бы
 // на носитель старый сектор FAT.
+bool volume_refresh(uint8_t drive) {
+    if (drive >= FF_VOLUMES || s_fs[drive] == nullptr) return false;
+    FATFS* const m = s_fs[drive];
+    if (m->wflag == 0) m->winsect = static_cast<LBA_t>(0) - 1u;
+    m->free_clst = 0xFFFFFFFFu;
+    return true;
+}
+
 bool volume_attach(uint8_t drive, FATFS* fs) {
     if (drive >= FF_VOLUMES) return false;
-    if (FATFS* const m = s_fs[drive]) {
-        if (m->wflag == 0) m->winsect = static_cast<LBA_t>(0) - 1u;
-        m->free_clst = 0xFFFFFFFFu;
-        return true;
-    }
+    if (volume_refresh(drive)) return true;
     if (f_mount(fs, volume_prefix(drive), 1) != FR_OK) {
         f_mount(nullptr, volume_prefix(drive), 0);
         return false;

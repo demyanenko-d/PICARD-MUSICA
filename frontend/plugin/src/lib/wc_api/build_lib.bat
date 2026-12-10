@@ -1,9 +1,9 @@
 @echo off
 REM ===========================================================================
-REM build_lib.bat - Сборка статической библиотеки wc_api.lib
+REM build_lib.bat - build the static library wc_api.lib
 REM
-REM Каждая функция WC API - отдельный .rel модуль.
-REM Линковщик SDCC подтягивает из .lib только модули с нужными символами.
+REM Every WC API function is a separate .rel module: the SDCC linker pulls
+REM from a .lib only the modules with the symbols it needs.
 REM ===========================================================================
 
 setlocal
@@ -14,19 +14,19 @@ set ASFLAGS=-plosff
 set BUILDDIR=..\..\..\obj\wc_api
 set LIBFILE=..\..\..\obj\wc_api.lib
 
-REM --- Папка для .rel файлов ---
+REM --- Directory for .rel files ---
 if not exist "%BUILDDIR%" mkdir "%BUILDDIR%"
 
-REM --- Сборка всех .s -> .rel ---
+REM --- Assemble every .s -> .rel ---
 for %%f in (*.s) do (
     sdasz80 %ASFLAGS% "%BUILDDIR%\%%~nf.rel" "%%f" >nul
     if errorlevel 1 ( echo FAIL %%f && exit /b 1 )
 )
 
-REM --- Удалить старую библиотеку ---
+REM --- Delete the old library ---
 if exist "%LIBFILE%" del "%LIBFILE%"
 
-REM --- Создать .lib архив (Windows cmd не раскрывает *.rel для sdar) ---
+REM --- Create the .lib archive (cmd does not expand *.rel for sdar) ---
 setlocal enabledelayedexpansion
 set RELFILES=
 for %%f in ("%BUILDDIR%\*.rel") do set RELFILES=!RELFILES! "%%f"

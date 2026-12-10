@@ -5,9 +5,9 @@
 
 #include "platform/compiler.h"
 
-#include "core/audio/saturate.h"
+#include "core/saturate.h"
 
-namespace soundsinth::mixbus {
+namespace soundsinth::audio {
 
 // Мягкое насыщение: до порога сигнал не трогается, выше
 // y = порог + запас * u/(1+u), u = (|x| - порог) / запас, запас = шкала -
@@ -44,6 +44,12 @@ bool MixBus::add_source(SoundSource* source) {
 bool MixBus::add_machine_source(SoundSource* source) {
     if (machine_count_ >= kMaxMachineSources) return false;
     machine_[machine_count_++] = source;
+    return true;
+}
+
+bool MixBus::add_live_source(SoundSource* source) {
+    if (live_count_ >= kMaxLiveSources) return false;
+    live_[live_count_++] = source;
     return true;
 }
 
@@ -84,7 +90,7 @@ void MixBus::apply_limiter(uint32_t n_frames) {
             if (target < gain_) gain_ = target;
         }
         // Лимитер. Порог - сама шкала: на неклипующем материале лимитер не
-        // срабатывает; при выключенном компрессоре выход побайтово прежний.
+        // срабатывает; при выключенном компрессоре выход не меняется.
         // Внешнее сравнение с порогом убирает умножение из обычного кадра.
         if (peak > SOUNDSINTH_MIDI_LIMITER_CEILING) {
             const int32_t after = static_cast<int32_t>((static_cast<int64_t>(peak) * gain_) >> 15);
@@ -207,7 +213,7 @@ void MixBus::set_highpass_hz(uint32_t hz, uint32_t sample_rate_hz) {
 // Q24.8 на входе и выходе, коэффициент Q30, произведение в 64 битах.
 // Остаток округления идёт в следующий шаг: без него спад замирает, когда шаг
 // меньше младшего разряда, и на тишине стоит сдвиг до 2.7 единицы int16 при 5 Гц.
-void MixBus::apply_highpass(Highpass& hp, uint32_t n_frames) {
+void MixBus::apply_highpass(Highpass& hp, int32_t* l_io, int32_t* r_io, uint32_t n_frames) {
     const int64_t a = hp_a_q30_;
     int32_t xl      = hp.x_l;
     int32_t xr      = hp.x_r;
@@ -216,8 +222,8 @@ void MixBus::apply_highpass(Highpass& hp, uint32_t n_frames) {
     int64_t el      = hp.e_l;
     int64_t er      = hp.e_r;
     for (uint32_t i = 0; i < n_frames; ++i) {
-        const int32_t l     = mix_l_[i];
-        const int32_t r     = mix_r_[i];
+        const int32_t l     = l_io[i];
+        const int32_t r     = r_io[i];
         const int64_t acc_l = a * (static_cast<int64_t>(yl) + l - xl) + el;
         const int64_t acc_r = a * (static_cast<int64_t>(yr) + r - xr) + er;
         yl                  = static_cast<int32_t>(acc_l >> 30);
@@ -226,8 +232,8 @@ void MixBus::apply_highpass(Highpass& hp, uint32_t n_frames) {
         er                  = acc_r - (static_cast<int64_t>(yr) << 30);
         xl                  = l;
         xr                  = r;
-        mix_l_[i]           = yl;
-        mix_r_[i]           = yr;
+        l_io[i]             = yl;
+        r_io[i]             = yr;
     }
     hp.x_l = xl;
     hp.x_r = xr;
@@ -238,15 +244,15 @@ void MixBus::apply_highpass(Highpass& hp, uint32_t n_frames) {
 }
 
 // Усиление блока целиком: авторегулировка и длинное затухание перед концом
-// трека. Одно на блок - шаг между блоками меньше 0.1 дБ.
+// трека.
 void MixBus::apply_level(uint32_t n_frames) {
     constexpr int32_t kUnity = 1 << 12;
     // 2^(i/16) в Q12.
     static constexpr uint16_t kExp[17] = {4096, 4277, 4467, 4664, 4871, 5087, 5312, 5547, 5793, 6049, 6317, 6597, 6889, 7194, 7512, 7845, 8192};
     // Тише -50 дБ от шкалы уровень не меряется: на паузе усиление стоит.
     constexpr uint32_t kGateMs = 10737u;
-    // Сглаживание среднего квадрата: первые 3 с трека - около 0.2 с, дальше
-    // около 3 с (доля 1/2^сдвиг на блок).
+    // Сглаживание среднего квадрата - доля 1/2^сдвиг на блок: при блоке 256
+    // кадров первые 3 с около 0.2 с, дальше около 3 с.
     constexpr uint32_t kFastFrames = 3u * 44100u, kFastShift = 5, kSlowShift = 9;
     constexpr int32_t kMinLog = -2 * 65536, kMaxLog = 3 * 65536; // -12 и +18 дБ
     constexpr int32_t kUpPerFrame = 1, kDownPerFrame = 6;        // 4 и 24 дБ/с
@@ -338,7 +344,7 @@ void MixBus::render(int16_t* dst_interleaved, uint32_t n_frames) {
     for (uint32_t i = 0; i < source_count_; ++i) {
         sources_[i]->render_add(sources_[i]->self, mix_l_, mix_r_, n_frames);
     }
-    if (hp_a_q30_ != 0) apply_highpass(hp_, n_frames);
+    if (hp_a_q30_ != 0) apply_highpass(hp_, mix_l_, mix_r_, n_frames);
     if (auto_volume_ || end_fade_ != 0 || track_gain_ != 4096u) apply_level(n_frames);
 
     if (limiter_) {
@@ -379,35 +385,84 @@ void MixBus::add_machine(int16_t* dst_interleaved, uint32_t n_frames) {
         any |= mix_l_[i] | mix_r_[i];
     }
     if (any == 0) return;
-    if (hp_a_q30_ != 0) apply_highpass(machine_hp_, n_frames);
+    if (hp_a_q30_ != 0) apply_highpass(machine_hp_, mix_l_, mix_r_, n_frames);
     for (uint32_t i = 0; i < n_frames; ++i) {
         dst_interleaved[i * 2 + 0] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 0] + round_q24_8(mix_l_[i])));
         dst_interleaved[i * 2 + 1] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 1] + round_q24_8(mix_r_[i])));
     }
 }
 
-// Кривая x*x*(3-2x) от единицы к нулю за kFadeFrames кадров, как гашение
-// хвоста голоса: без изломов на концах. Счёт затухания и разрывов уже
-// сделан по кадрам до неё.
-void MixBus::apply_fade(int16_t* dst_interleaved, uint32_t n_frames, uint32_t& pos, int8_t& dir) {
+// Живые источники поверх готового буфера: трек в нём уже со своим уровнем,
+// затуханием и глушением. Глушение живых - своим затуханием, по тому же
+// флагу muted_; оно идёт и в тишине: снос трека ждёт его конца (faded()).
+void MixBus::mix_live(int16_t* dst_interleaved, uint32_t n_frames) {
+    if (live_count_ == 0) return;
+    const bool muted = muted_;
+    if (muted != live_muted_) {
+        live_muted_    = muted;
+        live_mute_dir_ = muted ? +1 : -1;
+        if (live_mute_pos_ == kFadeOff) live_mute_pos_ = muted ? 0 : kFadeFrames;
+    }
+    if (live_muted_ && live_mute_pos_ == kFadeFrames) return;
+    std::memset(live_l_, 0, n_frames * sizeof(int32_t));
+    std::memset(live_r_, 0, n_frames * sizeof(int32_t));
+    for (uint32_t i = 0; i < live_count_; ++i) {
+        live_[i]->render_add(live_[i]->self, live_l_, live_r_, n_frames);
+    }
+    int32_t any = live_hp_.x_l | live_hp_.x_r | live_hp_.y_l | live_hp_.y_r;
+    for (uint32_t i = 0; i < n_frames; ++i) {
+        any |= live_l_[i] | live_r_[i];
+    }
+    uint32_t p     = live_mute_pos_;
+    const int8_t d = live_mute_dir_;
+    if (any != 0) {
+        if (hp_a_q30_ != 0) apply_highpass(live_hp_, live_l_, live_r_, n_frames);
+        for (uint32_t i = 0; dst_interleaved != nullptr && i < n_frames; ++i) {
+            int32_t l = round_q24_8(live_l_[i]);
+            int32_t r = round_q24_8(live_r_[i]);
+            if (p != kFadeOff) {
+                const int32_t g = fade_gain(p);
+                l               = (l * g) >> 15;
+                r               = (r * g) >> 15;
+                fade_step(p, d);
+            }
+            dst_interleaved[i * 2 + 0] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 0] + l));
+            dst_interleaved[i * 2 + 1] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 1] + r));
+        }
+    }
+    if (p == live_mute_pos_ && p != kFadeOff) {
+        for (uint32_t i = 0; i < n_frames; ++i) {
+            fade_step(p, d);
+        }
+    }
+    // Нарастание дошло до полной громкости - затухания больше нет.
+    if (d < 0 && p == 0) {
+        p              = kFadeOff;
+        live_mute_dir_ = +1;
+    }
+    live_mute_pos_ = p;
+}
+
+// Кривая x*x*(3-2x) от единицы к нулю за kFadeFrames кадров: без изломов
+// на концах. Полка и разрывы уже посчитаны по кадрам до неё.
+int32_t MixBus::fade_gain(uint32_t pos) {
     // t^2 (3K - 2t) при t = K равно K^3, и чтобы это дало ровно Q15, делить
-    // надо на K^3/32768. Деление, а не сдвиг: K больше не степень двойки.
-    // Считается вне цикла отсчётов и только на кадрах затухания.
+    // надо на K^3/32768. Деление, а не сдвиг: K не степень двойки.
     constexpr int32_t kFadeDiv = static_cast<int32_t>(static_cast<uint64_t>(kFadeFrames) * kFadeFrames * kFadeFrames / 32768u);
     static_assert(static_cast<uint64_t>(kFadeDiv) * 32768u == static_cast<uint64_t>(kFadeFrames) * kFadeFrames * kFadeFrames,
                   "the cube of the fade length must divide by 2^15, otherwise the curve never reaches one");
+    const int32_t t = pos < kFadeFrames ? static_cast<int32_t>(kFadeFrames - pos) : 0; // K..0
+    return (t * t * (3 * static_cast<int32_t>(kFadeFrames) - 2 * t)) / kFadeDiv;       // Q15
+}
+
+void MixBus::apply_fade(int16_t* dst_interleaved, uint32_t n_frames, uint32_t& pos, int8_t& dir) {
     uint32_t p     = pos;
     const int8_t d = dir;
     for (uint32_t i = 0; i < n_frames; ++i) {
-        const int32_t t            = p < kFadeFrames ? static_cast<int32_t>(kFadeFrames - p) : 0;          // K..0
-        const int32_t g            = (t * t * (3 * static_cast<int32_t>(kFadeFrames) - 2 * t)) / kFadeDiv; // Q15
+        const int32_t g            = fade_gain(p);
         dst_interleaved[i * 2 + 0] = static_cast<int16_t>((dst_interleaved[i * 2 + 0] * g) >> 15);
         dst_interleaved[i * 2 + 1] = static_cast<int16_t>((dst_interleaved[i * 2 + 1] * g) >> 15);
-        if (d > 0) {
-            if (p < kFadeFrames) ++p;
-        } else if (p > 0) {
-            --p;
-        }
+        fade_step(p, d);
     }
     // Нарастание дошло до полной громкости - затухания больше нет. Снимается
     // после буфера, а не в цикле: kFadeOff внутри дал бы нулевую кривую, и
@@ -419,4 +474,4 @@ void MixBus::apply_fade(int16_t* dst_interleaved, uint32_t n_frames, uint32_t& p
     pos = p;
 }
 
-} // namespace soundsinth::mixbus
+} // namespace soundsinth::audio

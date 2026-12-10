@@ -1,2 +1,10 @@
 *libgcc.a:_arm_addsubdf3.o(.text*)
-*(EXCLUDE_FILE(*libgcc.a: *libc.a: *lib*_a-mem*.o *libm.a: *libsoundsinth_bdi.a:* *libymfm.a:ymfm_batch_hot.cpp.obj) .text*)
+/* Из флеша код YM2151 (OPM) и AY теряет на промахах кэша XIP 8% ядра на паре
+   YM2151 с AY, поэтому оба объекта исключены из .text ниже. ay_chip.cpp.obj
+   уходит в .data и лежит в SRAM всегда: AY нужен почти каждому треку и
+   живому чипу машины. ymfm_opm.cpp.obj - код, загружаемый в окно сменного
+   кода; здесь перечислена его часть, которая остаётся во флеше и доступна
+   без загрузки окна: создание, сброс, таймеры, сохранение состояния, счёт по
+   отсчётам чипа. */
+*libymfm.a:ymfm_opm.cpp.obj(.text.*save_restore* .text.*engine_timer_expired* .text.*render_clocked* .text.*C2E* .text.*C1E* .text.*5clockEm .text.*output_4op* .text._ZN4ymfm6ym2151* .text.*ymfm_interface* .text.*engine_mode_write* .text.*5resetEv .text.*assign_operators* .text.*6outputERNS* .text.*5writeEth .text.*compute_phase_step* .text.*clock_envelope* .text.*compute_volume* .text.*update_timer* .text.*set_reset_status* .text.*set_irq_mask* .text.*fill_key_code_steps* .text.*set_tables* .text.*engine_check_interrupts* .text.*operator_map* .text.*debug_* .text.*sample_rate*)
+*(EXCLUDE_FILE(*libgcc.a: *libc.a: *lib*_a-mem*.o *libm.a: *libsoundsinth_bdi.a:* *libymfm.a:ymfm_batch_hot.cpp.obj *libymfm.a:ymfm_opm.cpp.obj *libsoundsinth_chips.a:ay_chip.cpp.obj) .text*)

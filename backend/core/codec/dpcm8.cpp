@@ -3,7 +3,7 @@
 
 #include <iterator>
 
-namespace soundsinth::dpcm8 {
+namespace soundsinth::codec::dpcm8 {
 
 uint8_t quantize_sample(int16_t sample, const Dpcm8State& state) {
     const int32_t residual = static_cast<int32_t>(sample) - static_cast<int32_t>(state.predictor);
@@ -54,4 +54,4 @@ void decode_block(const int8_t* dpcm_in, uint32_t sample_count, Dpcm8State state
     }
 }
 
-} // namespace soundsinth::dpcm8
+} // namespace soundsinth::codec::dpcm8

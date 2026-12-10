@@ -37,7 +37,12 @@ inline constexpr uint8_t kMouseWheelStep    = 0x10;
 
 void mouse_reset();
 void mouse_move(int8_t dx, int8_t dy);
-void mouse_set_buttons(uint8_t mask); // разряды kMouseButton*, ноль - нажата
+// Кнопки мыши source (интерфейс USB): разряды kMouseButton*, ноль - нажата.
+// Порт видит нажатое у любой: отчёт второй мыши не отпускает кнопку первой.
+inline constexpr uint8_t kMouseSources = 8;
+void mouse_set_buttons(uint8_t mask, uint8_t source = 0);
+// Кнопки от геймпадов, единица - нажата: складываются с кнопками мыши USB.
+void mouse_set_pad_buttons(uint8_t pressed);
 // Щелчки колеса, счётчик переполняется.
 void mouse_wheel(int8_t clicks);
 
@@ -45,5 +50,11 @@ const uint8_t* mouse_page();
 
 void mouse_attach();
 void mouse_detach();
+bool mouse_attached();
+// Настройка USB_MOUSE (в конфигураторе - всегда): без неё порт не берёт ни
+// мышь USB, ни мышь от геймпада - у машины может быть своя мышь Kempston. С
+// ней порт за платой и без мыши: кнопки отпущены, координаты стоят.
+void mouse_set_allowed(bool on);
+bool mouse_allowed();
 
 } // namespace devices::hid

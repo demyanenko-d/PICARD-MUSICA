@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "player/audio/sequencer_task.h"
 
-#include "player/config.h"
+#include "player/base/config.h"
 
 namespace player::audio {
 

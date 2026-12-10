@@ -1,11 +1,30 @@
 /*
- * ui.c - экран плеера 0.5.
+ * ui.c - экран плеера.
  *
  * Дека распаковывается из пререндера один раз, дальше рисуются только
  * поля, и только когда значение изменилось. Анимация (строка инфо, строка
  * чипов, VU, спектр) идёт от ui_update, его зовут на каждом круге главного
  * цикла; рисует он не чаще раза в кадр.
  */
+
+/* Код файла - в странице интерфейса: снаружи его зовут переходники под
+   именами без суффикса _b, здесь - реализации. */
+#define ui_init ui_init_b
+#define ui_update ui_update_b
+#define ui_draw_path ui_draw_path_b
+#define ui_draw_entry ui_draw_entry_b
+#define ui_entry_attr ui_entry_attr_b
+#define ui_scroll_list ui_scroll_list_b
+#define ui_set_file ui_set_file_b
+#define ui_set_repeat ui_set_repeat_b
+#define ui_flash ui_flash_b
+#define ui_alarm ui_alarm_b
+#define ui_help ui_help_b
+#define ui_volume ui_volume_b
+#define ui_scrollbar ui_scrollbar_b
+#define ui_plate_counts ui_plate_counts_b
+#define ui_plate_pos ui_plate_pos_b
+#define plat_track_meta plat_track_meta_b
 
 #include <stddef.h>
 #include <string.h>
@@ -14,28 +33,34 @@
 
 extern const u8 ui_deck[];      /* экран 6912 байт, PackBits */
 extern const u8 ui_seg7[];      /* 0-9 : /, по 15 байт: строки 1..15 */
-extern const u8 ui_digits4[];   /* 0-9 : /, по 6 байт: строки 1..6 */
+extern const u8 ui_font35[];    /* знаки 3x5 по 5 байт */
+/* Коды шрифта 3x5 - номера знаков в шрифте: 0..9, двоеточие, косая, пробел, буквы. */
+enum { F35_COLON = 10, F35_SLASH, F35_SPACE, F35_C, F35_D, F35_E, F35_F, F35_H, F35_I, F35_L, F35_P, F35_R, F35_S, F35_U };
 extern const u8 ui_repeat[];    /* 4 значка 16x8, по 16 байт */
 extern const u8 fw_font[];    /* по строкам: [строка 1..7 - 1][код] */
 
-/* ui6.s: текст 6x8 поверх с пикселя ui6_x строки знакомест ui6_row;
+/* Текст 6x8 поверх с пикселя ui6_x строки знакомест ui6_row;
    адрес байта знакоместа col строки пикселей y. */
 extern u8 ui6_x, ui6_row, ui6_max;
 void ui_puts6(const char *s);
 u8 *scr(u8 col, u8 y);
-/* ui6.s: строка браузера из ui6_buf - n символов, знакоместа 1..30. */
+/* Строка браузера из ui6_buf - n символов, знакоместа 1..30. */
 extern char ui6_buf[UI_PATH_CHARS];
+extern u8 ui6_ext;              /* ui_line6 рисует и колонку 36..39 */
 void ui_line6(u8 row, u8 n);
+/* ui_frame из прерывания, со страницей интерфейса. */
+void ui_frame_isr(void);
+void ui_frame(void);
 
-/* dots.s: строка инфо - буфер 74 x 7 точек. */
+/* Строка инфо - буфер 74 x 7 точек. */
 void dots_init(void);
 void dots_clear(void);
 void dots_draw(u8 off);
 void dots_hscroll(u8 column);
 void dots_lift(void);
 void dots_put(u8 col, u8 bits);
-void spec_tick(void);           /* dots.s */
-void vu_tick(void);             /* dots.s */
+void spec_tick(void);
+void vu_tick(void);
 
 #define ATTR(row, col) (*(u8 *)(0x5800u + (u16)(row) * 32u + (col)))
 
@@ -45,8 +70,9 @@ void vu_tick(void);             /* dots.s */
 #define A_LAMP_OFF  0x10        /* бумага красная */
 #define A_LAMP_ON   0x20        /* бумага зелёная */
 #define A_PLAYING   0x30        /* чёрным по жёлтому */
-#define A_CURSOR    0x4F        /* белым по синему */
-#define A_CURSOR_PLAYING 0x4E   /* жёлтым по синему */
+#define A_CURSOR    0x07        /* белым по чёрному */
+#define A_CURSOR_PLAYING 0x06   /* жёлтым по чёрному */
+#define A_DIR       0x29        /* каталог и образ TRD/SCL: синим по голубому */
 #define A_DECK      0x38        /* кнопки: чёрные чернила по белой бумаге */
 #define A_RED       0x3A        /* горящая кнопка - чернила цветом */
 #define A_GREEN     0x3C
@@ -62,19 +88,26 @@ void vu_tick(void);             /* dots.s */
 
 /* Поля деки. */
 #define STATUS_X    2
-#define FORMAT_X    72
-#define REPEAT_COL  14
+/* Строка режимов: громкость, AUTO, повтор - левее часов. */
+#define VOL_COL     9           /* громкость x = 73..89, AUTO x = 92..106 */
+#define REPEAT_COL  15          /* значок до x = 133: правый край по R, как динамик по L */
 #define CLOCK_COL   17          /* 11 знакомест: мм:сс/мм:сс */
 #define CPU_COL     12
 #define CH_COL      15
 #define BAR_X       138         /* прогресс: x = 138..220, y = 19..20 */
 #define BAR_W       83
 /* VU (рамка x = 79..128, L от 102 влево, R от 105 вправо) и спектр (полосы
-   x = 2 + 4i, y = 9..31) рисует dots.s, их размеры - там. */
+   x = 2 + 4i, y = 9..31) рисуются из прерывания кадра. */
 #define CHIP_ROW    3           /* строка чипов: x = 72..223 */
 #define CHIP_X      72
 #define CHIP_W      152
 #define TYPE_ROW    6
+
+/* Номер плеера: пункт PLAYER строки сведений и надпись на деке. */
+#define UI_VERSION  "0.6"
+
+/* Маска точки x в байте. */
+static const u8 s_dot[8] = {0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01};
 
 /* Браузер: текст с x = 8, атрибут столбцов 1..30 - рамка панели не
    перекрашивается. */
@@ -83,9 +116,9 @@ void vu_tick(void);             /* dots.s */
 #define PATH_ROW    9
 #define LIST_ROW    10
 
-/* Высокая память 0xB7C0..0xBAFF (crt0.s): метаданные трека и состояние
-   анимации. Буфер и таблицы точек - 0xBB00..0xBB67 (dots.s). */
-#define TAGS        6           /* 0x10..0x14 и 0x17 */
+/* Высокая память 0xB7C0..0xBAFF: метаданные трека и состояние анимации.
+   Буфер и таблицы точек - 0xBB00..0xBB67. */
+#define TAGS        6           /* 0x10..0x14; 0x17 и 0x18 - одно место */
 #define TAG_LEN     80
 #define CHIPS       8
 typedef struct {
@@ -100,6 +133,8 @@ typedef struct {
     u8   vu[2];
     char text[64];              /* строка инфо, собранная из чисел */
     char chips[64];             /* строка чипов */
+    char fmt[4];                /* метка формата, хвост нулями */
+    u8   ver[2];                /* версия формата BCD: младший байт, старший */
 } HiRam;
 extern HiRam ui_hi;            /* 0xB7C0, адрес задан в dots.s */
 /* dots.s берёт поля спектра по смещениям, а хвост HiRam с 0xBAE0 - под
@@ -133,6 +168,8 @@ static void text6(u8 x, u8 row, const char *s, u8 max)
     ui6_max = max;
     ui_puts6(s);
 }
+
+static void draw_volume(void);
 
 /* Деку из ui_deck на экран. PackBits: n < 0x80 - n + 1 байт как есть,
    иначе следующий байт n - 0x7F раз; до конца атрибутов, 0x5B00. */
@@ -231,7 +268,7 @@ static void digits2(u8 *g, u8 v)
     g[1] = v;
 }
 
-/* Пара цифр 4x8 одним байтом в знакоместе col строки 1 (y = 9..14). */
+/* Пара цифр 3x5 одним байтом в знакоместе col, y = 10..14 (низ строки 1). */
 static void pair4(u8 col, u8 v)
 {
     const u8 *hi, *lo;
@@ -239,10 +276,62 @@ static void pair4(u8 col, u8 v)
     u8 *p;
     if (v > 99) v = 99;
     digits2(d, v);
-    hi = ui_digits4 + (u16)d[0] * 6u;
-    lo = ui_digits4 + (u16)d[1] * 6u;
-    p = scr(col, 9); /* y = 9..14 - одно знакоместо */
-    for (r = 0; r < 6; ++r, p += 256) *p = (u8)((hi[r] & 0xF0) | (lo[r] & 0x0F));
+    hi = ui_font35 + (u16)d[0] * 5u;
+    lo = ui_font35 + (u16)d[1] * 5u;
+    p = scr(col, 10);
+    for (r = 0; r < 5; ++r, p += 256) *p = (u8)((hi[r] & 0xF0) | (lo[r] & 0x0F));
+}
+
+/* -- Плашка браузера: чёрная полоса y = 65..71 --
+ *
+ * Знаки 3x5 на y = 66..70, по два в байт, белым: бумага сквозь чернила,
+ * байт - инверсия глифов. Слева каталоги и файлы, справа место курсора.
+ * Пишутся только байты, где пара знаков сменилась: шаг курсора - обычно
+ * один байт. */
+#define PLATE_L_COL   1
+#define PLATE_L_CHARS 24
+#define PLATE_R_COL   25
+#define PLATE_R_CHARS 12
+
+/* Знаки плашки, что на экране, вывод пар и число в цифры. */
+extern u8 plate_want[PLATE_L_CHARS + PLATE_R_CHARS], plate_have[PLATE_L_CHARS + PLATE_R_CHARS];
+void plate_put(u8 col, u8 idx);
+u8 *plate_dec(u16 v, u8 *d);
+
+static u8 *plate_word(u8 *d, u16 v, const u8 *word, u8 len)
+{
+    d = plate_dec(v, d);
+    *d++ = F35_SPACE;
+    memcpy(d, word, len);
+    /* Одна штука - без S. */
+    return d + len - (v == 1 ? 1 : 0);
+}
+
+void ui_plate_counts(u16 dirs, u16 files)
+{
+    static const u8 s_dirs[] = {F35_D, F35_I, F35_R, F35_S};
+    static const u8 s_files[] = {F35_F, F35_I, F35_L, F35_E, F35_S};
+    u8 *d = plate_want;
+    if (dirs) d = plate_word(d, dirs, s_dirs, sizeof(s_dirs));
+    if (dirs && files) { *d++ = F35_SPACE; *d++ = F35_SPACE; }
+    if (files) d = plate_word(d, files, s_files, sizeof(s_files));
+    memset(d, F35_SPACE, (u8)(plate_want + PLATE_L_CHARS - d));
+    plate_put(PLATE_L_COL, 0);
+}
+
+void ui_plate_pos(u16 pos, u16 total)
+{
+    u8 n[PLATE_R_CHARS], *d = n, k;
+    if (pos) {
+        d = plate_dec(pos, d);
+        *d++ = F35_SLASH;
+        d = plate_dec(total, d);
+    }
+    /* Вправо: пробелы впереди. */
+    k = (u8)(d - n);
+    memset(plate_want + PLATE_L_CHARS, F35_SPACE, (u8)(PLATE_R_CHARS - k));
+    memcpy(plate_want + PLATE_L_CHARS + PLATE_R_CHARS - k, n, k);
+    plate_put(PLATE_R_COL, PLATE_L_CHARS);
 }
 
 /* мм:сс/мм:сс; неизвестная длительность - 00:00. Рисуются только
@@ -309,7 +398,7 @@ static void btn(u8 col, u8 attr)
 }
 
 /* Статус. */
-static const char s_stop[] = "STOP", s_pause[] = "PAUSE";
+static const char s_stop[] = "STOP", s_pause[] = "PAUSE", s_blank[] = "";
 static const char *const s_states[] = {"LOAD", "PLAY", "END", "ERROR"};
 
 /* Статус словом и кнопками: играть нечего - STOP красная; грузится и пауза -
@@ -319,54 +408,75 @@ static void draw_status(const char *s)
     clear6(0, 0, 4, 0x80);
     text6(STATUS_X, 0, s, 5);
     btn(BTN_STOP, s == s_stop || s == s_states[BUS_STATE_ENDED] || s == s_states[BUS_STATE_FAILED] ? A_RED : A_DECK);
-    btn(BTN_PLAY, s == s_states[BUS_STATE_PLAYING] ? A_GREEN : s == s_states[BUS_STATE_LOADING] || s == s_pause ? A_YELLOW : A_DECK);
+    btn(BTN_PLAY, s == s_states[BUS_STATE_PLAYING] ? A_GREEN : s == s_states[BUS_STATE_LOADING] || s == s_pause || s == s_blank ? A_YELLOW : A_DECK);
+}
+
+/* Строка типа: подпись слева, справа формат и размер файла. Размер -
+   шесть знаков вплотную к правому краю, четыре под число и два под
+   единицу (" 450KB", "1.25MB", "11.5MB"); формат - вправо до знака перед
+   ним: с размером не скачет. Подписи байты 0..18, формату с размером
+   19..27. */
+#define FORMAT_COL  19
+#define SIZE_X      186
+#define FORMAT_END  (SIZE_X - 6)
+static char s_size_text[7];
+static char s_fmt[5];
+
+static void draw_tail(void)
+{
+    u8 n = 0;
+    while (s_fmt[n]) ++n;
+    while (n && s_fmt[n - 1u] == ' ') --n;
+    clear6(TYPE_ROW, FORMAT_COL, 28 - FORMAT_COL, 0);
+    text6((u8)(FORMAT_END - n * 6u), TYPE_ROW, s_fmt, n);
+    text6(SIZE_X, TYPE_ROW, s_size_text, 6);
 }
 
 /* Формат: до n (не больше 4) символов s или до нуля. */
-static void draw_format(const char *s, u8 n)
+static void set_format(const char *s, u8 n)
 {
-    clear6(0, FORMAT_X / 8u, 4, 0);
-    text6(FORMAT_X, 0, s, n);
+    u8 i;
+    for (i = 0; i < n && s[i]; ++i) s_fmt[i] = s[i];
+    s_fmt[i] = 0;
 }
 
-/* Размер играющего файла - в правом углу строки типа: шесть знаков,
-   четыре под число и два под единицу (" 450KB", "1.25MB", "11.5MB"),
-   чтобы не скакал. Рисуется раз на файл (ui_set_file); строка типа его
-   угол не трогает: ей байты 0..22, размеру 23..27. */
-#define SIZE_X      186
-#define SIZE_COL    23
-static char s_size_text[7];
+static void draw_format(const char *s, u8 n)
+{
+    set_format(s, n);
+    draw_tail();
+}
 
 static void type_line(const char *s)
 {
-    clear6(TYPE_ROW, 0, SIZE_COL, 0x80);
-    text6(2, TYPE_ROW, s, (SIZE_X - 2) / 6);
+    clear6(TYPE_ROW, 0, FORMAT_COL, 0x80);
+    text6(2, TYPE_ROW, s, (FORMAT_COL * 8 - 2) / 6);
 }
 
-/* -- Строка инфо --
- *
- * Пункты по кругу, пустые пропускаются. Короткий текст стоит 5 секунд,
- * длинный прокручивается до конца и стоит секунду.
- */
+/* -- Строка инфо: пункты по кругу, пустые пропускаются -- */
 
-enum { IT_TITLE, IT_AUTHOR, IT_GAME, IT_SYSTEM, IT_DATE, IT_PROGRAM, IT_FORMAT, IT_FILE, IT_COUNT,
-       IT_BOARD = IT_COUNT, IT_PLAYER, IT_KEYS, IT_ALARM };
+enum { IT_TITLE, IT_AUTHOR, IT_GAME, IT_SYSTEM, IT_DATE, IT_PROGRAM, IT_FORMAT, IT_CHIPS, IT_FILE, IT_COUNT,
+       IT_BOARD = IT_COUNT, IT_PLAYER, IT_KEYS, IT_ALARM, IT_VOLUME, IT_AUTO };
 
 static const char *const s_labels[] = {
-    "TITLE", "AUTHOR", "GAME", "SYSTEM", "DATE", "PROGRAM", "FORMAT", "FILE",
-    "BOARD TYPE", "PLAYER", "HOTKEY", "ERROR",
+    "TITLE", "AUTHOR", "GAME", "SYSTEM", "DATE", "PROGRAM", "FORMAT", "CHIPS", "FILE",
+    "BOARD TYPE", "PLAYER", "HOTKEY", "ERROR", "VOLUME", "AUTO VOLUME",
 };
 
-/* Клавиши по одной на пункт: [Спектрум] [USB], общая - одна. */
+/* Клавиши по одной на пункт: [Спектрум] [USB], общая - одна. HELP
+   первой в круге. */
 static const char *const s_keys[] = {
-    "PLAY [ENTER]",
+    "HELP [H]",
+    "PLAY, PAUSE ON PLAYING [ENTER] [FIRE]",
     "PARENT FOLDER [CS+0] [BACKSPACE]",
-    "NEXT TRACK [SPACE]",
-    "PAUSE [P]",
-    "FORWARD [F]",
-    "REPEAT MODE [M]",
-    "UP/DOWN [CS+7/CS+6] [UP/DOWN]",
-    "PAGE UP/DOWN [CS+5/CS+8] [LEFT/RIGHT]",
+    "NEXT TRACK [SPACE] [FIRE2]",
+    "PREVIOUS TRACK, AFTER 3 S RESTART [B]",
+    "STOP [CS+SPACE] [ESC]",
+    "FORWARD [F] [FIRE3]",
+    "REPEAT MODE [M] [FIRE4]",
+    "VOLUME [V], THEN UP/DOWN, AUTO VOLUME LEFT/RIGHT",
+    "JUMP TO NAME [SS+LETTER]",
+    "UP/DOWN [CS+7/CS+6] [Q/A] [UP/DOWN]",
+    "PAGE UP/DOWN [CS+5/CS+8] [O/P] [LEFT/RIGHT]",
 };
 #define KEYS_N (sizeof(s_keys) / sizeof(s_keys[0]))
 
@@ -382,12 +492,18 @@ static u8 s_in, s_out;          /* шагов подъёма: въезд и ух
 static volatile bool_t s_paused;    /* главный цикл готовит пункт */
 static volatile bool_t s_need_next; /* пункт кончился, нужен следующий */
 static u16 s_shifts;            /* сдвигов влево: хвост длинного пункта */
+/* Справка по H: 1 - строка ждёт ухода пункта, 2 - на экране. Прерванный
+   пункт и клавиша круга - чтобы круг пошёл дальше с них. */
+static u8 s_help, s_help_key, s_help_next, s_resume, s_resume_key; /* с нуля: без начальных значений */
+static u8 s_lift;               /* кадров на ряд подъёма: у справки 1 */
 static u16 s_timer;
 static u8 s_acc;                /* кадров с прошлого шага */
 
 static const char *s_alarm;
+static u8 s_vol = UI_VOL_MAX;   /* громкость 1..UI_VOL_MAX */
+static bool_t s_vol_auto;       /* AUTO VOLUME */
+static bool_t s_vol_none;       /* плата громкость не умеет */
 static const char *s_file;     /* играющий файл; 0 - ещё не запускали */
-static u32 s_file_size;
 static u8 s_seq;                /* bus_track_seq, по которому собраны метаданные */
 
 /* Следующий столбец точек: биты 0..6 - строки шрифта 1..7. Пробел - 3
@@ -419,9 +535,37 @@ static u16 text_cols(void)
     return n;
 }
 
-/* Подписи параметров трека (кадр 0x02): MIDI и трекер. */
+/* Шаги громкости: доля амплитуды и децибелы. */
+static const char *const s_vol_text[UI_VOL_MAX] = {
+    "5%  -26 DB", "10%  -20 DB", "20%  -14 DB", "35%  -9 DB", "50%  -6 DB", "70%  -3 DB", "100%  0 DB",
+};
+
+/* Подписи параметров трека (тип 0x02): MIDI, трекер, MP3. */
 static const char *const s_params_mid[] = {" TRK ", " PPQ ", " BPM", 0};
 static const char *const s_params_trk[] = {" CH SPD ", " ", " BPM ", " POS", 0};
+static const char *const s_params_mp3[] = {" KBPS ", " HZ", 0}; /* каналы - только MONO */
+
+/* Строка 0x19: чипы с частотами и частота кадров, готовым текстом с платы. */
+static char s_chip_line[64];
+static u8 s_chip_line_len;
+
+/* Метка формата и версия (если есть): "YM 5", "PT3 3.7", "VGM 1.71". */
+static char *put_format(char *d)
+{
+    u8 i;
+    for (i = 0; i < 4 && HI->fmt[i]; ++i) *d++ = HI->fmt[i];
+    if (HI->ver[1] || HI->ver[0]) {
+        *d++ = ' ';
+        if (HI->ver[1] >> 4) *d++ = (char)('0' + (HI->ver[1] >> 4));
+        *d++ = (char)('0' + (HI->ver[1] & 0x0F));
+        if (HI->ver[0]) {
+            *d++ = '.';
+            *d++ = (char)('0' + (HI->ver[0] >> 4));
+            if (HI->ver[0] & 0x0F) *d++ = (char)('0' + (HI->ver[0] & 0x0F));
+        }
+    }
+    return d;
+}
 
 /* Текст пункта; FALSE - пункт пустой. */
 static bool_t item_text(u8 it)
@@ -434,7 +578,7 @@ static bool_t item_text(u8 it)
         d = put_str(d, bus_board_found ? bus_board_name : "NO BOARD");
         break;
     case IT_PLAYER:
-        d = put_str(d, "\x0e UGLY PLAYER 0.5");
+        d = put_str(d, "\x0e UGLY PLAYER " UI_VERSION);
         break;
     case IT_KEYS:
         d = put_str(d, s_keys[s_key]);
@@ -442,21 +586,38 @@ static bool_t item_text(u8 it)
     case IT_ALARM:
         d = put_str(d, s_alarm);
         break;
+    case IT_VOLUME:
+        d = put_str(d, s_vol_none ? "NOT SUPPORTED" : s_vol_text[s_vol - 1u]);
+        break;
+    case IT_AUTO:
+        d = put_str(d, s_vol_auto ? "ON" : "OFF");
+        break;
     case IT_FORMAT: {
-        /* Числа BCD по 4 байта, за каждым подпись. */
-        const char *const *f = HI->klass == 2 ? s_params_mid : s_params_trk;
+        /* Метка и версия формата у всей музыки; у трекера, .mid и MP3 за
+           ними числа BCD по 4 байта, за каждым подпись. */
+        const char *const *f = HI->klass == 2 ? s_params_mid : HI->klass == 4 ? s_params_mp3 : s_params_trk;
         const u8 *p = HI->params;
-        if (HI->params_len < 12) return FALSE;
+        d = put_format(d);
+        if (d == HI->text) return FALSE;
+        if (HI->klass == 3 || HI->params_len < 12) break;
+        d = put_str(d, "  ");
         for (; *f; ++f, p += 4) {
             d = put_bcd(d, p);
             d = put_str(d, *f);
         }
+        /* Третье число MP3 - каналы: стерео не пишется, у одного - MONO. */
+        if (HI->klass == 4 && p[0] == 1 && !p[1] && !p[2] && !p[3]) d = put_str(d, " MONO");
         break;
     }
+    case IT_CHIPS:
+        /* Чипы с частотами и частота кадров - строка 0x19 с платы. */
+        s_text = s_chip_line;
+        s_text_len = s_chip_line_len;
+        return (bool_t)(s_text_len > 1);
     case IT_FILE:
+        /* Имя без размера: трек на экране вместо браузера. */
+        if (!s_file) return FALSE;
         d = put_str(d, s_file);
-        d = put_str(d, "  ");
-        d = put_u32(d, s_file_size);
         break;
     default:
         /* Пустые и односимвольные теги - мимо круга. */
@@ -473,9 +634,6 @@ static bool_t item_text(u8 it)
     }
     return TRUE;
 }
-
-/* Перерисовка строки инфо - сразу после прерывания кадра: луч ещё в
-   бордюре и до y = 35 не дойдёт, пока строка рисуется, - без разрыва. */
 
 /* Пункт поднимается снизу (ряд точек за LIFT_FRAMES кадров) и стоит:
    короткий 5 секунд, длинный 3. Хвост длинного въезжает справа (точка за 2
@@ -500,10 +658,13 @@ static void start_item(u8 it)
     s_out = 7;
     s_shifts = cols > DOTS_COLS ? cols - DOTS_COLS : 0;
     s_timer = cols > DOTS_COLS ? 150 : 250;
-    s_acc = LIFT_FRAMES - 1;    /* первый ряд - в следующем кадре */
+    s_lift = s_help == 2 || it >= IT_VOLUME ? 1 : LIFT_FRAMES;
+    s_acc = s_lift - 1;         /* первый ряд - в следующем кадре */
     s_need_next = FALSE;
     s_paused = FALSE;
-    type_line(s_labels[it]);
+    /* У MP3 (класс 4) на месте игры - альбом; у чипа (класс 3) на месте
+       программы - где модуль нашёлся в файле (тип 0x18). */
+    type_line(it == IT_GAME && HI->klass == 4 ? "ALBUM" : it == IT_PROGRAM && HI->klass == 3 ? "FOUND" : s_labels[it]);
 }
 
 /* Следующий непустой пункт круга. */
@@ -511,9 +672,19 @@ static void next_item(void)
 {
     u8 it = s_item, n;
     s_paused = TRUE;            /* item_text меняет текст, который читает кадр */
+    if (s_help == 1) {
+        s_help = 2;
+        s_key = s_help_key;
+        start_item(IT_KEYS);
+        return;
+    }
+    if (s_help == 2) {
+        s_help = 0;
+        it = s_resume;
+        s_key = s_resume_key;
+    }
     if (s_alarm) { start_item(IT_ALARM); return; }
-    /* Играть нечего - до первого файла и когда трек доиграл или не принят, а
-       следующий не запущен: PLAYER, BOARD, клавиши по одной и снова. */
+    /* Играть нечего: трек доиграл, не принят или ещё не запускался. */
     if (!s_file || !bus_session_started || bus_state == BUS_STATE_ENDED || bus_state == BUS_STATE_FAILED) {
         if (it == IT_PLAYER) it = IT_BOARD;
         else if (it == IT_BOARD) { s_key = 0; it = IT_KEYS; }
@@ -538,7 +709,7 @@ static void info_frame(void)
     if (s_paused || s_need_next) return;
     ++s_acc;
     if (s_in) {
-        if (s_acc < LIFT_FRAMES) return;
+        if (s_acc < s_lift) return;
         s_acc = 0;
         dots_draw((u8)(8 - s_in));
         --s_in;
@@ -553,7 +724,7 @@ static void info_frame(void)
         return;
     }
     if (s_out) {
-        if (s_acc < LIFT_FRAMES) return;
+        if (s_acc < s_lift) return;
         s_acc = 0;
         dots_lift();
         --s_out;
@@ -567,13 +738,19 @@ static void info_frame(void)
 static u8 s_line_type, s_line_next;
 static bool_t s_chips_dirty;
 
+u8 ui_chips;
+
 static void meta_clear(void)
 {
     u8 i;
+    ui_chips = 0;
     for (i = 0; i < TAGS; ++i) HI->tag_len[i] = 0;
     for (i = 0; i < CHIPS; ++i) *CHIP(i) = 0;
     HI->params_len = 0;
     HI->klass = 0;
+    HI->ver[0] = HI->ver[1] = 0;
+    for (i = 0; i < 4; ++i) HI->fmt[i] = 0;
+    s_chip_line_len = 0;
     s_line_type = 0;
     s_chips_dirty = TRUE;
 }
@@ -596,17 +773,26 @@ void plat_track_meta(const u8 *frame)
     if (type == 0x01) {
         draw_format((const char *)data, 4);
         HI->klass = data[4];
+        for (i = 0; i < 4; ++i) HI->fmt[i] = (char)data[i];
+        HI->ver[0] = data[5];
+        HI->ver[1] = data[6];
     } else if (type == 0x02) {
         for (i = 0; i < len; ++i) HI->params[i] = data[i];
         HI->params_len = len;
-    } else if ((type >= 0x10 && type <= 0x14) || type == 0x17) {
-        slot = type == 0x17 ? 5 : (u8)(type - 0x10);
+    } else if ((type >= 0x10 && type <= 0x14) || type == 0x17 || type == 0x18) {
+        /* 0x18 - где модуль чипа в файле: место программы, у чипа её нет. */
+        slot = type >= 0x17 ? 5 : (u8)(type - 0x10);
         {
             char *d = TAG(slot) + off;
             for (i = 0; i < len && off + i < TAG_LEN; ++i) *d++ = (char)data[i];
         }
-        if ((u8)(off + i) > HI->tag_len[slot]) HI->tag_len[slot] = (u8)(off + i);
+        /* Блок за TAG_LEN не пишется - и длину не двигает. */
+        if (off < TAG_LEN && (u8)(off + i) > HI->tag_len[slot]) HI->tag_len[slot] = (u8)(off + i);
         if (slot == 5) s_chips_dirty = TRUE;
+    } else if (type == 0x19) {
+        /* Чипы с частотами: блоки строки подряд, лишнее за 64 байтами - мимо. */
+        for (i = 0; i < len && off + i < sizeof(s_chip_line); ++i) s_chip_line[off + i] = (char)data[i];
+        if ((u8)(off + i) > s_chip_line_len) s_chip_line_len = (u8)(off + i);
     } else if (type >= 0x20 && type < 0x20 + CHIPS) {
         slot = (u8)(type - 0x20);
         {
@@ -615,6 +801,7 @@ void plat_track_meta(const u8 *frame)
             *d = 0;
         }
         HI->chip_cnt[slot] = data[15];
+        if (!slot) ui_chips = data[15];
         s_chips_dirty = TRUE;
     }
     /* Последний кадр - круг строки инфо заново, с названия. */
@@ -685,12 +872,12 @@ static void chips_tick(u8 frames)
     chips_draw();
 }
 
-/* -- VU и спектр рисуют vu_tick и spec_tick (dots.s) -- */
+/* -- VU и спектр рисуют vu_tick и spec_tick -- */
 
 /* Раз в кадр из прерывания (fw_irq_hook): строка инфо первой - она ниже
    спектра и VU и должна успеть раньше луча; потом VU и спектр. Главный
    цикл в эти места экрана не пишет. */
-static void ui_frame(void)
+void ui_frame(void)
 {
     info_frame();
     if (bus_session_started) {
@@ -708,11 +895,55 @@ static u8 s_cpu = 0xFF, s_ch = 0xFF;
 static u8 s_solid = 0xFF, s_dotted = 0xFF;
 static bool_t s_lamp;
 
+/* Версии плеера и платы "0.6|0.60" знаками 3x5 под третьей кнопкой,
+   x = 224..255, y = 50..54; номер платы - из её имени, нет платы - только
+   плеер. Черта - три точки через одну: сплошная читается единицей. */
+
+static void draw_version(void)
+{
+    char t[12], *d = t;
+    const char *p = bus_board_name;
+    u8 row[5][4], y, x, k, g, w = 0;
+    const char *c;
+    d = put_str(d, UI_VERSION);
+    if (bus_board_found) {
+        while (*p && *p != 'V') ++p;
+        if (*p) {
+            *d++ = '|';
+            for (++p; d < t + sizeof(t) - 1 && ((*p >= '0' && *p <= '9') || *p == '.'); ++p) *d++ = *p;
+        }
+    }
+    *d = 0;
+    for (c = t; *c; ++c) w = (u8)(w + (*c == '.' ? 2u : 4u));
+    memset(row, 0, sizeof(row));
+    x = (u8)((32u - (w - 1u)) / 2u + 1u);
+    for (c = t; *c; ++c) {
+        if (*c == '.' || *c == '|') {
+            if (*c == '|') ++x;
+            for (y = *c == '.' ? 4u : 0u; y < 5; y = (u8)(y + (*c == '|' ? 2u : 1u))) row[y][x >> 3] |= s_dot[x & 7u];
+            x = (u8)(x + (*c == '|' ? 3u : 2u));
+            continue;
+        }
+        g = (u8)(*c - '0');
+        for (y = 0; y < 5; ++y) {
+            for (k = 0; k < 3; ++k) {
+                if (ui_font35[g * 5u + y] & s_dot[k]) row[y][(u8)(x + k) >> 3] |= s_dot[(u8)(x + k) & 7u];
+            }
+        }
+        x += 4;
+    }
+    for (y = 0; y < 5; ++y) memcpy(scr(28, (u8)(50u + y)), row[y], 4);
+    memset(&ATTR(6, 28), 0x07, 4);
+}
+
 void ui_init(void)
 {
     u8 y;
     dots_init();
     unpack_deck();
+    draw_version();
+    draw_volume();
+    memset(plate_have, 0xFF, sizeof(plate_have));   /* плашка не рисована */
     draw_status(s_stop);
     s_status = s_stop;
     draw_clock(0, 0, 0, 0);
@@ -723,7 +954,7 @@ void ui_init(void)
     __asm__("ld a, #7\n out (#0xFE), a");
     meta_clear();
     next_item();
-    fw_irq_hook = ui_frame;
+    fw_irq_hook = ui_frame_isr;
 }
 
 /* Дописать s в ui6_buf с позиции n, не больше чем до max; новая длина. */
@@ -747,27 +978,154 @@ void ui_draw_path(const char *path, u8 len)
     ui_line6(PATH_ROW, n);
 }
 
+/* Строка списка синяя: каталог или образ TRD/SCL, он открывается как
+   каталог. По строке экрана: цвет курсора меняется без имени. */
+static bool_t s_row_blue[UI_LIST_ROWS];
+
+/* Расширение - образ диска, открываемый как каталог. */
+static bool_t is_image(const char *e)
+{
+    u8 c0 = (u8)(e[0] | 0x20), c1 = (u8)(e[1] | 0x20), c2 = (u8)(e[2] | 0x20);
+    if (e[3]) return FALSE;
+    return (bool_t)((c0 == 't' && c1 == 'r' && c2 == 'd') || (c0 == 's' && c1 == 'c' && c2 == 'l'));
+}
+
+/* Имя до NAME_COLS знаков, длиннее - на знак короче и ~; с NAME_COLS -
+   колонка расширения. Каталог - в скобках, длинный - с ~ перед ]. */
+#define NAME_COLS 36
+
+/* Куски строки - блочными копиями (LDIR), не по знаку. */
 void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
 {
-    u8 n = 0;
+    const char *dot = 0, *p;
+    u8 n, len;
 
-    /* Каталог - в скобках: цвет занят курсором. */
-    if (is_dir) ui6_buf[n++] = '[';
-    n = buf_put(n, name, (u8)(UI_PATH_CHARS - (is_dir ? 1 : 0)));
-    if (is_dir) ui6_buf[n++] = ']';
+    for (p = name; *p; ++p) if (*p == '.') dot = p;
+    if (is_dir) {
+        len = p - name > UI_PATH_CHARS - 2 ? UI_PATH_CHARS - 3 : (u8)(p - name);
+        ui6_buf[0] = '[';
+        memcpy(ui6_buf + 1, name, len);
+        n = (u8)(len + 1);
+        if (len == UI_PATH_CHARS - 3) ui6_buf[n++] = '~';
+        ui6_buf[n++] = ']';
+        s_row_blue[i] = TRUE;
+    } else {
+        if (!dot || dot == name) dot = p;       /* без расширения */
+        len = dot - name > NAME_COLS ? NAME_COLS - 1 : (u8)(dot - name);
+        memcpy(ui6_buf, name, len);
+        n = len;
+        if (dot - name > NAME_COLS) ui6_buf[n++] = '~';
+        s_row_blue[i] = FALSE;
+        if (*dot) {
+            /* Колонка - знаки 36..39: " mod", из четырёх знаков - без
+               пробела. Между именем и ней ui_line6 пишет нули. */
+            ++dot;
+            len = (u8)(p - dot);
+            if (len > 4) len = 4;
+            memcpy(ui6_buf + NAME_COLS, "    ", 4);
+            {
+                /* Заглавными: колонка ровнее. */
+                char *e = ui6_buf + UI_PATH_CHARS - 4 + (len < 4);
+                u8 k;
+                for (k = 0; k < len; ++k) e[k] = dot[k] >= 'a' && dot[k] <= 'z' ? (char)(dot[k] - 32) : dot[k];
+            }
+            ui6_ext = 1;
+            s_row_blue[i] = len == 3 && is_image(dot);
+        }
+    }
     ui_line6((u8)(LIST_ROW + i), n);
     ui_entry_attr(i, mark);
 }
 
-/* Цвет по mark: нет, курсор, играет, курсор на играющем. */
+/* Цвет по mark: нет, курсор, играет, курсор на играющем. Каталог и образ
+   играть не могут: синие только без отметки. */
 static const u8 s_mark_attr[4] = {A_PANEL, A_CURSOR, A_PLAYING, A_CURSOR_PLAYING};
 
 void ui_entry_attr(u8 i, u8 mark)
 {
-    u8 attr = s_mark_attr[mark];
-    u8 *a = &ATTR(LIST_ROW + i, LIST_COL);
-    u8 c;
-    for (c = 0; c < LIST_COLS; ++c) *a++ = attr;
+    u8 attr = mark || !s_row_blue[i] ? s_mark_attr[mark] : A_DIR;
+    memset(&ATTR(LIST_ROW + i, LIST_COL), attr, LIST_COLS);
+}
+
+/* -- Полоса прокрутки: знакоместо 31, y = 81..180; дорожка - точка x = 252,
+   ползунок - x = 251 и 253. Сдвиг на строку окна - шагом остатка без деления,
+   прыжок - делением; перерисовываются только строки, где ползунок был или стал. -- */
+#define SB_Y     81             /* и в ui6.s */
+#define SB_H     100
+#define SB_MIN   4
+#define SB_TRACK 0x08
+#define SB_THUMB 0x14
+
+static u16 s_sb_total, s_sb_range, s_sb_top, s_sb_rem;
+static u8 s_sb_len, s_sb_span, s_sb_pos; /* ползунок: длина, ход, место 0..span */
+
+/* Строки from..to-1 полосы - биты sb_bits. */
+extern u8 sb_bits;
+void sb_rows(u8 from, u8 to);
+#define SB_ROWS(from, to, bits) (sb_bits = (bits), sb_rows((from), (to)))
+
+void ui_scrollbar(u16 top, u16 total)
+{
+    const u8 old = s_sb_pos;
+    bool_t whole = FALSE;
+    u8 a, b, c, l;
+    if (total != s_sb_total) {
+        s_sb_total = total;
+        if (total <= UI_LIST_ROWS) {
+            if (s_sb_len) SB_ROWS(0, SB_H, 0);
+            s_sb_len = 0;
+            return;
+        }
+        s_sb_len = (u8)((u16)(SB_H - 2) * UI_LIST_ROWS / total);
+        if (s_sb_len < SB_MIN) s_sb_len = SB_MIN;
+        s_sb_span = (u8)(SB_H - 2 - s_sb_len);
+        s_sb_range = total - UI_LIST_ROWS;
+        whole = TRUE;
+    }
+    if (!s_sb_len) return;
+    if (top > s_sb_range) top = s_sb_range;
+    if (!whole && top == s_sb_top) return; /* окно на месте */
+    if (!whole && top == s_sb_top + 1u) {
+        /* Строка вниз или вверх - шаг остатка, без деления. */
+        s_sb_top = top;
+        s_sb_rem += s_sb_span;
+        while (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
+    } else if (!whole && top + 1u == s_sb_top) {
+        s_sb_top = top;
+        while (s_sb_rem < s_sb_span) { s_sb_rem += s_sb_range; --s_sb_pos; }
+        s_sb_rem -= s_sb_span;
+    } else {
+        /* Новая длина или прыжок: top * span / range в 16 битах; ход
+           меньше 128 - семь шагов по его битам, остаток меньше range. */
+        s_sb_pos = 0;
+        s_sb_rem = 0;
+        for (b = 0x40; b; b >>= 1) {
+            s_sb_pos <<= 1;
+            s_sb_rem <<= 1;
+            if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
+            if (s_sb_span & b) {
+                s_sb_rem += top;
+                if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
+            }
+        }
+        s_sb_top = top;
+    }
+    l = s_sb_len;
+    c = (u8)(1 + s_sb_pos);
+    if (whole) {
+        SB_ROWS(0, c, SB_TRACK);
+        SB_ROWS(c, (u8)(c + l), SB_THUMB);
+        SB_ROWS((u8)(c + l), SB_H, SB_TRACK);
+        return;
+    }
+    a = (u8)(1 + old);
+    if (c > a) {
+        SB_ROWS(a, c < a + l ? c : (u8)(a + l), SB_TRACK);
+        SB_ROWS(c > a + l ? c : (u8)(a + l), (u8)(c + l), SB_THUMB);
+    } else if (c < a) {
+        SB_ROWS(a > c + l ? a : (u8)(c + l), (u8)(a + l), SB_TRACK);
+        SB_ROWS(c, a < c + l ? a : (u8)(c + l), SB_THUMB);
+    }
 }
 
 void ui_scroll_list(bool_t down)
@@ -783,6 +1141,7 @@ void ui_scroll_list(bool_t down)
         s = scr(LIST_COL, (u8)(src * 8u + 1));
         for (line = 1; line < 8; ++line, d += 256, s += 256) memcpy(d, s, LIST_COLS);
         memcpy(&ATTR(dst, LIST_COL), &ATTR(src, LIST_COL), LIST_COLS);
+        s_row_blue[dst - LIST_ROW] = s_row_blue[src - LIST_ROW];
     }
 }
 
@@ -807,11 +1166,14 @@ static void size_format(u32 size)
         size_digits((u16)kb, 0);
         s_size_text[4] = 'K';
     } else {
-        /* Сотые МБ: 1048576 / 100 = 10485.76. */
-        const u32 h = size / 10486u;
-        if (h < 1000u) size_digits((u16)h, 2);                      /* 1.25 */
-        else if (h < 10000u) size_digits((u16)(h / 10u), 1);        /* 11.5 */
-        else size_digits((u16)(h / 100u > 9999u ? 9999u : h / 100u), 0);
+        /* Целые МБ - kb >> 10, сотые - (kb & 1023) * 100 / 1024, то есть
+           * 25 >> 8: без деления u32 (оно тянет библиотеку SDCC) и без
+           недобора 1 МБ = "0.99MB". Ветка - по целым МБ. */
+        const u16 mb = (u16)(kb >> 10);
+        const u16 h = mb < 100u ? (u16)(mb * 100u + ((((u16)kb & 1023u) * 25u) >> 8)) : 0;
+        if (mb < 10u) size_digits(h, 2);                     /* 1.25 */
+        else if (mb < 100u) size_digits((u16)(h / 10u), 1);  /* 11.5 */
+        else size_digits(mb > 9999u ? 9999u : mb, 0);
         s_size_text[4] = 'M';
     }
     s_size_text[5] = 'B';
@@ -824,16 +1186,15 @@ void ui_set_file(const char *name, u32 size)
 
     for (p = name; *p; ++p) if (*p == '.') dot = p;
     /* Формат по расширению, пока плата не прислала метаданные. */
-    draw_format(dot ? dot + 1 : "", 3);
+    set_format(dot ? dot + 1 : "", 3);
     s_file = name;
-    s_file_size = size;
     size_format(size);
-    clear6(TYPE_ROW, SIZE_COL, 28 - SIZE_COL, 0);
-    text6(SIZE_X, TYPE_ROW, s_size_text, 6);
+    draw_tail();
     s_alarm = 0;
+    s_help = 0;
     meta_clear();
     s_seq = bus_track_seq;
-    s_item = IT_PROGRAM;        /* следующим - FILE */
+    s_item = IT_PROGRAM;        /* следующим - FILE: FORMAT и CHIPS после meta_clear пусты */
     next_item();
 }
 
@@ -862,6 +1223,67 @@ void ui_alarm(const char *text)
     start_item(IT_ALARM);
 }
 
+/* H: пункт уходит вверх сразу, без ожидания, за ним въезжает следующая
+   строка справки; оба подъёма - кадр на ряд. Нажатия чаще ухода только
+   листают номер строки. */
+void ui_help(void)
+{
+    s_paused = TRUE;
+    if (!s_help) {
+        s_resume = s_item;
+        s_resume_key = s_key;
+    }
+    s_help = 1;
+    /* С PLAY: HELP - в конце круга. */
+    s_help_key = (u8)((s_help_next + 1u) % KEYS_N);
+    s_help_next = s_help_key;
+    s_in = 0;
+    s_timer = 0;
+    s_shifts = 0;
+    s_lift = 1;
+    s_paused = FALSE;
+}
+
+/* Значок громкости в строке режимов, на высоте
+   заглавных (y = 2..6): динамик и UI_VOL_MAX мест - до громкости столбик,
+   дальше точка внизу; за ними AUTO 3x5, если включено. */
+static const u8 s_speaker[5] = {0x10, 0x70, 0x70, 0x70, 0x10}; /* x = 73..75 */
+static const u8 s_auto_glyph[5][2] = {
+    {0xEA, 0xEE}, {0xAA, 0x4A}, {0xEA, 0x4A}, {0xAA, 0x4A}, {0xAE, 0x4E},
+};
+
+static void draw_volume(void)
+{
+    u8 y, i, x, row[5];
+    u8 *p;
+    for (y = 0; y < 5; ++y) {
+        row[0] = s_speaker[y];
+        row[1] = row[2] = row[3] = row[4] = 0;
+        for (i = 0; i < UI_VOL_MAX; ++i) {
+            if (i >= s_vol && y != 4u) continue;
+            x = (u8)(5u + i * 2u);
+            row[x >> 3] |= s_dot[x & 7u];
+        }
+        /* AUTO - с x = 92: в байте столбиков четыре последние точки. */
+        if (s_vol_auto) {
+            row[2] |= (u8)(s_auto_glyph[y][0] >> 4);
+            row[3] = (u8)(s_auto_glyph[y][0] << 4 | s_auto_glyph[y][1] >> 4);
+            row[4] = (u8)(s_auto_glyph[y][1] << 4);
+        }
+        p = scr(VOL_COL, (u8)(2u + y));
+        for (i = 0; i < 5; ++i) p[i] = row[i];
+    }
+}
+
+void ui_volume(u8 level, bool_t autov, u8 show)
+{
+    s_vol = level;
+    s_vol_auto = autov;
+    s_vol_none = (bool_t)(show == UI_SHOW_NONE);
+    draw_volume();
+    if (show) start_item(show == UI_SHOW_AUTO ? IT_AUTO : IT_VOLUME);
+}
+
 void ui_update(void)
 {
     /* Не больше раза в кадр; пропущенные кадры анимация догоняет. */
@@ -877,6 +1299,7 @@ void ui_update(void)
     if (bus_board_found != s_lamp) {
         s_lamp = bus_board_found;
         ATTR(7, 1) = s_lamp ? A_LAMP_ON : A_LAMP_OFF;
+        draw_version();
     }
 
     if (s_need_next) next_item();
@@ -888,7 +1311,10 @@ void ui_update(void)
         s_flash_col = 0;
     }
 
-    st = !bus_session_started ? s_stop : bus_state == BUS_STATE_PLAYING && bus_paused ? s_pause : s_states[bus_state];
+    /* Данные файла не приходят - PAUSE мигает: звук ждёт носитель. */
+    st = !bus_session_started ? s_stop
+       : bus_state == BUS_STATE_PLAYING && bus_starved ? ((now & 0x10u) ? s_blank : s_pause)
+       : bus_state == BUS_STATE_PLAYING && bus_paused ? s_pause : s_states[bus_state];
     if (st != s_status) {
         s_status = st;
         draw_status(st);
@@ -905,8 +1331,9 @@ void ui_update(void)
             draw_clock(bus_pos_min, bus_pos_sec, dm, ds);
             solid = bar_frac((u16)bus_pos_min * 60u + bus_pos_sec, (u16)dm * 60u + ds);
         }
-        /* Штриховка - загружено сэмплов; без сэмплов сразу полная. */
-        if (bus_samples == 0) {
+        /* Штриховка - загружено сэмплов, у MP3 - заполнение буфера потока
+           (плата шлёт его тем же кадром); без сэмплов и без буфера полная. */
+        if (bus_samples == 0 && !(bus_psram_valid && bus_psram_total)) {
             dotted = BAR_W;
         } else {
             /* Деление - только при смене счётчика сэмплов. */

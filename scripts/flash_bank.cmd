@@ -1,25 +1,13 @@
 @echo off
 REM ==========================================================================
-REM  flash_bank.cmd [path-to-ssb]  --  flash the SF2 instrument bank over SWD
+REM  flash_bank.cmd [path-to-ssb]  --  flash the .ssb instrument bank over SWD
 REM
 REM  ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns into
-REM  garbage that breaks command parsing. Same rule as build.bat.
+REM  garbage that breaks command parsing.
 REM
-REM  The bank is a SEPARATE flash region, not part of the firmware image.
-REM  Reason: it is ~14 MB against the firmware's ~450 KB, and it changes once
-REM  in a hundred builds. Baking it into the UF2 would make every ordinary
-REM  SWD flash take a minute for nothing.
-REM
-REM  Offset must match SOUNDSINTH_BANK_FLASH_OFFSET in
-REM  backend/ports/rp2350/firmware_config.h -- 1 MB. Firmware lives below
-REM  it, the bank above, and nothing else is in flash.
-REM
-REM  Run this ONCE after baking a new bank. Ordinary firmware flashing
-REM  (flash_zc.cmd / flash_plain.cmd) leaves the bank untouched: it writes
-REM  only the sections the ELF declares, all of which sit below 1 MB.
-REM
-REM  Takes minutes: 14 MB over SWD is not fast. That is the whole point of
-REM  keeping it out of the normal flash cycle.
+REM  The bank is a separate flash region at 1 MB (SOUNDSINTH_BANK_FLASH_OFFSET).
+REM  Firmware flashing writes only ELF sections below 1 MB and leaves it alone.
+REM  Run once after baking a new bank: 15 MB over SWD takes minutes.
 REM ==========================================================================
 setlocal
 

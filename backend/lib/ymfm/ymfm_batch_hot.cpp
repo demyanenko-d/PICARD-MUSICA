@@ -6,8 +6,11 @@
 
 #if defined(_MSC_VER)
 #define BATCH_NOINLINE __declspec(noinline)
+#define BATCH_SMALL
 #else
 #define BATCH_NOINLINE __attribute__((noinline))
+// per call, not per sample: built for size, the file is in SRAM
+#define BATCH_SMALL __attribute__((optimize("Os")))
 #endif
 
 namespace ymfm
@@ -102,21 +105,67 @@ void batch_fill_envelope(batch_op &op, batch_frame const &f, uint32_t limit, uin
 	st.store(op);
 }
 
+BATCH_SMALL void batch_am_row(batch_piece<4> const &p, uint32_t k, uint32_t c, uint32_t n, uint16_t *row)
+{
+	// the envelope without an add, then the add per sample: without SSG-EG
+	// the value is (att >> shift) << 2 below 0x3ff, its clamp cuts nothing
+	uint8_t const *am = p.frame->am + c;
+	bool const shifted = p.lfo != nullptr && bitfield(p.lfo->am_ops, k);
+	uint32_t const quiet = batch_envelope(p.ops[k], 0);
+	if (shifted && !p.fast[k] && quiet != BATCH_ENV_QUIET)
+	{
+		// one value of the envelope: the row in one pass
+		uint32_t const base = (quiet >> 2) + p.ops[k].total_level, shift = p.lfo->am_shift[k];
+		for (uint32_t j = 0; j < n; j++)
+		{
+			uint32_t e = base + (uint32_t(am[j]) << shift);
+			row[j] = uint16_t(((e < 0x3ff) ? e : 0x3ff) << 2);
+		}
+		return;
+	}
+	if (p.fast[k])
+		batch_fill_envelope(p.ops[k], *p.frame, p.limit, p.from, c, c + n, 0, row);
+	else
+		std::fill(row, row + n, uint16_t(quiet));
+	if (shifted)
+	{
+		uint32_t const tl = p.ops[k].total_level, shift = p.lfo->am_shift[k];
+		for (uint32_t j = 0; j < n; j++)
+			if (row[j] != BATCH_ENV_QUIET)
+			{
+				uint32_t e = (row[j] >> 2) + (uint32_t(am[j]) << shift) + tl;
+				row[j] = uint16_t(((e < 0x3ff) ? e : 0x3ff) << 2);
+			}
+		return;
+	}
+	uint32_t last = ~0u, add = 0;
+	for (uint32_t j = 0; j < n; j++)
+	{
+		if (am[j] != last)
+		{
+			last = am[j];
+			add = p.src->am_offset(k, last) + p.ops[k].total_level;
+		}
+		if (row[j] != BATCH_ENV_QUIET)
+		{
+			uint32_t e = (row[j] >> 2) + add;
+			row[j] = uint16_t(((e < 0x3ff) ? e : 0x3ff) << 2);
+		}
+	}
+}
+
 // an operator over a chunk of output samples: the phase, its step and the
 // row of attenuations
 struct op_pass
 {
 	uint32_t ph, step;
 	uint16_t const *env;
+	uint32_t const *base = nullptr;   // PM: the base row of the channel, the step from it by pm
+	batch_pm pm = {};
+	uint32_t const *steps = nullptr;  // PM of operator 1 per chip sample: its steps per output sample
 };
 
 static constexpr uint32_t CHUNK = 32;
-
-// a waveform that is one whole table: the sine, the OPL3 square
-static bool whole_table(wave_ref const &w)
-{
-	return w.imask == 0x3ff && w.mute == 0 && w.shift == 0;
-}
 
 // the attenuation rows of a piece: one value for a slow envelope
 template<uint32_t N>
@@ -124,7 +173,7 @@ static void piece_envelopes(batch_piece<N> const &p, uint16_t (*row)[CHUNK])
 {
 	for (uint32_t k = 0; k < N; k++)
 		if (!p.fast[k])
-			std::fill(row[k], row[k] + CHUNK, uint16_t(p.env[k]));
+			std::fill(row[k], row[k] + std::min(CHUNK, p.to - p.from), uint16_t(p.env[k]));
 }
 
 // the attenuation rows of a chunk: per sample for a fast envelope; restarts -
@@ -134,6 +183,12 @@ static void chunk_envelopes(batch_piece<N> const &p, uint16_t (*row)[CHUNK], uin
 {
 	for (uint32_t k = 0; k < N; k++)
 	{
+		if (bitfield(p.am_rows, k))
+		{
+			if constexpr (N == 4)
+				batch_am_row(p, k, c, n, row[k]);
+			continue;
+		}
 		if (!p.fast[k])
 			continue;
 		if (restarts != nullptr && p.ops[k].ssg != 0)
@@ -166,9 +221,23 @@ static void in_runs(op_pass &o, uint32_t restarts, uint32_t n, Pass &&pass)
 	o.env = env;
 }
 
-// the same without rendering: only the phase moves
+uint32_t batch_pm_sum(batch_pm const &m, uint32_t const *base, uint16_t const *chips, uint32_t n)
+{
+	uint32_t sum = 0;
+	for (uint32_t j = 0; j < n; j++)
+		sum += batch_pm_step(m, base[j]) * ((chips != nullptr) ? uint32_t(chips[j + 1] - chips[j]) : 1u);
+	return sum;
+}
+
+// the same without rendering: only the phase moves; the PM in rows comes
+// only without SSG-EG, so without restarts
 static void skip_runs(op_pass &o, uint32_t restarts, uint32_t n)
 {
+	if (o.base != nullptr)
+	{
+		o.ph += batch_pm_sum(o.pm, o.base, nullptr, n);
+		return;
+	}
 	if (restarts != 0)
 	{
 		uint32_t last = n - 1;
@@ -181,8 +250,9 @@ static void skip_runs(op_pass &o, uint32_t restarts, uint32_t n)
 }
 
 // operator 1 with its feedback into dst: once per output sample, or per chip
-// sample (chips not null) and then the output between the last two
-template<class Wave>
+// sample (chips not null) and then the output between the last two; Pm: the
+// step from o.base, per output sample only
+template<class Wave, bool Pm>
 BATCH_NOINLINE static void pass_fb(feedback_kernel &k, Wave const &wave, op_pass &o, int16_t *__restrict dst, bool delay, uint16_t const *chips, uint8_t const *frac, uint32_t n)
 {
 	Wave const w = wave;
@@ -190,14 +260,16 @@ BATCH_NOINLINE static void pass_fb(feedback_kernel &k, Wave const &wave, op_pass
 	uint16_t const *const env = o.env;
 	// (fb0 + fb1) >> (10 - feedback) as a multiplication: zero without feedback
 	uint32_t const step = o.step;
+	uint32_t const *const base = o.base;
+	batch_pm const pm = o.pm;
 	int32_t const fmul = (k.feedback != 0) ? 1 << (k.feedback - 1) : 0;
 	uint32_t ph = o.ph;
 	int32_t fb0 = k.fb0, fb1 = k.fb1, fbin = k.fbin;
-	if (chips == nullptr)
+	if (Pm || chips == nullptr)
 	{
 		for (uint32_t i = 0; i < n; i++)
 		{
-			ph += step;
+			ph += Pm ? batch_pm_step(pm, base[i]) : step;
 			int32_t const v = batch_volume(power, batch_wave_sample(w, (ph >> 22) + (((fb1 + fbin) * fmul) >> 9)), env[i]);
 			fb0 = fb1;
 			fb1 = fbin;
@@ -210,10 +282,10 @@ BATCH_NOINLINE static void pass_fb(feedback_kernel &k, Wave const &wave, op_pass
 		uint32_t chip = chips[0];
 		for (uint32_t i = 0; i < n; i++)
 		{
-			uint32_t const e = env[i], end = chips[i + 1];
+			uint32_t const e = env[i], end = chips[i + 1], si = step;
 			for (; chip != end; chip++)
 			{
-				ph += step;
+				ph += si;
 				int32_t const v = batch_volume(power, batch_wave_sample(w, (ph >> 22) + (((fb1 + fbin) * fmul) >> 9)), e);
 				fb0 = fb1;
 				fb1 = fbin;
@@ -229,36 +301,100 @@ BATCH_NOINLINE static void pass_fb(feedback_kernel &k, Wave const &wave, op_pass
 	k.fbin = fbin;
 }
 
-// an operator modulated by the row mod into dst, shifted down by rs
-template<class Wave>
+// Operator 1 of a 4-op channel on the sine, per chip sample, the ratio above 1
+// and at most 2: one or two chip samples per output sample (cf has their
+// count and the place of the output sample past the last of them), the
+// output is between the last two. Row: the step per output sample from
+// o.steps. The loop keeps two values of the feedback history: the third one
+// is what the last output sample started with.
+template<bool Row>
+BATCH_NOINLINE static void pass_fb_chip(feedback_kernel &k, uint16_t const *sine, op_pass &o, int16_t *__restrict dst, uint16_t const *cf, uint32_t n)
+{
+	wave_sine w;
+	w.table = sine;
+	uint16_t const *const power = k.power;
+	uint16_t const *env = o.env;
+	uint32_t const *steps = o.steps;
+	uint32_t si = o.step;
+	int32_t const fmul = (k.feedback != 0) ? 1 << (k.feedback - 1) : 0;
+	uint32_t ph = o.ph;
+	int32_t fb1 = k.fb1, fbin = k.fbin;
+	int32_t before1 = fb1, before2 = fbin;
+	int16_t *const end = dst + n;
+	for (int16_t *stop = end - 1; ; stop = end)
+	{
+		while (dst != stop)
+		{
+			uint32_t const e = *env++, c = *cf++;
+			if (Row)
+				si = *steps++;
+			ph += si;
+			int32_t v = batch_volume(power, batch_wave_sample(w, (ph >> 22) + (((fb1 + fbin) * fmul) >> 9)), e);
+			fb1 = fbin;
+			fbin = v;
+			if (c >= 0x200)
+			{
+				ph += si;
+				v = batch_volume(power, batch_wave_sample(w, (ph >> 22) + (((fb1 + fbin) * fmul) >> 9)), e);
+				fb1 = fbin;
+				fbin = v;
+			}
+			*dst++ = int16_t(fb1 + (((fbin - fb1) * int32_t(c & 0xff)) >> 8));
+		}
+		if (stop == end)
+			break;
+		before1 = fb1;
+		before2 = fbin;
+	}
+	o.ph = ph;
+	k.fb0 = (cf[-1] >= 0x200) ? before2 : before1;
+	k.fb1 = fb1;
+	k.fbin = fbin;
+}
+
+// an operator modulated by the row mod into dst; Pm: the step from o.base,
+// rs is not applied (run_op)
+template<class Wave, bool Pm>
 BATCH_NOINLINE static void pass_op(uint16_t const *power, Wave const &wave, op_pass &o, int16_t const *mod, int16_t *__restrict dst, uint32_t rs, uint32_t n)
 {
 	Wave const w = wave;
 	uint16_t const *const env = o.env;
 	uint32_t const step = o.step;
+	uint32_t const *const base = o.base;
+	batch_pm const pm = o.pm;
 	uint32_t ph = o.ph;
 	for (uint32_t i = 0; i < n; i++)
 	{
-		ph += step;
-		dst[i] = int16_t(batch_volume(power, batch_wave_sample(w, (ph >> 22) + (mod[i] >> 1)), env[i]) >> rs);
+		ph += Pm ? batch_pm_step(pm, base[i]) : step;
+		dst[i] = int16_t(batch_volume(power, batch_wave_sample(w, (ph >> 22) + (mod[i] >> 1)), env[i]) >> (Pm ? 0 : rs));
 	}
 	o.ph = ph;
 }
 
-// the pass of the waveform: a whole table goes without the masks
+// the pass of the waveform: a whole table goes without the masks; the PM in
+// rows only with the whole table (batch_render)
 static void run_fb(feedback_kernel &k, wave_ref const &w, op_pass &o, int16_t *dst, bool delay, uint16_t const *chips, uint8_t const *frac, uint32_t n)
 {
-	if (whole_table(w))
-		pass_fb(k, wave_sine(w), o, dst, delay, chips, frac, n);
+	if (o.base != nullptr)
+		pass_fb<wave_sine, true>(k, wave_sine(w), o, dst, delay, chips, frac, n);
+	else if (batch_whole_table(w))
+		pass_fb<wave_sine, false>(k, wave_sine(w), o, dst, delay, chips, frac, n);
 	else
-		pass_fb(k, w, o, dst, delay, chips, frac, n);
+		pass_fb<wave_ref, false>(k, w, o, dst, delay, chips, frac, n);
 }
 static void run_op(uint16_t const *power, wave_ref const &w, op_pass &o, int16_t const *mod, int16_t *dst, uint32_t rs, uint32_t n)
 {
-	if (whole_table(w))
-		pass_op(power, wave_sine(w), o, mod, dst, rs, n);
+	if (o.base != nullptr)
+	{
+		// the loop with the PM has no register for the shift
+		pass_op<wave_sine, true>(power, wave_sine(w), o, mod, dst, 0, n);
+		for (uint32_t i = 0; rs != 0 && i < n; i++)
+			dst[i] = int16_t(dst[i] >> rs);
+	}
+	else if (batch_whole_table(w))
+		pass_op<wave_sine, false>(power, wave_sine(w), o, mod, dst, rs, n);
 	else
-		pass_op(power, w, o, mod, dst, rs, n);
+		pass_op<wave_ref, false>(power, w, o, mod, dst, rs, n);
 }
 
 // one more operator on the output: each addition is clamped
@@ -275,7 +411,7 @@ void batch_run(batch_piece<2> &p, kernel_2op &k)
 	op_pass op[2] = {{p.ph[0], p.feed_step, env[0]}, {p.ph[1], p.step[1], env[1]}};
 	bool const mod = k.serial && k.pmod != 0;
 	if (!mod)
-		std::fill(row[1], row[1] + CHUNK, int16_t(0));
+		std::fill(row[1], row[1] + std::min(CHUNK, p.to - p.from), int16_t(0));
 	piece_envelopes(p, env);
 	for (uint32_t c = p.from; c < p.to; c += CHUNK)
 	{
@@ -302,17 +438,24 @@ void batch_run(batch_piece<2> &p, kernel_2op &k)
 // the operators nobody hears are not rendered, only their phases move.
 static constexpr uint32_t ENV_ZERO = 0xd00;
 
-void batch_run(batch_piece<4> &p, kernel_4op &k)
+// not inlined into batch_render_4op: batch_render calls it too
+BATCH_NOINLINE void batch_run(batch_piece<4> &p, kernel_4op &k)
 {
 	uint16_t env[4][CHUNK];
 	int16_t row[5][CHUNK];  // the outputs of operators 1-3, a sum of two, zero
 	op_pass op[4];
 	uint32_t restarts[4] = {};
+	uint32_t steps[CHUNK];  // PM of operator 1 per chip sample: its steps
 	bool quiet[4], heard[4];
 	for (uint32_t i = 0; i < 4; i++)
 	{
 		op[i] = {p.ph[i], (i == 0) ? p.feed_step : p.step[i], env[i]};
-		quiet[i] = !p.fast[i] && p.env[i] >= ENV_ZERO;
+		if (bitfield(p.pm_rows, i))
+			op[i].pm = p.lfo->pm[i];
+		// an AM offset per sample only adds: quiet without it, quiet with it;
+		// a stepping envelope out of attack and SSG-EG only falls
+		quiet[i] = (!p.fast[i] || (*p.ops[i].state != EG_ATTACK && p.ops[i].ssg == 0)) &&
+			(bitfield(p.am_rows, i) ? batch_envelope(p.ops[i], p.ops[i].total_level) : p.env[i]) >= ENV_ZERO;
 	}
 	// heard: not quiet and on the output or modulating a heard operator
 	heard[3] = !quiet[3];
@@ -324,7 +467,7 @@ void batch_run(batch_piece<4> &p, kernel_4op &k)
 		heard[i] = !quiet[i] && used;
 	}
 	int16_t *const zero = row[4];
-	std::fill(zero, zero + CHUNK, int16_t(0));
+	std::fill(zero, zero + std::min(CHUNK, p.to - p.from), int16_t(0));
 	piece_envelopes(p, env);
 	for (uint32_t c = p.from; c < p.to; c += CHUNK)
 	{
@@ -333,24 +476,52 @@ void batch_run(batch_piece<4> &p, kernel_4op &k)
 		uint16_t const *chips = p.chip ? p.frame->chips + c : nullptr;
 		uint8_t const *frac = p.frame->frac + c;
 		int16_t const *src[3] = {row[0], zero, zero};
+		// the PM: the base row of the operator for the chunk, asked before its
+		// pass
+		int8_t const *const pm = p.frame->pm + c;
+		auto const pm_row = [&](uint32_t i) { return bitfield(p.pm_rows, i) ? p.lfo->pm_row(p.lfo->self, p.lfo->group[i], pm, n) : nullptr; };
+		op[0].base = pm_row(0);
 		// operator 1 keeps the feedback history: skipped once that is all zero
 		if (quiet[0] && (k.fb0 | k.fb1 | k.fbin) == 0)
 		{
-			op[0].ph += op[0].step * (chips != nullptr ? uint32_t(chips[n] - chips[0]) : n);
+			if (op[0].base != nullptr)
+				op[0].ph += batch_pm_sum(op[0].pm, op[0].base, chips, n);
+			else
+				op[0].ph += op[0].step * (chips != nullptr ? uint32_t(chips[n] - chips[0]) : n);
 			src[0] = zero;
 		}
 		else
-			in_runs(op[0], restarts[0], n, [&](uint32_t at, uint32_t m) { run_fb(k, k.w[0], op[0], row[0] + at, false, chips != nullptr ? chips + at : nullptr, frac + at, m); });
+		{
+			if (op[0].base != nullptr && chips != nullptr)
+			{
+				for (uint32_t j = 0; j < n; j++)
+					steps[j] = batch_pm_step(op[0].pm, op[0].base[j]);
+				op[0].steps = steps;
+			}
+			if (chips != nullptr && p.frame->ratio > (1u << 24) && batch_whole_table(k.w[0]) && restarts[0] == 0)
+			{
+				if (op[0].steps != nullptr)
+					pass_fb_chip<true>(k, k.w[0].table, op[0], row[0], p.frame->cf + c, n);
+				else
+					pass_fb_chip<false>(k, k.w[0].table, op[0], row[0], p.frame->cf + c, n);
+			}
+			else
+				in_runs(op[0], restarts[0], n, [&](uint32_t at, uint32_t m) { run_fb(k, k.w[0], op[0], row[0] + at, false, chips != nullptr ? chips + at : nullptr, frac + at, m); });
+		}
 		int16_t *out = k.out + c;
 		if (!k.any)
 		{
 			std::fill(out, out + n, int16_t(0));
 			for (uint32_t i = 1; i < 4; i++)
+			{
+				op[i].base = pm_row(i);
 				skip_runs(op[i], restarts[i], n);
+			}
 			continue;
 		}
 		for (uint32_t i = 1; i < 4; i++)
 		{
+			op[i].base = pm_row(i);
 			if (!heard[i])
 			{
 				skip_runs(op[i], restarts[i], n);
@@ -385,6 +556,100 @@ void batch_run(batch_piece<4> &p, kernel_4op &k)
 	}
 	for (uint32_t i = 0; i < 4; i++)
 		p.ph[i] = op[i].ph;
+}
+
+// batch_render() of kernel_4op with active set, where its piece is the whole
+// range: the envelopes of an active 4-op channel do not cut, the LFO is in
+// rows. The steps are those of batch_render, in its order.
+BATCH_SMALL bool batch_render_4op(batch_op *ops, batch_source const &src, batch_frame const &f, uint32_t from, uint32_t to, kernel_4op &kernel)
+{
+	batch_lfo const *const lfo = src.lfo;
+	batch_piece<4> p;
+	p.pm_rows = 0;
+	p.am_rows = (lfo != nullptr) ? lfo->am_ops : 0;
+	for (uint32_t k = 0; k < 4; k++)
+	{
+		if (ops[k].ssg != 0 || !batch_whole_table(kernel.w[k]))
+			return false;
+		if (ops[k].phase_step == BATCH_PHASE_DYNAMIC)
+		{
+			if (lfo == nullptr || !bitfield(lfo->pm_ops, k))
+				return false;
+			p.pm_rows |= 1u << k;
+		}
+		// without the forms: the AM moves the operator if its offset at the
+		// top of the range is not zero
+		if (lfo == nullptr)
+			p.am_rows |= uint32_t(src.am_offset(k, 0x3f) != 0) << k;
+	}
+
+	uint16_t const *const chips = f.chips;
+	uint32_t const limit = chips[to];
+	p.ops = ops;
+	p.frame = &f;
+	p.limit = limit;
+	p.chip = f.ratio != (1u << 24) && kernel.recursive();
+	p.src = &src;
+	p.lfo = lfo;
+	p.any_fast = false;
+	bool const ticks = f.clock.tick(chips[from]) < limit;
+	for (uint32_t k = 0; k < 4; k++)
+	{
+		batch_op &op = ops[k];
+		if (ticks)
+			batch_settle(op);
+		// the envelope steps of the chip samples of the first output sample
+		uint32_t next = batch_next_step(op, f.clock, chips[from], limit);
+		if (next < chips[from + 1])
+		{
+			batch_step_envelope(op, f, limit, next, chips[from + 1]);
+			next = batch_next_step(op, f.clock, chips[from + 1], limit);
+		}
+		// a slow envelope without a step in the range is one value
+		p.fast[k] = batch_fast_envelope(op, next < limit);
+		p.any_fast |= p.fast[k];
+		p.ph[k] = op.phase;
+		// an operator with the PM in rows takes no step of the piece
+		uint32_t const s = bitfield(p.pm_rows, k) ? 0 : op.phase_step;
+		p.step[k] = uint32_t(((uint64_t(s) << 12) * f.ratio) >> 24);
+		if (k == 0)
+			p.feed_step = p.chip ? s << 12 : p.step[0];
+		// the AM offset: in the row or zero
+		p.add[k] = op.total_level;
+		p.env[k] = batch_envelope(op, p.add[k]);
+	}
+	p.from = from;
+	p.to = to;
+	batch_run(p, kernel);
+	for (uint32_t k = 0; k < 4; k++)
+		ops[k].phase = p.ph[k];
+	return true;
+}
+
+BATCH_SMALL bool batch_idle_4op(batch_op *ops, batch_frame const &f, uint32_t from, uint32_t to, kernel_4op &kernel)
+{
+	for (uint32_t k = 0; k < 4; k++)
+		if (ops[k].ssg != 0 || (ops[k].phase_step == BATCH_PHASE_DYNAMIC && (*ops[k].state != EG_RELEASE || *ops[k].att <= BATCH_EG_QUIET)))
+			return false;
+	uint16_t const *const chips = f.chips;
+	uint32_t const limit = chips[to];
+	bool const chip = f.ratio != (1u << 24) && kernel.recursive();
+	bool const ticks = f.clock.tick(chips[from]) < limit;
+	for (uint32_t k = 0; k < 4; k++)
+	{
+		batch_op &op = ops[k];
+		if (ticks)
+			batch_settle(op);
+		uint32_t const next = batch_next_step(op, f.clock, chips[from], limit);
+		if (next < limit)
+			batch_step_envelope(op, f, limit, next, limit);
+		// operator 1 with the feedback goes per chip sample
+		uint32_t const s = op.phase_step;
+		if (s != BATCH_PHASE_DYNAMIC)
+			op.phase += (k == 0 && chip) ? (s << 12) * uint32_t(limit - chips[from]) : uint32_t(((uint64_t(s) << 12) * f.ratio) >> 24) * (to - from);
+	}
+	kernel.idle(from, to);
+	return true;
 }
 
 // the rhythm kernel sample by sample

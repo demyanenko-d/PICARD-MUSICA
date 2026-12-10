@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Поток живого MIDI (midi_in/live_stream): событие ждёт свою фору, порядок
+// Поток живого MIDI (core/midi/live_stream): событие ждёт свою фору, порядок
 // не меняется, нота подготовлена до того, как зазвучит, а переполненное
 // кольцо теряет и считает.
 
@@ -14,17 +14,18 @@
 
 #include "ay_rom_writer.h"
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/model/song.h"
-#include "core/formats/midi_live.h"
+#include "core/midi/midi_live.h"
+#include "machine/live/ay_midi_tap.h"
 #include "player/live/live_requests.h"
-#include "player/live/live_tap.h"
-#include "player/live/session.h"
-#include "player/shared_state.h"
+#include "machine/live/live_tap.h"
+#include "player/live/live_session.h"
+#include "player/state/track.h"
 #include "core/memory/track_memory.h"
-#include "core/engine/tracker_engine.h"
-#include "core/formats/midi.h"
-#include "core/live_midi/live_stream.h"
+#include "core/sequencer/tracker_engine.h"
+#include "core/midi/midi.h"
+#include "core/midi/live_stream.h"
 #include "core/audio/sound_source.h"
 
 extern char g_test_log[8192];
@@ -43,8 +44,8 @@ std::vector<uint8_t> read_bank(const char* path) {
 }
 
 struct Requests {
-    formats::midi::LiveMidi* live = nullptr;
-    uint32_t count                = 0;
+    midi::LiveMidi* live = nullptr;
+    uint32_t count       = 0;
     static void on_retire(void* user, uint16_t song_sample) { static_cast<Requests*>(user)->live->record_retired(song_sample); }
     static void on_request(void* user, uint16_t) { ++static_cast<Requests*>(user)->count; }
 };
@@ -53,11 +54,11 @@ struct Requests {
 struct Session {
     std::unique_ptr<memory::TrackMemory> mem      = std::make_unique<memory::TrackMemory>();
     std::unique_ptr<soundsinth::model::Song> song = std::make_unique<soundsinth::model::Song>();
-    std::unique_ptr<formats::midi::LiveMidi> live = std::make_unique<formats::midi::LiveMidi>();
-    std::unique_ptr<midi_in::LiveStream> stream   = std::make_unique<midi_in::LiveStream>();
+    std::unique_ptr<midi::LiveMidi> live          = std::make_unique<midi::LiveMidi>();
+    std::unique_ptr<midi::LiveStream> stream      = std::make_unique<midi::LiveStream>();
     Requests req;
 
-    bool begin(const bank::Bank& bnk) {
+    bool begin(const midi::bank::Bank& bnk) {
         memory::track_memory_create(*mem);
         memory::track_memory_reset_for_new_track(*mem);
         req.live = live.get();
@@ -72,7 +73,7 @@ struct Session {
 
 // Есть ли в строке нота note.
 bool row_has_note(const soundsinth::model::PatternCell* row, uint8_t note) {
-    for (uint32_t c = 0; c < formats::midi::kMaxChannels; ++c) {
+    for (uint32_t c = 0; c < midi::kMaxChannels; ++c) {
         if (row[c].note == note && row[c].instrument != 0) return true;
     }
     return false;
@@ -82,8 +83,8 @@ bool row_has_note(const soundsinth::model::PatternCell* row, uint8_t note) {
 void render(engine::TrackerEngine& e, std::vector<int32_t>& l, std::vector<int32_t>& r, uint32_t n) {
     l.assign(n, 0);
     r.assign(n, 0);
-    mixbus::SoundSource* s    = e.as_sound_source();
-    constexpr uint32_t kChunk = 1000;
+    soundsinth::audio::SoundSource* s = e.as_sound_source();
+    constexpr uint32_t kChunk         = 1000;
     for (uint32_t d = 0; d < n; d += kChunk) {
         const uint32_t k = (n - d) < kChunk ? (n - d) : kChunk;
         s->render_add(s->self, l.data() + d, r.data() + d, k);
@@ -95,8 +96,8 @@ void render(engine::TrackerEngine& e, std::vector<int32_t>& l, std::vector<int32
 void test_live_stream_lookahead() {
     std::printf("test_live_stream_lookahead\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -143,8 +144,8 @@ void test_live_stream_lookahead() {
 void test_live_stream_order_and_overflow() {
     std::printf("test_live_stream_order_and_overflow\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -152,7 +153,7 @@ void test_live_stream_order_and_overflow() {
     CHECK(s.begin(bnk));
 
     // Кольцо полно - события теряются и считаются.
-    for (uint32_t i = 0; i < midi_in::kLiveStreamCapacity; ++i) {
+    for (uint32_t i = 0; i < midi::kLiveStreamCapacity; ++i) {
         CHECK(s.stream->push(0, 0x90, static_cast<uint8_t>(36 + (i % 40)), 100));
     }
     CHECK(!s.stream->push(0, 0x90, 60, 100));
@@ -163,7 +164,7 @@ void test_live_stream_order_and_overflow() {
     const soundsinth::model::PatternCell* row = s.stream->tick(kLookaheadMs);
     CHECK_EQ(s.stream->pending(), 0u);
     uint32_t notes = 0;
-    for (uint32_t c = 0; c < formats::midi::kMaxChannels; ++c) {
+    for (uint32_t c = 0; c < midi::kMaxChannels; ++c) {
         if (row[c].note != soundsinth::model::kNoteNone && row[c].instrument != 0) ++notes;
     }
     CHECK(notes > 0);
@@ -183,22 +184,22 @@ void test_live_stream_order_and_overflow() {
 void test_live_stream_engine_plays() {
     std::printf("test_live_stream_engine_plays\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
 
     // Подгрузка PCM - прямо в ответ на заказ: на ПК ждать нечего.
     struct Loader {
-        const bank::Bank* bank        = nullptr;
+        const midi::bank::Bank* bank  = nullptr;
         memory::TrackMemory* mem      = nullptr;
         soundsinth::model::Song* song = nullptr;
-        formats::midi::LiveMidi* live = nullptr;
+        midi::LiveMidi* live          = nullptr;
         uint32_t loaded = 0, failed = 0;
         static void on_request(void* user, uint16_t song_sample) {
             auto* l = static_cast<Loader*>(user);
-            if (formats::midi::load_sample_from_bank(*l->mem, *l->bank, *l->song, song_sample)) {
+            if (midi::load_sample_from_bank(*l->mem, *l->bank, *l->song, song_sample)) {
                 ++l->loaded;
             } else {
                 ++l->failed;
@@ -211,8 +212,8 @@ void test_live_stream_engine_plays() {
     memory::track_memory_create(*mem);
     memory::track_memory_reset_for_new_track(*mem);
     auto song   = std::make_unique<soundsinth::model::Song>();
-    auto live   = std::make_unique<formats::midi::LiveMidi>();
-    auto stream = std::make_unique<midi_in::LiveStream>();
+    auto live   = std::make_unique<midi::LiveMidi>();
+    auto stream = std::make_unique<midi::LiveStream>();
     Loader loader;
     loader.bank = &bnk;
     loader.mem  = mem.get();
@@ -225,8 +226,8 @@ void test_live_stream_engine_plays() {
     // Часы живого режима идут тиками по 10 мс: источник строк сам считает,
     // сколько времени прошло.
     struct Clock {
-        midi_in::LiveStream* stream = nullptr;
-        uint32_t tick               = 0;
+        midi::LiveStream* stream = nullptr;
+        uint32_t tick            = 0;
         static const soundsinth::model::PatternCell* row(void* user) {
             auto* c = static_cast<Clock*>(user);
             return c->stream->tick(c->tick++ * 10u);
@@ -320,14 +321,14 @@ void test_live_memory_handshake() {
 void test_live_session_begin_clears_counters() {
     std::printf("test_live_session_begin_clears_counters\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (shared::g_track_memory.resident.base == nullptr) memory::track_memory_create(shared::g_track_memory);
-    shared::g_flash_bank = bnk;
-    auto stats           = [] {
+    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    player::state::g_flash_bank = bnk;
+    auto stats                  = [] {
         g_test_log[0] = 0;
         player::live::session_log_stats();
         return std::string(g_test_log);
@@ -340,12 +341,12 @@ void test_live_session_begin_clears_counters() {
 
     player::live::session_end();
     CHECK(player::live::session_begin(1000));
-    pc_tests::AyRomWriter rom;
+    pc::tests::AyRomWriter rom;
     rom.bytes({0xc0, 0x00});
     rom.bytes({0x90, 60, 100});
     for (const uint16_t w : rom.w)
-        player::live::tap_push(0, (w & midi_in::kAyWriteSelect) != 0 ? player::live::TapPort::AySelect : player::live::TapPort::AyData,
-                               static_cast<uint8_t>(w));
+        machine::live::tap_push(0, (w & midi::kAyWriteSelect) != 0 ? machine::live::TapPort::AySelect : machine::live::TapPort::AyData,
+                                static_cast<uint8_t>(w));
     for (int i = 0; i < 3; ++i) {
         player::live::live_row(player::live::row_user());
         while (player::live::serve_requests()) {
@@ -372,8 +373,8 @@ void test_live_session_begin_clears_counters() {
     CHECK(again.find("silent notes") == std::string::npos);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(shared::g_track_memory);
-    shared::g_flash_bank = bank::Bank{};
+    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    player::state::g_flash_bank = midi::bank::Bank{};
 }
 
 // Конец сеанса забывает поток: нота в очереди под форой и недособранное
@@ -381,19 +382,19 @@ void test_live_session_begin_clears_counters() {
 void test_live_session_end_forgets_stream() {
     std::printf("test_live_session_end_forgets_stream\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (shared::g_track_memory.resident.base == nullptr) memory::track_memory_create(shared::g_track_memory);
-    shared::g_flash_bank = bnk;
-    auto feed            = [](std::initializer_list<uint8_t> msg) {
-        pc_tests::AyRomWriter rom;
+    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    player::state::g_flash_bank = bnk;
+    auto feed                   = [](std::initializer_list<uint8_t> msg) {
+        pc::tests::AyRomWriter rom;
         rom.bytes(msg);
         for (const uint16_t w : rom.w)
-            player::live::tap_push(0, (w & midi_in::kAyWriteSelect) != 0 ? player::live::TapPort::AySelect : player::live::TapPort::AyData,
-                                              static_cast<uint8_t>(w));
+            machine::live::tap_push(0, (w & midi::kAyWriteSelect) != 0 ? machine::live::TapPort::AySelect : machine::live::TapPort::AyData,
+                                                      static_cast<uint8_t>(w));
     };
     auto queued = [] {
         g_test_log[0] = 0;
@@ -418,8 +419,8 @@ void test_live_session_end_forgets_stream() {
     CHECK_EQ(queued(), 0ul);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(shared::g_track_memory);
-    shared::g_flash_bank = bank::Bank{};
+    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    player::state::g_flash_bank = midi::bank::Bank{};
 }
 
 // Страниц PSRAM не осталось: отказавшая загрузка просит тик отдать запись
@@ -427,19 +428,19 @@ void test_live_session_end_forgets_stream() {
 void test_live_pcm_short_frees_record() {
     std::printf("test_live_pcm_short_frees_record\n");
     std::vector<uint8_t> blob = read_bank(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (shared::g_track_memory.resident.base == nullptr) memory::track_memory_create(shared::g_track_memory);
-    shared::g_flash_bank = bnk;
-    auto feed            = [](std::initializer_list<uint8_t> msg) {
-        pc_tests::AyRomWriter rom;
+    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    player::state::g_flash_bank = bnk;
+    auto feed                   = [](std::initializer_list<uint8_t> msg) {
+        pc::tests::AyRomWriter rom;
         rom.bytes(msg);
         for (const uint16_t w : rom.w)
-            player::live::tap_push(0, (w & midi_in::kAyWriteSelect) != 0 ? player::live::TapPort::AySelect : player::live::TapPort::AyData,
-                                              static_cast<uint8_t>(w));
+            machine::live::tap_push(0, (w & midi::kAyWriteSelect) != 0 ? machine::live::TapPort::AySelect : machine::live::TapPort::AyData,
+                                                      static_cast<uint8_t>(w));
     };
     auto rows = [](int n) {
         for (int i = 0; i < n; ++i) {
@@ -457,7 +458,7 @@ void test_live_pcm_short_frees_record() {
 
     player::live::session_end();
     CHECK(player::live::session_begin(g_test_time_us / 1000u));
-    memory::PsramStore& psram = shared::g_track_memory.psram;
+    memory::PsramStore& psram = player::state::g_track_memory.psram;
     feed({0xc0, 0x00});
     feed({0x90, 60, 100});
     rows(10);
@@ -471,16 +472,20 @@ void test_live_pcm_short_frees_record() {
     rows(10);
     const std::string log = stats();
     std::printf("%s", log.c_str());
-    CHECK(log.find("samples from flash 2 (repeats") != std::string::npos);
-    CHECK(log.find("failures 0)") == std::string::npos);
+    // Заказов после пианино два. Отказ один: пока отказавшая запись ждёт
+    // отдачи, следующий заказ не читается и не затирает её номер; потом
+    // читаются оба.
+    CHECK(log.find("samples from flash 3 (repeats") != std::string::npos);
+    CHECK(log.find("failures 1)") != std::string::npos);
     CHECK(log.find("records retired 1 ") != std::string::npos);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(shared::g_track_memory);
-    shared::g_flash_bank = bank::Bank{};
+    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    player::state::g_flash_bank = midi::bank::Bank{};
 }
 
 void run_live_stream_tests() {
+    player::live::set_input(machine::live::ay_tap_input());
     test_live_stream_lookahead();
     test_live_stream_order_and_overflow();
     test_live_stream_engine_plays();

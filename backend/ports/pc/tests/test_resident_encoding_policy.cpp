@@ -9,6 +9,7 @@
 #include "core/model/song.h"
 
 using namespace soundsinth::model;
+using namespace soundsinth::codec;
 
 namespace {
 

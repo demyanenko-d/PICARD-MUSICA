@@ -19,9 +19,9 @@
 
 #include "pico.h"
 
-#include "firmware_config.h" // SOUNDSINTH_DIVMMC_TRDOS_TRAP
+#include "firmware_config.h" // SOUNDSINTH_DIVMMC_TRACE
 
-namespace bus {
+namespace rp2350::hostlink {
 
 // Окно BDI 0x3D00-0x3DFF: выборка команды оттуда - вход в TR-DOS.
 inline constexpr uint32_t kBdiWindow = 0x3d00;
@@ -56,7 +56,7 @@ void divmmc_note_lost(uint32_t drained);
 // переключил её посреди. Печатается в строке divmmc:.
 uint32_t divmmc_remaps();
 
-// Строки divmmc: (подстановка, банк, последняя выборка, повторы E3, пик
+// Строки divmmc: (подстановка, банк, последнее чтение памяти, повторы E3, пик
 // очереди записей) и bus: late queue full. Зовёт log_task по расписанию.
 void divmmc_log_stats();
 
@@ -70,4 +70,4 @@ void divmmc_log_stats();
 void divmmc_trace_report();
 #endif
 
-} // namespace bus
+} // namespace rp2350::hostlink

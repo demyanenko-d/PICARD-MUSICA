@@ -7,15 +7,12 @@
 //
 // Приоритет равен приоритету рендера: обе задачи звуковые, и отдавать одной
 // предпочтение не за что, пока они ходят по очереди.
-//
-// Задача ОС - ParkedTask: заводится один раз на всю работу прошивки и между
-// треками стоит на семафоре.
 
 #include <cstdint>
 
 #include "platform/os.h"
 
-#include "core/engine/tracker_engine.h"
+#include "core/sequencer/tracker_engine.h"
 
 #include "player/audio/parked_task.h"
 

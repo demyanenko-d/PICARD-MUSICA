@@ -9,7 +9,7 @@
 #include "core/codec/dpcm8.h"
 #include "core/memory/psram_store.h"
 
-namespace soundsinth::dpcm8 {
+namespace soundsinth::codec::dpcm8 {
 
 // Позиция декодера ровно в начале блока block_index (исходный отсчёт
 // block_index*kCheckpointIntervalSamples). Ничего не декодирует, только
@@ -28,7 +28,7 @@ Dpcm8Checkpoint read_checkpoint(memory::PsramStore& psram, uint16_t checkpoint_f
 
 // BlockPosition для блока block_index сэмпла с first_page по точке из
 // checkpoint_first_page. kPageChainEnd (точек нет) допустим только при
-// block_index == 0; наличие точек проверяет вызывающий (voice_trigger).
+// block_index == 0; наличие точек проверяет вызывающий.
 BlockPosition locate_block(memory::PsramStore& psram, uint16_t first_page, uint16_t checkpoint_first_page, uint32_t block_index);
 
-} // namespace soundsinth::dpcm8
+} // namespace soundsinth::codec::dpcm8

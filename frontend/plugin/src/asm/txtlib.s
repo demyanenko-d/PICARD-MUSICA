@@ -23,7 +23,7 @@
         .area   _CODE
 
 ;----------------------------------------------------------------------
-; Helper: nibble (0-15 in A) -> ASCII char ('0'-'F') in A
+; Полубайт (0-15 в A) -> символ ASCII ('0'-'F') в A
 ;----------------------------------------------------------------------
 _nib2asc:
         cp      a, #10
@@ -34,25 +34,25 @@ _nib2asc:
 
 ;======================================================================
 ; uint8_t buf_append_str(char *buf, const char *src)
-;   HL=buf  DE=src  ->  A=added         (no stack params)
+;   HL=buf  DE=src  ->  A=добавлено     (параметров на стеке нет)
 ;======================================================================
 _buf_append_str::
         ld      c, (hl)                 ; C = max
         inc     hl
         ld      b, (hl)                 ; B = curlen
         ld      a, c
-        sub     a, b                    ; A = remaining
+        sub     a, b                    ; A = остаток места
         jr      z, bas_z
         jr      c, bas_z
-        push    hl                      ; save &buf[1]
-        ld      c, a                    ; C = remaining
+        push    hl                      ; сохранить &buf[1]
+        ld      c, a                    ; C = остаток места
         inc     hl                      ; HL -> buf[2]
         ld      a, b
         add     a, l
         ld      l, a
         jr      nc, bas_nc
         inc     h
-bas_nc: ld      b, #0                   ; B = added
+bas_nc: ld      b, #0                   ; B = добавлено
 bas_lp: ld      a, (de)
         or      a, a
         jr      z, bas_dn
@@ -73,7 +73,7 @@ bas_z:  xor     a, a
 
 ;======================================================================
 ; uint8_t buf_append_char(char *buf, char c)
-;   HL=buf  stack: c(1)  ->  A=0|1      callee-cleans 1
+;   HL=buf  стек: c(1)  ->  A=0|1      1 байт со стека снимает функция
 ;======================================================================
 _buf_append_char::
         push    ix
@@ -101,12 +101,12 @@ bac_nc: ld      a, 4 (ix)
 bac_f:  xor     a, a
 bac_r:  pop     ix
         pop     hl
-        inc     sp                      ; skip c (1 byte)
+        inc     sp                      ; пропустить c (1 байт)
         jp      (hl)
 
 ;======================================================================
 ; uint8_t buf_append_u8_hex(char *buf, uint8_t val)
-;   HL=buf  stack: val(1)  ->  A=0|2    callee-cleans 1
+;   HL=buf  стек: val(1)  ->  A=0|2    1 байт со стека снимает функция
 ;======================================================================
 _buf_append_u8_hex::
         push    ix
@@ -116,7 +116,7 @@ _buf_append_u8_hex::
         ld      c, (hl)                 ; max
         inc     hl
         ld      a, c
-        sub     a, (hl)                 ; remaining
+        sub     a, (hl)                 ; остаток места
         cp      a, #2
         jr      c, bh8_f
         ld      b, (hl)                 ; curlen
@@ -151,19 +151,19 @@ bh8_r:  pop     ix
         jp      (hl)
 
 ;----------------------------------------------------------------------
-; Shared helper: emit one decimal digit.
-;   A  = digit (0-9)
-;   B  = "added" counter (0 = not-yet-started -> suppress leading 0)
-;   C  = remaining buffer space
-;   IY = destination pointer (advanced on write)
+; Общая подпрограмма: вывести одну десятичную цифру.
+;   A  = цифра (0-9)
+;   B  = счётчик добавленных (0 - вывод не начат, ведущий 0 не пишется)
+;   C  = остаток места в буфере
+;   IY = куда писать (сдвигается при записи)
 ;----------------------------------------------------------------------
 _emit_digit:
         push    af
-        or      a, b                    ; z iff digit==0 AND not started
+        or      a, b                    ; Z, если цифра 0 и вывод не начат
         jr      z, ed_skip
         ld      a, c
         or      a, a
-        jr      z, ed_skip              ; no space
+        jr      z, ed_skip              ; нет места
         dec     c
         pop     af
         add     a, #0x30
@@ -176,18 +176,18 @@ ed_skip:
         ret
 
 ;----------------------------------------------------------------------
-; Shared helper: extract one 32-bit decimal digit via repeated
-; subtraction of a 4-byte constant taken from inline data after CALL.
+; Общая подпрограмма: одна десятичная цифра 32-битного числа
+; повторным вычитанием 4-байтной константы из данных сразу за CALL.
 ;
-; Usage:   call _d32_digit
-;          .db  lo, b1, b2, hi   ; 32-bit subtrahend (LE)
+; Вызов:   call _d32_digit
+;          .db  lo, b1, b2, hi   ; 32-битное вычитаемое, младший байт первым
 ;
-; In:  DEHL = 32-bit value, -3(ix) = scratch,
-;      B = started/added, C = remaining, IY = dest ptr
-; Out: DEHL = remainder, digit emitted via _emit_digit
+; Вход:  DEHL = 32-битное число, -3(ix) = рабочий байт,
+;        B = начат/добавлено, C = остаток места, IY = куда писать
+; Выход: DEHL = остаток, цифра выведена через _emit_digit
 ;----------------------------------------------------------------------
 _d32_digit:
-        ex      (sp), hl                ; HL = inline-data ptr, (SP)=val_lo
+        ex      (sp), hl                ; HL = адрес данных за CALL, (SP)=val_lo
         ld      a, (hl)
         ld      (d32c0 + 1), a
         inc     hl
@@ -199,23 +199,23 @@ _d32_digit:
         inc     hl
         ld      a, (hl)
         ld      (d32c3 + 1), a
-        inc     hl                       ; HL past data = true ret addr
-        ex      (sp), hl                ; (SP)=true ret, HL=val_lo restored
+        inc     hl                       ; HL за данными = настоящий адрес возврата
+        ex      (sp), hl                ; (SP)=настоящий возврат, HL=val_lo восстановлен
         ld      -3 (ix), #0xFF
 d32d_lp:inc     -3 (ix)
         push    de
         push    hl
         ld      a, l
-d32c0:  sub     a, #0x00                ; patched: subtrahend byte 0
+d32c0:  sub     a, #0x00                ; подставляется: байт 0 вычитаемого
         ld      l, a
         ld      a, h
-d32c1:  sbc     a, #0x00                ; patched: byte 1
+d32c1:  sbc     a, #0x00                ; подставляется: байт 1
         ld      h, a
         ld      a, e
-d32c2:  sbc     a, #0x00                ; patched: byte 2
+d32c2:  sbc     a, #0x00                ; подставляется: байт 2
         ld      e, a
         ld      a, d
-d32c3:  sbc     a, #0x00                ; patched: byte 3
+d32c3:  sbc     a, #0x00                ; подставляется: байт 3
         ld      d, a
         jr      c, d32d_un
         pop     af
@@ -224,17 +224,17 @@ d32c3:  sbc     a, #0x00                ; patched: byte 3
 d32d_un:pop     hl
         pop     de
         ld      a, -3 (ix)
-        jp      _emit_digit             ; tail-call, ret goes past inline data
+        jp      _emit_digit             ; переход вместо вызова: ret вернёт за данные
 
 ;----------------------------------------------------------------------
-; Shared 16-bit decimal division: 10000/1000/100/10/ones.
-; Entry _div_10k_ones: full 16-bit decimal (10000..1).
-; Entry _div_1k_ones:  skip 10000, do 1000..1.
-; In:  DE=value, B=added counter, C=remaining, IY=dst.
-; Out: B=updated, DE=remainder. A,HL clobbered.
+; Общее десятичное деление 16 бит: 10000/1000/100/10/единицы.
+; Вход _div_10k_ones: все разряды 16 бит (10000..1).
+; Вход _div_1k_ones:  без 10000, разряды 1000..1.
+; Вход:  DE=число, B=счётчик добавленных, C=остаток места, IY=dst.
+; Выход: B обновлён, DE=остаток. A, HL портятся.
 ;----------------------------------------------------------------------
 _div_10k_ones:
-        ;-- 10000 (neg 0xD8F0) --
+        ;-- 10000 (с обратным знаком 0xD8F0) --
         ld      a, #0xFF
 _d10k:  inc     a
         ld      hl, #0xD8F0
@@ -244,7 +244,7 @@ _d10k:  inc     a
         jr      _d10k
 _d10ke: call    _emit_digit
 _div_1k_ones:
-        ;-- 1000 (neg 0xFC18) --
+        ;-- 1000 (с обратным знаком 0xFC18) --
         ld      a, #0xFF
 _d1k:   inc     a
         ld      hl, #0xFC18
@@ -253,7 +253,7 @@ _d1k:   inc     a
         ex      de, hl
         jr      _d1k
 _d1ke:  call    _emit_digit
-        ;-- 100 (neg 0xFF9C) --
+        ;-- 100 (с обратным знаком 0xFF9C) --
         ld      a, #0xFF
 _d100:  inc     a
         ld      hl, #0xFF9C
@@ -262,7 +262,7 @@ _d100:  inc     a
         ex      de, hl
         jr      _d100
 _d100e: call    _emit_digit
-        ;-- 10 (neg 0xFFF6) --
+        ;-- 10 (с обратным знаком 0xFFF6) --
         ld      a, #0xFF
 _d10:   inc     a
         ld      hl, #0xFFF6
@@ -271,7 +271,7 @@ _d10:   inc     a
         ex      de, hl
         jr      _d10
 _d10e:  call    _emit_digit
-        ;-- ones (always emit) --
+        ;-- единицы (выводятся всегда) --
         ld      a, c
         or      a, a
         ret     z
@@ -284,7 +284,7 @@ _d10e:  call    _emit_digit
 
 ;======================================================================
 ; uint8_t buf_append_u16_dec(char *buf, uint16_t val)
-;   HL=buf  DE=val  ->  A=added         (no stack params)
+;   HL=buf  DE=val  ->  A=добавлено     (параметров на стеке нет)
 ;======================================================================
 _buf_append_u16_dec::
         push    iy
@@ -294,9 +294,9 @@ _buf_append_u16_dec::
         sub     a, (hl)
         jr      z, d16_z
         jr      c, d16_z
-        ld      c, a                    ; C = remaining
-        ld      b, (hl)                 ; B = curlen (temp)
-        push    hl                      ; save &buf[1]
+        ld      c, a                    ; C = остаток места
+        ld      b, (hl)                 ; B = curlen (временно)
+        push    hl                      ; сохранить &buf[1]
         inc     hl
         ld      a, b
         add     a, l
@@ -305,7 +305,7 @@ _buf_append_u16_dec::
         inc     h
 d16_nc: push    hl
         pop     iy                      ; IY = dst
-        ld      b, #0                   ; B = added/started
+        ld      b, #0                   ; B = добавлено/начат
         call    _div_10k_ones
         pop     hl                      ; &buf[1]
         ld      a, (hl)
@@ -320,26 +320,26 @@ d16_z:  xor     a, a
 
 ;======================================================================
 ; uint8_t buf_append_u32_dec(char *buf, uint32_t val)
-;   HL=buf  stack: val(4)  ->  A=added  callee-cleans 4
-;   4(ix)=byte0(LSB)  5(ix)=byte1  6(ix)=byte2  7(ix)=byte3(MSB)
+;   HL=buf  стек: val(4)  ->  A=добавлено  4 байта со стека снимает функция
+;   4(ix)=байт0 (младший)  5(ix)=байт1  6(ix)=байт2  7(ix)=байт3 (старший)
 ;======================================================================
 _buf_append_u32_dec::
         push    ix
         ld      ix, #0
         add     ix, sp
         push    iy                      ; -2,-1(ix)
-        push    af                      ; -4,-3(ix) scratch
-        push    af                      ; -6,-5(ix) scratch
-        ; -3(ix) used as digit counter per power
+        push    af                      ; -4,-3(ix) рабочие
+        push    af                      ; -6,-5(ix) рабочие
+        ; -3(ix) - счётчик цифры разряда
         ld      c, (hl)
         inc     hl
         ld      a, c
         sub     a, (hl)
         jp      z, d32_z
         jp      c, d32_z
-        ld      c, a                    ; C = remaining
-        ld      b, (hl)                 ; B = curlen (temp)
-        push    hl                      ; save &buf[1] -> -8,-7(ix)
+        ld      c, a                    ; C = остаток места
+        ld      b, (hl)                 ; B = curlen (временно)
+        push    hl                      ; сохранить &buf[1] -> -8,-7(ix)
         inc     hl
         ld      a, b
         add     a, l
@@ -348,36 +348,36 @@ _buf_append_u32_dec::
         inc     h
 d32_nc: push    hl
         pop     iy                      ; IY = dst
-        ; Load 32-bit val into DEHL
+        ; 32-битное val - в DEHL
         ld      l, 4 (ix)
         ld      h, 5 (ix)
         ld      e, 6 (ix)
         ld      d, 7 (ix)
-        ld      b, #0                   ; B = added/started
-        ;-- 1,000,000 / 100,000 / 10,000 via shared subroutine --
+        ld      b, #0                   ; B = добавлено/начат
+        ;-- 1000000 / 100000 / 10000 общей подпрограммой --
         call    _d32_digit
         .db     0x40, 0x42, 0x0F, 0x00  ; 1,000,000
         call    _d32_digit
         .db     0xA0, 0x86, 0x01, 0x00  ; 100,000
         call    _d32_digit
         .db     0x10, 0x27, 0x00, 0x00  ; 10,000
-        ;-- remainder < 10000, fits in HL -> move to DE --
+        ;-- остаток < 10000 помещается в HL, переносим в DE --
         ex      de, hl
         call    _div_1k_ones
         pop     hl                      ; &buf[1]
         ld      a, (hl)
         add     a, b
         ld      (hl), a
-        ld      a, b                    ; return value
+        ld      a, b                    ; возвращаемое значение
 d32_exit:
-        ; clean locals, restore, callee-clean 4
-        pop     de                      ; eat -6,-5
-        pop     de                      ; eat -4,-3
+        ; снять локальные, восстановить, снять 4 байта параметров
+        pop     de                      ; снять -6,-5
+        pop     de                      ; снять -4,-3
         pop     iy
         pop     ix
-        pop     hl                      ; ret addr
-        pop     de                      ; skip val lo
-        pop     de                      ; skip val hi
+        pop     hl                      ; адрес возврата
+        pop     de                      ; пропустить val, младшие байты
+        pop     de                      ; пропустить val, старшие байты
         jp      (hl)
 d32_z:  xor     a, a
         jr      d32_exit
@@ -385,15 +385,15 @@ d32_z:  xor     a, a
 ;======================================================================
 ; void print_line(wc_window_t *win, uint8_t y, const char *buf,
 ;                 uint8_t attr)
-;   HL=win  stack: y(1) buf(2) attr(1)  callee-cleans 4
-;   Prints buf content + spaces padding to fill content width.
+;   HL=win  стек: y(1) buf(2) attr(1)  4 байта со стека снимает функция
+;   Печатает buf и добивает пробелами до ширины содержимого окна.
 ;======================================================================
 _print_line::
         push    ix
         ld      ix, #0
         add     ix, sp
         ; 4(ix)=y  5,6(ix)=buf  7(ix)=attr
-        push    af                      ; -2,-1(ix): cw at -1, slen at -2
+        push    af                      ; -2,-1(ix): cw в -1, slen в -2
         push    hl                      ; -4,-3(ix): win
         ;-- cw = get_content_width(win) --
         ld      de, #4
@@ -415,7 +415,7 @@ pl_nz:  sub     a, #4
         jr      c, pl_min
         ld      a, -1 (ix)
 pl_min: ld      c, a                    ; C = print_len
-        ;-- 1st wc_prsrw_attr(win, data, y, 2, print_len, attr) --
+        ;-- первый wc_prsrw_attr(win, data, y, 2, print_len, attr) --
         ld      a, 7 (ix)
         push    af
         inc     sp
@@ -435,25 +435,25 @@ pl_min: ld      c, a                    ; C = print_len
         ld      l, -4 (ix)
         ld      h, -3 (ix)
         call    _wc_prsrw_attr
-        ;-- padding? --
+        ;-- нужно ли добивать? --
         ld      a, -2 (ix)
         cp      a, -1 (ix)
         jr      nc, pl_done
-        ; pad = cw − slen
+        ; pad = cw - slen
         ld      a, -1 (ix)
         sub     a, -2 (ix)
         ld      c, a
-        ; Fill buf[2..2+pad-1] with 0x20 (runtime space fill)
+        ; Заполнить buf[2..2+pad-1] пробелами 0x20
         ld      l, 5 (ix)
         ld      h, 6 (ix)
         inc     hl
         inc     hl                      ; HL = &buf[2]
-        ld      b, c                    ; B = pad count
+        ld      b, c                    ; B = число пробелов
         ld      a, #0x20
 pf_fill:ld      (hl), a
         inc     hl
-        djnz    pf_fill                 ; B=0 after loop
-        ;-- 2nd wc_prsrw_attr(win, &buf[2], y, 2+slen, pad, attr) --
+        djnz    pf_fill                 ; B=0 после цикла
+        ;-- второй wc_prsrw_attr(win, &buf[2], y, 2+slen, pad, attr) --
         ld      a, 7 (ix)
         push    af
         inc     sp
@@ -475,14 +475,14 @@ pl_done:
         pop     ix
         pop     hl
         pop     af
-        pop     af                      ; callee-clean 4
+        pop     af                      ; снять 4 байта параметров
         jp      (hl)
 
 ;----------------------------------------------------------------------
-; buf_append_mmss(buf, sec) - append "MM:SS" (5 chars) to buffer
+; buf_append_mmss(buf, sec) - дописать "MM:SS" (5 символов) в буфер
 ;
 ; sdcccall(1):  HL = buf,  DE = sec (uint16_t, 0..5999)
-; No division - subtraction loops only (~30 bytes code).
+; Без деления, циклы вычитания.
 ;
 ; IX обязан вернуться в целости: SDCC держит в нём кадр вызывающей
 ; функции (___sdcc_enter_ix). Остальные подпрограммы файла его сохраняют.
@@ -491,7 +491,7 @@ _buf_append_mmss:
         push    ix              ; кадр вызывающего - вернуть в целости
         push    hl
         pop     ix              ; IX = buf
-        ; DE = total seconds.  Divide by 60 via subtraction -> B=min, E=sec
+        ; DE = всего секунд. Деление на 60 вычитанием -> B=минуты, E=секунды
         ld      b, #0
 mmss_d60:
         ld      a, e
@@ -505,11 +505,11 @@ mmss_d60:
         inc     b
         jr      mmss_d60
 mmss_d60_done:
-        ; B = minutes, E = seconds
-        push    de              ; save seconds (mmss_2dig clobbers DE)
+        ; B = минуты, E = секунды
+        push    de              ; сохранить секунды (mmss_2dig портит DE)
         ld      a, b
-        call    mmss_2dig       ; appends 2 digits of A
-        ; Append ':'
+        call    mmss_2dig       ; дописывает 2 цифры из A
+        ; Дописать ':'
         ld      a, 1 (ix)
         ld      c, a
         ld      b, #0
@@ -518,41 +518,41 @@ mmss_d60_done:
         push    ix
         pop     hl
         add     hl, bc
-        inc     hl              ; skip buf[0] (max)
-        inc     hl              ; skip buf[1] (len)
+        inc     hl              ; пропустить buf[0] (max)
+        inc     hl              ; пропустить buf[1] (len)
         ld      (hl), #0x3A     ; ':'
-        ; Append seconds
-        pop     de              ; restore E = seconds
+        ; Дописать секунды
+        pop     de              ; вернуть E = секунды
         ld      a, e
         call    mmss_2dig
-        pop     ix              ; вернуть кадр вызывающего (см. выше)
+        pop     ix              ; вернуть кадр вызывающего
         ret
 
-; Subroutine: append 2 ASCII digits of A (0..99) to buf at IX
-; Destroys A, B, C, DE, HL
+; Подпрограмма: дописать 2 цифры ASCII из A (0..99) в буфер по IX
+; Портит A, B, C, DE, HL
 mmss_2dig:
-        ld      c, #0x30        ; tens digit = '0'
+        ld      c, #0x30        ; цифра десятков = '0'
 mmss_t10:
         sub     a, #10
         jr      c, mmss_t10_done
         inc     c
         jr      mmss_t10
 mmss_t10_done:
-        add     a, #10          ; undo last sub
-        add     a, #0x30        ; units -> ASCII
-        ld      b, a            ; save units
-        ; Append tens (C) then units (B)
+        add     a, #10          ; отменить последнее вычитание
+        add     a, #0x30        ; единицы -> ASCII
+        ld      b, a            ; сохранить единицы
+        ; Дописать десятки (C), затем единицы (B)
         ld      a, 1 (ix)       ; len
         ld      l, a
         ld      h, #0
         add     a, #2
         ld      1 (ix), a       ; len += 2
         push    ix
-        pop     de              ; DE = buf base
+        pop     de              ; DE = начало буфера
         add     hl, de
-        inc     hl              ; skip buf[0] (max)
-        inc     hl              ; skip buf[1] (len)
-        ld      (hl), c         ; tens
+        inc     hl              ; пропустить buf[0] (max)
+        inc     hl              ; пропустить buf[1] (len)
+        ld      (hl), c         ; десятки
         inc     hl
-        ld      (hl), b         ; units
+        ld      (hl), b         ; единицы
         ret

@@ -8,11 +8,13 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "devices/hal/host_signals.h"
 #include "devices/hid/joystick.h"
 #include "devices/hid/keyboard.h"
 #include "devices/hid/mouse.h"
+#include "devices/hid/pad_profile.h"
 #include "devices/hid/report_map.h"
 #include "devices/hid/usb_map.h"
 
@@ -40,10 +42,15 @@ int s_nmi_requests    = 0;
 int s_hard_requests   = 0;
 int s_config_requests = 0;
 int s_music_stops     = 0;
+int s_drive_swaps     = 0;
 } // namespace
 
 void devices::hal::host_reset_request() {
     ++s_reset_requests;
+}
+
+bool devices::hal::host_reset_allowed() {
+    return true;
 }
 
 void devices::hal::host_nmi_request() {
@@ -60,6 +67,10 @@ void devices::hal::host_configurator_request() {
 
 void devices::hal::host_music_stop_request() {
     ++s_music_stops;
+}
+
+void devices::hal::host_drive_swap_request() {
+    ++s_drive_swaps;
 }
 
 namespace {
@@ -177,13 +188,13 @@ void joystick_tests() {
     joystick_reset();
     CHECK_EQ(joystick_state(), 0);
 
-    joystick_set_pad(kJoyUp | kJoyFire);
+    joystick_set_pad(0, kJoyUp | kJoyFire);
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyUp | kJoyFire));
 
     // Противоположные направления разом не отдаются.
-    joystick_set_pad(kJoyLeft | kJoyRight);
+    joystick_set_pad(0, kJoyLeft | kJoyRight);
     CHECK_EQ(joystick_state(), 0);
-    joystick_set_pad(kJoyUp | kJoyDown | kJoyFire);
+    joystick_set_pad(0, kJoyUp | kJoyDown | kJoyFire);
     CHECK_EQ(joystick_state(), kJoyFire);
 
     joystick_reset();
@@ -355,6 +366,148 @@ void mouse_boot_tests() {
     CHECK_EQ(mouse_page()[kMouseHiY], 253); // Y у Kempston растёт вверх
 }
 
+// Быстрая мышь (опрос 1000 Гц и больше) за кадр шлёт много отчётов: счётчик
+// Kempston за промежуток между чтениями программы не сдвигается больше чем на
+// 127, иначе разность читается движением назад. 20 отчётов по +100 подряд -
+// сдвиг положительный и в байте.
+void mouse_pace_tests() {
+    usb_map_set_mouse(MouseTuning{4, false});
+    mouse_reset();
+    const uint8_t fast[4] = {0x00, 100, 0, 0};
+    for (int i = 0; i < 20; ++i)
+        usb_map_mouse(kBootMouseMap, fast, sizeof(fast));
+    const auto moved = static_cast<int8_t>(mouse_page()[kMouseHiX]);
+    CHECK(moved > 0);
+    // Верхняя граница: отчёты раз в 1 мс две секунды, чтение раз в кадр
+    // Пентагона 20.48 мс, с опозданием до 25 мс и раз в два и три кадра -
+    // разность всегда 1..127. Часы потом возвращаются: время журнала у
+    // тестов дальше прежнее.
+    const auto clock_from          = g_test_time_us;
+    static const uint32_t kReads[] = {20480u, 25000u, 40960u, 61440u};
+    for (const uint32_t read_us : kReads) {
+        usb_map_set_mouse(MouseTuning{4, false});
+        mouse_reset();
+        uint8_t last  = mouse_page()[kMouseHiX];
+        uint32_t next = g_test_time_us + read_us;
+        bool ok       = true;
+        for (int i = 0; i < 2000; ++i) {
+            g_test_time_us += 1000u;
+            usb_map_mouse(kBootMouseMap, fast, sizeof(fast));
+            if (g_test_time_us >= next) {
+                const auto d  = static_cast<int8_t>(static_cast<uint8_t>(mouse_page()[kMouseHiX] - last));
+                ok            = ok && d > 0;
+                last          = mouse_page()[kMouseHiX];
+                next         += read_us;
+            }
+        }
+        CHECK(ok);
+    }
+    g_test_time_us = clock_from + 2u * 2000u * 1000u;
+}
+
+// Колесо из отчёта: дескриптор приёмника 8564:1000 с платы (119 Б, номер
+// отчёта 1, колесо третьим байтом). Щелчок вверх - +1 в старшей тетраде
+// 0xFADF, как у Unreal (input.cpp, wheel_delta > 0 - +0x10); кнопки в младшей
+// тетраде не задеваются, отчёт мультимедиа (номер 2) мышь не трогает.
+void mouse_wheel_report_tests() {
+    static const uint8_t kDesc[] = {
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05,
+        0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08,
+        0x95, 0x03, 0x81, 0x06, 0x05, 0x0C, 0x0A, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02, 0x15,
+        0x00, 0x26, 0x3C, 0x04, 0x19, 0x00, 0x2A, 0x3C, 0x04, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xC0, 0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x03,
+        0x05, 0x01, 0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x06, 0x75, 0x01, 0x95, 0x05, 0x81, 0x01, 0xC0,
+    };
+    ReportMap map;
+    CHECK(report_map_build(kDesc, sizeof(kDesc), map));
+    usb_map_set_mouse(MouseTuning{4, false});
+    mouse_reset();
+    const uint8_t up[6]   = {0x01, 0x00, 0x00, 0x00, 0x01, 0x00};
+    const uint8_t down[6] = {0x01, 0x00, 0x00, 0x00, 0xFF, 0x00};
+    const uint8_t five[6] = {0x01, 0x01, 0x00, 0x00, 0x05, 0x00};
+    const uint8_t vol[3]  = {0x02, 0xE9, 0x00};
+    usb_map_mouse(map, up, sizeof(up));
+    CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0x00); // 0xF0 + 0x10
+    usb_map_mouse(map, down, sizeof(down));
+    CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0xF0);
+    usb_map_mouse(map, five, sizeof(five));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4E);
+    usb_map_mouse(map, vol, sizeof(vol));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4E);
+    CHECK_EQ(mouse_page()[kMouseHiX], 0);
+}
+
+// Вторая мышь не сбрасывает порт первой: координаты без скачка.
+void mouse_second_attach_tests() {
+    mouse_detach();
+    mouse_reset();
+    mouse_attach();
+    mouse_move(10, 5);
+    mouse_attach();
+    CHECK_EQ(mouse_page()[kMouseHiX], 10);
+    CHECK_EQ(mouse_page()[kMouseHiY], 5);
+    mouse_detach();
+}
+
+// Абсолютные оси (планшет, мышь виртуальной машины): положение, а не
+// приращение. Первый отчёт - только положение, дальше разность: весь
+// диапазон 0..32767 - 256 отсчётов. Раньше курсор упирался в +127.
+void mouse_absolute_tests() {
+    usb_map_set_mouse(MouseTuning{4, false});
+    mouse_reset();
+    ReportMap map{};
+    map.button_count = 1;
+    Field x{};
+    x.bit_size           = 16;
+    x.bit_offset         = 8;
+    x.logical_min        = 0;
+    x.logical_max        = 32767;
+    Field y              = x;
+    y.bit_offset         = 24;
+    map.field(Axis::X)   = x;
+    map.field(Axis::Y)   = y;
+    map.absolute         = 3;
+    const uint8_t at1[5] = {0x00, 0x80, 0x3E, 0x00, 0x40}; // 16000, 16384
+    const uint8_t at2[5] = {0x00, 0x00, 0x3F, 0x00, 0x40}; // 16128, 16384
+    usb_map_mouse(map, at1, sizeof(at1));
+    CHECK_EQ(mouse_page()[kMouseHiX], 0);
+    usb_map_mouse(map, at2, sizeof(at2));
+    CHECK_EQ(mouse_page()[kMouseHiX], 1);
+    CHECK_EQ(mouse_page()[kMouseHiY], 0);
+    // Медленно: 100 отчётов по 50 единиц - 5000 из 32768, то есть 39 отсчётов.
+    usb_map_mouse_attached();
+    mouse_reset();
+    for (int i = 0; i <= 100; ++i) {
+        const auto v        = static_cast<uint16_t>(8000 + 50 * i);
+        const uint8_t r[5]  = {0x00, static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8), 0x00, 0x40};
+        g_test_time_us     += 8000u; // опрос 125 Гц
+        usb_map_mouse(map, r, sizeof(r));
+    }
+    CHECK_EQ(mouse_page()[kMouseHiX], 39);
+
+    // Скорость 8 к абсолютной оси не применяется, и резкий ход через всё
+    // поле догоняется следующими отчётами: 0 -> 32767 даёт 255 отсчётов.
+    const auto clock_from = g_test_time_us;
+    usb_map_set_mouse(MouseTuning{8, false});
+    usb_map_mouse_attached();
+    mouse_reset();
+    const uint8_t left_edge[5]  = {0x00, 0x00, 0x00, 0x00, 0x40};
+    const uint8_t right_edge[5] = {0x00, 0xFF, 0x7F, 0x00, 0x40};
+    usb_map_mouse(map, left_edge, sizeof(left_edge));
+    for (int i = 0; i < 20; ++i) {
+        g_test_time_us += 20000u;
+        usb_map_mouse(map, right_edge, sizeof(right_edge));
+    }
+    std::printf("  absolute edge to edge at speed 8: x %u\n", mouse_page()[kMouseHiX]);
+    CHECK_EQ(mouse_page()[kMouseHiX], 255);
+    // Вне Logical Max (Null State) - не положение: курсор стоит.
+    const uint8_t null_state[5]  = {0x00, 0xFF, 0xFF, 0x00, 0x40};
+    g_test_time_us              += 20000u;
+    usb_map_mouse(map, null_state, sizeof(null_state));
+    CHECK_EQ(mouse_page()[kMouseHiX], 255);
+    g_test_time_us = clock_from;
+    usb_map_set_mouse(MouseTuning{});
+}
+
 // Скорость и перестановка кнопок из настроек. Скорость считается в
 // четвертях до обрезки байтом: иначе быстрое движение заворачивалось бы
 // вместо упора в предел счётчика.
@@ -468,6 +621,24 @@ void mouse_autoswap_tests() {
     usb_map_mouse(map, both, sizeof(both));
     CHECK(!usb_map_mouse_swapped());
 
+    // Неподвижная мышь: один отчёт с обеими кнопками и тишина (SET_IDLE 0).
+    // Срок доходит витком USB, без второго отчёта.
+    // Часы возвращаются: время журнала у тестов дальше прежнее.
+    const auto idle_from = g_test_time_us;
+    usb_map_mouse(map, none, sizeof(none));
+    usb_map_mouse(map, both, sizeof(both));
+    g_test_time_us += 600000;
+    usb_map_mouse_tick();
+    CHECK(usb_map_mouse_swapped());
+    usb_map_mouse(map, none, sizeof(none));
+    g_test_time_us = idle_from;
+
+    // Пустой отчёт (ZLP) не отпускает кнопку: перетаскивание не рвётся.
+    usb_map_mouse(map, left, sizeof(left));
+    usb_map_mouse(map, left, 0);
+    CHECK((mouse_page()[kMouseHiButtons] & (kMouseButtonLeft | kMouseButtonRight)) != (kMouseButtonLeft | kMouseButtonRight));
+    usb_map_mouse(map, none, sizeof(none));
+
     // Запрет в настройках: жест не работает вовсе.
     t.autoswap = false;
     usb_map_set_mouse(t);
@@ -477,6 +648,138 @@ void mouse_autoswap_tests() {
     CHECK(!usb_map_mouse_swapped());
 
     usb_map_set_mouse(MouseTuning{});
+}
+
+// Дескриптор оборван посередине предмета (устройство ответило короче
+// заявленного). Разбор - только по целым предметам: за обрывом в буфере
+// лежит ось X, и карта её видеть не должна.
+void mouse_cut_descriptor_tests() {
+    static uint8_t buf[70000]; // за обрывом - нули: старый разбор шёл до 64 КБ
+    const uint8_t head[] = {
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, // Desktop, Mouse, Pointer
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, // кнопки 1..3
+        0x95, 0x03, 0x75, 0x01, 0x81, 0x02,                         // Input 3 бита
+        0x95,                                                       // оборван здесь
+    };
+    const uint8_t tail[] = {0x01, 0x05, 0x01, 0x09, 0x30, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0};
+    std::memcpy(buf, head, sizeof(head));
+    std::memcpy(buf + sizeof(head), tail, sizeof(tail));
+    ReportMap map;
+    const bool ok = report_map_build(buf, sizeof(head), map);
+    std::printf("  cut descriptor: built %d, buttons %u, x %d\n", ok ? 1 : 0, map.button_count, map.field(Axis::X).present() ? 1 : 0);
+    CHECK(ok);
+    CHECK_EQ(map.button_count, 3u);
+    CHECK(!map.field(Axis::X).present());
+}
+
+// Мышь за длинным предметом Consumer (17 назначений поштучно) и за
+// десятью вложенными коллекциями: карта мыши полная, с колесом.
+void mouse_parser_ceiling_tests() {
+    uint8_t d[512];
+    uint16_t n     = 0;
+    const auto put = [&](std::initializer_list<uint8_t> b) {
+        for (uint8_t v : b)
+            d[n++] = v;
+    };
+    put({0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02}); // Consumer, отчёт 2
+    for (uint8_t i = 0; i < 17; ++i)
+        put({0x09, static_cast<uint8_t>(0xB0 + i)});
+    put({0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x11, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xC0});
+    for (uint8_t i = 0; i < 10; ++i)
+        put({0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0xC0}); // вендорские коллекции
+    put({0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00});
+    put({0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x05, 0x81, 0x01});
+    put({0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, 0xC0, 0xC0});
+    ReportMap map;
+    const bool ok = report_map_build(d, n, map);
+    std::printf("  mouse after a long consumer item and 10 collections: built %d, code %u, buttons %u, wheel %d\n", ok ? 1 : 0, report_map_last_error(),
+                map.button_count, map.field(Axis::Wheel).present() ? 1 : 0);
+    CHECK(ok);
+    CHECK_EQ(map.button_count, 3u);
+    CHECK(map.field(Axis::X).present() && map.field(Axis::Y).present() && map.field(Axis::Wheel).present());
+}
+
+// Мышь не первой верхней коллекцией. Consumer перед мышью: роль - мышь, и
+// оси с кнопками - из её отчёта. Тачпад перед мышью: его поля карта не
+// берёт. Клавиатура перед мышью остаётся клавиатурой.
+void mouse_collection_choice_tests() {
+    const uint8_t mouse_tail[] = {
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, // Mouse, отчёт 2
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x05, 0x81,
+        0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xC0, 0xC0,
+    };
+    const uint8_t consumer[] = {0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x09, 0xE9, 0x15, 0x00, 0x25,
+                                0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xC0};
+    const uint8_t touchpad[] = {
+        0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, // Digitizer Touch Pad, отчёт 1
+        0x05, 0x09, 0x09, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xC0,
+    };
+    const uint8_t keyboard[] = {0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29,
+                                0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0};
+    uint8_t d[256];
+    const auto join = [&d](const uint8_t* a, size_t na, const uint8_t* b, size_t nb) {
+        std::memcpy(d, a, na);
+        std::memcpy(d + na, b, nb);
+        return static_cast<uint16_t>(na + nb);
+    };
+    uint16_t page = 0, usage = 0;
+
+    uint16_t n = join(consumer, sizeof(consumer), mouse_tail, sizeof(mouse_tail));
+    CHECK(report_top_usage(d, n, page, usage));
+    CHECK(hid_role_of(0, true, page, usage) == HidRole::Mouse);
+
+    n = join(touchpad, sizeof(touchpad), mouse_tail, sizeof(mouse_tail));
+    ReportMap map;
+    CHECK(report_map_build(d, n, map));
+    CHECK_EQ(map.button_count, 3u);
+    MouseTuning tune;
+    usb_map_set_mouse(tune);
+    mouse_reset();
+    const uint8_t touch[] = {0x01, 0x01, 0x00, 0x08, 0x00, 0x08};
+    usb_map_mouse(map, touch, sizeof(touch)); // отчёт тачпада - не мышь
+    const uint8_t move[] = {0x02, 0x01, 0x05, 0xFB};
+    usb_map_mouse(map, move, sizeof(move));
+    std::printf("  touchpad before the mouse: x %u, y %u, buttons %02X\n", mouse_page()[kMouseHiX], mouse_page()[kMouseHiY], mouse_page()[kMouseHiButtons]);
+    CHECK_EQ(mouse_page()[kMouseHiX], 5u);
+    CHECK((mouse_page()[kMouseHiButtons] & kMouseButtonLeft) == 0);
+    const uint8_t up[] = {0x02, 0x00, 0x00, 0x00};
+    usb_map_mouse(map, up, sizeof(up));
+
+    n = join(keyboard, sizeof(keyboard), mouse_tail, sizeof(mouse_tail));
+    CHECK(report_top_usage(d, n, page, usage));
+    CHECK(hid_role_of(0, true, page, usage) == HidRole::Keyboard);
+    // Карта такого интерфейса несёт и клавиатуру, и мышь: плата читает обе.
+    ReportMap both;
+    CHECK(report_map_build(d, n, both));
+    CHECK(both.keyboard.modifier_count == 8 && both.field(Axis::X).present() && both.button_count == 3);
+}
+
+// Две мыши: отчёт второй не отпускает кнопку первой. Переподключение не
+// сбрасывает счётчики: программа не видит скачка курсора.
+void mouse_two_sources_tests() {
+    usb_map_set_mouse(MouseTuning{});
+    mouse_reset();
+    const uint8_t left[4] = {0x01, 0, 0, 0};
+    const uint8_t idle[4] = {0x00, 0, 0, 0};
+    usb_map_mouse(kBootMouseMap, left, sizeof(left), 0);
+    usb_map_mouse(kBootMouseMap, idle, sizeof(idle), 1);
+    CHECK((mouse_page()[kMouseHiButtons] & kMouseButtonLeft) == 0);
+    usb_map_mouse(kBootMouseMap, idle, sizeof(idle), 0);
+    CHECK((mouse_page()[kMouseHiButtons] & kMouseButtonLeft) != 0);
+
+    mouse_attach();
+    const uint8_t right10[4] = {0x00, 10, 0, 0};
+    usb_map_mouse(kBootMouseMap, right10, sizeof(right10), 0);
+    const uint8_t x = mouse_page()[kMouseHiX];
+    mouse_detach();
+    mouse_attach();
+    std::printf("  reattached mouse keeps x %u (was %u)\n", mouse_page()[kMouseHiX], x);
+    CHECK_EQ(mouse_page()[kMouseHiX], x);
+    CHECK(x != 0);
+    mouse_detach();
+    usb_map_set_mouse(MouseTuning{}); // запас скорости - с нуля для тестов дальше
+    mouse_reset();
 }
 
 void mouse_report_id_tests() {
@@ -573,13 +876,26 @@ void boot_protocol_tests() {
     CHECK(report_top_usage(kPadButtonTail, sizeof(kPadButtonTail), page, usage));
     CHECK_EQ(static_cast<int>(usage), 4);
 
+    // Роль интерфейса: протокол главнее коллекции; без протокола - по
+    // коллекции; коллекции нет - геймпад; чужая страница - не берётся.
+    CHECK(hid_role_of(1, false, 0, 0) == HidRole::Keyboard);
+    CHECK(hid_role_of(2, true, 1, 5) == HidRole::Mouse);
+    CHECK(hid_role_of(0, true, 1, 2) == HidRole::Mouse);
+    CHECK(hid_role_of(0, true, 1, 6) == HidRole::Keyboard);
+    CHECK(hid_role_of(0, true, 1, 4) == HidRole::Gamepad);
+    CHECK(hid_role_of(0, true, 1, 5) == HidRole::Gamepad);
+    CHECK(hid_role_of(0, false, 0, 0) == HidRole::Gamepad);
+    CHECK(hid_role_of(0, true, 0x0c, 1) == HidRole::None);
+    CHECK(hid_role_of(0, true, 1, 0x80) == HidRole::None);
+    CHECK(hid_role_of(3, true, 0x0c, 1) == HidRole::Gamepad);
+
     // Хвост кнопок без назначения не кнопки: иначе FIRE зажат в покое.
     ReportMap pad;
     CHECK(report_map_build(kPadButtonTail, sizeof(kPadButtonTail), pad));
     CHECK_EQ(static_cast<int>(pad.button_count), 4);
     joystick_reset();
     const uint8_t idle[3] = {0x80, 0x80, 0xF0};
-    usb_map_gamepad(pad, idle, sizeof(idle));
+    pad_gamepad(0, pad, idle, sizeof(idle));
     CHECK_EQ(joystick_state(), 0);
 }
 
@@ -604,42 +920,185 @@ void gamepad_tests() {
     joystick_reset();
     // Середина осей и шляпка в покое (8 вне диапазона 0..7).
     const uint8_t centre[4] = {0x80, 0x80, 0x08, 0x00};
-    usb_map_gamepad(map, centre, sizeof(centre));
+    pad_gamepad(0, map, centre, sizeof(centre));
     CHECK_EQ(joystick_state(), 0);
 
     // Влево и вверх: обе оси в нуле.
     const uint8_t up_left[4] = {0x00, 0x00, 0x08, 0x00};
-    usb_map_gamepad(map, up_left, sizeof(up_left));
+    pad_gamepad(0, map, up_left, sizeof(up_left));
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyLeft | kJoyUp));
 
     // Вниз и огонь первой кнопкой.
     const uint8_t fire[4] = {0x80, 0xFF, 0x08, 0x01};
-    usb_map_gamepad(map, fire, sizeof(fire));
+    pad_gamepad(0, map, fire, sizeof(fire));
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyDown | kJoyFire));
 
     // Мёртвая зона - восьмая доля диапазона, то есть +-31 от середины.
     const uint8_t drift[4] = {0x90, 0x70, 0x08, 0x00};
-    usb_map_gamepad(map, drift, sizeof(drift));
+    pad_gamepad(0, map, drift, sizeof(drift));
     CHECK_EQ(joystick_state(), 0);
 
     // Шляпка: 0 вверх, 2 вправо, 3 вниз-вправо.
     const uint8_t hat_up[4] = {0x80, 0x80, 0x00, 0x00};
-    usb_map_gamepad(map, hat_up, sizeof(hat_up));
+    pad_gamepad(0, map, hat_up, sizeof(hat_up));
     CHECK_EQ(joystick_state(), kJoyUp);
     const uint8_t hat_right[4] = {0x80, 0x80, 0x02, 0x00};
-    usb_map_gamepad(map, hat_right, sizeof(hat_right));
+    pad_gamepad(0, map, hat_right, sizeof(hat_right));
     CHECK_EQ(joystick_state(), kJoyRight);
     const uint8_t hat_dr[4] = {0x80, 0x80, 0x03, 0x00};
-    usb_map_gamepad(map, hat_dr, sizeof(hat_dr));
+    pad_gamepad(0, map, hat_dr, sizeof(hat_dr));
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyDown | kJoyRight));
 
-    // Кнопка восьмая - тоже огонь.
+    // Кнопка восьмая по умолчанию пуста, первая - огонь.
     const uint8_t b8[4] = {0x80, 0x80, 0x08, 0x80};
-    usb_map_gamepad(map, b8, sizeof(b8));
+    pad_gamepad(0, map, b8, sizeof(b8));
+    CHECK_EQ(joystick_state(), 0);
+    const uint8_t b1[4] = {0x80, 0x80, 0x08, 0x01};
+    pad_gamepad(0, map, b1, sizeof(b1));
     CHECK_EQ(joystick_state(), kJoyFire);
 
-    usb_map_gamepad_release_all();
+    pad_gamepad_release_all();
     CHECK_EQ(joystick_state(), 0);
+}
+
+// Системная кнопка - восьмая: сама молчит, с первой - NMI, со второй -
+// профиль 2. Зажатое при подключении фронтом не считается; кнопка,
+// нажатая при системной, молчит до отпускания.
+void gamepad_system_tests() {
+    ReportMap map;
+    CHECK(report_map_build(kGamepad, sizeof(kGamepad), map));
+    const PadProfile profiles[kPadProfiles] = {kDefaultPadProfile, kDefaultPadProfile, kDefaultPadProfile};
+    PadSystem sys{};
+    sys.button                                           = 8;
+    sys.combo[static_cast<uint8_t>(PadAction::Nmi)]      = 1;
+    sys.combo[static_cast<uint8_t>(PadAction::Profile2)] = 2;
+    pad_slot_give(0);
+    pad_slot_bind(0, &profiles, &sys);
+    const int nmi0   = s_nmi_requests;
+    const auto press = [&map](uint8_t buttons) {
+        const uint8_t r[4] = {0x80, 0x80, 0x08, buttons};
+        pad_gamepad(0, map, r, sizeof(r));
+        return joystick_state();
+    };
+    CHECK_EQ(press(0x81), 0); // зажато при подключении
+    CHECK_EQ(s_nmi_requests - nmi0, 0);
+    CHECK_EQ(press(0x00), 0);
+    CHECK_EQ(press(0x80), 0);
+    CHECK_EQ(press(0x81), 0);
+    CHECK_EQ(s_nmi_requests - nmi0, 1);
+    CHECK_EQ(press(0x81), 0); // держится - не повторяется
+    CHECK_EQ(s_nmi_requests - nmi0, 1);
+    CHECK_EQ(press(0x01), 0); // системную отпустили, первая молчит
+    CHECK_EQ(press(0x00), 0);
+    CHECK_EQ(press(0x01), kJoyFire);
+    CHECK_EQ(press(0x80), 0);
+    CHECK_EQ(press(0x82), 0);
+    CHECK_EQ(static_cast<int>(pad_slot_selected(0)), 1);
+    CHECK_EQ(s_nmi_requests - nmi0, 1);
+    pad_slot_give(0);
+}
+
+// Модификатор - кнопка 7, сама молчит. Кнопка 1, нажатая при нём, берёт
+// FIRE2 из слоя до отпускания; без него - FIRE профиля. У кнопки 3 в слое
+// пусто - её FIRE3 и при модификаторе.
+void gamepad_modifier_tests() {
+    ReportMap map;
+    CHECK(report_map_build(kGamepad, sizeof(kGamepad), map));
+    const PadProfile profiles[kPadProfiles] = {kDefaultPadProfile, kDefaultPadProfile, kDefaultPadProfile};
+    static PadModifier mod;
+    mod                 = PadModifier{};
+    mod.button          = 7;
+    mod.target[0][0][0] = target_joy(5);
+    pad_slot_give(0);
+    pad_slot_bind(0, &profiles, nullptr, &mod);
+    const auto press = [&map](uint8_t buttons) {
+        const uint8_t r[4] = {0x80, 0x80, 0x08, buttons};
+        pad_gamepad(0, map, r, sizeof(r));
+        return joystick_state();
+    };
+    CHECK_EQ(press(0x00), 0);
+    CHECK_EQ(press(0x40), 0);
+    CHECK_EQ(press(0x41), kJoyFire2);
+    CHECK_EQ(press(0x01), kJoyFire2);
+    CHECK_EQ(press(0x00), 0);
+    CHECK_EQ(press(0x01), kJoyFire);
+    CHECK_EQ(press(0x41), kJoyFire); // нажата до модификатора - профиль
+    CHECK_EQ(press(0x40), 0);
+    CHECK_EQ(press(0x44), 0x40); // FIRE3
+    // Редактор открыт: пульт машине ничего не нажимает - и зажатое до
+    // открытия отпущено сразу, без нового отчёта.
+    CHECK_EQ(joystick_state(), 0x40); // FIRE3 от прошлого отчёта
+    pad_gamepad_mute(true);
+    CHECK_EQ(joystick_state(), 0);
+    CHECK_EQ(press(0x01), 0);
+    pad_gamepad_mute(false);
+    CHECK_EQ(press(0x01), kJoyFire);
+    // Слой выбранного профиля: в профиле 2 у кнопки 1 - FIRE3.
+    mod.target[1][0][0] = target_joy(6);
+    pad_slot_select(0, 1);
+    CHECK_EQ(press(0x00), 0);
+    CHECK_EQ(press(0x40), 0);
+    CHECK_EQ(press(0x41), 0x40);
+    pad_slot_select(0, 0);
+    CHECK_EQ(press(0x40), 0);
+    CHECK_EQ(press(0x41), kJoyFire2);
+    pad_slot_give(0);
+    // Слой пуст только при обеих пустых целях: {нет, клавиша} - клавиша.
+    uint8_t shift[kPadControls][kPadTargets] = {};
+    shift[0][1]                              = target_key(0, 1);
+    CHECK_EQ(pad_apply(kDefaultPadProfile, 1, nullptr, shift, 1).rows[0], 2);
+}
+
+// Мышь от пульта: стик вправо до упора - 200 точек в секунду, на четверть
+// хода - меньше; кнопка 1 - левая кнопка мыши; кнопка 2 - колесо: щелчок
+// сразу, через 0.4 с - 10 в секунду. Ход считается витками по 2 мс, без
+// новых отчётов.
+void gamepad_mouse_tests() {
+    ReportMap map;
+    CHECK(report_map_build(kGamepad, sizeof(kGamepad), map));
+    PadProfile p                                 = kDefaultPadProfile;
+    p.target[pad_axis_control(Axis::X, true)][0] = target_mouse(PadMouse::Right);
+    p.target[0][0]                               = target_mouse(PadMouse::ButtonL);
+    p.target[1][0]                               = target_mouse(PadMouse::WheelUp);
+    const PadProfile profiles[kPadProfiles]      = {p, p, p};
+    pad_slot_give(0);
+    pad_slot_bind(0, &profiles);
+    mouse_reset();
+    const uint8_t* page = mouse_page();
+    uint32_t now        = 1000000;
+    const auto run      = [&now](uint32_t ms) {
+        for (uint32_t i = 0; i < ms / 2; ++i) {
+            now += 2000;
+            pad_gamepad_tick(now);
+        }
+    };
+    const auto report = [&map](uint8_t x, uint8_t buttons) {
+        const uint8_t r[4] = {x, 0x80, 0x08, buttons};
+        pad_gamepad(0, map, r, sizeof(r));
+    };
+    pad_gamepad_tick(now);
+    report(0xff, 0);
+    run(500);
+    CHECK_EQ(static_cast<int>(page[kMouseHiX]), 100);
+    report(0xc0, 0); // за мёртвой зоной на 34 из 96: скорость 70
+    run(500);
+    CHECK_EQ(static_cast<int>(page[kMouseHiX]), 135);
+    report(0x80, 0x01);
+    CHECK_EQ(page[kMouseHiButtons] & kMouseButtonLeft, 0);
+    const int wheel0 = page[kMouseHiButtons] >> 4; // счётчик четырёхразрядный
+    report(0x80, 0x02);
+    CHECK_EQ(page[kMouseHiButtons] & kMouseButtonLeft, kMouseButtonLeft);
+    run(2);
+    CHECK_EQ(((page[kMouseHiButtons] >> 4) - wheel0) & 0xf, 1);
+    run(398);
+    CHECK_EQ(((page[kMouseHiButtons] >> 4) - wheel0) & 0xf, 1);
+    run(600); // пауза кончается в первом витке: за 598 мс - 5 щелчков
+    CHECK_EQ(((page[kMouseHiButtons] >> 4) - wheel0) & 0xf, 6);
+    report(0x80, 0);
+    run(500);
+    CHECK_EQ(static_cast<int>(page[kMouseHiX]), 135);
+    CHECK_EQ(((page[kMouseHiButtons] >> 4) - wheel0) & 0xf, 6);
+    pad_slot_give(0);
 }
 
 // Клавиатура с номером отчёта: модификаторы разрядами, коды массивом из
@@ -843,6 +1302,16 @@ void key_mode_tests() {
     CHECK_EQ(joystick_state(), 0);
     kbd_report(0);
 
+    // Win+F5 - второй профиль первого пульта, Win+F9 - третий второго.
+    kbd_report(0x08, 0x3E);
+    kbd_report(0);
+    kbd_report(0x08, 0x42);
+    kbd_report(0);
+    CHECK_EQ(static_cast<int>(pad_slot_selected(0)), 1);
+    CHECK_EQ(static_cast<int>(pad_slot_selected(1)), 2);
+    pad_slot_select(0, 0);
+    pad_slot_select(1, 0);
+
     // Win+F2 - переключились.
     kbd_report(0x08, 0x3B);
     CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
@@ -897,12 +1366,12 @@ void key_mode_tests() {
 
     // Геймпад и клавиатура складываются, а не гасят друг друга.
     usb_map_set_key_mode(KeyMode::KempstonArrows);
-    joystick_set_pad(kJoyFire);
+    joystick_set_pad(0, kJoyFire);
     kbd_report(0, 0x4F); // стрелка вправо
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyRight | kJoyFire));
     kbd_report(0);
     CHECK_EQ(joystick_state(), kJoyFire); // отпустили стрелку - огонь остался
-    joystick_set_pad(0);
+    joystick_set_pad(0, 0);
 
     // Устройство выдернули - зажатое направление не висит.
     kbd_report(0, 0x51);
@@ -1073,6 +1542,17 @@ void signal_key_tests() {
     kbd_report(0x08, 0x43);
     CHECK_EQ(s_music_stops - stop0, 2);
     kbd_report(0);
+
+    // Win+F3 - дисководы A и B местами, по нажатию; F3 без Win - нет.
+    const int swap0 = s_drive_swaps;
+    kbd_report(0x08, 0x3C);
+    CHECK_EQ(s_drive_swaps - swap0, 1);
+    kbd_report(0x08, 0x3C);
+    CHECK_EQ(s_drive_swaps - swap0, 1);
+    kbd_report(0);
+    kbd_report(0, 0x3C);
+    CHECK_EQ(s_drive_swaps - swap0, 1);
+    kbd_report(0);
 }
 
 // Фронты сигналов при перехвате клавиш: сочетание ловится фронтом всего
@@ -1166,9 +1646,11 @@ void report_map_error_tests() {
     CHECK(!report_map_build(kKeyboardWithId, 0, map));
     CHECK_EQ(report_map_last_error(), after_good);
 
-    // Девять номеров отчёта: потолок HID_MAX_REPORT_IDS - восемь.
-    // Комбо-приёмник "клавиатура плюс мышь плюс мультимедиа" его перебирает.
-    uint8_t desc[256];
+    // Семнадцать номеров отчёта: потолок HID_MAX_REPORT_IDS - шестнадцать.
+    // Комбо-приёмник "клавиатура плюс мышь плюс мультимедиа" с HID++
+    // занимает больше восьми.
+    constexpr uint8_t kIds = 16;
+    uint8_t desc[512];
     uint16_t n = 0;
     desc[n++]  = 0x05;
     desc[n++]  = 0x01; // Usage Page (Generic Desktop)
@@ -1176,7 +1658,7 @@ void report_map_error_tests() {
     desc[n++]  = 0x02; // Usage (Mouse)
     desc[n++]  = 0xA1;
     desc[n++]  = 0x01; // Collection (Application)
-    for (uint8_t id = 1; id <= 9; ++id) {
+    for (uint8_t id = 1; id <= kIds + 1u; ++id) {
         desc[n++] = 0x85;
         desc[n++] = id; // Report ID
         desc[n++] = 0x05;
@@ -1197,20 +1679,20 @@ void report_map_error_tests() {
     desc[n++] = 0xC0; // End Collection
     CHECK(!report_map_build(desc, n, map));
     CHECK_EQ(report_map_last_error(), 7u); // HID_PARSE_InsufficientReportIDItems
-    std::printf("  nine report numbers: code %u\n", report_map_last_error());
+    std::printf("  %u report numbers: code %u\n", kIds + 1u, report_map_last_error());
 
-    // Восемь тем же дескриптором проходят: потолок именно восемь, а не
-    // "около восьми".
-    const uint16_t eight = static_cast<uint16_t>(n - 1u - 16u);
-    uint8_t ok8[256];
-    std::memcpy(ok8, desc, eight);
-    ok8[eight] = 0xC0;
-    CHECK(report_map_build(ok8, static_cast<uint16_t>(eight + 1u), map));
-    // Восемь - это 8, HID_PARSE_NoUnfilteredReportItems: отбор разбирает
+    // Шестнадцать тем же дескриптором проходят: потолок именно
+    // шестнадцать, а не "около".
+    const uint16_t ceiling = static_cast<uint16_t>(n - 1u - 16u);
+    uint8_t ok16[512];
+    std::memcpy(ok16, desc, ceiling);
+    ok16[ceiling] = 0xC0;
+    CHECK(report_map_build(ok16, static_cast<uint16_t>(ceiling + 1u), map));
+    // Код 8 - HID_PARSE_NoUnfilteredReportItems: отбор разбирает
     // поле на месте и всегда отвечает "не класть", поэтому удачный разбор в
     // этой сборке кончается именно им, а не нулём.
     CHECK_EQ(report_map_last_error(), 8u);
-    std::printf("  report numbers: eight is code %u, nine is code 7\n", report_map_last_error());
+    std::printf("  report numbers: %u is code %u, %u is code 7\n", kIds, report_map_last_error(), kIds + 1u);
 
     // Обрыв посередине - ненулевой код, а не разобранная карта. Режем так,
     // чтобы последним остался незавершённый двухбайтовый предмет.
@@ -1326,11 +1808,22 @@ void run_hid_tests() {
     key_mode_takes_port_without_gamepad();
     key_mode_drops_on_any_reset();
     mouse_boot_tests();
+    mouse_pace_tests();
+    mouse_absolute_tests();
+    mouse_second_attach_tests();
+    mouse_wheel_report_tests();
     mouse_tuning_tests();
     mouse_autoswap_tests();
+    mouse_cut_descriptor_tests();
+    mouse_parser_ceiling_tests();
+    mouse_collection_choice_tests();
+    mouse_two_sources_tests();
     mouse_report_id_tests();
     boot_protocol_tests();
     gamepad_tests();
+    gamepad_system_tests();
+    gamepad_modifier_tests();
+    gamepad_mouse_tests();
     keyboard_descriptor_tests();
     keyboard_boot_short_tests();
     keyboard_map_matches_boot_tests();

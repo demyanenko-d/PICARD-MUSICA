@@ -1,16 +1,16 @@
-// Нижняя половина знакогенератора отдельным файлом.
+// Часть знакогенератора отдельным файлом: знаки first..first+count-1.
 //
-// Конфигуратор несёт шрифт в своём образе ПЗУ, а места там ровно
-// килобайт: интерфейс английский, верхняя половина - кириллица и
-// псевдографика - не нужна.
+// Навигатору образов не нужны управляющие коды (32, 224): метка _fw_font
+// стоит на first * 8 байт раньше данных, адрес знака считается как у
+// полного шрифта. Без аргументов - знаки 0..127.
 //
-//   node mkfontlow.js <font.s> <font_low.s>
+//   node mkfontlow.js <font.s> <font_low.s> [first count]
 //
-// Источник тот же, что у остального кадра, поэтому буквы везде одни.
+// Источник - font.s библиотеки z80_fw, поэтому буквы везде одни.
 
 const fs = require('fs');
 
-const [, , src, dst] = process.argv;
+const [, , src, dst, firstArg, countArg] = process.argv;
 if (!src || !dst) {
     console.error('usage: mkfontlow.js <font.s> <font_low.s>');
     process.exit(1);
@@ -28,32 +28,32 @@ for (const line of text.split(/\r?\n/)) {
     }
 }
 
-const kChars = 128;
-const need = kChars * 8;
+const kFirst = firstArg ? parseInt(firstArg, 10) : 0;
+const kChars = countArg ? parseInt(countArg, 10) : 128;
+const need = (kFirst + kChars) * 8;
 if (bytes.length < need) {
     console.error(`в ${src} только ${bytes.length} байт, нужно ${need}`);
     process.exit(1);
 }
 
 const out = [];
-out.push(';; font_low.s - нижняя половина знакогенератора, 128 знаков.');
+out.push(`;; Знакогенератор, знаки ${kFirst}..${kFirst + kChars - 1}.`);
 out.push(';;');
 out.push(`;; Сгенерирован из ${src.replace(/\\/g, '/')}, руками не правится.`);
 out.push(';;');
-out.push(';; Килобайт в конце образа ПЗУ. Коды выше 127 этим шрифтом не');
-out.push(';; рисуются: за ним начинается страница настроек.');
+out.push(';; Других кодов этот шрифт не рисует: вокруг него код и данные образа.');
 out.push('');
 out.push('        .module font_low');
 out.push('        .globl  _fw_font');
 out.push('');
 out.push('        .area   _FONT');
 out.push('');
-out.push('_fw_font::');
-for (let i = 0; i < need; i += 8) {
+out.push(kFirst === 0 ? '_fw_font::' : `_fw_font == . - ${kFirst * 8}`);
+for (let i = kFirst * 8; i < need; i += 8) {
     const row = bytes.slice(i, i + 8).map((b) => '0x' + b.toString(16).toUpperCase().padStart(2, '0'));
     out.push('        .db     ' + row.join(', '));
 }
 out.push('');
 
 fs.writeFileSync(dst, out.join('\n'));
-console.log(`${dst}: ${need} bytes, ${kChars} characters`);
+console.log(`${dst}: ${kChars * 8} bytes, ${kChars} characters`);

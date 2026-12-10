@@ -4,13 +4,13 @@
 #include <vector>
 
 #include "ay_rom_writer.h"
-#include "core/live_midi/ay_midi.h"
+#include "core/midi/ay_midi.h"
 
-using namespace soundsinth::midi_in;
+using namespace soundsinth::midi;
 
 namespace {
 
-using Rom = pc_tests::AyRomWriter;
+using Rom = pc::tests::AyRomWriter;
 
 std::vector<MidiEvent> run(const Rom& rom, AyMidiInput& in) {
     std::vector<MidiEvent> out;
@@ -112,6 +112,20 @@ void test_sysex_body_collected() {
     CHECK_EQ(ready, uint32_t{1});
 }
 
+// Байт реального времени после F7 не отдаёт тот же SysEx второй раз.
+void test_sysex_once_before_realtime() {
+    Rom rom;
+    rom.bytes({0xF0, 0x41, 0x10, 0x42, 0xF7, 0xF8, 0xFE});
+    AyMidiInput in;
+    MidiEvent e{};
+    uint32_t ready = 0;
+    for (uint16_t w : rom.w) {
+        in.feed(w, e);
+        if (in.sysex_ready()) ++ready;
+    }
+    CHECK_EQ(ready, uint32_t{1});
+}
+
 // Сообщение длиннее сохраняемого начала: длина считается вся, лишнее не
 // пишется. Оборванное новым статусом - не отдаётся вовсе.
 void test_sysex_long_and_broken() {
@@ -180,6 +194,7 @@ void run_ay_midi_tests() {
     test_pitch_bend_and_control();
     test_sysex_and_realtime();
     test_sysex_body_collected();
+    test_sysex_once_before_realtime();
     test_sysex_long_and_broken();
     test_framing_error_resyncs();
     test_data_before_status_skipped();

@@ -11,12 +11,11 @@
 #include <atomic>
 #include <cstdint>
 
-namespace debug_ring {
+namespace platform::debug_ring {
 
-// Степень двойки: индексы монотонные, маска вместо деления. Отчёт раз в 10 с
-// (sd, usb) - около 4 КБ разом, в 2 КБ теряется до 110 строк.
-// Данные кольца - снаружи (на плате блок PSRAM), счётчики - в самом кольце:
-// им нужны атомарные операции, а на PSRAM их нет.
+// Степень двойки: маска вместо деления. Строки карты и USB приходят пачкой
+// около 4 КБ. Данные - снаружи (плата - PSRAM, конфигуратор - арена),
+// счётчики - в кольце: атомарных операций на PSRAM нет.
 inline constexpr uint32_t kRingBytes = 8192;
 static_assert((kRingBytes & (kRingBytes - 1)) == 0, "the ring size is a power of two");
 
@@ -70,10 +69,8 @@ inline bool push(Ring& r, const char* msg, uint32_t len) {
 // некуда, байт тогда не взят и full = true. end - абсолютный конец текущей
 // строки, живёт между вызовами. 0 байт без full - строки нет.
 //
-// Конец, а не остаток: пара (остаток, tail) рвалась бы посреди прохода, и
-// сброс журнала на отказе (проход вытеснен и брошен) пошёл бы по середине
-// текста как по заголовкам. Здесь tail фиксируется сразу за заголовком:
-// брошенный проход повторит начало строки, рамка цела.
+// Хранится конец строки, а не остаток: tail встаёт за заголовок сразу, и
+// брошенный проход (сброс журнала на отказе) не примет текст за заголовок.
 template <typename Put>
 uint32_t drain_line(Ring& r, uint32_t max_bytes, uint32_t& end, bool& open, Put&& put, bool& full) {
     full          = false;
@@ -140,4 +137,4 @@ inline bool pending(Ring (&rings)[2], const DrainState& st) {
     return false;
 }
 
-} // namespace debug_ring
+} // namespace platform::debug_ring

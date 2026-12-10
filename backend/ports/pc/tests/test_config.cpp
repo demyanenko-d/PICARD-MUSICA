@@ -10,21 +10,30 @@
 #include <cstddef>
 #include <cstring>
 #include <string>
+#include <vector>
 
-#include "core/config/config.h"
-#include "core/config/config_fields.h"
-#include "core/config/config_ini.h"
-#include "player/config/config_menu.h"
+#include "player/config/config.h"
+#include "player/config/config_fields.h"
+#include "player/config/config_ini.h"
+#include "setup/pages/menu.h"
 #include "player/config/config_page.h"
-#include "player/config/config_term.h"
-#include "player/config/config_tools.h"
-#include "player/config/tool_wifi.h"
-#include "core/config/config_store.h"
-#include "core/util/crc32.h"
+#include "setup/ui/config_term.h"
+#include "setup/ui/tool_screen.h"
+#include "setup/tools/info_view.h"
+#include "setup/tools/tool_pads.h"
+#include "setup/tools/tool_wifi.h"
+#include "player/config/config_store.h"
+#include "player/config/rom_areas.h"
+#include "core/memory/psram_store.h"
+#include "util/crc32.h"
 #include "core/memory/track_memory.h"
-#include "player/config/tools_service.h"
+#include "setup/tools/tools_service.h"
 
-using namespace soundsinth::config;
+using namespace player::config;
+using namespace setup;
+using namespace setup::ui;
+using namespace setup::pages;
+using namespace setup::tools;
 
 // Часы теста (test_sd_spi_emu.cpp): экраны TOOLS перерисовываются по ним.
 extern uint32_t g_test_time_us;
@@ -84,14 +93,14 @@ void test_store_alternates_and_survives_torn_write() {
     Settings a;
     a.mouse_speed = 5;
     NextWrite w   = store_next(p0, p1);
-    page_build(p0, a, w.counter);
+    page_build(p0, a, w.counter, nullptr);
 
     // Второй записью занимается соседний блок, счётчик на единицу больше.
     Settings b = other_than_default();
     w          = store_next(p0, p1);
     CHECK_EQ(w.slot, 1);
     CHECK_EQ(w.counter, 2u);
-    page_build(p1, b, w.counter);
+    page_build(p1, b, w.counter, nullptr);
 
     CHECK_EQ(store_pick(p0, p1), 1);
     Settings got;
@@ -118,7 +127,7 @@ void test_store_alternates_and_survives_torn_write() {
 void test_store_rejects_foreign_format() {
     uint8_t p0[kPageBytes];
     erase(p0);
-    page_build(p0, Settings{}, 7u);
+    page_build(p0, Settings{}, 7u, nullptr);
     CHECK(page_inspect(p0).valid);
 
     // Номер формата поднялся - блок чужой, настройки из него не берутся.
@@ -130,7 +139,7 @@ void test_store_rejects_foreign_format() {
 void test_store_counter_wraps() {
     uint8_t p0[kPageBytes], p1[kPageBytes];
     // Счётчик перевернулся: следующий после 0xFFFFFFFF - ноль, и он свежее.
-    page_build(p0, Settings{}, 0xFFFFFFFFu);
+    page_build(p0, Settings{}, 0xFFFFFFFFu, nullptr);
     page_build(p1, Settings{}, 0u);
     CHECK_EQ(store_pick(p0, p1), 1);
 }
@@ -185,18 +194,24 @@ void test_ini_bad_lines_do_not_cancel_the_rest() {
     CHECK_EQ(s.usb_mouse, Settings{}.usb_mouse);
 }
 
-// Бипер: 1BIT и 2BIT в любом регистре; прежних EAR и CLASSIC нет.
-void test_ini_beeper_names() {
+// Снятые ключи - ключи сборки: в старом файле они незнакомые и ничего не
+// меняют.
+void test_ini_removed_keys() {
     Settings s;
-    const std::string two = "BEEPER=2BIT\n";
-    CHECK_EQ(ini_parse(two.c_str(), static_cast<uint32_t>(two.size()), s).applied, 1u);
-    CHECK_EQ(s.beeper, static_cast<uint8_t>(Beeper::TwoBit));
-    const std::string one = "beeper=1bit\n";
-    CHECK_EQ(ini_parse(one.c_str(), static_cast<uint32_t>(one.size()), s).applied, 1u);
-    CHECK_EQ(s.beeper, static_cast<uint8_t>(Beeper::OneBit));
-    const std::string old = "BEEPER=CLASSIC\nBEEPER=EAR\n";
-    CHECK_EQ(ini_parse(old.c_str(), static_cast<uint32_t>(old.size()), s).bad, 2u);
-    CHECK_EQ(s.beeper, static_cast<uint8_t>(Beeper::OneBit));
+    const std::string old = "BEEPER=2BIT\nLIVE_MIDI=WIRE\nGS_FX_SEPARATE=1\nNMI_BUTTON=1\nSOUNDRIVE=1\n";
+    const IniResult r     = ini_parse(old.c_str(), static_cast<uint32_t>(old.size()), s);
+    CHECK_EQ(r.applied, 0u);
+    CHECK_EQ(r.unknown, 5u);
+    // Covox и Soundrive - один ключ, разряд на устройство.
+    const std::string dac = "COVOX=COVOX+SD\n";
+    CHECK_EQ(ini_parse(dac.c_str(), static_cast<uint32_t>(dac.size()), s).applied, 1u);
+    CHECK_EQ(s.dac, static_cast<uint8_t>(Dac::Both));
+    std::string text(ini_render(s, nullptr, 0) + 1u, '\0');
+    ini_render(s, text.data(), static_cast<uint32_t>(text.size()));
+    CHECK(text.find("BEEPER") == std::string::npos);
+    CHECK(text.find("LIVE_MIDI") == std::string::npos);
+    CHECK(text.find("GS_FX_SEPARATE") == std::string::npos);
+    CHECK(text.find("NMI_BUTTON") == std::string::npos);
 }
 
 void test_ini_render_measures_when_it_does_not_fit() {
@@ -240,26 +255,55 @@ void test_clamp() {
     // из-за чужого номера пользователь не просил.
     CHECK_EQ(got.keyboard_layout, static_cast<uint8_t>(Layout::Picard));
 
-    // Флаги и числа - все по таблице ключей; имя файла ПЗУ - как есть, с
-    // байтами кодовой страницы карты, только ноль в конце.
+    // Флаги и числа - все по таблице ключей.
     Settings s;
-    s.gs_fx_separate = 7;
     s.mouse_autoswap = 9;
     s.mod_panning    = 250;
     s.mouse_speed    = 0;
-    std::memset(s.rom_file[1], 'A', sizeof(s.rom_file[1]));
-    s.rom_file[1][3] = static_cast<char>(0x8E);
     settings_clamp(s);
-    CHECK_EQ(s.gs_fx_separate, 1);
     CHECK_EQ(s.mouse_autoswap, 1);
     CHECK_EQ(s.mod_panning, kModPanningMax);
     CHECK_EQ(s.mouse_speed, kMouseSpeedMin);
-    CHECK_EQ(std::strlen(s.rom_file[1]), sizeof(s.rom_file[1]) - 1);
-    CHECK_EQ(static_cast<uint8_t>(s.rom_file[1][3]), 0x8E);
 }
 
 // Умолчания - это набор для TS-Config: машина со своей памятью, своим
 // диском, своей клавиатурой и мышью получает от платы только звук.
+// Набор меняет только устройства: подстройка остаётся. MUSICA ONLY - то же,
+// что умолчание.
+void test_presets() {
+    Settings s;
+    s.disksys      = static_cast<uint8_t>(DiskSys::TrDos);
+    s.zcontroller  = static_cast<uint8_t>(Media::Sd);
+    s.usb_mouse    = 1;
+    s.ay_emulation = 1;
+    s.wifi         = 1;
+    s.psram_clock  = 0;
+    s.mod_panning  = 40;
+    settings_preset(s, Preset::MusicaOnly);
+    const Settings d;
+    CHECK_EQ(s.disksys, d.disksys);
+    CHECK_EQ(s.zcontroller, d.zcontroller);
+    CHECK_EQ(s.usb_mouse, d.usb_mouse);
+    CHECK_EQ(s.ay_emulation, d.ay_emulation);
+    CHECK_EQ(s.wifi, d.wifi);
+    CHECK_EQ(s.gs, 0);
+    CHECK_EQ(s.psram_clock, 0);
+    CHECK_EQ(s.mod_panning, 40);
+
+    settings_preset(s, Preset::DivMmc);
+    CHECK(divmmc_selected(s));
+    CHECK_EQ(s.divmmc_card1, static_cast<uint8_t>(Media::Sd));
+    CHECK_EQ(s.zcontroller, static_cast<uint8_t>(Media::None));
+    CHECK_EQ(s.reset_signal, 1);
+    CHECK(keyboard_enabled(s));
+    CHECK_EQ(s.usb_gamepad, 1);
+
+    settings_preset(s, Preset::TrDos);
+    CHECK_EQ(s.disksys, static_cast<uint8_t>(DiskSys::TrDos));
+    CHECK_EQ(s.divmmc_card1, static_cast<uint8_t>(Media::None));
+    CHECK_EQ(s.usb_mouse, 1);
+}
+
 void test_defaults_are_tsconfig() {
     const Settings s;
     CHECK_EQ(s.disksys, static_cast<uint8_t>(DiskSys::None));
@@ -270,14 +314,10 @@ void test_defaults_are_tsconfig() {
     CHECK_EQ(s.usb_gamepad, 0);
     CHECK_EQ(s.reset_signal, 0);
     CHECK(!keyboard_enabled(s));
-    CHECK_EQ(s.gs, 1);
-    CHECK_EQ(s.live_midi, static_cast<uint8_t>(LiveMidi::Hook));
+    CHECK_EQ(s.gs, 0);
     CHECK_EQ(s.log, 1);
     CHECK_EQ(s.wifi, 0);
-    // Эти два умолчания - требование. Эффекты General Sound отнимают канал
-    // у модуля, как настоящая карта: игры на это рассчитаны. Панорама MOD
-    // разведена до упора, как на Amiga.
-    CHECK_EQ(s.gs_fx_separate, 0);
+    // Умолчание - требование: панорама MOD разведена до упора, как на Amiga.
     CHECK_EQ(s.mod_panning, kModPanningMax);
     // Обмен кнопок мыши жестом выключен: обе кнопки разом нажимают и в
     // играх.
@@ -302,11 +342,11 @@ void test_store_reads_shorter_payload() {
     PageHeader h{};
     std::memcpy(&h, page, sizeof(h));
     h.bytes      = kOldBytes;
-    uint32_t crc = soundsinth::util::kCrc32Init;
-    crc          = soundsinth::util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.format), sizeof(h.format));
-    crc          = soundsinth::util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.bytes), sizeof(h.bytes));
-    crc          = soundsinth::util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.counter), sizeof(h.counter));
-    h.crc        = soundsinth::util::crc32_update(crc, page + kPayloadOffset, h.bytes);
+    uint32_t crc = util::kCrc32Init;
+    crc          = util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.format), sizeof(h.format));
+    crc          = util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.bytes), sizeof(h.bytes));
+    crc          = util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.counter), sizeof(h.counter));
+    h.crc        = util::crc32_update(crc, page + kPayloadOffset, h.bytes);
     std::memcpy(page, &h, sizeof(h));
 
     Settings got;
@@ -318,24 +358,6 @@ void test_store_reads_shorter_payload() {
     CHECK_EQ(got.log, def.log);
     CHECK_EQ(got.wifi, def.wifi);
     CHECK_EQ(got.mod_panning, def.mod_panning);
-}
-
-// Провод MIDI и Wi-Fi делят единственный вывод приёма.
-void test_wire_midi_yields_to_wifi() {
-    Settings s;
-    s.live_midi = static_cast<uint8_t>(LiveMidi::Wire);
-    s.wifi      = 1;
-    CHECK(settings_conflict(s));
-    settings_clamp(s);
-    CHECK_EQ(s.live_midi, static_cast<uint8_t>(LiveMidi::None));
-    CHECK_EQ(s.wifi, 1);
-    CHECK(!settings_conflict(s));
-
-    // Без Wi-Fi провод остаётся проводом.
-    Settings w;
-    w.live_midi = static_cast<uint8_t>(LiveMidi::Wire);
-    settings_clamp(w);
-    CHECK_EQ(w.live_midi, static_cast<uint8_t>(LiveMidi::Wire));
 }
 
 // Кто из настроек пользуется USB. Подъёмом стека это больше не
@@ -445,11 +467,10 @@ void test_page_mask_follows_dependencies() {
     CHECK((m_on & (uint64_t{1} << i_speed)) != 0);
     CHECK((m_on & (uint64_t{1} << i_reset)) == 0);
 
-    // Файлы ПЗУ - вместе с полем ROM, а не с Wi-Fi: при DIVMMC выбора ПЗУ
-    // нет, без DivMMC он есть и при WIFI=0.
+    // Строки - только Wi-Fi: при WIFI=0 их не правят.
     for (uint32_t k = 0; k < kTextKeyCount; ++k) {
         const uint64_t bit = uint64_t{1} << (kTextFieldFirst + k);
-        CHECK(((m_off & bit) != 0) == kTextKeys[k].file);
+        CHECK((m_off & bit) == 0);
         CHECK((m_on & bit) == 0);
     }
 }
@@ -463,7 +484,7 @@ void put_records(uint8_t* page, const uint8_t* records, uint16_t bytes) {
     ExtHeader e{};
     e.magic = kExtMagic;
     e.bytes = bytes;
-    e.crc   = soundsinth::util::crc32_update(soundsinth::util::kCrc32Init, page + kExtAt + sizeof(ExtHeader), bytes);
+    e.crc   = util::crc32_update(util::kCrc32Init, page + kExtAt + sizeof(ExtHeader), bytes);
     std::memcpy(page + kExtAt, &e, sizeof(e));
 }
 
@@ -502,6 +523,42 @@ void test_store_records_unknown_and_short() {
     CHECK_EQ(got.joy_keys[0][1], 0x09);
     CHECK(std::memcmp(got.joy_keys[1], def.joy_keys[1], sizeof(def.joy_keys) - sizeof(def.joy_keys[0])) == 0);
     CHECK_EQ(got.joy_8bit, 1);
+}
+
+// Пульты - запись 23 мимо Settings: есть только там, где её передали, и
+// переносятся из блока в блок байт в байт.
+void test_store_pads() {
+    uint8_t p0[kPageBytes], p1[kPageBytes];
+    erase(p0);
+    erase(p1);
+    CHECK(store_pads(p0, p1) == nullptr);
+    page_build(p0, Settings{}, 1u, nullptr);
+    CHECK(page_pads(p0) == nullptr);
+    static uint8_t pads[kPadStoreBytes];
+    for (uint32_t i = 0; i < kPadStoreBytes; ++i) {
+        pads[i] = static_cast<uint8_t>(i * 7u);
+    }
+    page_build(p1, other_than_default(), 2u, pads);
+    const uint8_t* got = store_pads(p0, p1);
+    CHECK(got != nullptr);
+    CHECK(std::memcmp(got, pads, kPadStoreBytes) == 0);
+    // Остальные записи на месте.
+    Settings s;
+    CHECK(page_read(p1, s));
+    CHECK(same(s, other_than_default()));
+    // Следующая запись берёт пульты из нынешнего блока.
+    page_build(p0, Settings{}, 3u, store_pads(p0, p1));
+    CHECK(std::memcmp(page_pads(p0), pads, kPadStoreBytes) == 0);
+    // Запись прежней прошивки без системных кнопок: при записи блока хвост
+    // добивается нулями.
+    page_build(p1, Settings{}, 4u, pads, kPadEntriesBytes);
+    uint32_t bytes = 0;
+    got            = page_pads(p1, &bytes);
+    CHECK_EQ(bytes, kPadStoreBytes);
+    CHECK(std::memcmp(got, pads, kPadEntriesBytes) == 0);
+    for (uint32_t i = kPadEntriesBytes; i < kPadStoreBytes; ++i) {
+        CHECK_EQ(got[i], 0);
+    }
 }
 
 void test_store_records_bad_crc_keeps_fixed_part() {
@@ -596,7 +653,7 @@ void test_joy_key_fields() {
     Settings s;
     s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     s.joy_keys[3][1]  = 0x1a; // W вторым к вверх
-    CHECK_EQ(kPageFieldCount, 55u);
+    CHECK_EQ(kPageFieldCount, 50u);
     const uint32_t first   = kKeyCount;
     const PageFieldInfo fi = config_field_info(first + 7u);
     CHECK(fi.page_kind == PageKind::Key);
@@ -705,7 +762,7 @@ void test_custom_rom() {
     CHECK(!usb_medium_needed(b));
     settings_clamp(b);
     CHECK_EQ(b.disksys, static_cast<uint8_t>(DiskSys::TrDos));
-    b.disksys = static_cast<uint8_t>(DiskSys::TrDos) + 1u;
+    b.disksys = static_cast<uint8_t>(DiskSys::TrDosExt) + 1u;
     settings_clamp(b);
     CHECK_EQ(b.disksys, static_cast<uint8_t>(DiskSys::None));
     // Каждое имя таблицы разбирается в своё значение.
@@ -717,6 +774,28 @@ void test_custom_rom() {
     }
 }
 
+// Строк подсказки при переносе по словам, как в ConfigUi::render.
+uint32_t help_lines(const char* h) {
+    constexpr uint32_t kWidth = 30;
+    uint32_t lines            = 0;
+    while (*h != 0) {
+        uint32_t b = 0, e = 0;
+        for (; h[b] != 0; ++b) {
+            if (b == kWidth) {
+                if (e != 0 && h[b] != ' ') b = e;
+                break;
+            }
+            if (h[b] == ' ') e = b;
+        }
+        h += b;
+        while (*h == ' ') {
+            ++h;
+        }
+        ++lines;
+    }
+    return lines;
+}
+
 // Меню конфигуратора: каждое поле показано ровно одним пунктом, надписи и
 // подсказки влезают в экран, переходы ведут на существующие экраны.
 void test_menu_tree() {
@@ -724,7 +803,8 @@ void test_menu_tree() {
     uint8_t tools[kToolCount] = {};
     for (uint32_t m = 0; m < kMenuCount; ++m) {
         const MenuDesc& d = kMenus[m];
-        CHECK(d.count + (m == kMenuMain ? kMenuMainTop : kMenuSubTop) <= kMenuRowsMax);
+        // Не влезший в экран список прокручивается; главный экран - без прокрутки.
+        if (m == kMenuMain) CHECK(d.count + kMenuMainTop <= kMenuRowsMax);
         // Подменю начинается пунктом назад.
         if (m != kMenuMain) CHECK(d.items[0].type == MenuItemType::Back);
         CHECK(d.title != nullptr);
@@ -735,6 +815,7 @@ void test_menu_tree() {
             if (it.type != MenuItemType::Blank && it.type != MenuItemType::Header) {
                 CHECK(it.label != nullptr && std::strlen(it.label) <= kMenuLabelMax);
                 CHECK(it.help != nullptr && std::strlen(it.help) <= kMenuHelpMax);
+                CHECK(help_lines(it.help) <= 3u);
             }
             if (it.type == MenuItemType::Submenu) CHECK(it.menu < kMenuCount && it.menu != m);
             if (it.type == MenuItemType::Tool) {
@@ -752,15 +833,47 @@ void test_menu_tree() {
     for (uint32_t i = 0; i < kPageFieldCount; ++i) {
         CHECK_EQ(shown[i], 1u);
     }
-    // Каждый инструмент - ровно одним пунктом.
+    // Каждый инструмент - ровно одним пунктом; 13 - снятый CARD TEST.
     for (uint32_t t = 1; t < kToolCount; ++t) {
-        CHECK_EQ(tools[t], 1u);
+        CHECK_EQ(tools[t], t == 13u ? 0u : 1u);
     }
-    // В списке выбора ПЗУ область 2 названа своим файлом, область 1 - номером.
+}
+
+// Образ ПЗУ: выбран в зону, записан загрузкой только после подписи, годен
+// по сумме; в списке выбора ПЗУ область 2 названа своим файлом, 1 - номером.
+void test_rom_areas() {
+    static std::vector<uint8_t> stage(soundsinth::memory::kRomStageBytes);
+    static uint8_t sector[platform::kRomSectorBytes];
+    rom_stage_attach(stage.data());
+    rom_stage_drop();
+    uint8_t* const img = rom_stage_data(RomArea::Slot2);
+    for (uint32_t i = 0; i < platform::kRomSlotBytes; ++i) {
+        img[i] = static_cast<uint8_t>(i * 7u + 3u);
+    }
+    rom_stage_put(RomArea::Slot2, "QUORUM.ROM");
+    CHECK(rom_stage_pending());
+    CHECK_EQ(std::strcmp(rom_stage_name(RomArea::Slot2), "QUORUM.ROM"), 0);
+    CHECK(rom_stage_name(RomArea::Slot1) == nullptr);
+    // Без подписи загрузка не пишет.
+    rom_stage_apply(sector);
+    CHECK(rom_image(RomArea::Slot2) == nullptr);
+    rom_stage_commit();
+    rom_stage_apply(sector);
+    CHECK(!rom_stage_pending());
+    const uint8_t* const got = rom_image(RomArea::Slot2);
+    CHECK(got != nullptr && std::memcmp(got, img, platform::kRomSlotBytes) == 0);
+    CHECK_EQ(std::strcmp(rom_name(RomArea::Slot2), "QUORUM.ROM"), 0);
+    CHECK_EQ(rom_name(RomArea::Slot1)[0], 0);
     Settings s;
-    std::strcpy(s.rom_file[1], "QUORUM.ROM");
     CHECK_EQ(std::strcmp(config_choice_name(s, Kind::Rom, 1), "SLOT1"), 0);
     CHECK_EQ(std::strcmp(config_choice_name(s, Kind::Rom, 2), "QUORUM.ROM"), 0);
+    // Подпись снята: повторная загрузка ничего не пишет.
+    rom_stage_apply(sector);
+    // Образ испорчен - область негодна, имя остаётся.
+    std::memset(sector, 0, sizeof(sector));
+    CHECK(platform::rom_area_write(RomArea::Slot2, 0, sector));
+    CHECK(rom_image(RomArea::Slot2) == nullptr);
+    CHECK_EQ(std::strcmp(rom_name(RomArea::Slot2), "QUORUM.ROM"), 0);
 }
 
 // Экран инструмента: кольцо нажатий, строки добиты пробелами, счётчик
@@ -839,10 +952,10 @@ void test_at_terminal() {
     CHECK(!t.key(kToolKeyDown));
     CHECK(t.key(kToolKeyEnter));
     CHECK_EQ(std::string(t.command()), std::string("AT"));
-    CHECK(!t.key(kToolKeyUp));
+    CHECK(!t.key(kToolKeyUp)); // первый пресет: на краю списка стоит
     CHECK(!t.key(kToolKeyDel));
     CHECK(t.key(kToolKeyEnter));
-    CHECK_EQ(std::string(t.command()), std::string("AT+RESTOR"));
+    CHECK_EQ(std::string(t.command()), std::string("A"));
 
     const char reply[] = "OK\r\n\r\n+CWLAP:(3,\"A very long network name here\",-67)\r\n";
     t.feed(reinterpret_cast<const uint8_t*>(reply), sizeof(reply) - 1u);
@@ -862,8 +975,416 @@ void test_at_terminal() {
 // Новое имя без строки здесь - тоже отказ.
 // Экраны TOOLS на стороне Core1 без носителей: USB на ПК нет, флешки нет.
 // Проверяется, когда экран публикуется и что с ним делают клавиши.
+// Редактор профилей: меню с BACK, группы органов в две колонки (событие и
+// с модификатором), окно события, системная кнопка и сочетания, второй
+// пульт той же модели - своя запись.
+void test_pad_editor() {
+    using namespace devices::hid;
+    using setup::tools::PadEditor;
+    using setup::tools::PadLive;
+    static uint8_t page[kConfigPageBytes];
+    tool_area_reset(page);
+    ToolScreen scr(page);
+    const auto line = [&](uint32_t i) { return std::string(scr.area().text[i] + 1, kToolTextCols); };
+    const auto box  = [&]() { return static_cast<int>(scr.area().box_rows); };
+    // Строка, что начинается с s; -1 - нет. Профиль прокручивается, место
+    // строки зависит от окна.
+    const auto at = [&](const char* s) {
+        for (uint32_t i = 0; i < kToolLines; ++i) {
+            if (line(i).compare(0, std::strlen(s), s) == 0) return static_cast<int>(i);
+        }
+        return -1;
+    };
+    const auto attr_of = [&](const char* s) { return at(s) < 0 ? 0xff : static_cast<int>(scr.area().attr[at(s)]); };
+    const auto sel     = [&]() { return static_cast<int>(scr.area().box_sel); };
+
+    // DS3: кнопки CROSS CIRCLE SQUARE TRIANGLE и PS (11-я), шляпка, стик.
+    // Строки профиля: 0 BACK, 1 пусто, 2 скорость, 3 шапка колонок, 4 D-PAD,
+    // 5..8 шляпка, 9 L STICK, 10..13 стик, 14 BUTTONS, 15..18 кнопки,
+    // 19 MENU, 20 PS.
+    static PadStore store;
+    store = PadStore{};
+    PadLive pad{0x054c, 0x0268, 0x1234u, 0, 0, PadKind::Ds3};
+    pad.present = 0xfu | (PadControls{1} << 10) | (PadControls{0xf} << kPadHatFirst) | (PadControls{0xf} << kPadAxisFirst);
+    PadEditor ed;
+    const auto watch2 = [&](PadControls c) {
+        pad.pressed = c;
+        ed.watch(&pad, 1);
+        const bool r = ed.watch(&pad, 1);
+        pad.pressed  = 0;
+        ed.watch(&pad, 1);
+        return r;
+    };
+    const auto key = [&](uint8_t k, int times = 1) {
+        bool r = false;
+        for (int i = 0; i < times; ++i) {
+            r = ed.key(k, &pad, 1);
+        }
+        ed.render(scr, &pad, 1);
+        return r;
+    };
+    static uint8_t file[devices::hid::kPadFileBytes];
+    ed.open(&store, nullptr, 0, file);
+    CHECK(ed.watch(&pad, 1));
+    ed.render(scr, &pad, 1);
+    // Меню: BACK первой строкой, через пустую вид и VID:PID, через пустую
+    // системная, модификатор, сочетания, через пустую профили; файл и
+    // пресет - в каждом профиле.
+    CHECK_EQ(line(0).substr(0, 11), std::string(" BACK [ESC]"));
+    CHECK_EQ(line(1), std::string(kToolTextCols, ' '));
+    CHECK_EQ(line(2).substr(0, 14), std::string(" TYPE     DS3 "));
+    CHECK_EQ(line(3).substr(0, 25), std::string(" VID:PID  054C:0268 1/1  "));
+    CHECK_EQ(line(5).substr(0, 19), std::string(" SYSTEM BUTTON   PS")); // по умолчанию
+    CHECK_EQ(line(6).substr(0, 18), std::string(" MODIFIER        -"));
+    CHECK_EQ(line(7).substr(0, 23), std::string(" SYSTEM COMBOS   0 OF 7"));
+    CHECK_EQ(line(9).substr(0, 10), std::string(" PROFILE 1"));
+    CHECK_EQ(line(11).substr(0, 10), std::string(" PROFILE 3"));
+    CHECK_EQ(line(12), std::string(kToolTextCols, ' '));
+    CHECK_EQ(scr.area().attr[5], kToolBar);
+    CHECK(!ed.holds_esc());
+
+    // Профиль 1: BACK, скорость, файл и пресет, группы; умолчание -
+    // направления и FIRE..FIRE4; PS - системная. Имя профиля - в заголовке
+    // рамки. Курсор на скорости, ниже - LOAD, SAVE, PRESET, через пустую и
+    // заголовок группы органы; выбранная ячейка - курсором на 10 клеток.
+    key(kToolKeyDown, 3);
+    key(kToolKeyEnter);
+    CHECK(ed.holds_esc());
+    CHECK_EQ(std::string(scr.area().title).substr(0, 14), std::string("PROFILE 1  DS3"));
+    // 24 строки в 14: метки "---" сверху и снизу, пунктов 12.
+    CHECK(line(0u).find("---") == std::string::npos);
+    CHECK(line(13u).find("---") != std::string::npos);
+    CHECK_EQ(at("BACK [ESC] "), 1);
+    CHECK_EQ(attr_of("MOUSE SPEED     5 OF 8"), kToolBar);
+    CHECK_EQ(at("LOAD FROM FILE"), 4);
+    CHECK_EQ(at("SAVE TO FILE"), 5);
+    CHECK_EQ(at("DEFAULT PRESET"), 6);
+    CHECK_EQ(line(7), std::string(kToolTextCols, ' '));
+    CHECK(at("D-PAD    EVENT") >= 0);
+    CHECK_EQ(attr_of("D-PAD "), kToolCyan);
+    CHECK(at("UP       K UP") >= 0);
+    key(kToolKeyDown, 4);
+    CHECK_EQ(attr_of("UP      [K UP"), kToolBar);
+    CHECK_EQ(static_cast<int>(scr.area().cur_row), at("UP      [K UP"));
+    CHECK_EQ(static_cast<int>(scr.area().cur_col), 9);
+    CHECK_EQ(static_cast<int>(scr.area().cur_len), 10);
+    key(kToolKeyRight); // без модификатора второй колонки нет
+    CHECK_EQ(static_cast<int>(scr.area().cur_col), 9);
+
+    // Кнопку 2 держат два опроса - курсор на ней (строка 16, список
+    // сдвинут на пять). Enter - окно: заголовок и тело в строках
+    // экрана, рамку рисует конфигуратор.
+    CHECK(watch2(2));
+    ed.render(scr, &pad, 1);
+    CHECK_EQ(attr_of("CIRCLE  [K FIRE2 ]"), kToolBar);
+    CHECK(line(0u).find("---") != std::string::npos); // выше есть ещё
+    CHECK_EQ(box(), 0);
+    key(kToolKeyEnter);
+    // Высота постоянная: поля сверху, COMBO, APPLY и CANCEL внизу.
+    CHECK_EQ(box(), 8);
+    CHECK_EQ(static_cast<int>(scr.area().box_top), 1);
+    CHECK_EQ(sel(), 0);
+    CHECK_EQ(line(1).substr(0, 7), std::string("CIRCLE "));
+    CHECK_EQ(line(2).substr(0, 23), std::string("TYPE      KEMPSTON JOY "));
+    CHECK_EQ(line(3).substr(0, 15), std::string("EVENT     FIRE2"));
+    CHECK_EQ(line(4).substr(0, 5), std::string("     "));
+    CHECK_EQ(line(7).substr(0, 14), std::string("COMBO     FREE"));
+    CHECK_EQ(line(8).substr(0, 6), std::string("APPLY "));
+    CHECK_EQ(line(9).substr(0, 7), std::string("CANCEL "));
+    CHECK_EQ(static_cast<int>(scr.area().cur_row), static_cast<int>(kToolNoCursor));
+
+    // CURSOR UP: клавиши видны, но курсор их обходит.
+    key(kToolKeyRight, 2);
+    CHECK_EQ(box(), 8);
+    CHECK_EQ(line(2).substr(0, 16), std::string("TYPE      CURSOR"));
+    CHECK_EQ(line(4).substr(0, 12), std::string("KEY 1     CS"));
+    CHECK_EQ(line(5).substr(0, 12), std::string("KEY 2     7 "));
+    key(kToolKeyDown, 2);
+    CHECK_EQ(sel(), 6); // APPLY
+    CHECK(key(kToolKeyEnter));
+    CHECK_EQ(box(), 0);
+    CHECK_EQ(store.entry[0].vid[0], 0x4c);
+    CHECK_EQ(store.entry[0].serial_crc[0], 0x34);
+    CHECK_EQ(store.entry[0].profile[0].target[1][0], target_key(0, 0));
+    CHECK_EQ(store.entry[0].profile[0].target[1][1], target_key(4, 3));
+    CHECK_EQ(store.system[0].button, 11);
+    PadOutput o = pad_apply(store.entry[0].profile[0], PadControls{2});
+    CHECK_EQ(o.rows[0], 1);
+    CHECK_EQ(o.rows[4], 8);
+    CHECK_EQ(attr_of("CIRCLE  [CUR UP  ]"), kToolYellow);
+    CHECK_EQ(std::string(scr.area().title).substr(14, 2), std::string(" *"));
+    CHECK_EQ(line(kToolHintLine + 2).substr(0, 11), std::string("* NOT SAVED"));
+
+    // CUSTOM берёт клавиши события и правит их; CANCEL ничего не меняет.
+    key(kToolKeyEnter);
+    key(kToolKeyLeft, 3);
+    CHECK_EQ(line(2).substr(0, 16), std::string("TYPE      CUSTOM"));
+    key(kToolKeyDown);
+    CHECK(key('w') == false);
+    key(kToolKeyDown);
+    key(kToolKeyDel);
+    CHECK_EQ(line(4).substr(0, 12), std::string("KEY 2     - "));
+    CHECK_EQ(sel(), 2);
+    key(kToolKeyEnter);
+    key(kToolKeyDown);
+    CHECK(!key(kToolKeyEnter));
+    CHECK_EQ(box(), 0);
+    CHECK_EQ(store.entry[0].profile[0].target[1][1], target_key(4, 3));
+    key(kToolKeyEnter);
+    key(kToolKeyLeft, 3);
+    key(kToolKeyDown);
+    key('w');
+    key(kToolKeyDown);
+    key(kToolKeyDel);
+    key(kToolKeyEnter);
+    CHECK(key(kToolKeyEnter));
+    CHECK_EQ(store.entry[0].profile[0].target[1][0], target_key(2, 1));
+    CHECK_EQ(store.entry[0].profile[0].target[1][1], kTargetNone);
+    // Буква в списке - клавиша сразу.
+    CHECK(key('q'));
+    CHECK_EQ(store.entry[0].profile[0].target[1][0], target_key(2, 0));
+
+    // MOUSE RIGHT на стик: скорость по отклонению. Строка скорости сверху:
+    // ступень 6 - 300 точек в секунду.
+    const uint8_t xr = pad_axis_control(Axis::X, true);
+    CHECK(watch2(PadControls{1} << xr));
+    key(kToolKeyEnter);
+    key(kToolKeyRight);
+    CHECK_EQ(line(2).substr(0, 24), std::string("TYPE      KEMPSTON MOUSE"));
+    key(kToolKeyDown);
+    key(kToolKeyRight, 3);
+    key(kToolKeyEnter);
+    CHECK(key(kToolKeyEnter));
+    CHECK_EQ(store.entry[0].profile[0].target[xr][0], target_mouse(PadMouse::Right));
+    uint8_t depth[2 * kPadAxes] = {};
+    depth[xr - kPadAxisFirst]   = 128;
+    CHECK_EQ(pad_apply(store.entry[0].profile[0], PadControls{1} << xr, depth).mouse_x, 100);
+    CHECK_EQ(pad_apply(store.entry[0].profile[0], PadControls{1} << xr).mouse_x, 200);
+    key(kToolKeyUp, 30); // до BACK, пустая под ним пропускается
+    key(kToolKeyDown);
+    CHECK(key(kToolKeyRight));
+    CHECK(at("MOUSE SPEED     6 OF 8") >= 0);
+    CHECK_EQ(pad_mouse_speed(store.entry[0].profile[0]), 300);
+    key(kToolKeyRight, 5);
+    CHECK(at("MOUSE SPEED     8 OF 8") >= 0);
+
+    // ESC - в меню; модификатор - TRIANGLE нажатием.
+    key(kToolKeyEsc);
+    CHECK(!ed.holds_esc());
+    key(kToolKeyUp, 2);
+    key(kToolKeyEnter);
+    CHECK(ed.holds_esc());
+    CHECK(watch2(8));
+    CHECK_EQ(store.modifier[0].button, 4);
+    ed.render(scr, &pad, 1);
+    CHECK_EQ(line(6).substr(0, 25), std::string(" MODIFIER        TRIANGLE"));
+
+    // В профиле вторая колонка - с модификатором. Нажатый при модификаторе
+    // орган ведёт курсор на свою строку, во вторую колонку.
+    key(kToolKeyDown, 2);
+    key(kToolKeyEnter);
+    CHECK(at("D-PAD    EVENT     +TRIANGLE") >= 0);
+    pad.pressed = 8 | 1;
+    ed.watch(&pad, 1);
+    CHECK(ed.watch(&pad, 1));
+    pad.pressed = 0;
+    ed.watch(&pad, 1);
+    ed.render(scr, &pad, 1);
+    CHECK(at("CROSS    K FIRE   [-       ]") >= 0);
+    CHECK_EQ(static_cast<int>(scr.area().cur_col), 19);
+
+    // Окно второй колонки: галка стоит. Сняли - сочетание CROSS занято
+    // K FIRE: APPLY его заменяет, а из второй колонки событие уходит.
+    key(kToolKeyEnter);
+    CHECK_EQ(line(5).substr(0, 13), std::string("MODIFIER  [X]"));
+    CHECK_EQ(line(7).substr(0, 14), std::string("COMBO     FREE"));
+    key(kToolKeyDown);
+    key('z');
+    key(kToolKeyDown, 2);
+    key(kToolKeyEnter);
+    CHECK_EQ(line(5).substr(0, 13), std::string("MODIFIER  [ ]"));
+    CHECK_EQ(line(7).substr(0, 22), std::string("COMBO     BUSY: K FIRE"));
+    key(kToolKeyRight);
+    CHECK_EQ(line(7).substr(0, 14), std::string("COMBO     FREE"));
+    key(kToolKeyRight);
+    key(kToolKeyDown);
+    CHECK(key(kToolKeyEnter));
+    CHECK_EQ(store.entry[0].profile[0].target[0][0], target_key(0, 1));
+    CHECK_EQ(store.modifier[0].target[0][0][0], kTargetNone);
+    CHECK(at("CROSS   [Z       ] -        ") >= 0);
+
+    // Обратно в слой модификатора: CROSS пустеет, вторая колонка - Z.
+    key(kToolKeyEnter);
+    key(kToolKeyDown, 3);
+    key(kToolKeyEnter);
+    CHECK_EQ(line(7).substr(0, 14), std::string("COMBO     FREE"));
+    key(kToolKeyDown);
+    CHECK(key(kToolKeyEnter));
+    CHECK_EQ(store.entry[0].profile[0].target[0][0], kTargetNone);
+    CHECK_EQ(store.modifier[0].target[0][0][0], target_key(0, 1));
+    CHECK(at("CROSS    -        [Z       ]") >= 0);
+    o = pad_apply(store.entry[0].profile[0], 1, nullptr, store.modifier[0].target[0], 1);
+    CHECK_EQ(o.rows[0], 2);
+    CHECK_EQ(pad_apply(store.entry[0].profile[0], 1).rows[0], 0);
+    key(kToolKeyLeft);
+    CHECK_EQ(static_cast<int>(scr.area().cur_col), 9);
+
+    // Системная - TRIANGLE: модификатор с неё снимается; шляпка не годится.
+    key(kToolKeyEsc);
+    key(kToolKeyUp, 3);
+    key(kToolKeyEnter);
+    watch2(PadControls{1} << kPadHatFirst);
+    CHECK_EQ(store.system[0].button, 11);
+    CHECK(watch2(8));
+    CHECK_EQ(store.system[0].button, 4);
+    CHECK_EQ(store.modifier[0].button, 0);
+    CHECK(!ed.holds_esc());
+
+    // Сочетания: BACK первой строкой; PROFILE 1 - CROSS; системная в
+    // сочетание не идёт; NMI - CROSS забирает его у PROFILE 1.
+    key(kToolKeyDown, 2);
+    key(kToolKeyEnter);
+    CHECK_EQ(line(0).substr(0, 11), std::string(" BACK [ESC]"));
+    CHECK_EQ(line(2).substr(0, 27), std::string(" COMBOS: TRIANGLE + BUTTON "));
+    CHECK_EQ(line(4).substr(0, 7), std::string(" ACTION"));
+    CHECK_EQ(scr.area().attr[5], kToolBar);
+    key(kToolKeyEnter);
+    watch2(8);
+    CHECK_EQ(store.system[0].combo[0], 0);
+    CHECK(watch2(1));
+    CHECK_EQ(store.system[0].combo[0], 1);
+    key(kToolKeyDown, 3);
+    key(kToolKeyEnter);
+    CHECK(watch2(1));
+    CHECK_EQ(store.system[0].combo[3], 1);
+    CHECK_EQ(store.system[0].combo[0], 0);
+    ed.render(scr, &pad, 1);
+    CHECK_EQ(line(8).substr(0, 21), std::string(" NMI            CROSS"));
+    key(kToolKeyUp, 4); // BACK
+    key(kToolKeyEnter);
+    CHECK(!ed.holds_esc());
+
+    // Такой же пульт с другим номером видит запись модели, а правка
+    // заводит ему свою с копией профилей, системной и слоя модификатора:
+    // прежняя уходит второй.
+    PadLive twin    = pad;
+    twin.serial_crc = 0x9999u;
+    CHECK(ed.watch(&twin, 1));
+    ed.key(kToolKeyUp, &twin, 1);
+    ed.key(kToolKeyUp, &twin, 1); // SYSTEM BUTTON
+    CHECK(ed.key(kToolKeyDel, &twin, 1));
+    CHECK_EQ(store.entry[0].serial_crc[0], 0x99);
+    CHECK_EQ(store.entry[1].serial_crc[0], 0x34);
+    CHECK_EQ(store.system[0].button, 0);
+    CHECK_EQ(store.system[1].button, 4);
+    CHECK_EQ(store.system[0].combo[3], 1);
+    CHECK_EQ(store.entry[0].profile[0].target[1][0], target_key(2, 0));
+    CHECK_EQ(store.modifier[0].target[0][0][0], target_key(0, 1));
+
+    // BACK меню закрывает экран.
+    CHECK(!ed.closed());
+    ed.key(kToolKeyUp, &twin, 1);
+    ed.key(kToolKeyEnter, &twin, 1);
+    CHECK(ed.closed());
+
+    // Без пультов - BACK и строка подсказки.
+    ed.open(&store, nullptr, 0, file);
+    ed.watch(nullptr, 0);
+    ed.render(scr, nullptr, 0);
+    CHECK_EQ(line(0).substr(0, 11), std::string(" BACK [ESC]"));
+    CHECK_EQ(line(2).substr(0, 11), std::string(" NO GAMEPAD"));
+    ed.key(kToolKeyEnter, nullptr, 0);
+    CHECK(ed.closed());
+}
+
+// Набор пульта в файл .jmap и обратно; просьбы редактора о диалоге файла;
+// пресет.
+void test_pad_file() {
+    using namespace devices::hid;
+    PadOne o{};
+    o.profile              = kDefaultPadProfile;
+    o.profile.target[3][0] = target_key(2, 0);
+    o.layer[5][1]          = target_joy(4);
+    static uint8_t file[kPadFileBytes];
+    pad_file_build(o, PadKind::Ds4, file);
+    CHECK_EQ(kPadFileBytes, 157u);
+    CHECK(std::memcmp(file, "JMAP", 4) == 0);
+    CHECK_EQ(file[4], kPadFileVersion);
+    CHECK_EQ(file[5], static_cast<uint8_t>(PadKind::Ds4));
+    PadOne back{};
+    CHECK(pad_file_read(file, kPadFileBytes, back));
+    CHECK(std::memcmp(&back, &o, sizeof(o)) == 0);
+    CHECK(!pad_file_check(file, kPadFileBytes - 1u));
+    file[100] ^= 1u;
+    CHECK(!pad_file_check(file, kPadFileBytes));
+    file[100] ^= 1u;
+    char name[kPadFileNameMax];
+    pad_file_name(PadKind::Xbox, 0, name);
+    CHECK_EQ(std::string(name), std::string("xbox-1.jmap"));
+    pad_file_name(PadKind::DualSense, 1, name);
+    CHECK_EQ(std::string(name), std::string("ps2-2.jmap"));
+    pad_file_name(PadKind::Hid, 2, name);
+    CHECK_EQ(std::string(name), std::string("hid-3.jmap"));
+    CHECK(pad_preset(PadKind::Ds3) == nullptr);
+    // Пресет Xbox - набор с платы, сумма сходится.
+    CHECK(pad_preset(PadKind::Xbox) != nullptr);
+
+    // Редактор: действия - строками вверху открытого профиля, под скоростью;
+    // PROFILE 2.
+    static PadStore store;
+    store = PadStore{};
+    PadLive pad{0x054c, 0x05c4, 0x77u, 0xfu, 0, PadKind::Ds4};
+    PadEditor e;
+    static uint8_t buf[kPadFileBytes];
+    e.open(&store, nullptr, 0, buf);
+    e.watch(&pad, 1);
+    for (int i = 0; i < 4; ++i) {
+        e.key(kToolKeyDown, &pad, 1);
+    }
+    e.key(kToolKeyEnter, &pad, 1);
+    e.key(kToolKeyDown, &pad, 1); // LOAD FROM FILE
+    e.key(kToolKeyDown, &pad, 1); // SAVE TO FILE
+
+    // SAVE TO FILE: профиль в буфер, просьба Save с видом и номером профиля.
+    uint8_t kind = 0xff;
+    CHECK(e.file_request(kind) == ToolFile::None);
+    e.key(kToolKeyEnter, &pad, 1);
+    CHECK(e.file_request(kind) == ToolFile::Save);
+    CHECK_EQ(kind, setup::ui::file_kind_of(static_cast<uint8_t>(PadKind::Ds4), 1));
+    CHECK(e.file_request(kind) == ToolFile::None); // берётся один раз
+    CHECK(pad_file_read(buf, kPadFileBytes, back));
+    CHECK(std::memcmp(&back.profile, &kDefaultPadProfile, sizeof(PadProfile)) == 0);
+    CHECK(!e.file_done(true, &pad, 1)); // записан - запись пультов не тронута
+    CHECK(!e.dirty());
+
+    // LOAD FROM FILE: профиль из файла ложится только в PROFILE 2.
+    e.key(kToolKeyUp, &pad, 1);
+    e.key(kToolKeyEnter, &pad, 1);
+    CHECK(e.file_request(kind) == ToolFile::Load);
+    std::memcpy(buf, file, kPadFileBytes);
+    CHECK(e.file_done(true, &pad, 1));
+    CHECK(e.dirty());
+    CHECK_EQ(store.entry[0].pid[0], 0xc4);
+    CHECK_EQ(store.entry[0].profile[1].target[3][0], target_key(2, 0));
+    CHECK_EQ(store.modifier[0].target[1][5][1], target_joy(4));
+    CHECK(std::memcmp(&store.entry[0].profile[0], &kDefaultPadProfile, sizeof(PadProfile)) == 0);
+    CHECK_EQ(store.modifier[0].target[0][5][1], 0);
+    // Отмена диалога ничего не меняет.
+    e.key(kToolKeyEnter, &pad, 1);
+    CHECK(e.file_request(kind) == ToolFile::Load);
+    CHECK(!e.file_done(false, &pad, 1));
+    CHECK_EQ(store.entry[0].profile[1].target[3][0], target_key(2, 0));
+
+    // DEFAULT PRESET: без пресета вида PROFILE 2 - умолчание, слой пуст.
+    e.key(kToolKeyDown, &pad, 1);
+    e.key(kToolKeyDown, &pad, 1);
+    CHECK(e.key(kToolKeyEnter, &pad, 1));
+    CHECK(std::memcmp(&store.entry[0].profile[1], &kDefaultPadProfile, sizeof(PadProfile)) == 0);
+    CHECK_EQ(store.modifier[0].target[1][5][1], 0);
+}
+
 void test_tools_serve() {
-    using player::config::tools_serve;
+    using setup::tools::tools_serve;
     static uint8_t page[kConfigPageBytes];
     tool_area_reset(page);
     ToolScreen scr(page);
@@ -1033,27 +1554,31 @@ void run_config_tests() {
     test_ini_ignores_spaces_and_junk();
     test_ini_bad_lines_do_not_cancel_the_rest();
     test_ini_render_measures_when_it_does_not_fit();
-    test_ini_beeper_names();
+    test_ini_removed_keys();
     test_keyboard_off_is_a_layout();
     test_defaults_are_tsconfig();
+    test_presets();
     test_clamp();
     test_store_reads_shorter_payload();
-    test_wire_midi_yields_to_wifi();
     test_usb_host_used_by_every_consumer();
     test_fields_round_trip();
     test_page_mask_follows_dependencies();
     test_store_block_without_records();
     test_store_records_unknown_and_short();
     test_store_records_bad_crc_keeps_fixed_part();
+    test_store_pads();
     test_store_legacy_devices();
     test_ini_joy_keys();
     test_clamp_joy_keys();
     test_joy_key_fields();
     test_custom_rom();
     test_menu_tree();
+    test_rom_areas();
     test_tool_screen();
     test_at_terminal();
     test_tools_serve();
+    test_pad_editor();
+    test_pad_file();
     test_page_inc_matches_board();
 
     char text[kIniMaxBytes];

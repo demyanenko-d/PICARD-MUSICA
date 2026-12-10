@@ -14,9 +14,6 @@
 namespace player::audio {
 
 // Задача, которая рендерит bus в pool до stop().
-//
-// Сама задача ОС - ParkedTask: заводится один раз на всю работу прошивки и
-// между треками стоит на семафоре.
 class RenderTask {
 public:
     // busy_us_counter - необязательный счётчик микросекунд, когда ядро считало
@@ -25,22 +22,15 @@ public:
     //
     // Указателем, а не полем: RenderTask пересоздаётся на каждый трек, а
     // счётчик должен пережить смену и быть виден другому ядру.
-    RenderTask(soundsinth::mixbus::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter = nullptr);
+    RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter = nullptr);
     ~RenderTask();
 
     RenderTask(const RenderTask&)            = delete;
     RenderTask& operator=(const RenderTask&) = delete;
 
-    // Блокирует вызывающего до полной остановки задачи. Потребитель
-    // (вывод порта) должен забирать буферы с конструктора и до
-    // возврата stop(): иначе задача зависнет в end_write() в ожидании места в
-    // очереди rendered. Выбрасывать их вместо игры - терять начало трека.
-    //
-    // Возвращается только по остановке задачи: вернуть раньше - значит
-    // разрушить движок под живой задачей. on_slow (может быть nullptr)
-    // зовётся раз в ParkedTask::kStopWaitPortionMs, пока задача не
-    // остановилась, с прошедшим временем - признак жизни вместо
-    // молчаливого зависания.
+    // Ждёт остановки задачи; до возврата вывод обязан забирать буферы, иначе
+    // задача висит в end_write(). on_slow (может быть nullptr) зовётся раз в
+    // ParkedTask::kStopWaitPortionMs с прошедшим временем.
     void stop(void (*on_slow)(uint32_t waited_ms) = nullptr);
 
     // Сколько байт стека задачи не тронуто за её жизнь; верно после stop().
@@ -65,16 +55,16 @@ private:
     friend class ParkedTask;
     void run();
 
-    soundsinth::mixbus::MixBus& bus_;
+    soundsinth::audio::MixBus& bus_;
     BufferPool& pool_;
     std::atomic<uint32_t>* busy_us_counter_ = nullptr;
-    // Пишет задача рендера, читает задача лога - отсюда atomic.
+    // Пишет задача рендера, читает app_task для строк diag - отсюда atomic.
     std::atomic<uint32_t> worst_render_us_{0};
     std::atomic<uint32_t> worst_gap_us_{0};
     std::atomic<uint32_t> worst_gap_render_us_{0};
     std::atomic<uint32_t> worst_gap_wait_us_{0};
     std::atomic<uint32_t> worst_gap_push_us_{0};
-    // Пишет задача перед сигналом done_, читает остановивший после stop().
+    // Пишет задача перед сигналом finished_ (ParkedTask), читает остановивший после stop().
     uint32_t stack_unused_bytes_ = 0;
     bool stopped_                = false;
 };

@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Table of band-limited steps for edge chips (AY/YM and kin):
-// backend/core/chips/blep_table.inc.
+// Таблица ступенек с ограниченной полосой для чипов с перепадами (AY/YM).
+// Строка p - ступенька в доле p / PHASES отсчёта, разностями по TAPS
+// отсчётам (задержка TAPS / 2): разность интеграла sinc с окном Блэкмана
+// (срез CUTOFF от частоты отсчётов). Сумма строки ровно 32768 (Q15): после
+// любых ступенек интегратор возвращается к тому же уровню.
 //
-// Row p is the step that happens at fraction p / PHASES of a sample, as
-// deltas over TAPS output samples (delay TAPS / 2). The row is the
-// difference of the integrated windowed sinc (Blackman, cutoff CUTOFF of
-// the sample rate) and is scaled to Q15 so that every row sums to exactly
-// 32768: the integrator then returns to the same level after any sequence
-// of steps.
-//
-// Usage: node scripts/tools/gen_blep.js > backend/core/chips/blep_table.inc
+// Запуск: node scripts/tools/gen_blep.js > backend/core/chips/blep_table.inc
 
 const TAPS = 16;
 const PHASES = 32;
-const CUTOFF = 0.45; // of the sample rate: 0.9 of Nyquist
+const CUTOFF = 0.45; // от частоты отсчётов: 0.9 от Найквиста
 const HALF = TAPS / 2;
-const SUB = 256; // integration steps per sample
+const SUB = 256; // шагов интегрирования на отсчёт
 
 function impulse(t) {
     if (t <= -HALF || t >= HALF) return 0;
@@ -25,7 +21,7 @@ function impulse(t) {
     return 2 * CUTOFF * sinc * w;
 }
 
-// Integral of the impulse over [a, b], midpoint rule.
+// Интеграл импульса на [a, b] методом средних прямоугольников.
 function integral(a, b) {
     const n = Math.max(1, Math.round((b - a) * SUB));
     const h = (b - a) / n;
@@ -46,7 +42,7 @@ for (let p = 0; p < PHASES; p++) {
     }
     const q = row.map((v) => Math.round((v / total) * 32768));
     let sum = q.reduce((a, b) => a + b, 0);
-    // Exact sum: the largest tap takes the rounding.
+    // Точная сумма: остаток округления берёт наибольший отвод.
     let big = 0;
     for (let k = 1; k < TAPS; k++) if (q[k] > q[big]) big = k;
     q[big] += 32768 - sum;

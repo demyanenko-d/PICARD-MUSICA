@@ -1,35 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Перепаковка распакованного PCM исходного формата в резидентные
-// страницы PSRAM. Загрузчик читает источник кусками, поэтому
-// SamplePacker - потоковый писатель.
-//
-// Режимы:
-//  - Raw8 - 8-битные исходники как есть, байт на отсчёт, без расширения
-//    до 16 бит. Контрольные точки не нужны: страница - обычный байтовый
-//    массив, отсчёт читается по индексу.
-//  - Dpcm8 - 16-битные исходники, 8-битная дельта (dpcm8::encode_block),
-//    контрольная точка 2 байта (только предиктор, схема не адаптивная)
-//    через каждые kCheckpointIntervalSamples отсчётов. Точки пишутся по
-//    ходу кодирования своей цепочкой страниц, finish() пришивает её за
-//    последней страницей данных: цепочка сэмпла одна, точка K лежит по
-//    смещению K*2 от checkpoint_first_page.
-//  - Raw16 - 16-битные исходники как есть, два байта на отсчёт.
-//
-// Прореживание 2:1 средним пары соседних отсчётов - флаг конструктора;
-// загрузчик ставит его сэмплам больше 1 МБ резидентно и выше 20 кГц (Amiga
-// 8-16 кГц не трогаются). Непарный отсчёт ждёт следующего куска, последний
-// уходит без усреднения.
-//
-// Запись прямо в страницу PSRAM, при прореживании - через 64 отсчёта на
-// стеке: у Core1 4 КБ стека на весь загрузчик.
-//
-// Ping-pong петля разворачивается здесь же (set_loop_unroll): дойдя до
-// конца петли, упаковщик читает уже записанную петлю из PSRAM с конца и
-// дописывает её вперёд, хвост сэмпла идёт следом. Raw8 и Raw16 читаются
-// как есть, Dpcm8 распаковывается и кодируется заново - обратный ход
-// шумит сильнее прямого.
+// Потоковая перепаковка PCM файла в резидентные страницы PSRAM: Raw8 и
+// Raw16 как есть, Dpcm8 с точкой каждые kCheckpointIntervalSamples отсчётов,
+// точки цепочкой за данными (точка K - по смещению K*2 от
+// checkpoint_first_page). Прореживание 2:1 - через 64 отсчёта на стеке: у
+// Core1 4 КБ стека на весь загрузчик.
 
 #include <cstdint>
 
@@ -38,7 +14,7 @@
 #include "core/memory/psram_store.h"
 #include "core/memory/sample_cache_catalog.h"
 
-namespace soundsinth::sample_pack {
+namespace soundsinth::codec {
 
 using soundsinth::model::ResidentEncoding;
 
@@ -50,7 +26,7 @@ struct PackResult {
     // kPageChainEnd - контрольных точек нет: Raw8/Raw16 или Dpcm8 без
     // единой точки (пустой сэмпл, синтетика в тестах). locate_block с
     // таким значением верен только для блока 0; к другим позициям
-    // вызывающий (voice_trigger) идёт линейным проходом с выбросом.
+    // вызывающий идёт линейным проходом с выбросом.
     uint16_t checkpoint_first_page = memory::kPageChainEnd;
     const char* error              = nullptr; // причина, если ok == false
 };
@@ -96,7 +72,7 @@ private:
     // Новая страница в конец цепочки first..current.
     bool link_new_page(uint16_t& first, uint16_t& current);
     // Точки куска - в цепочку точек.
-    bool append_checkpoints(const dpcm8::Dpcm8Checkpoint* points, uint32_t count);
+    bool append_checkpoints(const codec::dpcm8::Dpcm8Checkpoint* points, uint32_t count);
 
     memory::PsramStore& psram_;
     ResidentEncoding mode_;
@@ -112,7 +88,7 @@ private:
     uint32_t unroll_start_                = 0;
     uint32_t unroll_end_                  = 0;
 
-    dpcm8::Dpcm8State state_; // только в Dpcm8
+    codec::dpcm8::Dpcm8State state_; // только в Dpcm8
     uint32_t total_samples_ = 0;
 
     uint16_t first_page_   = memory::kPageChainEnd;
@@ -128,9 +104,9 @@ private:
 // data_ok - заливка прошла целиком (файл не обрезан, PSRAM хватило).
 // false - сэмпл не опубликован и остаётся нерезидентным; если заливка
 // прошла, reason_out (может быть nullptr) получает причину, иначе причину
-// уже назвал вызывающий. Путь .mid с общими цепочками банка
-// (load_sample_from_bank) сюда не ходит.
+// уже назвал вызывающий. Сэмплы банка .mid с общими цепочками сюда не
+// ходят.
 bool finish_and_publish(SamplePacker& packer, bool data_ok, memory::PsramStore& psram, memory::SampleCacheCatalog& catalog, uint16_t sample_index,
                         const char** reason_out);
 
-} // namespace soundsinth::sample_pack
+} // namespace soundsinth::codec

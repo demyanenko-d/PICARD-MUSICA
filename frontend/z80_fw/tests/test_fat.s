@@ -58,8 +58,7 @@ tf_mount_ok:
         ld      de, #_fat_root_clus
         call    tf_copy4
 
-        ;; Пересчитать корневой кластер в номер сектора: для spc=1 это
-        ;; ровно data_start, так что расхождение сразу видно.
+        ;; Корневой кластер в сектор: при корне в кластере 2 это data_start.
         ld      hl, #_fat_clus
         ld      de, #_fat_root_clus
         call    tf_copy4

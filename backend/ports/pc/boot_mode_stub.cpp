@@ -42,3 +42,5 @@ uint32_t platform::config_rom_page_bytes() {
 platform::BoardInfo platform::board_info() {
     return BoardInfo{};
 }
+
+void platform::board_flash_id_read() {}

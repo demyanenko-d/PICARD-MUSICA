@@ -86,11 +86,10 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
     mark_never_used(out_last_use_order_pos, song.sample_count);
     mark_never_used(out_first_use_order_pos, song.sample_count);
 
-    // Строка на стеке, 384 байта: нужна на один вызов.
+    // Строка на стеке, 512 байт: нужна на один вызов.
     PatternCell row[kMaxPatternChannels];
 
-    // Инструмент канала переносится через границы паттернов, как в движке:
-    // нота без номера инструмента играет прежним инструментом канала.
+    // Инструмент канала переносится и через границы паттернов.
     uint16_t last_instrument[kMaxPatternChannels] = {};
 
     uint16_t count              = 0;
@@ -122,7 +121,7 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
                 }
                 song.row_fetch(song.row_fetch_user, pat_index, r, row, channels);
             } else {
-                const soundsinth::patterns::PatternReader reader(soundsinth::memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, channels);
+                const soundsinth::codec::PatternReader reader(soundsinth::memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, channels);
                 reader.read_row(r, row);
             }
             for (uint8_t ch = 0; ch < channels; ++ch) {

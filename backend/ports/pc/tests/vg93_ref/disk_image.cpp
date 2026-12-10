@@ -4,7 +4,7 @@
 #include <cstring>
 #include <new>
 
-#include "core/util/le_bytes.h"
+#include "util/le_bytes.h"
 
 #include "mfm.h"
 
@@ -18,9 +18,9 @@ constexpr size_t kHfeSide   = kTrackBytes;       // 12500 байт на стор
 constexpr int kMaxSecPerTrk = 32;
 constexpr size_t kUdiHeader = 16;
 
-using soundsinth::util::le16;
-using soundsinth::util::le32;
-using soundsinth::util::put_le16;
+using util::le16;
+using util::le32;
+using util::put_le16;
 
 bool ends_with(const char* name, const char* ext) {
     if (name == nullptr) return false;

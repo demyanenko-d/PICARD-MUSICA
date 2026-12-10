@@ -39,14 +39,14 @@
 #endif
 #include "ff.h"
 
-#include "core/formats/it.h"
-#include "core/formats/midi.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
-#include "core/bank/bank_reader.h"
-#include "core/engine/song_duration.h"
+#include "core/tracker/it.h"
+#include "core/midi/midi.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
+#include "core/midi/bank_reader.h"
+#include "core/sequencer/song_duration.h"
 #include "core/memory/track_memory.h"
 #include "core/memory/scratch_arena.h"
 #include "core/codec/pattern_packer.h"
@@ -63,7 +63,7 @@ enum class Format { Mod, S3m, Xm, It, Midi, Unknown };
 
 // Банк .mid: без него файлы .mid пропускаются (--bank не задан).
 std::vector<uint8_t> g_bank_bytes;
-bank::Bank g_bank;
+midi::bank::Bank g_bank;
 
 // Расширение всегда ASCII, поэтому суффикс сравнивается побайтно, а не
 // через fs::path::extension().string(): на Windows narrow string()
@@ -89,21 +89,20 @@ Format format_from_extension(const std::string& path) {
     return Format::Unknown;
 }
 
-bool load_by_format(formats::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, soundsinth::model::Song& song, Format fmt,
-                    const char** error_out) {
+bool load_by_format(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, soundsinth::model::Song& song, Format fmt, const char** error_out) {
     switch (fmt) {
         case Format::Mod:
-            return formats::mod::load(src, mem, song, error_out);
+            return tracker::mod::load(src, mem, song, error_out);
         case Format::S3m:
-            return formats::s3m::load(src, mem, song, error_out);
+            return tracker::s3m::load(src, mem, song, error_out);
         case Format::Xm:
-            return formats::xm::load(src, mem, song, error_out);
+            return tracker::xm::load(src, mem, song, error_out);
         case Format::It:
-            return formats::it::load(src, mem, song, error_out);
+            return tracker::it::load(src, mem, song, error_out);
         // metadata_only: сэмплы банка в замер арены не входят, а читать их
         // на сотнях тысяч файлов незачем.
         case Format::Midi:
-            return formats::midi::load(src, file_length, mem, g_bank, song, error_out, /*metadata_only=*/true);
+            return midi::load(src, file_length, mem, g_bank, song, error_out, /*metadata_only=*/true);
         case Format::Unknown:
             return false;
     }
@@ -161,7 +160,7 @@ struct ScanState {
     // Общая часть для обоих режимов: сброс с отравляющей заливкой перед
     // каждой загрузкой, кроме самой первой в прогоне - тот же протокол, что
     // в test_track_transition_stress.cpp, но на гораздо большем объёме.
-    void process(const std::string& display_path, formats::ByteSource src, uint32_t file_length, Format fmt) {
+    void process(const std::string& display_path, io::ByteSource src, uint32_t file_length, Format fmt) {
         if (!first) {
             memory::track_memory_poison(*mem);
             memory::track_memory_reset_for_new_track(*mem);
@@ -172,16 +171,16 @@ struct ScanState {
         const char* error             = nullptr;
         const uint32_t scratch_before = memory::g_max_scratch_used;
         memory::g_max_scratch_used    = 0;
-        const uint32_t pattern_before = patterns::g_max_pattern_bytes;
-        patterns::g_max_pattern_bytes = 0;
+        const uint32_t pattern_before = codec::g_max_pattern_bytes;
+        codec::g_max_pattern_bytes    = 0;
         const bool ok                 = load_by_format(src, file_length, *mem, song, fmt, &error);
         const uint32_t scratch_now    = memory::g_max_scratch_used;
         if (scratch_now < scratch_before) memory::g_max_scratch_used = scratch_before;
 
         // Пик сценариев этого файла: блок паттерна против постоянных по
         // размеру сценариев загрузки (перепаковка PCM, проход секвенсора).
-        const uint32_t pattern_now = patterns::g_max_pattern_bytes;
-        if (pattern_now < pattern_before) patterns::g_max_pattern_bytes = pattern_before;
+        const uint32_t pattern_now = codec::g_max_pattern_bytes;
+        if (pattern_now < pattern_before) codec::g_max_pattern_bytes = pattern_before;
         // Сценарии, живущие при уже полной арене, зависят от формата: у .mid
         // сэмплы идут из банка мимо перепаковки, зато ревербератор занимает
         // буфер всю игру. У трекерных наоборот - перепаковка есть,
@@ -202,9 +201,9 @@ struct ScanState {
                 file = display_path;
             }
         };
-        record(patterns::g_max_pattern_bytes, stats->pattern_bytes, stats->pattern_file);
-        record(patterns::g_max_dict_bytes, stats->dict_bytes, stats->dict_file);
-        record(patterns::g_max_rows_bytes, stats->rows_bytes, stats->rows_file);
+        record(codec::g_max_pattern_bytes, stats->pattern_bytes, stats->pattern_file);
+        record(codec::g_max_dict_bytes, stats->dict_bytes, stats->dict_file);
+        record(codec::g_max_rows_bytes, stats->rows_bytes, stats->rows_file);
         record(memory::g_max_scratch_used, stats->scratch_bytes, stats->scratch_file);
         record(arena_now, stats->arena_bytes, stats->arena_file);
         record(sum_now, stats->sum_bytes, stats->sum_file);
@@ -223,7 +222,7 @@ struct ScanState {
             }
             std::fprintf(stats->per_file, "%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%s\t%u\n", format_name(fmt), arena_now, sum_now,
                          static_cast<unsigned>(song.pattern_count), static_cast<unsigned>(song.instrument_count), seconds, mem->psram.pattern_bump_offset,
-                         file_length, static_cast<int>(ok), display_path.c_str(), fmt == Format::Midi ? formats::midi::last_load_stats().events_bytes : 0u);
+                         file_length, static_cast<int>(ok), display_path.c_str(), fmt == Format::Midi ? midi::last_load_stats().events_bytes : 0u);
         }
         if (ok) {
             stats->arena_hist.push_back(arena_now);
@@ -268,7 +267,7 @@ void scan_directory(const std::string& root, ScanState& state) {
         std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (file.empty()) continue;
 
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         state.process(display_path, mbs.as_byte_source(), static_cast<uint32_t>(file.size()), fmt);
     }
 }
@@ -291,9 +290,9 @@ void walk_fat_dir(const std::string& path, ScanState& state) {
             const Format fmt = format_from_extension(full);
             if (fmt == Format::Unknown) continue;
 
-            formats::FatFsByteSource fbs;
+            pc::FatFsByteSource fbs;
             if (!fbs.open(full.c_str())) continue;
-            const formats::ByteSource fbsrc = fbs.as_byte_source();
+            const io::ByteSource fbsrc = fbs.as_byte_source();
             state.process(full, fbsrc, fbsrc.size(fbsrc.self), fmt);
         }
     }
@@ -301,7 +300,7 @@ void walk_fat_dir(const std::string& path, ScanState& state) {
 }
 
 bool scan_image(const std::string& image_path, ScanState& state) {
-    if (!platform_pc::mount_disk_image(image_path.c_str())) {
+    if (!pc::mount_disk_image(image_path.c_str())) {
         std::fprintf(stderr, "could not open the image: %s\n", image_path.c_str());
         return false;
     }
@@ -341,7 +340,7 @@ int main(int argc, char** argv) {
             }
             g_bank_bytes.assign(std::istreambuf_iterator<char>(bf), std::istreambuf_iterator<char>());
             const char* berr = nullptr;
-            if (!bank::bank_open(g_bank_bytes.data(), static_cast<uint32_t>(g_bank_bytes.size()), g_bank, &berr)) {
+            if (!midi::bank::bank_open(g_bank_bytes.data(), static_cast<uint32_t>(g_bank_bytes.size()), g_bank, &berr)) {
                 std::fprintf(stderr, "bank rejected: %s\n", berr ? berr : "(no reason)");
                 return 1;
             }

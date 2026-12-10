@@ -3,6 +3,8 @@
 
 #include <cstring>
 
+#include "core/chips/lfsr_jump.h"
+
 namespace soundsinth::chips {
 
 namespace {
@@ -14,9 +16,6 @@ constexpr uint16_t kDacAy[32] = {0,    0,    328,  328,  474,  474,  690,   690,
                                  4148, 4148, 6717, 6717, 9575, 9575, 12217, 12217, 16139, 16139, 20818, 20818, 26397, 26397, 32768, 32768};
 constexpr uint16_t kDacYm[32] = {0,    0,    153,  253,  359,  458,  557,  656,  799,   973,   1149,  1324,  1591,  1912,  2230,  2549,
                                  3032, 3640, 4252, 4866, 5789, 6932, 8074, 9211, 10936, 13121, 15315, 17512, 20813, 24838, 28833, 32768};
-
-// Значащие разряды регистров.
-constexpr uint8_t kRegMask[AyChip::kRegs] = {0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0xff, 0x1f, 0x1f, 0x1f, 0xff, 0xff, 0x0f, 0xff, 0xff};
 
 // Огибающая: два участка на форму.
 enum Seg : uint8_t { kDown, kUp, kHoldTop, kHoldBottom };
@@ -30,55 +29,18 @@ bool is_hold(Seg s) {
     return s == kHoldTop || s == kHoldBottom;
 }
 
-// Шум - регистр сдвига на 17 разрядов, линейный: k шагов разом - матрица
-// M^k. Столбцы степеней M^(2^i) считает компилятор, прыжок - не больше 17
-// умножений на вектор. Период последовательности - 2^17 - 1.
-constexpr uint32_t kLfsrBits   = 17;
-constexpr uint32_t kLfsrPeriod = (1u << kLfsrBits) - 1u;
-
+// Шум - линейный регистр сдвига на 17 разрядов.
 constexpr uint32_t lfsr_step(uint32_t s) {
     return (s >> 1) | (((s ^ (s >> 3)) & 1u) << 16);
 }
-
-constexpr uint32_t lfsr_apply(const uint32_t* col, uint32_t s) {
-    uint32_t r = 0;
-    for (uint32_t j = 0; j < kLfsrBits; ++j) {
-        if ((s >> j) & 1u) r ^= col[j];
-    }
-    return r;
-}
-
-struct LfsrJump {
-    uint32_t col[kLfsrBits][kLfsrBits];
-};
-
-constexpr LfsrJump make_lfsr_jump() {
-    LfsrJump t{};
-    for (uint32_t j = 0; j < kLfsrBits; ++j) {
-        t.col[0][j] = lfsr_step(1u << j);
-    }
-    for (uint32_t i = 1; i < kLfsrBits; ++i) {
-        for (uint32_t j = 0; j < kLfsrBits; ++j) {
-            t.col[i][j] = lfsr_apply(t.col[i - 1], lfsr_apply(t.col[i - 1], 1u << j));
-        }
-    }
-    return t;
-}
-
-constexpr LfsrJump kLfsrJump = make_lfsr_jump();
-
-uint32_t lfsr_jump(uint32_t s, uint64_t k) {
-    k %= kLfsrPeriod;
-    for (uint32_t i = 0; i < kLfsrBits; ++i) {
-        if ((k >> i) & 1u) s = lfsr_apply(kLfsrJump.col[i], s);
-    }
-    return s;
-}
+constexpr LfsrJump<17, lfsr_step> kLfsrJump{};
 
 } // namespace
 
-void AyChip::init(uint32_t clock_hz, bool ym, uint32_t rate_hz) {
+void AyChip::init(uint32_t clock_hz, bool ym, uint32_t rate_hz, bool single) {
     dac_ = ym ? kDacYm : kDacAy;
+    // Один канал на уровне 31 - как раздельный: dac_[31].
+    st_scale_ = single ? st_scale(dac_[31]) : 0.0f;
     out_.set_clock(clock_hz, 8u * rate_hz);
     now_ = 0;
     reset();
@@ -183,7 +145,7 @@ void AyChip::catch_up() {
     }
     if (!noise_on_ && noise_next_ <= now_) {
         const uint64_t k = (now_ - noise_next_) / noise_period_ + 1u;
-        lfsr_            = lfsr_jump(lfsr_, k);
+        lfsr_            = kLfsrJump(lfsr_, k);
         noise_last_      = noise_next_ + (k - 1u) * noise_period_;
         noise_next_      = noise_last_ + noise_period_;
     }
@@ -241,10 +203,19 @@ int32_t AyChip::level(uint32_t c) const {
     return (full * tone * noise) >> 1;
 }
 
+// Позиция такта - два деления; событие без смены уровня (шаг шума с тем же
+// разрядом, перепад тона закрытого канала) её не считает.
 void AyChip::emit(uint64_t t) {
+    int32_t y[kChannels];
+    bool changed = false;
+    for (uint32_t c = 0; c < kChannels; ++c) {
+        y[c]     = st_scale_ != 0 ? (c == 0 ? st_level() : 0) : level(c);
+        changed |= y[c] != out_.level(c);
+    }
+    if (!changed) return;
     const auto p = out_.at(t);
     for (uint32_t c = 0; c < kChannels; ++c) {
-        out_.put(p, c, level(c));
+        out_.put(p, c, y[c]);
     }
 }
 

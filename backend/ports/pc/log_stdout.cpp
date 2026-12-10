@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "platform/log.h"
+#include "platform/log_rings.h"
 
 namespace platform {
 

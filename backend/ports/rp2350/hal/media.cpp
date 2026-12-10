@@ -9,6 +9,8 @@
 #include <atomic>
 #include <cinttypes>
 
+#include "pico/time.h"
+
 #include "platform/hot_path.h"
 #include "platform/log.h"
 
@@ -44,7 +46,25 @@ uint32_t driver_sector_count(devices::hal::Medium m) {
 bool devices::hal::media_init() {
     // Поднимается только карта: флешку поднимает подключение, и ждать её
     // при старте незачем - машина к этому времени уже читает.
-    const bool ok = devices::sd::sd_card_init();
+    //
+    // Три попытки с паузой 100 мс: часть карт к первой не готова (питание,
+    // тёплый сброс платы посреди обмена, карта v2 не вышла из покоя за 1 с).
+    // Без карты - около 0.3 с, карта v2, не вставшая ни разу, - около 3.2 с.
+    // Не ответила - её ищет sd_card_detect_step из цикла Core1.
+    constexpr uint32_t kTries   = 3;
+    constexpr uint32_t kPauseMs = 100;
+    bool ok                     = devices::sd::sd_card_init();
+    uint32_t tries              = 1;
+    // Каждая попытка - в журнал: само рукопожатие не печатает, его зовёт и
+    // переинициализация. Третья - опознание как у esxDOS: по номеру удачной
+    // видно, помог повтор или способ.
+    for (; !ok && tries < kTries; ++tries) {
+        devices::sd::sd_card_log_handshake();
+        sleep_ms(kPauseMs);
+        ok = devices::sd::sd_card_init(tries == kTries - 1u);
+    }
+    devices::sd::sd_card_log_handshake();
+    if (tries > 1) debug_logf("sd: boot handshake %s on try %" PRIu32 "\n", ok ? "passed" : "failed", tries);
     media_state_publish(Medium::Card);
     return ok;
 }
@@ -64,8 +84,10 @@ void devices::hal::media_state_publish(Medium m) {
     const bool present     = driver_present(m);
     const uint32_t sectors = driver_sector_count(m);
     const uint32_t serial  = driver_serial(m);
-    if (st.present == present && st.sectors == sectors && st.serial == serial) return;
+    const bool pending     = m == Medium::Usb ? rp2350::usb::msc_pending() : devices::sd::sd_card_pending();
+    if (st.present == present && st.pending == pending && st.sectors == sectors && st.serial == serial) return;
     st.present = present;
+    st.pending = pending;
     st.sectors = sectors;
     st.serial  = serial;
     s_generation.fetch_add(1, std::memory_order_release);
@@ -91,14 +113,10 @@ bool devices::hal::media_read_run(Medium m, uint32_t lba, uint32_t count, uint8_
 }
 
 uint32_t devices::hal::media_run_sectors(Medium /*m*/) {
-    // Флешка: замер платы дал T(n) = 469 + 426*n мкс. Шестнадцать секторов -
-    // 455 мкс на сектор против 485 при восьми и 895 одиночным; дальше почти
-    // ничего. Шестнадцать - это 8 КБ, размер блока кэша.
-    //
-    // Карта: те же шестнадцать. Экономится не передача (512 байт на 25 МГц
-    // идут 164 мкс), а обвязка на каждом секторе - команда, ожидание
-    // готовности, разрыв выбора; из них и складывается основная часть
-    // цены в 1060 мкс.
+    // 16 секторов = 8 КБ, блок кэша. Флешка: T(n) = 469 + 426*n мкс, 455 мкс на
+    // сектор против 485 при восьми и 895 одиночным. Карта: из 1060 мкс на
+    // сектор передача - 164, остальное - команда, ожидание готовности, разрыв
+    // выбора.
     return 16u;
 }
 

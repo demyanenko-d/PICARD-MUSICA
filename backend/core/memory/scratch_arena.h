@@ -12,7 +12,7 @@
 
 namespace soundsinth::memory {
 
-// Наибольшее заполнение арены за прогон (строка packer у pc_player).
+// Наибольшее заполнение арены за прогон.
 inline uint32_t g_max_scratch_used = 0;
 
 struct ScratchArena {

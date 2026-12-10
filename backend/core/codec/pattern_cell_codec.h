@@ -12,7 +12,7 @@
 
 #include "core/model/song.h"
 
-namespace soundsinth::patterns {
+namespace soundsinth::codec {
 
 inline constexpr uint32_t kEncodedCellBytes = 6;
 
@@ -40,7 +40,7 @@ inline void write_u16(uint8_t* p, uint32_t v) {
 
 // Байт 1 - младшие 8 бит номера инструмента, бит 7 байта 2 - девятый: тип
 // колонки громкости занимает биты 6:0. Трекерам хватает байта (IT - 99, XM -
-// 128), номер сверх 255 бывает только у .mid (инструменты банка).
+// 128).
 inline constexpr uint32_t kVolumeTypeBits    = 0x7fu;
 inline constexpr uint32_t kInstrumentHighBit = 0x80u;
 inline constexpr uint16_t kMaxCellInstrument = 511;
@@ -73,4 +73,4 @@ inline soundsinth::model::PatternCell decode_cell(const uint8_t in[kEncodedCellB
     return cell;
 }
 
-} // namespace soundsinth::patterns
+} // namespace soundsinth::codec

@@ -7,6 +7,7 @@
 
         .module ui6
         .globl  _fw_font
+        .globl  _ui_font35
 
 FONT_LINES .equ 7
 LINE_COL   .equ 1               ; ui_line6: знакоместа 1..30
@@ -20,8 +21,14 @@ _ui6_buf::      .ds 40          ; ui_line6: коды символов
 line_groups:    .ds 1
 line_tail:      .ds 1
 line_hi:        .ds 1
+line_tail_n:    .ds 1
+_ui6_ext::      .ds 1           ; ui_line6: 1 - ещё группа знаков 36..39
+_sb_bits::      .ds 1           ; sb_rows: биты x = 251..253 столбца 31
+_plate_want::   .ds 36          ; коды знаков плашки: слева 24, справа 12
+_plate_have::   .ds 36          ; что на экране; 0xFF - не рисовано
+pd_any:         .ds 1           ; plate_dec: цифра уже была
 
-        .area   _CODE
+        .area   _UIBANK
 
 ;; u8 *scr(u8 col, u8 y) - A = знакоместо, L = строка пикселей; адрес в DE.
 _scr::
@@ -43,6 +50,166 @@ _scr::
         or      d
         or      #0x40
         ld      d, a
+        ret
+
+;; void sb_rows(u8 from, u8 to) - A = from, L = to: строки полосы прокрутки
+;; from..to-1 от y = SB_Y, в байте столбца 31 биты x = 251..253 - _sb_bits,
+;; остальные не тронуты. Следующая строка экрана - шагом адреса, без
+;; пересчёта: около 60 тактов на строку.
+SB_Y       .equ 81
+_sb_rows::
+        sub     l
+        ret     nc              ; from >= to - строк нет
+        neg
+        ld      b, a            ; B = to - from
+        ld      a, l
+        sub     b
+        add     a, #SB_Y
+        ld      l, a
+        ld      a, #31
+        call    _scr
+        ex      de, hl
+        ld      a, (_sb_bits)
+        ld      c, a
+sb_row:
+        ld      a, (hl)
+        and     #0xE3
+        or      c
+        ld      (hl), a
+        inc     h               ; следующая строка пикселей знакоместа
+        ld      a, h
+        and     #7
+        jr      nz, sb_next
+        ld      a, l            ; следующее знакоместо
+        add     a, #32
+        ld      l, a
+        jr      c, sb_next      ; новая треть: H уже на ней
+        ld      a, h
+        sub     #8
+        ld      h, a
+sb_next:
+        djnz    sb_row
+        ret
+
+;; void plate_put(u8 col, u8 idx) - A = знакоместо, L = 0 (слева, 24 знака)
+;; или 24 (справа, 12): знаки 3x5 plate_want[idx..] по два на байт, белым по
+;; чёрной полосе плашки y = 66..70 (байт - инверсия глифов). Пишутся только
+;; пары, сменившиеся против plate_have: около 80 тактов на пару, перерисовка
+;; пары - около 400.
+PLATE_HAVE .equ 36
+_plate_put::
+        push    ix
+        ld      e, a
+        ld      d, #0x4A                ; y = 66: треть 1, строка точек 2
+        ld      a, l
+        ld      b, #12
+        or      a
+        jr      z, pp_go
+        ld      b, #6
+pp_go:
+        ld      hl, #_plate_want
+        add     a, l
+        ld      l, a
+        ld      a, h
+        adc     a, #0
+        ld      h, a
+pp_pair:
+        push    bc
+        push    hl
+        ld      c, (hl)
+        inc     hl
+        ld      b, (hl)
+        ld      a, l
+        add     a, #PLATE_HAVE - 1
+        ld      l, a
+        jr      nc, pp_have
+        inc     h
+pp_have:
+        ld      a, (hl)
+        cp      c
+        jr      nz, pp_draw
+        inc     hl
+        ld      a, (hl)
+        cp      b
+        jr      z, pp_next
+        dec     hl
+pp_draw:
+        ld      (hl), c
+        inc     hl
+        ld      (hl), b
+        ld      a, c                    ; C = код a * 5
+        add     a, a
+        add     a, a
+        add     a, c
+        ld      c, a
+        ld      a, b                    ; A = код b * 5
+        add     a, a
+        add     a, a
+        add     a, b
+        ld      ix, #_ui_font35
+        ld      b, #0
+        add     ix, bc
+        ld      hl, #_ui_font35
+        ld      c, a
+        add     hl, bc
+        push    de
+        ld      b, #5
+pp_row:
+        ld      a, 0(ix)
+        and     #0xF0
+        ld      c, a
+        ld      a, (hl)
+        and     #0x0F
+        or      c
+        cpl
+        ld      (de), a
+        inc     ix
+        inc     hl
+        inc     d
+        djnz    pp_row
+        pop     de
+pp_next:
+        pop     hl
+        inc     hl
+        inc     hl
+        inc     e
+        pop     bc
+        djnz    pp_pair
+        pop     ix
+        ret
+
+;; u8 *plate_dec(u16 v, u8 *d) - HL = v, DE = d: цифры кодами шрифта 3x5
+;; (0..9) без ведущих нулей, вычитаниями; в DE - за последней.
+_plate_dec::
+        xor     a
+        ld      (pd_any), a
+        ld      bc, #-10000
+        call    pd_digit
+        ld      bc, #-1000
+        call    pd_digit
+        ld      bc, #-100
+        call    pd_digit
+        ld      bc, #-10
+        call    pd_digit
+        ld      a, l
+        ld      (de), a
+        inc     de
+        ret
+pd_digit:
+        ld      a, #-1
+pd_sub:
+        inc     a
+        add     hl, bc
+        jr      c, pd_sub
+        sbc     hl, bc
+        ld      c, a
+        ld      a, (pd_any)
+        or      c
+        ret     z
+        ld      (pd_any), a
+        ld      a, c
+        ld      (de), a
+        inc     de
         ret
 
 ;; void ui_puts6(const char *s) - HL = строка. До нуля или ui6_max символов
@@ -164,8 +331,12 @@ sh_tab: .dw     sh0, sh1, sh2, sh3, sh4, sh5, sh6, sh7
 ;; (биты 1..0 байта 0 и 7..5 байта 1), символ 2 с бита 3 (3..0 байта 1 и
 ;; бит 7 байта 2), символ 3 с бита 5. Сдвиг - циклический, биты 2..0 глифа
 ;; нулевые, поэтому маска нужна только на разрезанных символах.
+;;
+;; ui6_ext = 1: n знаков - только имя, за ним нули до знака 36 и группа
+;; знаков 36..39 из ui6_buf (колонка расширения); флаг гасится.
 _ui_line6::
         push    ix
+        push    iy
         ld      c, a
 
         ; добить пробелами до кратного 4: группа - всегда 4 символа
@@ -191,7 +362,11 @@ line_padded:
         add     a, b
         neg
         add     a, #LINE_BYTES
-        ld      (line_tail), a          ; 30 - 3 * групп: нулевые байты
+        ld      hl, #_ui6_ext
+        sub     (hl)
+        sub     (hl)
+        sub     (hl)
+        ld      (line_tail), a          ; 30 - 3 * групп, с колонкой ещё - 3
 
         ; DE = строка точек 1, знакоместо 1
         ld      a, c
@@ -210,11 +385,12 @@ line_padded:
         ld      ix, #_ui6_buf
         ld      a, (line_groups)
         or      a
-        jr      z, line_tail_start
+        jp      z, line_tail_start
 line_group:
-        ld      h, #>_fw_font
         ld      a, (line_hi)
         ld      d, a
+line_font:
+        ld      h, #>_fw_font
 line_glyph:
         ld      l, 0(ix)
         ld      c, (hl)
@@ -265,28 +441,65 @@ line_glyph:
         add     ix, bc
         ld      hl, #line_groups
         dec     (hl)
-        jr      nz, line_group
+        jp      nz, line_group
 
 line_tail_start:
         ld      a, (line_tail)
+        ld      (line_tail_n), a
         or      a
-        jr      z, line_done
+        jr      z, line_ext
         ld      c, a
         ld      a, (line_hi)
         ld      d, a
-line_tail_row:
-        ld      b, c
-        ld      l, e
+        call    zero_rows
+line_ext:
+        ld      a, (_ui6_ext)
+        or      a
+        jr      z, line_done
+        ; Колонка: E за нулями, группа знаков 36..39, хвоста нет.
         xor     a
-line_tail_byte:
-        ld      (de), a
-        inc     e
-        djnz    line_tail_byte
-        ld      e, l
+        ld      (_ui6_ext), a
+        ld      (line_tail), a
+        ld      a, (line_tail_n)
+        add     a, e
+        ld      e, a
+        ld      ix, #_ui6_buf + 36
+        ld      a, #1
+        ld      (line_groups), a
+        jp      line_group
+line_done:
+        pop     iy
+        pop     ix
+        ret
+
+;; Строки точек 1..7 знакоместа: C байт нулями с DE (D - строка 1). E на
+;; выходе прежний. Запись развёрнута: 11 тактов на байт; вход в серию - за
+;; C пар команд до её конца. Портит A, B, C, D, HL, IY.
+zero_rows:
+        ld      a, c
+        add     a, a
+        ld      c, a
+        ld      b, #0
+        ld      hl, #zero_end
+        or      a
+        sbc     hl, bc
+        push    hl
+        pop     iy
+        ld      b, e
+zero_line:
+        xor     a
+        call    zero_iy
+        ld      e, b
         inc     d
         ld      a, d
         and     #7
-        jr      nz, line_tail_row
-line_done:
-        pop     ix
+        jr      nz, zero_line
+        ret
+zero_iy:
+        jp      (iy)
+        .rept   LINE_BYTES
+        ld      (de), a
+        inc     e
+        .endm
+zero_end:
         ret

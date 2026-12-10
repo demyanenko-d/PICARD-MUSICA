@@ -7,9 +7,9 @@
 #include <vector>
 
 #include "song_compare.h"
-#include "core/formats/it.h"
-#include "core/formats/it_decompress.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/it.h"
+#include "core/tracker/it_decompress.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "third_party/libxmp_itsex.h"
 
@@ -118,10 +118,10 @@ void run_one_bit_depth(bool want_16bit) {
 
     if (block.is16bit) {
         std::vector<int16_t> ours(block.sample_count);
-        soundsinth::formats::it::DecompressState state{};
+        soundsinth::tracker::it::DecompressState state{};
         state.is16bit      = true;
         state.is215        = block.is215;
-        const uint32_t got = soundsinth::formats::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
+        const uint32_t got = soundsinth::tracker::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
         CHECK_EQ(got, block.sample_count);
 
         std::vector<int16_t> theirs(block.sample_count);
@@ -133,9 +133,9 @@ void run_one_bit_depth(bool want_16bit) {
         }
     } else {
         std::vector<int16_t> ours(block.sample_count);
-        soundsinth::formats::it::DecompressState state{};
+        soundsinth::tracker::it::DecompressState state{};
         state.is215        = block.is215;
-        const uint32_t got = soundsinth::formats::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
+        const uint32_t got = soundsinth::tracker::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
         CHECK_EQ(got, block.sample_count);
 
         std::vector<int8_t> theirs(block.sample_count);
@@ -196,17 +196,17 @@ void check_all_blocks(const char* path, bool found[2][2], uint32_t& blocks, uint
             if (rc == 0) {
                 found[is16][is215] = true;
                 ++blocks;
-                for (uint32_t chunk : {n, 1u, 7u, soundsinth::formats::it::kStepSamples}) {
+                for (uint32_t chunk : {n, 1u, 7u, soundsinth::tracker::it::kStepSamples}) {
                     std::vector<int16_t> ours(n);
-                    soundsinth::formats::it::DecompressState state{};
+                    soundsinth::tracker::it::DecompressState state{};
                     state.is16bit = is16;
                     state.is215   = is215;
                     uint32_t done = 0;
                     while (done < n) {
                         const uint32_t want       = n - done < chunk ? n - done : chunk;
                         const uint32_t pos_before = state.byte_pos;
-                        const uint32_t got        = soundsinth::formats::it::decompress_step(state, bits, size, want, ours.data() + done);
-                        if (chunk == soundsinth::formats::it::kStepSamples && state.byte_pos - pos_before > worst_step) {
+                        const uint32_t got        = soundsinth::tracker::it::decompress_step(state, bits, size, want, ours.data() + done);
+                        if (chunk == soundsinth::tracker::it::kStepSamples && state.byte_pos - pos_before > worst_step) {
                             worst_step = state.byte_pos - pos_before;
                         }
                         if (got == 0) break;
@@ -245,7 +245,7 @@ void test_all_blocks_whole_and_chunked() {
                 found[1][0], found[1][1], worst_step);
     CHECK(blocks > 0);
     CHECK_EQ(bad, 0u);
-    CHECK(worst_step <= soundsinth::formats::it::kStepWorstBytes);
+    CHECK(worst_step <= soundsinth::tracker::it::kStepWorstBytes);
     CHECK(found[0][0] && found[1][0]);
     // 2.15 есть только в music/src - без него сочетание пропускается.
     std::ifstream probe("music/src/it/smoke/poly_ge-chin.it");
@@ -274,11 +274,11 @@ void test_loader_matches_libxmp() {
             continue;
         }
         const std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        soundsinth::formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+        soundsinth::io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
         soundsinth::memory::TrackMemory mem;
         soundsinth::memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        CHECK(soundsinth::formats::it::load(src.as_byte_source(), mem, song, nullptr));
+        CHECK(soundsinth::tracker::it::load(src.as_byte_source(), mem, song, nullptr));
         const uint16_t order_count      = read_u16le(&file[32]);
         const uint16_t instrument_count = read_u16le(&file[34]);
         const uint16_t sample_count     = read_u16le(&file[36]);
@@ -322,7 +322,7 @@ void test_loader_matches_libxmp() {
                 ++skipped;
                 continue;
             }
-            const std::vector<uint8_t> ours = song_compare::collect_sample_bytes(mem.psram, mem.sample_cache, static_cast<uint16_t>(i), sd);
+            const std::vector<uint8_t> ours = pc::tests::collect_sample_bytes(mem.psram, mem.sample_cache, static_cast<uint16_t>(i), sd);
             const bool raw16                = sd.resident_encoding == soundsinth::model::ResidentEncoding::Raw16;
             bool same                       = ours.size() == length * (raw16 ? 2u : 1u);
             for (uint32_t k = 0; same && k < length; ++k) {

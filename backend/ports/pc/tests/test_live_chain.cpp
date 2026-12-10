@@ -23,18 +23,18 @@
 #include <vector>
 
 #include "ay_rom_writer.h"
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/config.h"
 #include "core/model/song.h"
-#include "core/formats/midi.h"
-#include "core/formats/midi_live.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/midi/midi.h"
+#include "core/midi/midi_live.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
-#include "core/live_midi/ay_midi.h"
-#include "core/live_midi/live_stream.h"
-#include "core/engine/tracker_engine.h"
+#include "core/midi/ay_midi.h"
+#include "core/midi/live_stream.h"
+#include "core/sequencer/tracker_engine.h"
 #include "core/memory/sample_cache_catalog.h"
-#include "core/live_midi/live_sysex.h"
+#include "core/midi/live_sysex.h"
 #include "core/audio/sound_source.h"
 
 using namespace soundsinth;
@@ -42,7 +42,7 @@ using namespace soundsinth;
 namespace {
 
 constexpr const char* kBankPath = "release/banks/GeneralUser-GS.ssb";
-constexpr uint32_t kChannels    = formats::midi::kMaxChannels;
+constexpr uint32_t kChannels    = midi::kMaxChannels;
 // Кадр 8N1 на 31250 бод - десять бит, 0.32 мс на байт.
 constexpr double kSerialMsPerByte = 10.0 * 1000.0 / 31250.0;
 constexpr uint32_t kLookaheadMs   = SOUNDSINTH_LIVE_MIDI_LOOKAHEAD_MS;
@@ -60,7 +60,7 @@ struct TraceEvent {
 struct Trace {
     std::vector<std::vector<TraceEvent>> events{1};
     uint32_t rows = 0;
-    formats::midi::ConvertTrace hook;
+    midi::ConvertTrace hook;
 
     static void on_event(void* user, uint8_t status, uint8_t d1, uint8_t d2, uint8_t delay) {
         static_cast<Trace*>(user)->events.back().push_back(TraceEvent{status, d1, d2, delay});
@@ -75,8 +75,8 @@ struct Trace {
 // Запросы PCM и отдача записей: подтверждение сразу, как если бы загрузка на
 // другом ядре уже выбросила PCM.
 struct Requests {
-    formats::midi::LiveMidi* live = nullptr;
-    uint32_t count                = 0;
+    midi::LiveMidi* live = nullptr;
+    uint32_t count       = 0;
     static void on_retire(void* user, uint16_t song_sample) { static_cast<Requests*>(user)->live->record_retired(song_sample); }
     static void on_request(void* user, uint16_t) { ++static_cast<Requests*>(user)->count; }
 };
@@ -96,7 +96,7 @@ bool note_less(const Note& a, const Note& b) {
     return a.note != b.note ? a.note < b.note : a.bank_inst < b.bank_inst;
 }
 
-void collect_notes(const formats::midi::LiveMidi& live, uint32_t at_ms, std::vector<Note>& out) {
+void collect_notes(const midi::LiveMidi& live, uint32_t at_ms, std::vector<Note>& out) {
     for (uint32_t c = 0; c < kChannels; ++c) {
         const soundsinth::model::PatternCell& cell = live.row()[c];
         if (!soundsinth::model::is_real_note(cell.note) || cell.instrument == 0) continue;
@@ -135,11 +135,11 @@ uint32_t build_wires(const Trace& trace, uint32_t rows, double row_ms, double ti
         for (const TraceEvent& e : trace.events[r]) {
             const double at     = static_cast<double>(r) * row_ms + static_cast<double>(e.delay) * tick_ms;
             nominal             = at > nominal ? at : nominal; // порядок событий - как у конвертера
-            const uint8_t count = static_cast<uint8_t>(midi_in::midi_data_bytes(e.status) + 1u);
+            const uint8_t count = static_cast<uint8_t>(midi::midi_data_bytes(e.status) + 1u);
             const double start  = nominal > line_free ? nominal : line_free;
             const double done   = start + kSerialMsPerByte * static_cast<double>(count);
             line_free           = done;
-            pc_tests::AyRomWriter rom;
+            pc::tests::AyRomWriter rom;
             if (count == 3) {
                 rom.bytes({e.status, e.d1, e.d2});
             } else {
@@ -160,13 +160,13 @@ uint32_t build_wires(const Trace& trace, uint32_t rows, double row_ms, double ti
 void render(engine::TrackerEngine& e, std::vector<int32_t>& l, std::vector<int32_t>& r, uint32_t n) {
     l.assign(n, 0);
     r.assign(n, 0);
-    mixbus::SoundSource* s = e.as_sound_source();
+    soundsinth::audio::SoundSource* s = e.as_sound_source();
     s->render_add(s->self, l.data(), r.data(), n);
 }
 
 // Живая песня не должна упереться в потолки: за ними состав нот расходится
 // законно, и сверять его нечем.
-bool hit_caps(const formats::midi::LiveMidi& live) {
+bool hit_caps(const midi::LiveMidi& live) {
     return live.instruments_evicted() != 0 || live.instruments_failed() != 0 || live.samples_capped() != 0 || live.stats().notes_over_cap != 0 ||
            live.stats().steals != 0;
 }
@@ -176,8 +176,8 @@ bool hit_caps(const formats::midi::LiveMidi& live) {
 void test_live_chain_matches_direct_events() {
     std::printf("test_live_chain_matches_direct_events\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -208,8 +208,8 @@ void test_live_chain_matches_direct_events() {
     auto file_song = std::make_unique<soundsinth::model::Song>();
     auto ref_song  = std::make_unique<soundsinth::model::Song>();
     auto live_song = std::make_unique<soundsinth::model::Song>();
-    auto ref       = std::make_unique<formats::midi::LiveMidi>();
-    auto live      = std::make_unique<formats::midi::LiveMidi>();
+    auto ref       = std::make_unique<midi::LiveMidi>();
+    auto live      = std::make_unique<midi::LiveMidi>();
 
     uint32_t checked = 0, skipped_effects = 0, skipped_caps = 0, bad_files = 0;
     uint32_t notes = 0, bad_groups = 0, missing = 0, extra = 0;
@@ -222,10 +222,10 @@ void test_live_chain_matches_direct_events() {
         trace.hook.row_done = &Trace::on_row;
         trace.hook.user     = &trace;
         memory::track_memory_reset_for_new_track(*file_mem);
-        formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
-        formats::midi::set_convert_trace(&trace.hook);
-        const bool ok = formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
-        formats::midi::set_convert_trace(nullptr);
+        io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+        midi::set_convert_trace(&trace.hook);
+        const bool ok = midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
+        midi::set_convert_trace(nullptr);
         if (!ok) continue;
         // Смена темпа по ходу трека сдвигает сетку файла: время события тогда
         // не посчитать по умолчаниям, а живому потоку темпа и не шлют.
@@ -277,19 +277,19 @@ void test_live_chain_matches_direct_events() {
         if (why) return;
         for (uint8_t ch = 0; ch < 16; ++ch)
             live->set_drum_channel(ch, ((trace.hook.drum_mask >> ch) & 1u) != 0);
-        midi_in::LiveStream stream;
+        midi::LiveStream stream;
         stream.begin(live.get(), kLookaheadMs);
-        midi_in::AyMidiInput input;
+        midi::AyMidiInput input;
         std::vector<Note> got;
         size_t next           = 0;
         const uint32_t end_ms = wires.back().done_ms + kLookaheadMs + 4u * kLiveTickMs;
         for (uint32_t t = 0; t <= end_ms; t += kLiveTickMs) {
             while (next < wires.size() && wires[next].done_ms <= t) {
-                midi_in::MidiEvent ev{};
+                midi::MidiEvent ev{};
                 for (uint16_t w : wires[next].writes) {
                     if (!input.feed(w, ev)) continue;
                     uint8_t status = 0, d1 = 0, d2 = 0;
-                    midi_in::midi_event_bytes(ev, status, d1, d2);
+                    midi::midi_event_bytes(ev, status, d1, d2);
                     stream.push(wires[next].done_ms, status, d1, d2);
                 }
                 ++next;
@@ -368,7 +368,7 @@ void test_live_chain_matches_direct_events() {
     std::printf("  notes: mismatched %u, missing %u, extra %u; earlier than the lookahead %u, later than it by a tick %u\n", bad_groups, missing, extra, early,
                 late);
     std::printf("  stream: events lost %u, frames broken %u, queue peak %u of %u; the line fell behind by %u ms\n", lost_events, framing, max_pending,
-                midi_in::kLiveStreamCapacity, max_backlog);
+                midi::kLiveStreamCapacity, max_backlog);
     if (min_shift != 0xFFFFFFFFu) {
         std::printf("  row shift: %u..%u ms with a lookahead of %u and a tick of %u\n", min_shift, max_shift, kLookaheadMs, kLiveTickMs);
     }
@@ -392,8 +392,8 @@ void test_live_chain_matches_direct_events() {
 void test_live_chain_sysex_drum_channel() {
     std::printf("test_live_chain_sysex_drum_channel\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -406,28 +406,28 @@ void test_live_chain_sysex_drum_channel() {
         memory::track_memory_create(*mem);
         memory::track_memory_reset_for_new_track(*mem);
         auto song = std::make_unique<soundsinth::model::Song>();
-        auto live = std::make_unique<formats::midi::LiveMidi>();
+        auto live = std::make_unique<midi::LiveMidi>();
         Requests req;
         req.live = live.get();
         CHECK(live->begin(*song, *mem, bnk, /*ticks_per_row=*/1, SOUNDSINTH_LIVE_MIDI_TEMPO, &Requests::on_request, &Requests::on_retire, &req) == nullptr);
-        midi_in::LiveStream stream;
+        midi::LiveStream stream;
         stream.begin(live.get(), kLookaheadMs);
-        midi_in::SysexTracker sysex;
+        midi::SysexTracker sysex;
         sysex.begin();
-        midi_in::AyMidiInput input;
+        midi::AyMidiInput input;
 
-        pc_tests::AyRomWriter rom;
+        pc::tests::AyRomWriter rom;
         // Блок партии 3 - третий канал (партии 2..10 идут на первый..девятый).
         if (pass == 0) rom.bytes({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x13, 0x15, 0x02, 0x18, 0xF7});
         rom.bytes({static_cast<uint8_t>(0xc0 | kChannel), kProgram});
         rom.bytes({static_cast<uint8_t>(0x90 | kChannel), kNote, kVelocity});
-        midi_in::MidiEvent ev{};
+        midi::MidiEvent ev{};
         for (uint16_t w : rom.w) {
             const bool message = input.feed(w, ev);
             if (input.sysex_ready()) sysex.apply(input.sysex(), input.sysex_len(), 0, stream);
             if (!message) continue;
             uint8_t status = 0, d1 = 0, d2 = 0;
-            midi_in::midi_event_bytes(ev, status, d1, d2);
+            midi::midi_event_bytes(ev, status, d1, d2);
             stream.push(0, status, d1, d2);
         }
         CHECK_EQ(sysex.drum_changes(), pass == 0 ? 1u : 0u);
@@ -448,9 +448,9 @@ void test_live_chain_sysex_drum_channel() {
     // Инструмент обязан совпасть с тем, что даёт банк: 128 - наборы ударных.
     uint16_t want[2] = {0xFFFF, 0xFFFF};
     for (uint32_t pass = 0; pass < 2; ++pass) {
-        const bank::BankPreset& preset = bank::bank_preset(bnk, pass == 0 ? 128u : 0u, kProgram);
-        bank::NoteLayer layers[bank::kMaxNoteLayers];
-        const uint32_t n = bank::select_note_layers(bnk, preset, kNote, kVelocity, [](uint16_t, uint16_t) { return true; }, layers);
+        const midi::bank::BankPreset& preset = midi::bank::bank_preset(bnk, pass == 0 ? 128u : 0u, kProgram);
+        midi::bank::NoteLayer layers[midi::bank::kMaxNoteLayers];
+        const uint32_t n = midi::bank::select_note_layers(bnk, preset, kNote, kVelocity, [](uint16_t, uint16_t) { return true; }, layers);
         CHECK(n > 0);
         if (n > 0) want[pass] = bnk.layers[layers[0].layer].instrument;
     }
@@ -467,8 +467,8 @@ void test_live_chain_sysex_drum_channel() {
 void test_live_chain_spreads_instrument_builds() {
     std::printf("test_live_chain_spreads_instrument_builds\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -476,11 +476,11 @@ void test_live_chain_spreads_instrument_builds() {
     memory::track_memory_create(*mem);
     memory::track_memory_reset_for_new_track(*mem);
     auto song = std::make_unique<soundsinth::model::Song>();
-    auto live = std::make_unique<formats::midi::LiveMidi>();
+    auto live = std::make_unique<midi::LiveMidi>();
     Requests req;
     req.live = live.get();
     CHECK(live->begin(*song, *mem, bnk, /*ticks_per_row=*/1, SOUNDSINTH_LIVE_MIDI_TEMPO, &Requests::on_request, &Requests::on_retire, &req) == nullptr);
-    midi_in::LiveStream stream;
+    midi::LiveStream stream;
     stream.begin(live.get(), kLookaheadMs);
 
     // Восемь каналов, у каждого своя программа и нота - всё в один момент.
@@ -504,7 +504,7 @@ void test_live_chain_spreads_instrument_builds() {
         }
     }
     std::printf("  instruments %u, %u in the worst row (limit %u), preparation deferred %u times; notes produced %u\n", live->instruments_built(),
-                worst_per_row, midi_in::kLiveBuildsPerRow, stream.deferred(), notes);
+                worst_per_row, midi::kLiveBuildsPerRow, stream.deferred(), notes);
     // Предел на подготовку; на своём тике нота достраивает инструмент сама,
     // поэтому строка с нотами может выйти за него - но не на всю пачку.
     CHECK(worst_per_row < kChannelsUsed);
@@ -520,8 +520,8 @@ void test_live_chain_spreads_instrument_builds() {
 void test_live_chain_prefetch_never_behind_read() {
     std::printf("test_live_chain_prefetch_never_behind_read\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -529,11 +529,11 @@ void test_live_chain_prefetch_never_behind_read() {
     memory::track_memory_create(*mem);
     memory::track_memory_reset_for_new_track(*mem);
     auto song = std::make_unique<soundsinth::model::Song>();
-    auto live = std::make_unique<formats::midi::LiveMidi>();
+    auto live = std::make_unique<midi::LiveMidi>();
     Requests req;
     req.live = live.get();
     CHECK(live->begin(*song, *mem, bnk, /*ticks_per_row=*/1, SOUNDSINTH_LIVE_MIDI_TEMPO, &Requests::on_request, &Requests::on_retire, &req) == nullptr);
-    midi_in::LiveStream stream;
+    midi::LiveStream stream;
     stream.begin(live.get(), kLookaheadMs);
 
     uint32_t pushed = 0;
@@ -570,8 +570,8 @@ void test_live_chain_prefetch_never_behind_read() {
 void test_live_chain_board_model() {
     std::printf("test_live_chain_board_model\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -613,10 +613,10 @@ void test_live_chain_board_model() {
         trace.hook.row_done = &Trace::on_row;
         trace.hook.user     = &trace;
         memory::track_memory_reset_for_new_track(*file_mem);
-        formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
-        formats::midi::set_convert_trace(&trace.hook);
-        const bool ok = formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
-        formats::midi::set_convert_trace(nullptr);
+        io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+        midi::set_convert_trace(&trace.hook);
+        const bool ok = midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
+        midi::set_convert_trace(nullptr);
         if (!ok || trace.hook.row_effects != 0) continue; // смена темпа сетку сдвигает
         const double tick_ms = 2500.0 / static_cast<double>(file_song->default_tempo);
         const double row_ms  = tick_ms * static_cast<double>(file_song->default_speed);
@@ -643,17 +643,17 @@ void test_live_chain_board_model() {
     memory::track_memory_create(*mem);
     memory::track_memory_reset_for_new_track(*mem);
     auto song = std::make_unique<soundsinth::model::Song>();
-    auto live = std::make_unique<formats::midi::LiveMidi>();
-    midi_in::LiveStream stream;
-    midi_in::AyMidiInput input;
+    auto live = std::make_unique<midi::LiveMidi>();
+    midi::LiveStream stream;
+    midi::AyMidiInput input;
 
     // Подгрузка как на плате: заказ в очередь, чтение по одному, сэмпл виден
     // лишь по времени готовности.
     struct Loader {
-        const bank::Bank* bank        = nullptr;
+        const midi::bank::Bank* bank  = nullptr;
         memory::TrackMemory* mem      = nullptr;
         soundsinth::model::Song* song = nullptr;
-        formats::midi::LiveMidi* live = nullptr;
+        midi::LiveMidi* live          = nullptr;
         const uint64_t* now_us        = nullptr;
         struct Job {
             uint16_t index;
@@ -703,7 +703,7 @@ void test_live_chain_board_model() {
             }
             size_t done = 0;
             while (done < queue.size() && queue[done].ready_us <= now) {
-                if (formats::midi::load_sample_from_bank(*mem, *bank, *song, queue[done].index)) {
+                if (midi::load_sample_from_bank(*mem, *bank, *song, queue[done].index)) {
                     ++loaded;
                 } else {
                     ++failed;
@@ -727,8 +727,8 @@ void test_live_chain_board_model() {
 
     // Источник строк: приём записей AY и тик очереди - как live_row на плате.
     struct Rows {
-        midi_in::LiveStream* stream    = nullptr;
-        midi_in::AyMidiInput* input    = nullptr;
+        midi::LiveStream* stream       = nullptr;
+        midi::AyMidiInput* input       = nullptr;
         const std::vector<Wire>* wires = nullptr;
         const uint64_t* now_us         = nullptr;
         size_t next                    = 0;
@@ -737,11 +737,11 @@ void test_live_chain_board_model() {
             auto* c               = static_cast<Rows*>(user);
             const uint32_t now_ms = static_cast<uint32_t>(*c->now_us / 1000u);
             while (c->next < c->wires->size() && (*c->wires)[c->next].done_ms <= now_ms) {
-                midi_in::MidiEvent ev{};
+                midi::MidiEvent ev{};
                 for (uint16_t w : (*c->wires)[c->next].writes) {
                     if (!c->input->feed(w, ev)) continue;
                     uint8_t status = 0, d1 = 0, d2 = 0;
-                    midi_in::midi_event_bytes(ev, status, d1, d2);
+                    midi::midi_event_bytes(ev, status, d1, d2);
                     if (!c->stream->push(now_ms, status, d1, d2)) ++c->lost;
                 }
                 ++c->next;

@@ -25,14 +25,24 @@ namespace soundsinth::memory {
 
 // Приёмный буфер модуля от плеера GS: модуль идёт потоком один раз, а
 // разбирается с произвольным доступом. Отмеченный блок распределителя, пока
-// говорит плеер GS. Мегабайта хватает MOD на 4 канала и с 256 паттернами;
-// у 99% файлов архива сырого PCM не больше 3.7 МБ.
+// говорит плеер GS. Мегабайта хватает MOD на 4 канала и с 256 паттернами.
 inline constexpr uint32_t kGsReceiveBytes = 1024u * 1024u;
 
+// История журнала - последние 128 КБ чипа, мимо
+// распределителя: она переживает перезагрузку платы, и её не трогает никто.
+inline constexpr uint32_t kLogHistoryBytes  = 128u * 1024u;
+inline constexpr uint32_t kLogHistoryOffset = kPsramChipBytes - kLogHistoryBytes;
+// Образы ПЗУ, выбранные в конфигураторе, ждут перезагрузки и записи во флеш -
+// перед историей, тоже мимо распределителя.
+inline constexpr uint32_t kRomStageBytes  = 152u * 1024u;
+inline constexpr uint32_t kRomStageOffset = kLogHistoryOffset - kRomStageBytes;
+// Хранилище - чип без истории и образов ПЗУ.
+inline constexpr uint32_t kPsramStoreBytes = kRomStageOffset;
+
 // Таблицы банка с карты: нужны с произвольным доступом, PCM читается с карты.
-// В конце чипа; хранилище ужимается на них, только когда банк с карты взят.
+// В конце хранилища; оно ужимается на них, только когда банк с карты взят.
 inline constexpr uint32_t kBankTableBytes  = SOUNDSINTH_BANK_SD_TABLE_BYTES;
-inline constexpr uint32_t kBankTableOffset = kPsramChipBytes - kBankTableBytes;
+inline constexpr uint32_t kBankTableOffset = kPsramStoreBytes - kBankTableBytes;
 
 inline constexpr uint16_t kPageChainEnd = 0xffffu; // конец цепочки сэмпла
 static_assert(kMaxSamplePageCount < kPageChainEnd, "the page number does not match the end of the chain");
@@ -53,9 +63,9 @@ struct PsramStore {
     // размеру блока, когда временного нет.
     uint32_t temp_floor = 0;
 
-    // Сколько байт чипа достаётся треку: весь чип, пока не отрезан буфер GS
-    // или хвост под таблицы банка с карты.
-    uint32_t track_bytes = kPsramChipBytes;
+    // Сколько байт чипа достаётся треку: всё хранилище, пока не отрезан хвост
+    // под таблицы банка с карты.
+    uint32_t track_bytes = kPsramStoreBytes;
 
     // Страницу вернули дважды - учёт врёт, и дальше раздавались бы чужие.
     bool free_list_broken = false;
@@ -76,9 +86,9 @@ void psram_poison_track(PsramStore& store);
 // Словами 0xDEADBEEF, хвост короче слова не трогается.
 void poison_words(uint8_t* base, size_t bytes);
 
-// Отрезать хвост хранилища под чужие данные (буфер GS, таблицы банка с
-// карты). Всё выделенное раньше становится недействительным. Звать только
-// при снятом движке, который не соберётся, пока идёт вызов.
+// Отрезать хвост хранилища под таблицы банка с карты. Всё выделенное
+// раньше становится недействительным. Звать только при снятом движке,
+// который не соберётся, пока идёт вызов.
 void psram_set_track_bytes(PsramStore& store, uint32_t bytes);
 
 // Данные трека уложены: блок усекается до занятого, хвост достаётся
@@ -88,9 +98,9 @@ void psram_set_track_bytes(PsramStore& store, uint32_t bytes);
 // доставшихся сэмплам.
 uint32_t psram_freeze_pattern_zone(PsramStore& store);
 
-// Блок, который переживает смену трека: кэш носителей, таблицы банка с
-// карты, приёмник модуля GS. Брать при подъёме - тогда он ложится с краю
-// чипа и не режет середину. nullptr - места нет или список отметок полон.
+// Блок, который переживает смену трека: буфер загрузчика, кэш носителей,
+// дисководы Beta Disk, кольцо Wi-Fi. Брать при старте - тогда он ложится с
+// краю чипа и не режет середину. nullptr - места нет или список отметок полон.
 uint8_t* psram_take_permanent(PsramStore& store, uint32_t bytes);
 
 // То же блоком - для владельца, который потом его ужимает или отдаёт

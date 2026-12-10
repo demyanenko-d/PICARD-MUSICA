@@ -16,7 +16,7 @@
 #include <atomic>
 #include <cstdint>
 
-namespace soundsinth::mixbus {
+namespace soundsinth::audio {
 
 inline constexpr uint32_t kSpectrumBands = 16;
 
@@ -66,4 +66,4 @@ private:
     alignas(4) int16_t work_[kFft];
 };
 
-} // namespace soundsinth::mixbus
+} // namespace soundsinth::audio

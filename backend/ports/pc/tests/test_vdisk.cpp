@@ -210,13 +210,13 @@ void mount() {
     g_fetches.clear();
     g_manual = false;
     g_xfer   = Xfer{};
-    platform_pc::mount_sector_reader(&reader);
+    pc::mount_sector_reader(&reader);
     CHECK_EQ(f_mount(&g_fs, "", 1), FR_OK);
 }
 
 void unmount() {
     f_mount(nullptr, "", 0);
-    platform_pc::mount_sector_reader(nullptr);
+    pc::mount_sector_reader(nullptr);
 }
 
 std::vector<FILINFO> list(const char* path, FRESULT* res = nullptr) {

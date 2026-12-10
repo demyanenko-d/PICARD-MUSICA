@@ -9,8 +9,6 @@
 ; пины D0..D7 и BUFF_OE_N привязаны к блоку pio1 (привязка у PIO блочная).
 ; Детекторы только читают уровни, вход PIO работает по чужим пинам.
 ;
-; Путь портов один на оба режима.
-;
 ;   port_detect    детектор чтения порта, считает &porttab[порт] и отдаёт
 ;                  цепочке DMA
 ;   port_join      выбор ячейки ответа по записи таблицы: готовый адрес или
@@ -20,7 +18,7 @@
 ;   rom_serve      автомат выдачи байта: выставляет байт и открывает буфер
 ;
 ; "Порт не наш" решает склейщик: нулевую запись таблицы он отбрасывает и
-; дальше ничего не отдаёт, буфер остаётся закрытым (s_porttab).
+; дальше ничего не отдаёт, буфер остаётся закрытым.
 
 .pio_version rp2350
 
@@ -43,12 +41,11 @@
 ; Итерация цикла подтверждения port_detect - 3 инструкции, 10 нс при 300
 ; МГц.
 ;
-; 5 подтверждений - около 60 нс непрерывной проверки, короткой помехе
-; столько не продержаться. 15 (около 160 нс на каждом из двух мест - в начале и в
-; конце цикла) отнимают время у цикла с обоих концов.
+; 5 подтверждений - около 60 нс непрерывной проверки: короткая помеха
+; столько не держится.
 .define PORT_CONFIRM 5
 
-; Пауза между двумя проверками снятия IORQ_N. Иголка короче неё
+; Пауза между двумя проверками снятия IORQ_N. Помеха короче неё
 ; отфильтровывается.
 .define IORQ_SETTLE 15
 
@@ -186,7 +183,7 @@ direct:
 static inline void port_join_program_init(PIO pio, uint sm, uint offset, uint pin_a8) {
     pio_sm_config c = port_join_program_get_default_config(offset);
     sm_config_set_in_pins(&c, pin_a8);
-    // Автопуш: 24 + 8 и 31 + 1 - ровно слово на каждом маршруте.
+    // Автопуш: 24 + 8 и 32 - ровно слово на каждом маршруте.
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
     // Автоподхват: out ждёт запись сам, без отдельного pull.
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/true, 32);
@@ -207,7 +204,7 @@ static inline void port_join_program_init(PIO pio, uint sm, uint offset, uint pi
 ; программа на две команды длиннее port_join. Только TR-DOS: в прочих
 ; режимах /WAIT ставится программно. Старт автомата - с top.
 ;
-;   IN_BASE = A8 (GPIO 16), side-set - направление /WAIT (GPIO34, уровень 0)
+;   IN_BASE = A8 (GPIO 16), side-set - направление /WAIT (GPIO36, уровень 0)
 .program port_join_hold
 .side_set 1 opt pindirs
 
@@ -274,7 +271,7 @@ static inline void port_join_hold_program_init(PIO pio, uint sm, uint offset, ui
     out null, Z80_IORQ_N_GPIO   ; до IORQ (IN_BASE = 0)
     out y, 1                    ; Y = IORQ_N
     jmp !y, take                ; ноль: порт, взять безусловно
-public mem:                     ; без эмуляции памяти здесь jmp done (bus_setup)
+public mem:                     ; цикл памяти
     out null, (A0_GPIO + 14 - Z80_IORQ_N_GPIO - 1) ; иначе память: до разряда A14
     out y, 2                    ; Y = A14,A15
     jmp y--, done               ; не ноль: выше 0x3FFF, ОЗУ машины
@@ -355,13 +352,9 @@ static inline void bus_wr_ports_program_init(PIO pio, uint sm, uint offset) {
 
 .side_set 1 opt
 
-    ; Байт опоздал: цикл чтения кончился раньше, чем байт дошёл по цепочке
-    ; DMA. На шину он не выходит - иначе плата заняла бы шину в следующем
-    ; цикле Z80, и если это выборка команды из ОЗУ, процессор исполнил бы
-    ; наш байт вместо своего. Отметка - слово в RX FIFO, его забирает и
-    ; считает ядро (bus_queues_poll); noblock: полное FIFO теряет
-    ; отметку, а не останавливает автомат. Сюда только по jmp pin ниже,
-    ; старт автомата - с pull (rom_serve_program_init).
+    ; Байт опоздал: цикл чтения кончился раньше, чем байт дошёл по цепочке DMA.
+    ; На шину не выходит: в следующем цикле (выборка из ОЗУ) Z80 исполнил бы
+    ; наш байт. Отметка - слово в RX FIFO для ядра; noblock: полное FIFO теряет отметку.
 late:
     push noblock
 .wrap_target
@@ -372,8 +365,7 @@ late:
 
     ; Конец цикла - подтверждение, а не одна проверка: короткая помеха на RD_N
     ; выглядела бы как "Z80 защёлкнул", данные снялись бы, а он читал бы
-    ; неподведённую шину. Пока идёт подтверждение,
-    ; данные выставлены.
+    ; неподведённую шину. Пока идёт подтверждение, данные выставлены.
 rd_end:
     set y, RD_END_CONFIRM
 rd_confirm:
@@ -388,7 +380,6 @@ rd_high:
 % c-sdk {
 #include "hardware/pio.h"
 
-// Выдатчик.
 static inline void rom_serve_program_init(PIO pio, uint sm, uint offset, uint pin_oe_n,
                                           uint pin_rd_n, uint pin_d0) {
     pio_sm_config c = rom_serve_program_get_default_config(offset);

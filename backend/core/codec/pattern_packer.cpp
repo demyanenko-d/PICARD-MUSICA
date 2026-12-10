@@ -7,7 +7,7 @@
 
 #include "core/codec/pattern_cell_codec.h"
 
-namespace soundsinth::patterns {
+namespace soundsinth::codec {
 
 uint32_t g_max_dict_bytes = 0;
 uint32_t g_max_rows_bytes = 0;
@@ -112,8 +112,7 @@ bool PatternPacker::add_row(const soundsinth::model::PatternCell* cells) {
     const uint32_t table_pos = row_offset_pos(rows_written_);
 
     // Пустые строки паттерна делят одно тело: читатель идёт только по
-    // таблице смещений. У .mid пустых строк около половины (19% зоны
-    // паттернов), у трекерных форматов 14-15%.
+    // таблице смещений. У трекерных форматов пустых строк 14-15%.
     if (active_count == 0 && empty_row_offset_ != 0) {
         write_u16(buffer_ + table_pos, empty_row_offset_);
         ++rows_written_;
@@ -198,4 +197,4 @@ uint32_t PatternPacker::finish(memory::PsramStore& psram) {
     return offset;
 }
 
-} // namespace soundsinth::patterns
+} // namespace soundsinth::codec

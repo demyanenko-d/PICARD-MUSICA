@@ -13,6 +13,7 @@
 #include "core/memory/psram_store.h"
 #include "core/memory/sample_cache_catalog.h"
 #include "core/memory/track_memory.h"
+#include "core/midi/bank_reader.h"
 
 namespace {
 
@@ -244,6 +245,16 @@ struct Loader {
     }
 };
 
+// Банк не читается с карты: отказ на любой сэмпл.
+struct BankErrorLoader {
+    uint32_t calls = 0;
+    static bool load(void* user, uint16_t, const char** reason_out) {
+        ++static_cast<BankErrorLoader*>(user)->calls;
+        *reason_out = soundsinth::midi::bank::kBankReadError;
+        return false;
+    }
+};
+
 // Занять всё, кроме free страниц.
 void leave_free(memory::PsramStore& psram, uint32_t free) {
     while (memory::psram_free_page_count(psram) > free)
@@ -302,6 +313,22 @@ void test_plan_rescan() {
         CHECK(player::load::progressive_load_next(*e.pl, *e.mem, 3, e.in_use(), &Loader::load, &l) == player::load::ProgressiveStep::Waiting);
         CHECK_EQ(e.pl->reloaded, 0u);
         CHECK_EQ(e.pl->rescan_failed, 1u);
+    }
+    // Банк не читается с карты: вытеснение не поможет, отыгравший сэмпл
+    // остаётся в памяти.
+    {
+        Env e;
+        BankErrorLoader l;
+        e.resident(0, 1, 1);
+        e.pl->plan_indices[0]  = 1;
+        e.pl->plan_indices[1]  = 0;
+        e.pl->plan_last_use[1] = 9;
+        e.pl->plan_count       = 2;
+        e.pl->plan_next        = 2;
+        e.pl->plan_failed      = 1;
+        CHECK(player::load::progressive_load_next(*e.pl, *e.mem, 3, e.in_use(), &BankErrorLoader::load, &l) == player::load::ProgressiveStep::Waiting);
+        CHECK_EQ(e.pl->evicted, 0u);
+        CHECK_EQ(l.calls, 1u);
     }
     // Все на месте: за шаг просмотрено kRescanPerStep записей, курсор идёт
     // по кругу.

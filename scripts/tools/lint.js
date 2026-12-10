@@ -1,13 +1,13 @@
-// Линтер clang-tidy по коду платы: ядро backend/core, прошивка
-// backend/ports/rp2350 и backend/platform. Правила - в .clang-tidy в корне.
+// Линтер clang-tidy по коду платы: backend без ports/pc и lib. Правила - в
+// .clang-tidy в корне.
 //
 //   node scripts/tools/lint.js                     весь код платы
 //   node scripts/tools/lint.js backend/ports/rp2350      только каталог
 //   node scripts/tools/lint.js a.cpp b.cpp         только файлы
 //   node scripts/tools/lint.js --fix a.cpp         с правкой на месте
 //
-// Флаги компиляции берутся из build/zc/compile_commands.json: сначала
-// соберите прошивку (scripts/flash_zc.cmd или cmake --build build/zc).
+// Флаги компиляции берутся из build/rp2350/compile_commands.json: сначала
+// соберите прошивку (scripts/flash.cmd или cmake --build build/rp2350).
 // Системные заголовки - arm-none-eabi из того же тулчейна: clang не
 // находит их сам по имени компилятора gcc.
 //
@@ -20,8 +20,8 @@ const path = require('path');
 const cp = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DB_DIR = path.join(ROOT, 'build', 'zc');
-const SCOPE = ['backend/core', 'backend/devices', 'backend/net', 'backend/player', 'backend/ports/rp2350', 'backend/platform'];
+const DB_DIR = path.join(ROOT, 'build', 'rp2350');
+const SCOPE = ['backend/util', 'backend/core', 'backend/devices', 'backend/net', 'backend/player', 'backend/machine', 'backend/setup', 'backend/ports/rp2350', 'backend/platform'];
 
 function find_clang_tidy() {
     const probe = cp.spawnSync('clang-tidy', ['--version'], {encoding: 'utf8'});
@@ -35,7 +35,7 @@ function find_clang_tidy() {
 function load_db() {
     const file = path.join(DB_DIR, 'compile_commands.json');
     if (!fs.existsSync(file)) {
-        console.error(`нет ${path.relative(ROOT, file)}: сначала соберите прошивку zc`);
+        console.error(`нет ${path.relative(ROOT, file)}: сначала соберите прошивку (scripts/flash.cmd)`);
         process.exit(2);
     }
     return JSON.parse(fs.readFileSync(file, 'utf8'));

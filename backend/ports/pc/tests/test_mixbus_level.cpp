@@ -25,7 +25,7 @@ struct Tone {
     static void render_add(void* self, int32_t* ml, int32_t* mr, uint32_t n) {
         Tone& t = *static_cast<Tone*>(self);
         for (uint32_t i = 0; i < n; ++i) {
-            const int32_t v  = static_cast<int32_t>(t.amplitude * std::sin(t.phase) * (1 << mixbus::kMixFracBits));
+            const int32_t v  = static_cast<int32_t>(t.amplitude * std::sin(t.phase) * (1 << soundsinth::audio::kMixFracBits));
             t.phase         += 6.283185307179586 * t.hz / kRate;
             ml[i]           += v;
             mr[i]           += v;
@@ -34,7 +34,7 @@ struct Tone {
 };
 
 // seconds секунд выхода шины; пик левого канала за последнюю долю секунды.
-int32_t run(mixbus::MixBus& bus, double seconds, std::vector<int16_t>* keep = nullptr) {
+int32_t run(soundsinth::audio::MixBus& bus, double seconds, std::vector<int16_t>* keep = nullptr) {
     int16_t buf[kBlock * 2];
     const uint32_t blocks = static_cast<uint32_t>(seconds * kRate / kBlock);
     int32_t peak          = 0;
@@ -59,9 +59,9 @@ void test_auto_volume() {
     // уровня на 440 Гц чуть выше самого сигнала). Совсем тихий вход
     // упирается в +18 дБ, громкий - в -12 дБ.
     for (const Case c : {Case{8000, 4200, 4800}, Case{1000, 4200, 4800}, Case{300, 2300, 2500}, Case{30000, 7350, 7650}}) {
-        mixbus::MixBus bus;
+        soundsinth::audio::MixBus bus;
         Tone tone{c.in};
-        mixbus::SoundSource src{&tone, &Tone::render_add};
+        soundsinth::audio::SoundSource src{&tone, &Tone::render_add};
         bus.add_source(&src);
         bus.start_track();
         bus.set_auto_volume(true);
@@ -71,9 +71,9 @@ void test_auto_volume() {
         CHECK_EQ(bus.clipped_frames(), 0u);
     }
     // Тишина усиление не двигает; без настройки шина сигнал не трогает.
-    mixbus::MixBus bus;
+    soundsinth::audio::MixBus bus;
     Tone tone{0};
-    mixbus::SoundSource src{&tone, &Tone::render_add};
+    soundsinth::audio::SoundSource src{&tone, &Tone::render_add};
     bus.add_source(&src);
     bus.start_track();
     bus.set_auto_volume(true);
@@ -90,9 +90,9 @@ void test_auto_volume() {
 
 void test_end_fade() {
     std::printf("test_end_fade\n");
-    mixbus::MixBus bus;
+    soundsinth::audio::MixBus bus;
     Tone tone{10000};
-    mixbus::SoundSource src{&tone, &Tone::render_add};
+    soundsinth::audio::SoundSource src{&tone, &Tone::render_add};
     bus.add_source(&src);
     bus.start_track();
     bus.set_end_frame(5 * kRate);
@@ -111,24 +111,24 @@ void test_end_fade() {
 
 void test_meter() {
     std::printf("test_meter\n");
-    CHECK_EQ(mixbus::level_of(32768), uint8_t{255});
-    CHECK_EQ(mixbus::level_of(16384), uint8_t{223}); // октава - 32 единицы
-    CHECK_EQ(mixbus::level_of(0), uint8_t{0});
-    CHECK_EQ(mixbus::level_of(100), uint8_t{0}); // ниже -48 дБ
+    CHECK_EQ(soundsinth::audio::level_of(32768), uint8_t{255});
+    CHECK_EQ(soundsinth::audio::level_of(16384), uint8_t{223}); // октава - 32 единицы
+    CHECK_EQ(soundsinth::audio::level_of(0), uint8_t{0});
+    CHECK_EQ(soundsinth::audio::level_of(100), uint8_t{0}); // ниже -48 дБ
 
-    mixbus::MixBus bus;
-    mixbus::Meter meter;
+    soundsinth::audio::MixBus bus;
+    soundsinth::audio::Meter meter;
     Tone tone{32000, 1000};
-    mixbus::SoundSource src{&tone, &Tone::render_add};
+    soundsinth::audio::SoundSource src{&tone, &Tone::render_add};
     bus.add_source(&src);
     bus.start_track();
     bus.set_meter(&meter);
     // Выключенный измеритель рендер не кормит.
     run(bus, 0.1);
-    uint8_t off[mixbus::kSpectrumBands];
+    uint8_t off[soundsinth::audio::kSpectrumBands];
     CHECK(!meter.take_spectrum(off));
     meter.enable(true);
-    uint8_t bands[mixbus::kSpectrumBands];
+    uint8_t bands[soundsinth::audio::kSpectrumBands];
     CHECK(!meter.take_spectrum(bands));
     run(bus, 0.1);
     uint8_t l = 0, r = 0;
@@ -167,17 +167,17 @@ void test_meter() {
 
     // Удар между отправками: счёт посреди периода держит его до забора, хотя
     // последние 512 отсчётов - тишина.
-    mixbus::Meter hit;
+    soundsinth::audio::Meter hit;
     hit.enable(true);
-    std::vector<int16_t> burst(2 * mixbus::Meter::kFft), quiet(2 * mixbus::Meter::kFft, 0);
-    for (uint32_t n = 0; n < mixbus::Meter::kFft; ++n) {
+    std::vector<int16_t> burst(2 * soundsinth::audio::Meter::kFft), quiet(2 * soundsinth::audio::Meter::kFft, 0);
+    for (uint32_t n = 0; n < soundsinth::audio::Meter::kFft; ++n) {
         burst[2 * n] = burst[2 * n + 1] = static_cast<int16_t>(20000 * std::sin(6.283185307179586 * 1000 * n / kRate));
     }
-    hit.feed(burst.data(), mixbus::Meter::kFft);
+    hit.feed(burst.data(), soundsinth::audio::Meter::kFft);
     CHECK(hit.analyze());
-    hit.feed(quiet.data(), mixbus::Meter::kFft);
+    hit.feed(quiet.data(), soundsinth::audio::Meter::kFft);
     CHECK(hit.take_spectrum(bands) && bands[7] >= 200);
-    hit.feed(quiet.data(), mixbus::Meter::kFft);
+    hit.feed(quiet.data(), soundsinth::audio::Meter::kFft);
     CHECK(hit.take_spectrum(bands) && bands[7] == 0); // максимум сброшен забором
 }
 
@@ -186,16 +186,16 @@ void test_meter() {
 // другого сигнала: круг начинается не с нуля.
 void test_meter_vs_dft() {
     std::printf("test_meter_vs_dft\n");
-    constexpr uint32_t kN                               = mixbus::Meter::kFft;
-    constexpr uint8_t kEdge[mixbus::kSpectrumBands + 1] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 23, 31, 43, 59, 82, 114, 186};
-    uint32_t seed                                       = 12345;
-    auto noise                                          = [&seed] {
+    constexpr uint32_t kN                                          = soundsinth::audio::Meter::kFft;
+    constexpr uint8_t kEdge[soundsinth::audio::kSpectrumBands + 1] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 23, 31, 43, 59, 82, 114, 186};
+    uint32_t seed                                                  = 12345;
+    auto noise                                                     = [&seed] {
         seed = seed * 1103515245u + 12345u;
         return static_cast<int32_t>((seed >> 16) & 0x7fff) - 16384;
     };
     int worst = 0;
     for (int sig = 0; sig < 3; ++sig) {
-        mixbus::Meter meter;
+        soundsinth::audio::Meter meter;
         meter.enable(true);
         // Ниже порога атаки: только сдвигает круг, окна с атакой не даёт.
         std::vector<int16_t> pre(300 * 2, 500), buf(kN * 2);
@@ -218,9 +218,9 @@ void test_meter_vs_dft() {
             x[n]           = (l + r) / 2;
         }
         meter.feed(buf.data(), kN);
-        uint8_t bands[mixbus::kSpectrumBands];
+        uint8_t bands[soundsinth::audio::kSpectrumBands];
         CHECK(meter.take_spectrum(bands));
-        for (uint32_t b = 0; b < mixbus::kSpectrumBands; ++b) {
+        for (uint32_t b = 0; b < soundsinth::audio::kSpectrumBands; ++b) {
             double power = 0;
             for (uint32_t k = kEdge[b]; k < kEdge[b + 1]; ++k) {
                 double re = 0, im = 0;
@@ -231,7 +231,7 @@ void test_meter_vs_dft() {
                 }
                 power += re * re + im * im;
             }
-            const int32_t v   = 255 + mixbus::log2_fixed(static_cast<uint32_t>(std::min(power, 4.0e9)), 4) - 425;
+            const int32_t v   = 255 + soundsinth::audio::log2_fixed(static_cast<uint32_t>(std::min(power, 4.0e9)), 4) - 425;
             const int32_t ref = power < 1 || v < 0 ? 0 : std::min(v, 255);
             if (ref >= 16) worst = std::max(worst, std::abs(ref - bands[b]));
         }
@@ -243,9 +243,9 @@ void test_meter_vs_dft() {
 // Уровень полосы b прямым ДПФ в double по окну Ханна из 512 отсчётов x,
 // кончая отсчётом end - 1, - шкалой измерителя.
 int32_t dft_band(const std::vector<double>& x, uint32_t end, uint32_t b) {
-    constexpr uint32_t kN                               = mixbus::Meter::kFft;
-    constexpr uint8_t kEdge[mixbus::kSpectrumBands + 1] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 23, 31, 43, 59, 82, 114, 186};
-    double power                                        = 0;
+    constexpr uint32_t kN                                          = soundsinth::audio::Meter::kFft;
+    constexpr uint8_t kEdge[soundsinth::audio::kSpectrumBands + 1] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 23, 31, 43, 59, 82, 114, 186};
+    double power                                                   = 0;
     for (uint32_t k = kEdge[b]; k < kEdge[b + 1]; ++k) {
         double re = 0, im = 0;
         for (uint32_t n = 0; n < kN; ++n) {
@@ -255,7 +255,7 @@ int32_t dft_band(const std::vector<double>& x, uint32_t end, uint32_t b) {
         }
         power += re * re + im * im;
     }
-    const int32_t v = 255 + mixbus::log2_fixed(static_cast<uint32_t>(std::min(power, 4.0e9)), 4) - 425;
+    const int32_t v = 255 + soundsinth::audio::log2_fixed(static_cast<uint32_t>(std::min(power, 4.0e9)), 4) - 425;
     return power < 1 || v < 0 ? 0 : std::min(v, 255);
 }
 
@@ -263,7 +263,7 @@ int32_t dft_band(const std::vector<double>& x, uint32_t end, uint32_t b) {
 // центре, и полоса - его уровень, а не ослабленный окном Ханна.
 void test_meter_onset() {
     std::printf("test_meter_onset\n");
-    mixbus::Meter meter;
+    soundsinth::audio::Meter meter;
     meter.enable(true);
     std::vector<double> x(1536, 0.0);
     for (uint32_t n = 1024; n < 1056; ++n) {
@@ -276,7 +276,7 @@ void test_meter_onset() {
         }
         meter.feed(buf.data(), 256);
     }
-    uint8_t bands[mixbus::kSpectrumBands];
+    uint8_t bands[soundsinth::audio::kSpectrumBands];
     CHECK(meter.take_spectrum(bands));
     const int32_t centered = dft_band(x, 1152 + 256, 7), last = dft_band(x, 1536, 7);
     std::printf("  band 7: meter %d, centered window %d, last window %d\n", bands[7], centered, last);
@@ -289,13 +289,13 @@ void test_meter_onset() {
 // ФВЧ 5 Гц его не меняет.
 void test_machine_source() {
     std::printf("test_machine_source\n");
-    mixbus::MixBus bus;
+    soundsinth::audio::MixBus bus;
     Tone track{10000}, machine{4000, 1000};
-    mixbus::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
+    soundsinth::audio::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
     bus.add_source(&tsrc);
     CHECK(bus.add_machine_source(&msrc));
     bus.start_track();
-    bus.set_highpass_hz(mixbus::MixBus::kHighpassHz, kRate);
+    bus.set_highpass_hz(soundsinth::audio::MixBus::kHighpassHz, kRate);
     bus.set_auto_volume(true);
     bus.set_limiter(true);
     bus.set_end_frame(2 * kRate);
@@ -323,9 +323,9 @@ void test_machine_source() {
 // видит faded() сразу, не дожидаясь потолка.
 void test_mute_then_pause() {
     std::printf("test_mute_then_pause\n");
-    mixbus::MixBus bus;
+    soundsinth::audio::MixBus bus;
     Tone track{10000}, machine{4000, 1000};
-    mixbus::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
+    soundsinth::audio::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
     bus.add_source(&tsrc);
     CHECK(bus.add_machine_source(&msrc));
     bus.start_track();
@@ -351,13 +351,72 @@ void test_mute_then_pause() {
     CHECK(bus.faded());
 }
 
+// Живой источник - не в render(), а на последней ступени (mix_live), как её
+// зовёт пул буферов. Глушение гасит его своим затуханием, снос (faded())
+// ждёт и его; nullptr - шаг источника без записи в буфер.
+int32_t run_live(soundsinth::audio::MixBus& bus, double seconds) {
+    int16_t buf[kBlock * 2];
+    const uint32_t blocks = static_cast<uint32_t>(seconds * kRate / kBlock);
+    int32_t peak          = 0;
+    for (uint32_t b = 0; b < blocks; ++b) {
+        bus.render(buf, kBlock);
+        bus.mix_live(buf, kBlock);
+        if (b + 20 >= blocks) {
+            for (uint32_t i = 0; i < kBlock; ++i) {
+                peak = std::max<int32_t>(peak, std::abs(buf[2 * i]));
+            }
+        }
+    }
+    return peak;
+}
+
+void test_live_source() {
+    std::printf("test_live_source\n");
+    soundsinth::audio::MixBus bus;
+    Tone track{10000}, live{4000, 1000};
+    soundsinth::audio::SoundSource tsrc{&track, &Tone::render_add}, lsrc{&live, &Tone::render_add};
+    bus.add_source(&tsrc);
+    CHECK(bus.add_live_source(&lsrc));
+    bus.start_track();
+    bus.set_highpass_hz(soundsinth::audio::MixBus::kHighpassHz, kRate);
+    bus.set_end_frame(kRate);
+    run_live(bus, 1.5);
+    // render() живого не зовёт.
+    const double before = live.phase;
+    CHECK_EQ(run(bus, 0.2), 0);
+    CHECK(live.phase == before);
+    const int32_t after_end = run_live(bus, 0.5);
+    std::printf("  live after the end of the track %d\n", after_end);
+    CHECK(after_end >= 3990 && after_end <= 4000);
+    // Шаг без буфера: источник идёт, буфер не тронут.
+    int16_t buf[kBlock * 2] = {};
+    const double step       = live.phase;
+    bus.mix_live(nullptr, kBlock);
+    CHECK(live.phase > step);
+    bus.mix_live(buf, 0);
+    CHECK_EQ(buf[0], 0);
+    // Глушение: снос ждёт затухания живого, а оно идёт только на ступени.
+    bus.set_muted(true);
+    bus.fade_out();
+    run(bus, 0.1);
+    CHECK(!bus.faded());
+    run_live(bus, 0.05);
+    CHECK(bus.faded());
+    const double muted = live.phase;
+    CHECK_EQ(run_live(bus, 0.2), 0);
+    CHECK(live.phase == muted);
+    // Снятие глушения - нарастанием до полного уровня.
+    bus.set_muted(false);
+    CHECK(run_live(bus, 0.3) >= 3990);
+}
+
 // Громкость трека (#2A карты GS): трек тише ровно во столько раз, машина
 // как была; новый трек - снова полная.
 void test_track_gain() {
     std::printf("test_track_gain\n");
-    mixbus::MixBus bus;
+    soundsinth::audio::MixBus bus;
     Tone track{10000}, machine{4000, 1000};
-    mixbus::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
+    soundsinth::audio::SoundSource tsrc{&track, &Tone::render_add}, msrc{&machine, &Tone::render_add};
     bus.add_source(&tsrc);
     bus.start_track();
     const int32_t full = run(bus, 0.2);
@@ -384,6 +443,7 @@ void run_mixbus_level_tests() {
     test_end_fade();
     test_machine_source();
     test_mute_then_pause();
+    test_live_source();
     test_meter();
     test_meter_vs_dft();
     test_meter_onset();

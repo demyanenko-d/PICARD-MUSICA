@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-#include "core/util/le_bytes.h"
+#include "util/le_bytes.h"
 
 #include "devices/storage/fat_layout.h"
 
@@ -11,8 +11,8 @@ namespace devices::storage {
 
 namespace {
 
-using soundsinth::util::le16;
-using soundsinth::util::le32;
+using util::le16;
+using util::le32;
 
 bool signed_55aa(const uint8_t* s) {
     return s[kMbrSignature] == 0x55 && s[kMbrSignature + 1] == 0xaa;

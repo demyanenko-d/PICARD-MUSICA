@@ -36,9 +36,9 @@ bool read_raw(BYTE pdrv, uint32_t lba, BYTE* dst) {
     if (pdrv == st::kVolumeUsb) return st::storage_tool_read(Medium::Usb, lba, dst);
     // Фоновый клиент: заказы хоста арбитр пропускает вперёд сам.
     if (!st::storage_read_background(lba, dst)) return false;
-    // Заказанный блок читается тут же, а не ждёт витка Core1: таблицы банка
-    // читаются при загрузке, когда витка ещё нет, и без этого каждый сектор
-    // идёт к карте в одиночку.
+    // Заказанный блок читается тут же, а не ждёт прохода цикла Core1:
+    // таблицы банка читаются при загрузке, когда цикла ещё нет, и без этого
+    // каждый сектор идёт к карте в одиночку.
     st::storage_prefetch_step_board();
     return true;
 }
@@ -81,7 +81,7 @@ DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
-    // Окно FatFs сбрасывается и без disk_status: на другой носитель - никогда.
+    // FatFs пишет окно, не спросив disk_status: на сменённый носитель - отказ.
     if (disk_status(pdrv) != 0) return RES_NOTRDY;
     for (UINT i = 0; i < count; ++i) {
         const uint32_t lba = s_base[pdrv] + static_cast<uint32_t>(sector) + i;

@@ -11,7 +11,7 @@
 
 #include "psram_pins.h"
 
-namespace psram {
+namespace rp2350::psram {
 
 namespace {
 
@@ -49,27 +49,14 @@ __force_inline void direct_cmd(uint32_t tx) {
 // Целиком из SRAM (__not_in_flash_func): в direct mode окно флеш XIP
 // (M0) заблокировано, выборка из 0x10xxxxxx - fault. Тайминги считаются
 // до входа в direct mode.
-void __not_in_flash_func(psram_init)() {
+void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
     gpio_set_function(kCsGpio, GPIO_FUNC_XIP_CS1);
 
     const uint32_t sys_hz = clock_get_hz(clk_sys);
 
-    // Потолок SCK выше паспорта APS6404L (109 МГц при 3.3 В): при sys 300
-    // SCK 150 МГц. Делитель округляется вверх. При зависаниях и битых
-    // сэмплах - 109 МГц или sys 327. 156 МГц - граница, при которой делитель
-    // 2 держится до sys 312 МГц.
-    const uint32_t max_sck_hz = 156000000u;
-    uint32_t clkdiv           = (sys_hz + max_sck_hz - 1u) / max_sck_hz;
-    if (clkdiv < 2u) clkdiv = 2u;
-    if (clkdiv > 255u) clkdiv = 255u;
-
-    // RXDELAY - сдвиг выборки в полутактах sys, от clkdiv; +1 выше 100 МГц
-    // SCK и ещё +1 выше 133 МГц - пороги из опыта пользователей RP2350, не
-    // из паспорта.
-    uint32_t rxdelay = clkdiv;
-    if (sys_hz / clkdiv > 100000000u) rxdelay += 1u;
-    if (sys_hz / clkdiv > 133000000u) rxdelay += 1u;
-
+    // clkdiv из настройки: при sys 300 делитель 3 - SCK 100 МГц, делитель 2 -
+    // 150 МГц, выше паспорта APS6404L (109 МГц при 3.3 В); выдерживает ли его
+    // разводка платы, показывает TOOLS - PSRAM TEST. RXDELAY - сдвиг выборки в полутактах sys.
     const uint32_t fs_per_cycle = static_cast<uint32_t>(1000000000000000ull / sys_hz);
 
     // MAX_SELECT ограничивает удержание CS (единица - 64 такта), чтобы чип
@@ -121,6 +108,18 @@ void __not_in_flash_func(psram_init)() {
     qmi_hw->m[1].wcmd = (kCmdQuadWrite << QMI_M1_WCMD_PREFIX_LSB);
 
     hw_set_bits(&xip_ctrl_hw->ctrl, XIP_CTRL_WRITABLE_M1_BITS);
+}
+
+void psram_set_timing(uint32_t clkdiv, uint32_t rxdelay) {
+    constexpr uint32_t kMask = QMI_M1_TIMING_CLKDIV_BITS | QMI_M1_TIMING_RXDELAY_BITS;
+    const uint32_t t         = (clkdiv << QMI_M1_TIMING_CLKDIV_LSB) | (rxdelay << QMI_M1_TIMING_RXDELAY_LSB);
+    qmi_hw->m[1].timing      = (qmi_hw->m[1].timing & ~kMask) | (t & kMask);
+}
+
+void psram_get_timing(uint32_t& clkdiv, uint32_t& rxdelay) {
+    const uint32_t t = qmi_hw->m[1].timing;
+    clkdiv           = (t & QMI_M1_TIMING_CLKDIV_BITS) >> QMI_M1_TIMING_CLKDIV_LSB;
+    rxdelay          = (t & QMI_M1_TIMING_RXDELAY_BITS) >> QMI_M1_TIMING_RXDELAY_LSB;
 }
 
 void __not_in_flash_func(psram_flush)() {
@@ -177,4 +176,4 @@ uint32_t psram_selftest() {
     return selftest_verify(kStart);
 }
 
-} // namespace psram
+} // namespace rp2350::psram

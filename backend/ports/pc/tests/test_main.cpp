@@ -50,7 +50,13 @@ void run_ay_live_tests();
 void run_saa_live_tests();
 void run_dac_live_tests();
 void run_vgm_tests();
+void run_mem_test_tests();
+void run_mp3_tests();
+void run_test_tone_tests();
+void run_pad_layout_tests();
+void run_chiptune_tests();
 void run_inflate_tests();
+void run_log_history_tests();
 void run_ay_midi_tests();
 void run_debug_ring_tests();
 void run_config_tests();
@@ -63,6 +69,7 @@ void run_bdi_tests();
 void run_bdi_media_tests();
 void test_fdc_vs_vg93w();
 void test_fdc_head_limit();
+void test_fdc_swap_mid_read();
 void run_config_term_tests();
 void run_fat_check_tests();
 void run_zxart_tests();
@@ -119,7 +126,13 @@ int main() {
     run_saa_live_tests();
     run_dac_live_tests();
     run_vgm_tests();
+    run_mem_test_tests();
+    run_mp3_tests();
+    run_test_tone_tests();
+    run_pad_layout_tests();
+    run_chiptune_tests();
     run_inflate_tests();
+    run_log_history_tests();
     run_ay_midi_tests();
     run_debug_ring_tests();
     run_config_tests();
@@ -132,6 +145,7 @@ int main() {
     run_bdi_media_tests();
     test_fdc_vs_vg93w();
     test_fdc_head_limit();
+    test_fdc_swap_mid_read();
     run_config_term_tests();
     run_fat_check_tests();
     run_zxart_tests();
@@ -143,9 +157,9 @@ int main() {
     run_voice_cull_tests();
     run_reverb_filter_tests();
 
-    std::printf("\n%d/%d checks passed\n", testing::g_checks - testing::g_failures, testing::g_checks);
-    if (testing::g_failures > 0) {
-        std::printf("FAILED: %d\n", testing::g_failures);
+    std::printf("\n%d/%d checks passed\n", pc::tests::g_checks - pc::tests::g_failures, pc::tests::g_checks);
+    if (pc::tests::g_failures > 0) {
+        std::printf("FAILED: %d\n", pc::tests::g_failures);
         return 1;
     }
     std::printf("OK\n");

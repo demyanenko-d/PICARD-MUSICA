@@ -30,13 +30,11 @@ for %%F in (test_sd test_fat test_dir test_dirtab test_ext test_file test_fwd te
     if errorlevel 1 ( echo FAIL tests\%%F.s && exit /b 1 )
 )
 
-REM Without --data-loc above _CODE the linker
-REM silently laid _DATA on top of _CODE: nothing complained, the program just
-REM wandered off. Omitting it is worse still - sdld then puts _DATA at 0x8000,
-REM right on the code. So it stays explicit, with room to grow, and step 4
-REM checks the result every build.
+REM --data-loc stays explicit, with room: below the end of code sdld lays
+REM _DATA over _CODE without a word, and without it puts _DATA at 0x8000.
+REM Step 4 checks the map.
 REM
-REM   0x8000 code, 5.6K of room   0x9600 data   0x9F00 stack   0xA000 results
+REM   0x8000 code, 5.5K of room   0x9600 data   0x9F00 stack   0xA000 results
 set LINK=sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x8000 --data-loc 0x9600
 set LIB=obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel
 set UILIB=obj\scr.rel obj\kbd.rel obj\irq.rel obj\font.rel
@@ -46,7 +44,7 @@ set FONTLOC=-Wl-b_FONT=0xB800
 
 echo [3/4] Linking...
 
-REM test_sd.s hardcodes its sector buffer at 0x9000, so its data must NOT
+REM test_sd.s hardcodes its sector buffer at 0x9000, so its data must not
 REM go there: sd.s data would land right on top of the buffer and the first
 REM read would wipe the card type.
 sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x8000 --data-loc 0x8600 ^
@@ -78,9 +76,7 @@ echo === BUILD OK ===
 endlocal
 exit /b 0
 
-REM makebin emits the whole 64K space; cut out the chunk from 0x8000 and
-REM throw the 64K intermediate away - eight of those are half a megabyte
-REM of nothing.
+REM makebin emits the whole 64K space; cut out the chunk from 0x8000.
 :flatten
 makebin -s 65536 obj\%1.ihx obj\%1.full
 if errorlevel 1 ( echo FAIL makebin %1 && exit /b 1 )
@@ -94,10 +90,7 @@ if errorlevel 1 ( echo FAIL cut %1 && exit /b 1 )
 del obj\%1.full
 exit /b 0
 
-REM Areas placed by hand overlap silently: sdld says nothing and the program
-REM just wanders off, so it is checked.
-REM Everything must fit below the stack at 0x9F00; result buffers start at
-REM 0xA000.
+REM _CODE must end before _DATA, and _DATA below the stack at 0x9F00.
 :checkmap
 powershell -NoProfile -Command ^
   "$m = Get-Content 'obj\%1.map';" ^

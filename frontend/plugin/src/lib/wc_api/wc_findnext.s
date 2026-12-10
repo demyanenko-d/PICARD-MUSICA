@@ -6,7 +6,7 @@ _wc_findnext::
         push    ix
         ld      ix, #0
         add     ix, sp
-        ld      a, 4(ix)                ; A = flags (from stack)
+        ld      a, 4(ix)                ; A = flags (со стека)
         ex      af, af'                 ; A' = flags
         ex      de, hl                  ; DE = entry_buf (SDCC HL -> WC DE)
         ld      a, #0x3A
@@ -16,7 +16,7 @@ _wc_findnext::
         inc     a
 _wc_findnext_end:
         pop     ix
-        ; callee cleans 1 byte (flags)
+        ; 1 байт (flags) со стека снимает функция
         pop     hl
         inc     sp
         jp      (hl)

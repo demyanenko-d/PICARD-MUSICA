@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/model/instrument.h"
 #include "core/memory/track_memory.h"
 
@@ -58,16 +58,16 @@ struct Pick {
 
 // Тот же выбор, что делает загрузчик: слой, чья полоса накрывает силу
 // удара, и нота по keymap его инструмента.
-uint16_t resolve(const bank::Bank& b, uint8_t bank_no, uint8_t prog, uint8_t note, uint8_t vel) {
-    const bank::BankPreset& p = bank::bank_preset(b, bank_no, prog);
-    for (uint16_t l = 0; l < bank::preset_layer_count(p); ++l) {
-        const bank::BankLayer& la = b.layers[p.first_layer + l];
+uint16_t resolve(const midi::bank::Bank& b, uint8_t bank_no, uint8_t prog, uint8_t note, uint8_t vel) {
+    const midi::bank::BankPreset& p = midi::bank::bank_preset(b, bank_no, prog);
+    for (uint16_t l = 0; l < midi::bank::preset_layer_count(p); ++l) {
+        const midi::bank::BankLayer& la = b.layers[p.first_layer + l];
         if (vel < la.vel_lo || vel > la.vel_hi) continue;
         int8_t off       = 0;
-        const uint16_t s = bank::bank_lookup_note(b, b.instruments[la.instrument], note, &off);
-        if (s != bank::kNoSample) return s;
+        const uint16_t s = midi::bank::bank_lookup_note(b, b.instruments[la.instrument], note, &off);
+        if (s != midi::bank::kNoSample) return s;
     }
-    return bank::kNoSample;
+    return midi::bank::kNoSample;
 }
 
 } // namespace
@@ -94,9 +94,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::vector<char> blob((std::istreambuf_iterator<char>(bf)), std::istreambuf_iterator<char>());
-    bank::Bank b;
+    midi::bank::Bank b;
     const char* err = nullptr;
-    if (!bank::bank_open(reinterpret_cast<const uint8_t*>(blob.data()), static_cast<uint32_t>(blob.size()), b, &err)) {
+    if (!midi::bank::bank_open(reinterpret_cast<const uint8_t*>(blob.data()), static_cast<uint32_t>(blob.size()), b, &err)) {
         std::fprintf(stderr, "bank does not read: %s\n", err ? err : "?");
         return 1;
     }
@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
     auto try_add = [&](uint8_t bank_no, uint8_t prog, uint8_t note, uint8_t vel) {
         if (picks.size() >= want) return;
         const uint16_t s = resolve(b, bank_no, prog, note, vel);
-        if (s == bank::kNoSample) return;
+        if (s == midi::bank::kNoSample) return;
         if (dpcm8_only && b.samples[s].resident_encoding != static_cast<uint8_t>(soundsinth::model::ResidentEncoding::Dpcm8)) return;
         const uint32_t off = b.samples[s].pcm_offset;
         for (uint32_t o : seen_offsets)
@@ -139,8 +139,8 @@ int main(int argc, char** argv) {
     auto* mem = new memory::TrackMemory();
     memory::track_memory_create(*mem);
     // Таблица распаковки - как у загрузчика .mid, одна на весь прогон.
-    auto table = std::make_unique<bank::BankDecodeTable>();
-    bank::bank_build_decode_table(*b.model, *table);
+    auto table = std::make_unique<midi::bank::BankDecodeTable>();
+    midi::bank::bank_build_decode_table(*b.model, *table);
 
     std::string man_path = out_dir + "/manifest.csv";
     std::FILE* man       = std::fopen(man_path.c_str(), "w");
@@ -153,14 +153,14 @@ int main(int argc, char** argv) {
 
     uint32_t written = 0;
     for (uint32_t i = 0; i < picks.size(); ++i) {
-        const Pick& p             = picks[i];
-        const bank::BankSample& s = b.samples[p.sample];
+        const Pick& p                   = picks[i];
+        const midi::bank::BankSample& s = b.samples[p.sample];
         // Каждый сэмпл в чистую память: цепочки страниц иначе кончатся.
         memory::track_memory_reset_for_new_track(*mem);
         // Блок трека держит весь чип; паттернов нет - отдать его сэмплам.
         (void)memory::psram_freeze_pattern_zone(mem->psram);
         uint16_t cp_page     = memory::kPageChainEnd;
-        const uint16_t first = bank::bank_make_resident(b, table.get(), p.sample, mem->psram, &cp_page);
+        const uint16_t first = midi::bank::bank_make_resident(b, table.get(), p.sample, mem->psram, &cp_page);
         if (first == memory::kPageChainEnd) {
             std::fprintf(stderr, "did not fit in PSRAM: entry %u\n", p.sample);
             continue;
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
                          ? "Dpcm8"
                          : (s.resident_encoding == static_cast<uint8_t>(soundsinth::model::ResidentEncoding::Raw8) ? "Raw8" : "Raw16"),
                      (unsigned)s.c5_speed, (unsigned)s.length_samples, (unsigned)s.loop_start, (unsigned)s.loop_end,
-                     (unsigned)((s.flags & bank::kSampleLoopBit) != 0), (unsigned)s.pcm_bytes, (unsigned)s.checkpoint_count, (unsigned)s.global_volume,
+                     (unsigned)((s.flags & midi::bank::kSampleLoopBit) != 0), (unsigned)s.pcm_bytes, (unsigned)s.checkpoint_count, (unsigned)s.global_volume,
                      (int)s.default_panning);
     }
     std::fclose(man);

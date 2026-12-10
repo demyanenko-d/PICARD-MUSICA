@@ -1,9 +1,10 @@
 @echo off
 chcp 65001 >nul
 REM ===========================================================================
-REM build_plugin.bat - сборка плагина Wild Commander (SDCC/Z80)
+REM build_plugin.bat - build the Wild Commander plugin (SDCC/Z80)
 REM
-REM frontend/plugin/src -> frontend/plugin/obj -> release/UMPLAYER.WMF
+REM frontend/plugin/src -> frontend/plugin/obj -> release/UMPLAYER.WMF,
+REM copied to SD/WC/UMPLAYER.WMF
 REM ===========================================================================
 
 setlocal
@@ -11,10 +12,10 @@ setlocal
 cd /d "%~dp0..\frontend\plugin"
 
 if not exist obj mkdir obj
-REM   -mz80          архитектура
-REM   --sdcccall 1   регистровое соглашение вызова, то же у src/lib/wc_api/*.s
-REM   --no-std-crt0  свой crt0 в src/asm/crt0.s
-REM   --opt-code-size размер важнее скорости: Z80 занят опросом платы
+REM   -mz80          architecture
+REM   --sdcccall 1   register calling convention, same as the wc_api stubs
+REM   --no-std-crt0  own crt0
+REM   --opt-code-size size over speed: the Z80 is busy polling the board
 set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size -I src -I ../common --disable-warning 85
 
 set ASFLAGS=-plosff
@@ -42,8 +43,8 @@ sdasz80 %ASFLAGS% obj\txtlib.rel src\asm\txtlib.s >nul
 if errorlevel 1 ( echo FAIL txtlib.s && goto :err )
 
 echo [4/5] Линковка...
-REM Слот 0x8000-0xBFFF (16 КБ): код с 0x8000, данные сразу за ним. Выход за
-REM 0xBFFF ловит проверка карты ниже.
+REM Slot 0x8000-0xBFFF (16 KB): code from 0x8000, data right after it. The
+REM map check below catches anything past 0xBFFF.
 sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x8000 --data-loc 0 ^
     obj\crt0.rel ^
     obj\main.rel ^

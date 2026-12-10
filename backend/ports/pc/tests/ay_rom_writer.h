@@ -9,14 +9,14 @@
 #include <initializer_list>
 #include <vector>
 
-#include "core/live_midi/ay_midi.h"
+#include "core/midi/ay_midi.h"
 
-namespace pc_tests {
+namespace pc::tests {
 
 struct AyRomWriter {
     std::vector<uint16_t> w;
 
-    void select(uint8_t reg) { w.push_back(static_cast<uint16_t>(soundsinth::midi_in::kAyWriteSelect | reg)); }
+    void select(uint8_t reg) { w.push_back(static_cast<uint16_t>(soundsinth::midi::kAyWriteSelect | reg)); }
     void data(uint8_t v) { w.push_back(v); }
     void bit(bool one) { data(one ? 0xFEu : 0xFAu); }
     void byte(uint8_t b) {
@@ -26,10 +26,10 @@ struct AyRomWriter {
         bit(true);
     }
     void bytes(std::initializer_list<uint8_t> list) {
-        select(soundsinth::midi_in::kAyRegPortA);
+        select(soundsinth::midi::kAyRegPortA);
         for (uint8_t b : list)
             byte(b);
     }
 };
 
-} // namespace pc_tests
+} // namespace pc::tests

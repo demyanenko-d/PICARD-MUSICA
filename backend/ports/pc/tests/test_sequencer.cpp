@@ -3,9 +3,9 @@
 
 #include <vector>
 
-#include "core/engine/effect_dispatch.h"
-#include "core/engine/sequencer.h"
-#include "core/engine/song_duration.h"
+#include "core/sequencer/effect_dispatch.h"
+#include "core/sequencer/sequencer.h"
+#include "core/sequencer/song_duration.h"
 #include "core/model/song.h"
 #include "core/memory/psram_store.h"
 #include "core/memory/track_memory.h"
@@ -37,7 +37,7 @@ PatternCell make_cell(Effect fx = Effect::None, uint8_t fx_param = 0) {
 Pattern build_pattern(memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_size, const std::vector<std::vector<PatternCell>>& rows,
                       uint8_t channel_count) {
     const uint16_t row_count = static_cast<uint16_t>(rows.size());
-    patterns::PatternPacker packer(scratch, scratch_size, row_count, channel_count);
+    codec::PatternPacker packer(scratch, scratch_size, row_count, channel_count);
     for (const auto& row : rows) {
         CHECK(packer.add_row(row.data()));
     }
@@ -75,6 +75,22 @@ struct Fixture {
         song.restart_position = restart_position;
     }
 };
+
+// Начало с позиции order (GS #65): за концом песни - с начала.
+void test_start_order() {
+    std::printf("test_sequencer_start_order\n");
+    Fixture f;
+    f.add_pattern({{make_cell()}}, 1);
+    f.add_pattern({{make_cell()}}, 1);
+    f.order = {0, 1, 0, soundsinth::model::kOrderEnd};
+    f.finalize(1);
+    engine::PlayState ps;
+    CHECK(engine::sequencer_init(f.song, f.psram, ps, nullptr, nullptr, 1));
+    CHECK_EQ(ps.order_pos, 1);
+    CHECK_EQ(ps.pattern_idx, 1);
+    CHECK(engine::sequencer_init(f.song, f.psram, ps, nullptr, nullptr, 40));
+    CHECK_EQ(ps.order_pos, 0);
+}
 
 void test_sequential_no_effects() {
     std::printf("test_sequencer_sequential_no_effects\n");
@@ -813,6 +829,7 @@ void run_sequencer_tests() {
     test_duration_equals_first_pass();
     test_duration_position_goes_back();
     test_sequential_no_effects();
+    test_start_order();
     test_position_jump();
     test_position_jump_mid_pattern();
     test_pattern_break_row_target();

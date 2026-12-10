@@ -78,7 +78,13 @@ add_executable(soundsinth_tests
     test_saa_live.cpp
     test_dac_live.cpp
     test_vgm.cpp
+    test_mem_test.cpp
+    test_mp3.cpp
+    test_test_tone.cpp
+    test_pad_layouts.cpp
+    test_chiptune.cpp
     test_inflate.cpp
+    test_log_history.cpp
     host_link_stub.cpp
     test_ay_midi.cpp
     test_debug_ring.cpp

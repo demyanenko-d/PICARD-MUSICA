@@ -25,6 +25,12 @@ SOFTWARE.
 Third-party components keep their own licences:
 
   backend/lib/fatfs   - FatFs by ChaN, see backend/lib/fatfs/LICENSE.txt
+  backend/lib/tinyusb - TinyUSB, MIT, see backend/lib/tinyusb/LICENSE
+  backend/lib/ymfm    - ymfm by Aaron Giles, BSD-3-Clause, see backend/lib/ymfm/LICENSE
+  backend/lib/minimp3 - minimp3, CC0, see backend/lib/minimp3/LICENSE
+  backend/lib/hidparser - HID parser from LUFA, licence in the file headers
+  backend/core/tracker/it_decompress.* - port of OpenMPT ITDecompression,
+                        BSD-3-Clause, see backend/core/tracker/LICENSE.OpenMPT.txt
   FreeRTOS-Kernel     - MIT, fetched at build time
   pico-sdk            - BSD-3-Clause, Raspberry Pi (Trading) Ltd
   SDL2 (PC build)     - zlib licence

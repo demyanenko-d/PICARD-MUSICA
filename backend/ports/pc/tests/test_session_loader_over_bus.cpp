@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Загрузка по протоколу v2: реальный HostProtocol (не старая заглушка из
 // test_bus_byte_source.cpp), синхронный насос fake-хоста в стиле
-// test_host_protocol.cpp (testing_host::Link и host_step из
-// host_protocol_link.h), player::load::BusByteSource + run_session_load
+// test_host_protocol.cpp (pc::tests::Link и host_step из
+// host_protocol_link.h), machine::protocol::BusByteSource + run_session_load
 // на файлах корпуса. Единственный способ проверить эту связку без платы.
 
 #include "testing.h"
@@ -16,23 +16,23 @@
 #include "host_protocol_link.h"
 #include "song_compare.h"
 
-#include "core/engine/sequencer.h"
-#include "player/load/bus_byte_source.h"
-#include "player/protocol/host_protocol.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/sequencer/sequencer.h"
+#include "machine/protocol/bus_byte_source.h"
+#include "machine/protocol/host_protocol.h"
+#include "core/io/memory_byte_source.h"
 #include "player/load/sample_prefetch.h"
 #include "player/load/session_loader.h"
 #include "core/memory/track_memory.h"
 
 using namespace player::load;
-using namespace player::protocol;
-using soundsinth::formats::MemoryByteSource;
+using namespace machine::protocol;
+using soundsinth::io::MemoryByteSource;
 
 namespace {
 
 // Открыть сессию так, как это делает плагин: команда HcStart с длиной
 // файла, размером сектора и флагами телеметрии.
-void start_session(testing_host::Link& link, uint32_t file_size, uint8_t telemetry_flags) {
+void start_session(pc::tests::Link& link, uint32_t file_size, uint8_t telemetry_flags) {
     link.command(HostProtocol::kHcStart, static_cast<uint8_t>(file_size), static_cast<uint8_t>(file_size >> 8), static_cast<uint8_t>(file_size >> 16),
                  static_cast<uint8_t>(file_size >> 24),
                  /*sector=512*/ 2, telemetry_flags);
@@ -44,7 +44,7 @@ void start_session(testing_host::Link& link, uint32_t file_size, uint8_t telemet
 // регрессионная проверка того, что BusByteSource кэширует, а не
 // обращается к шине на каждое поле.
 struct FakeHost {
-    testing_host::Link link;
+    pc::tests::Link link;
     const uint8_t* file_data = nullptr;
     uint32_t file_size       = 0;
     uint32_t round_trips     = 0;
@@ -73,13 +73,13 @@ struct FakeHost {
         auto* self = static_cast<FakeHost*>(user);
         if (self->live_telemetry) {
             ++self->pumps;
-            self->link.p->set_position(0, static_cast<uint8_t>((self->pumps / 8u) % 60u), player::protocol::PlaybackState::Loading);
+            self->link.p->set_position(0, static_cast<uint8_t>((self->pumps / 8u) % 60u), machine::protocol::PlaybackState::Loading);
             self->link.p->set_psram_stats(100, static_cast<uint16_t>(self->pumps % 100u), 0);
         }
         self->link.p->poll(); // плата вооружает следующую команду
         const uint8_t st = self->link.poll();
         if (st >= HostProtocol::kStFileInfo && st <= HostProtocol::kStEngineLoad) ++self->telemetry_frames;
-        testing_host::host_step(self->link, self, &read_window, self->scratch);
+        pc::tests::host_step(self->link, self, &read_window, self->scratch);
     }
 };
 
@@ -104,7 +104,7 @@ struct FakeHost {
 // Модель должна повторять плагин дословно, включая то, что выглядит
 // избыточным: иначе тест зеленеет там, где железо красное.
 struct SeekingHost {
-    testing_host::Link link;
+    pc::tests::Link link;
     const uint8_t* file_data                        = nullptr;
     uint32_t file_size                              = 0;
     uint32_t round_trips                            = 0;
@@ -192,7 +192,7 @@ struct SeekingHost {
         self->link.p->poll();
         const uint8_t st = self->link.poll();
         if (st >= HostProtocol::kStFileInfo && st <= HostProtocol::kStPsramStats) ++self->telemetry_frames;
-        testing_host::host_step(self->link, self, &read_window, self->scratch);
+        pc::tests::host_step(self->link, self, &read_window, self->scratch);
     }
 };
 
@@ -254,7 +254,7 @@ void check_file_loads_over_bus(const char* path) {
         return;
     }
 
-    song_compare::check_songs_equal(song_ref, mem_ref.psram, song_bus, mem_bus.psram, &mem_ref.sample_cache, &mem_bus.sample_cache);
+    pc::tests::check_songs_equal(song_ref, mem_ref.psram, song_bus, mem_bus.psram, &mem_ref.sample_cache, &mem_bus.sample_cache);
 
     // Регрессия на кэш с чтением вперёд (без него - сотни и тысячи
     // round-trip'ов).
@@ -265,7 +265,7 @@ void check_file_loads_over_bus(const char* path) {
     std::printf("  %s: %u bytes, %u round trip(s) (expected < %u)\n", path, file_size, host.round_trips, expected_upper_bound);
 
     // --- Телеметрия file_info ---
-    // Выставляет вызывающий (на плате - player::publish_file_info): минуты и
+    // Выставляет вызывающий (на плате - machine::protocol::publish_file_info): минуты и
     // секунды из длительности, счётчики из Song.
     CHECK(load.total_frames > 0);
     const uint32_t total_seconds = load.total_frames / soundsinth::engine::kSampleRateHz;
@@ -278,7 +278,7 @@ void check_file_loads_over_bus(const char* path) {
     while (host.link.poll() != HostProtocol::kStFileInfo && guard < 1000) {
         protocol.poll();
         if (host.link.poll() == HostProtocol::kStFileInfo) break;
-        testing_host::host_step(host.link, &host, &FakeHost::read_window, host.scratch);
+        pc::tests::host_step(host.link, &host, &FakeHost::read_window, host.scratch);
         ++guard;
     }
     CHECK_EQ(host.link.poll(), static_cast<uint8_t>(HostProtocol::kStFileInfo));
@@ -371,7 +371,7 @@ void check_loads_with_live_telemetry(const char* path) {
 // длиной 100 на чтение с 300): read_fn отдаёт короткое чтение за один
 // запрос, а не просит то же окно без конца.
 struct ShortDoneHost {
-    testing_host::Link link;
+    pc::tests::Link link;
     uint32_t requests                               = 0;
     uint8_t scratch[HostProtocol::kDataBufferBytes] = {};
 
@@ -380,7 +380,7 @@ struct ShortDoneHost {
         self->link.p->poll();
         const uint8_t st = self->link.poll();
         if (st != HostProtocol::kStReadFast && st != HostProtocol::kStReadSlow) {
-            testing_host::host_step(self->link, self, [](void*, uint32_t, uint16_t, uint8_t*) {}, self->scratch);
+            pc::tests::host_step(self->link, self, [](void*, uint32_t, uint16_t, uint8_t*) {}, self->scratch);
             return;
         }
         uint8_t a[13];
@@ -392,7 +392,7 @@ struct ShortDoneHost {
         // защита сломана.
         const uint16_t claimed = self->requests > 5 ? sent : 100;
         self->link.send_data(self->scratch, sent);
-        self->link.done(claimed, testing_host::Link::data_sum(self->scratch, claimed));
+        self->link.done(claimed, pc::tests::Link::data_sum(self->scratch, claimed));
     }
 };
 
@@ -403,7 +403,7 @@ void test_bus_short_done_does_not_repeat_window() {
     host.link.attach(proto);
     start_session(host.link, 10000, HostProtocol::kTelemetryFileInfo);
     BusByteSource src(proto, 10000, &ShortDoneHost::pump, &host);
-    soundsinth::formats::ByteSource bs = src.as_byte_source();
+    soundsinth::io::ByteSource bs = src.as_byte_source();
     CHECK(bs.seek(bs.self, 300));
     uint8_t out[10];
     CHECK_EQ(bs.read(bs.self, out, sizeof(out)), 0u);
@@ -485,7 +485,7 @@ void test_bus_session_load_aborts_cleanly_on_reset() {
 // проявилась бы здесь, битыми сэмплами во время игры.
 //
 // Сверка - побайтовая, с обычной последовательной загрузкой, вместе с
-// точками Dpcm8 (song_compare::collect_sample_bytes).
+// точками Dpcm8 (pc::tests::collect_sample_bytes).
 
 // Параметризован типом хоста: FakeHost (произвольный доступ) и
 // SeekingHost (последовательный поток плагина) должны давать одинаковый
@@ -561,8 +561,8 @@ void check_progressive_load_over_bus(const char* path) {
         const bool loaded  = player::load::load_track_sample(format, src.as_byte_source(), mem, song, idx, &why);
         if (!loaded) std::printf("    sample %u NOT loaded: %s\n", idx, why);
         CHECK(loaded);
-        const std::vector<uint8_t> expect = song_compare::collect_sample_bytes(mem_ref.psram, mem_ref.sample_cache, idx, song_ref.samples[idx]);
-        const std::vector<uint8_t> got    = song_compare::collect_sample_bytes(mem.psram, mem.sample_cache, idx, song.samples[idx]);
+        const std::vector<uint8_t> expect = pc::tests::collect_sample_bytes(mem_ref.psram, mem_ref.sample_cache, idx, song_ref.samples[idx]);
+        const std::vector<uint8_t> got    = pc::tests::collect_sample_bytes(mem.psram, mem.sample_cache, idx, song.samples[idx]);
         if (got != expect) {
             ++mismatched;
             // Печатаем первое расхождение с подробностями: по нему видно, сдвиг
@@ -667,7 +667,7 @@ void test_attempt_errors_are_labelled() {
     const std::vector<uint8_t>* const files[] = {&garbage, &it_cut, &mid_no_bank, &one_byte};
     for (const std::vector<uint8_t>* file : files) {
         soundsinth::model::Song song;
-        soundsinth::formats::MemoryByteSource src(file->data(), static_cast<uint32_t>(file->size()));
+        soundsinth::io::MemoryByteSource src(file->data(), static_cast<uint32_t>(file->size()));
         player::load::SessionLoadResult load;
         CHECK(!player::load::run_session_load(src.as_byte_source(), mem, song, load));
         CHECK(load.format == player::load::TrackFormat::None);

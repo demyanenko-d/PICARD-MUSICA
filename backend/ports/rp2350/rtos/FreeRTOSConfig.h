@@ -136,4 +136,20 @@ void soundsinth_assert_failed(int line);
 // сразу по выходе из прерывания, а не на следующем тике.
 #define SOUNDSINTH_OS_YIELD_FROM_ISR(woken) portYIELD_FROM_ISR(woken)
 
+// Путь тика - в SRAM: 2000 раз в секунду он идёт поперёк рендера, и из флеша
+// его строки вытесняют из кэша XIP код звука.
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void SysTick_Handler(void) __attribute__((section(".time_critical.rtos_tick")));
+long xTaskIncrementTick(void) __attribute__((section(".time_critical.rtos_tick")));
+uint32_t ulSetInterruptMask(void) __attribute__((section(".time_critical.rtos_tick")));
+void vClearInterruptMask(uint32_t) __attribute__((section(".time_critical.rtos_tick")));
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #endif // FREERTOS_CONFIG_H

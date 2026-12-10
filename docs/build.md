@@ -1,48 +1,44 @@
 # Сборка
 
-Три независимые сборки: прошивка, хостовый проект и сторона Z80. У каждой
-свой корень конфигурации, друг другу они не мешают.
-
-Все готовые команды собраны в `scripts/`, там же их перечень.
+Сборок три, независимых: прошивка, хостовая (ПК) и сторона Z80. Готовые
+команды лежат в `scripts/`, там же их перечень.
 
 ## Раскладка репозитория
 
 ```
 backend/
-  platform/      контракты платформы: задачи, журнал, часы, память,
-                 флеш настроек, USB-хост
-  core/          синтезатор: загрузчики форматов, движок, микшер, кодеки,
-                 ядра чипов (AY, SN76489, SAA1099, SCC), живой MIDI, настройки
-  devices/       эмуляция устройств ZX: карта SD и носители, DivMMC,
-                 Z-Controller, Beta Disk, General Sound, USB HID
-  net/           сетевое содержимое: архив ZX-Art, виртуальный том FAT32
-  player/        приложение платы: сеанс трека, загрузка, звуковая цепочка,
-                 плеер VGM, живые звуковые устройства, General Sound,
-                 конфигуратор, меню образов дисков, протокол хоста
+  platform/      контракты платформы: задачи, журнал, часы, память, USB-хост
+  util/          CRC, распаковка, CP866
+  core/          синтезатор: голоса и микшер, секвенсер, трекеры, MIDI,
+                 ядра чипов, VGM, chiptune, процессоры Z80/6502/68000, MP3
+  devices/       устройства ZX: SD, DivMMC, Z-Controller, Beta Disk, GS, USB HID
+  net/           архив ZX-Art, виртуальный том FAT32
+  player/        плеер платы: трек, звуковая цепочка, банки, живой MIDI, настройки
+  machine/       машина на шине: протокол, сеанс, живые устройства, меню образов
+  setup/         Setup Utility
   ports/
-    rp2350/        прошивка: шина Z80 на PIO и DMA, I2S, PSRAM, FreeRTOS,
-                   USB-хост, Wi-Fi, образы ПЗУ
+    rp2350/        прошивка: шина Z80 на PIO и DMA, I2S, PSRAM, FreeRTOS, USB, Wi-Fi
     pc/            хостовая сборка: плеер, тесты, инструменты банков
-  lib/           сторонние библиотеки: FatFs, TinyUSB 0.21.0, ymfm,
+  lib/           сторонние: FatFs, TinyUSB (master после 0.21.0), ymfm, minimp3,
                  разборщик HID из LUFA
 frontend/        сторона Z80
   common/          клиент шины
   plugin/          плагин Wild Commander
-  trdos/           плеер TR-DOS
-  config_rom/      ПЗУ конфигуратора, 8 КБ
+  trdos/           Ugly Player
+  config_rom/      ПЗУ Setup Utility, 8 КБ
   nav_rom/         ПЗУ меню образов дисков, 8 КБ
   z80_fw/          библиотека: SD, FAT, экран, клавиатура, прерывания
-scripts/         сборка, выпечка банков, запись на плату
-SF2/             лицензии оригинальных SoundFont
+scripts/         сборка, конвертация банков, запись на плату
+SF2/             лицензии SoundFont
 release/         готовые прошивки, программы и банки
 SD/              содержимое SD-карты: Wild Commander с плагином, test_music/
 docs/            документация
 ```
 
-Слои `core`, `devices`, `net` и `player` платформы не знают и собираются
-как для платы, так и для ПК; всё, что нужно от железа, объявлено
-контрактами в `platform/` и в `*/hal/`. Этим и проверяется граница: сборка
-для ПК идёт без pico-sdk, и любое обращение к нему ломается сразу.
+`core`, `devices`, `net`, `player`, `machine` и `setup` о платформе не
+знают и собираются и для платы, и для ПК; аппаратура доступна только через `platform/` и `*/hal/`.
+Сборка для ПК идёт без pico-sdk, так что лишнее обращение к нему сразу
+даст ошибку.
 
 ## Зависимости
 
@@ -50,46 +46,38 @@ docs/            документация
 |---|---|---|
 | Pico SDK 2.3.0 | прошивка RP2350B | ARM GCC 15_2_Rel1 |
 | CMake не ниже 3.13, Ninja | прошивка | CMake 3.31.5 |
-| CMake 4.x | хостовая сборка: генератор Visual Studio 2026 есть только в нём | CMake 4.3.4 |
+| CMake 4.x | хостовая сборка (генератор Visual Studio 2026 есть только в нём) | CMake 4.3.4 |
 | MSVC | хостовая сборка | Visual Studio 2026 |
 | SDCC не ниже 4.5.0 | сторона Z80 | 4.5.0 #15242 |
 | Node.js | упаковщики и скрипты | 22.x |
 | picotool | образ банка, запись через BOOTSEL | 2.3.0 |
 | OpenOCD | запись по SWD, щуп CMSIS-DAP | 0.12.0+dev |
 
-Скрипты ищут picotool и OpenOCD там, куда их ставит расширение Raspberry
-Pi Pico для VS Code: `%USERPROFILE%\.pico-sdk\picotool` и
-`%USERPROFILE%\.pico-sdk\openocd`. Там же лежит и CMake 4.3.4:
-`%USERPROFILE%\.pico-sdk\cmake\v4.3.4\bin`.
+picotool, OpenOCD и CMake 4.3.4 скрипты ищут там, куда их ставит
+расширение Raspberry Pi Pico для VS Code: `%USERPROFILE%\.pico-sdk\picotool`,
+`%USERPROFILE%\.pico-sdk\openocd`, `%USERPROFILE%\.pico-sdk\cmake\v4.3.4\bin`.
 
-TinyUSB, ymfm, FatFs и разборщик HID лежат в `backend/lib/`, качать их не
-нужно. FreeRTOS-Kernel, SDL2 и libxmp (эталон для тестов) CMake
-загружает сам при первой конфигурации:
-
-- хостовая сборка кладёт их в `.deps32/` в корне - намеренно вне `build/`,
-  чтобы удаление `build/` с последующей пересборкой не требовало сети;
-- прошивка кладёт FreeRTOS-Kernel в `build/zc/_deps/`, поэтому после
-  удаления `build/` ей снова нужна сеть.
+Библиотеки из `backend/lib/` уже в репозитории. FreeRTOS-Kernel, SDL2 и
+libxmp CMake скачает сам при первой конфигурации: хостовая сборка кладёт
+их в `.deps32/` в корне (переживает удаление `build/`), прошивка -
+FreeRTOS-Kernel в `build/rp2350/_deps/` (после удаления `build/` снова
+нужна сеть).
 
 ## Полная сборка
 
 Порядок с нуля:
 
-1. хостовая сборка с тестами - из неё берутся `sf2bake.exe` для выпечки
-   банков и `config_example.exe` для примеров настроек
-   ([Сборка по частям](#сборка-по-частям));
-2. выпечка банков, один раз - `node scripts/tools/bake_banks.js`
+1. хостовая сборка с тестами ([Сборка по частям](#сборка-по-частям)) - из
+   неё нужны `sf2bake.exe` и `config_example.exe`;
+2. один раз - конвертация банков
    ([ниже](#перед-первой-сборкой-исходники-банков));
 3. `scripts\build.bat`.
 
-```
-scripts\build.bat
-```
-
-Собирает прошивку и обе программы Z80 и раскладывает результат:
+`build.bat` собирает прошивку и обе программы Z80 и раскладывает результат:
 
 ```
 release/
+  README.txt PLAYER.txt SETTINGS.txt  описание для пользователя
   ugly.$c  ugly.sna  UMPLAYER.WMF   программы для Спектрума
   example/   три set_config_*.txt        примеры настроек под три машины
   picard/    soundsinth.uf2, bank.uf2    прошивка платы и банк
@@ -98,38 +86,35 @@ SD/WC/UMPLAYER.WMF                       тот же плагин на карт�
 build/sd.img                             образ SD-карты из SD/
 ```
 
-Банки в `banks/` кладёт не сборка, а `node scripts/tools/bake_banks.js` - сборка
-только делает из GeneralUser файл `bank.uf2` и добавляет лицензии.
-
-Примеры настроек пишет `config_example.exe` тем же кодом, каким их пишет
-плата. Без хостовой сборки `build.bat` останавливается на этом шаге.
+Банки `.ssb` сборка не создаёт: она только делает `bank.uf2` из
+GeneralUser и добавляет лицензии. Примеры настроек пишет
+`config_example.exe` - без хостовой сборки `build.bat` на этом шаге
+остановится.
 
 ### Перед первой сборкой: исходники банков
 
-`.sf2` в репозитории нет - их надо скачать и положить в `SF2/` с точными
-именами `GeneralUser-GS.sf2`, `SGM-V2.01.sf2` и
-`Timbres of Heaven (XGM) 4.00(G).sf2`, после чего один раз запустить
-выпечку. Откуда брать - [docs/banks.md](banks.md).
+Скачайте `.sf2` в `SF2/` с точными именами `GeneralUser-GS.sf2`,
+`SGM-V2.01.sf2` и `Timbres of Heaven (XGM) 4.00(G).sf2` и один раз
+запустите `node scripts/tools/bake_banks.js`. Откуда брать - в
+[docs/banks.md](banks.md).
 
-Без этого шага сборка проходит, но релиз выходит без банков, а `.mid` не
-играет: файл `bank.uf2` не из чего собрать. Об этом сборка говорит
-строкой `no banks\GeneralUser-GS.ssb`.
+Без этого сборка пройдёт, но без банков, и `.mid` играть не будет. Сборка
+предупредит строкой `no banks\GeneralUser-GS.ssb`.
 
 ## Сборка по частям
 
-Прошивка - корневой проект, сборка ARM-кросскомпилятором:
+**Прошивка** - корневой проект, ARM-кросскомпилятор:
 
 ```
-cmake -S . -B build/zc -G Ninja
-cmake --build build/zc -j 8
+cmake -S . -B build/rp2350 -G Ninja
+cmake --build build/rp2350 -j 8
 ```
 
-Результат - `build/zc/soundsinth_firmware.uf2` и `.elf`.
+Результат - `build/rp2350/soundsinth_firmware.uf2` и `.elf`.
 
-Хостовая сборка - отдельный самостоятельный проект: движок собирается из
-тех же исходников, но компилятором для ПК. Сюда входят плеер `pc_player`,
-набор тестов и инструменты: препроцессор звуковых банков `sf2bake` и
-`config_example`:
+**Хостовая сборка** - отдельный проект: тот же движок под ПК, плеер
+`pc_player`, тесты и инструменты `sf2bake` и `config_example` (последние
+только с `-DSOUNDSINTH_BUILD_TESTS=ON`):
 
 ```
 cmake -S backend/ports/pc -B build/pc -A Win32 -DSOUNDSINTH_BUILD_TESTS=ON
@@ -137,74 +122,67 @@ cmake --build build/pc --config Release -j 8
 build/pc/tests/Release/soundsinth_tests.exe
 ```
 
-Параметр `-A Win32` собирает 32-битные программы: память в них считается
-так же, как на плате. 64-битной сборки нет. Инструменты собираются только
-с `-DSOUNDSINTH_BUILD_TESTS=ON`.
+`-A Win32` обязателен: в 32-битной сборке указатель 4 байта, как на плате,
+и память считается одинаково. 64-битной сборки нет. С прошивкой в одну
+конфигурацию CMake её не объединить: ARM-компилятор и MSVC в одном
+проходе несовместимы.
 
-Разделение не косметическое: CMake допускает один набор инструментов на
-один проход configure, а ARM-кросскомпилятор и MSVC в одной конфигурации
-несовместимы.
-
-Сторона Z80 - SDCC и командные файлы, CMake там не используется:
+**Сторона Z80** - SDCC и командные файлы, без CMake:
 
 ```
 scripts\build_plugin.bat      ->  release\UMPLAYER.WMF и SD\WC\UMPLAYER.WMF
 scripts\build_trdos.bat       ->  release\ugly.$c, release\ugly.sna
-scripts\build_config_rom.bat  ->  ПЗУ конфигуратора
+scripts\build_config_rom.bat  ->  ПЗУ Setup Utility
 scripts\build_nav_rom.bat     ->  ПЗУ меню образов дисков
 scripts\build_z80fw.bat       ->  тесты библиотеки для эмулятора
 ```
 
-ПЗУ конфигуратора и меню образов дисков входят в прошивку: скрипты пишут
-их заголовками `rom_image_config.h` и `rom_image_nav.h` в
-`backend/ports/rp2350/hostlink/rom_images/`. Заголовки лежат в
-репозитории, и `build.bat` их не пересобирает. После правки
-`frontend/config_rom/` или `frontend/nav_rom/` запустить нужный скрипт, а
-затем собрать прошивку - иначе в неё попадёт прежний образ.
-
-`build_plugin.bat` кладёт копию плагина в `SD\WC\`, этот каталог должен
+`build_plugin.bat` пишет копию плагина в `SD\WC\` - каталог должен
 существовать.
+
+**Внимание:** ПЗУ Setup Utility и меню образов дисков входят в прошивку
+заголовками `rom_image_config.h` и `rom_image_nav.h` в
+`backend/ports/rp2350/hostlink/rom_images/`. Они хранятся в репозитории, и
+`build.bat` их не пересобирает. После правки `frontend/config_rom/` или
+`frontend/nav_rom/` сначала запустите нужный скрипт, потом собирайте
+прошивку - иначе в ней останется прежний образ.
 
 ## Запись на плату
 
 ```
-scripts\flash_zc.cmd             собрать и записать прошивку по SWD
-scripts\flash_zc.cmd bootsel     то же через кнопку BOOTSEL
+scripts\flash.cmd                собрать и записать прошивку по SWD
+scripts\flash.cmd bootsel        то же через кнопку BOOTSEL
 scripts\flash_bank.cmd           записать банк отдельной областью
 scripts\flash_bank.cmd <файл>    записать другой банк .ssb
 ```
 
-`flash_zc.cmd` собирает прошивку в `build/zc` и записывает её: по умолчанию
-по SWD из `.elf` через OpenOCD, с аргументом `bootsel` - `.uf2` через
-picotool, когда плата в режиме BOOTSEL. `flash_plain.cmd` делает то же в
-каталоге `build/plain`; образ получается тот же, потому что Z-Controller
-теперь включается настройкой, а не сборкой.
+`flash.cmd` собирает прошивку в `build/rp2350`, затем пишет `.elf` по SWD
+через OpenOCD или, с `bootsel`, `.uf2` через picotool (плата в режиме
+BOOTSEL).
 
 `flash_bank.cmd` пишет банк по SWD, по умолчанию
-`release\banks\GeneralUser-GS.ssb`; это занимает минуты. Банк лежит во
-флеш-памяти выше 1 МБ, и обычная запись прошивки его не затрагивает -
-перезаписывать после каждой сборки не нужно.
+`release\banks\GeneralUser-GS.ssb`, это занимает минуты. Банк лежит во
+флеш-памяти выше 1 МБ, запись прошивки его не трогает - после каждой
+сборки перезаписывать не нужно.
 
 ## Проверка
+
+Тесты запускайте из корня репозитория: они читают модули из
+`SD/test_music/` и образ карты `build/sd.img` (`scripts\build_sd.bat`).
 
 ```
 build/pc/tests/Release/soundsinth_tests.exe
 ```
 
-Запускать из корня репозитория: тесты читают модули из `SD/test_music/`,
-а тест FatFs - образ карты `build/sd.img` (`scripts\build_sd.bat`).
-
-После правок движка к нему добавляется побайтовое сравнение рендеринга:
+После правок движка сравните рендер побайтно с рендером до правки
+(`pc_player` так же рендерит `.mid`, `.vgm` и `.vgz`):
 
 ```
 build/pc/app/Release/pc_player.exe --play-file SD/test_music/it/trch-mus__v32.it --render-wav out.wav
 ```
 
-`pc_player` так же рендерит `.mid`, `.vgm` и `.vgz`. Результат
-сравнивается побайтно с рендерингом до правки. Сравнивать сами
-`.bin`/`.elf` для этого нельзя: перемещение файлов меняет порядок объектных
-модулей при компоновке, и содержимое расходится без единой смысловой
-правки.
+Сравнивать `.bin`/`.elf` для этого нельзя: порядок объектных модулей при
+компоновке меняется и без смысловых правок.
 
-Линтер clang-tidy по коду платы - `node scripts/tools/lint.js`, ему нужна
-собранная прошивка `build/zc` ([scripts/README.md](../scripts/README.md)).
+Линтер clang-tidy по коду платы - `node scripts/tools/lint.js`, нужна
+собранная прошивка в `build/rp2350` ([scripts/README.md](../scripts/README.md)).

@@ -7,10 +7,10 @@
 #include <vector>
 
 #include "core/model/amiga_period.h"
-#include "core/formats/load_stats.h"
+#include "core/tracker/load_stats.h"
 #include "core/model/song.h"
-#include "core/formats/mod.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/mod.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -106,16 +106,16 @@ void test_panning_heuristics() {
         file[1084 + (5 * 4 + 0) * 4 + 3] = c.param1;
         file[1084 + (6 * 4 + 0) * 4 + 2] = c.fx2;
         file[1084 + (6 * 4 + 0) * 4 + 3] = c.param2;
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
         const char* error = nullptr;
-        CHECK(formats::mod::load(mbs.as_byte_source(), mem, song, &error));
+        CHECK(tracker::mod::load(mbs.as_byte_source(), mem, song, &error));
         CHECK_EQ(song.quirks & kMask, c.expected);
         if (c.fx1 == 0xE) {
-            patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                           song.patterns[0].channel_count);
+            codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                        song.patterns[0].channel_count);
             PatternCell cells[4];
             reader.read_row(5, cells);
             CHECK(cells[0].effect.type == Effect::SetPanning4Bit);
@@ -157,14 +157,14 @@ void test_synthetic_exact() {
     std::printf("test_mod_loader_synthetic_exact\n");
 
     const std::vector<uint8_t> file = build_synthetic_mod();
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
 
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::mod::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::mod::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
 
@@ -194,8 +194,8 @@ void test_synthetic_exact() {
 
     // Паттерн: распаковать и сверить те ячейки, что были заданы.
     CHECK(song.patterns[0].psram_offset != soundsinth::model::Pattern::kInvalidOffset);
-    patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                   song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                song.patterns[0].channel_count);
 
     soundsinth::model::PatternCell row_cells[4];
     reader.read_row(0, row_cells);
@@ -255,11 +255,11 @@ void test_patterns_past_song_length() {
         if (c.second_pattern) file.insert(file.begin() + 1084 + 1024, 1024, 0);
         file[953] = c.order1;
         file[954] = c.order2;
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        CHECK(formats::mod::load(mbs.as_byte_source(), mem, song, nullptr));
+        CHECK(tracker::mod::load(mbs.as_byte_source(), mem, song, nullptr));
         CHECK_EQ(song.pattern_count, c.patterns);
         CHECK_EQ(song.order_count, static_cast<uint16_t>(1));
         if (c.patterns == 2 || !c.second_pattern) {
@@ -285,13 +285,13 @@ void test_real_small_file_smoke() {
     std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(file.size() > 1084);
 
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::mod::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::mod::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
     if (ok) {
@@ -357,14 +357,14 @@ struct ModLoaded {
     bool ok = false;
     explicit ModLoaded(const std::vector<uint8_t>& f) {
         memory::track_memory_create(mem);
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         const char* err = nullptr;
-        ok              = formats::mod::load(src.as_byte_source(), mem, song, &err);
+        ok              = tracker::mod::load(src.as_byte_source(), mem, song, &err);
     }
     ~ModLoaded() { memory::track_memory_destroy(mem); }
     soundsinth::model::PatternCell cell(uint16_t row, uint8_t ch) {
         const soundsinth::model::Pattern& pat = song.patterns[0];
-        patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         soundsinth::model::PatternCell cells[64];
         reader.read_row(row, cells);
         return cells[ch];
@@ -585,8 +585,8 @@ void test_sample_fail_reasons() {
         memory::track_memory_create(mem);
         Song song;
         const uint32_t size = static_cast<uint32_t>(f.size()) - (c == Case::Truncated ? 4u : 0u);
-        formats::MemoryByteSource src(f.data(), size);
-        const bool loaded = formats::mod::load(src.as_byte_source(), mem, song, nullptr, true);
+        io::MemoryByteSource src(f.data(), size);
+        const bool loaded = tracker::mod::load(src.as_byte_source(), mem, song, nullptr, true);
         CHECK(loaded);
         if (!loaded) {
             memory::track_memory_destroy(mem);
@@ -604,7 +604,7 @@ void test_sample_fail_reasons() {
         const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         const char* reason         = nullptr;
         const uint16_t index       = c == Case::BadIndex ? song.sample_count : 0;
-        CHECK(!formats::mod::load_sample_pcm(src.as_byte_source(), mem, song, index, &reason));
+        CHECK(!tracker::mod::load_sample_pcm(src.as_byte_source(), mem, song, index, &reason));
         CHECK(reason != nullptr);
         if (reason != nullptr) {
             const char* want = c == Case::NoPsram       ? "PSRAM exhausted"
@@ -629,9 +629,9 @@ void test_full_load_counts_failures() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()) - cut);
-        CHECK(formats::mod::load(src.as_byte_source(), mem, song, nullptr));
-        const soundsinth::model::TrackerLoadStats& ls = soundsinth::model::g_tracker_load_stats;
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()) - cut);
+        CHECK(tracker::mod::load(src.as_byte_source(), mem, song, nullptr));
+        const soundsinth::tracker::TrackerLoadStats& ls = soundsinth::tracker::g_tracker_load_stats;
         CHECK_EQ(ls.samples_failed, static_cast<uint16_t>(cut == 0 ? 0 : 1));
         CHECK_EQ(memory::sample_cache_find(mem.sample_cache, 0) == nullptr, cut != 0);
         if (cut != 0) {
@@ -656,9 +656,9 @@ void test_source_end_matches_file_size() {
         memory::track_memory_create(mem);
         Song song;
         const uint32_t size = static_cast<uint32_t>(f.size()) - missing;
-        formats::MemoryByteSource src(f.data(), size);
-        CHECK(formats::mod::load(src.as_byte_source(), mem, song, nullptr, true));
-        const uint32_t end = soundsinth::model::g_tracker_load_stats.source_end;
+        io::MemoryByteSource src(f.data(), size);
+        CHECK(tracker::mod::load(src.as_byte_source(), mem, song, nullptr, true));
+        const uint32_t end = soundsinth::tracker::g_tracker_load_stats.source_end;
         CHECK_EQ(end - size, missing);
         memory::track_memory_destroy(mem);
     }

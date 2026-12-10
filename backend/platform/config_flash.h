@@ -7,9 +7,9 @@
 // инструментов и выше прошивки. Туда не пишет ни заливка прошивки, ни
 // заливка банка, поэтому настройки переживают оба обновления.
 //
-// Запись зовётся ОДИН раз при старте, до подъёма шины и второго ядра:
-// пока идёт стирание, XIP недоступен, и всё, что исполняется из флеша,
-// встало бы. Из работающей машины это звать нельзя.
+// Запись - только когда второе ядро и DMA стоят: при старте или на выходе
+// из конфигуратора. Пока идёт стирание, XIP недоступен, и всё, что
+// исполняется из флеша, встало бы. Из работающей машины это звать нельзя.
 
 #include <cstdint>
 
@@ -26,14 +26,29 @@ const uint8_t* config_flash_view(uint32_t slot);
 // Стереть гранулу и записать блок. false - не записалось.
 bool config_flash_write(uint32_t slot, const uint8_t* page, uint32_t bytes);
 
-// Области своих ПЗУ: 64 КБ каждая, пишутся гранулами по 4 КБ. Только при
-// загрузке, до второго ядра, как и блоки настроек.
-inline constexpr uint32_t kRomSlots       = 3;
-inline constexpr uint32_t kRomSlotBytes   = 65536;
+// Области образов ПЗУ во флеше: пишутся гранулами по 4 КБ, только при
+// загрузке, до второго ядра, как и блоки настроек. Годность области
+// ведёт оглавление, платформа только хранит.
+enum class RomArea : uint8_t { Divmmc, Slot1, Slot2, Rhythm, Count };
+inline constexpr uint32_t kRomAreas       = static_cast<uint32_t>(RomArea::Count);
 inline constexpr uint32_t kRomSectorBytes = 4096;
-// Область на чтение по месту; nullptr - нет такой или платформа не умеет.
-const uint8_t* rom_slot_view(uint32_t slot);
-// Стереть и записать гранулу sector (0..15) области slot.
-bool rom_slot_write(uint32_t slot, uint32_t sector, const uint8_t* data);
+// Длины по порядку RomArea: ПЗУ DivMMC, два своих ПЗУ Пентагона, ударные
+// YM2608.
+inline constexpr uint32_t kRomAreaBytes[kRomAreas] = {8192, 65536, 65536, 8192};
+inline constexpr uint32_t kRomSlots                = 2;
+inline constexpr uint32_t kRomSlotBytes            = 65536;
+inline constexpr uint32_t rom_area_bytes(RomArea a) {
+    return kRomAreaBytes[static_cast<uint32_t>(a)];
+}
+// Область на чтение по месту; nullptr - платформа не умеет.
+const uint8_t* rom_area_view(RomArea a);
+// Стереть и записать гранулу sector области a.
+bool rom_area_write(RomArea a, uint32_t sector, const uint8_t* data);
+
+// Оглавление областей: начало своей гранулы, kRomIndexBytes байт.
+inline constexpr uint32_t kRomIndexBytes = 256;
+const uint8_t* rom_index_view();
+// Стереть гранулу оглавления и записать index (kRomIndexBytes).
+bool rom_index_write(const uint8_t* index);
 
 } // namespace platform

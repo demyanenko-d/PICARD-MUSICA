@@ -14,13 +14,13 @@
 #include <set>
 #include <vector>
 
-#include "core/engine/song_duration.h"
-#include "core/engine/tracker_engine.h"
-#include "core/formats/it.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/sequencer/song_duration.h"
+#include "core/sequencer/tracker_engine.h"
+#include "core/tracker/it.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "player/load/sample_prefetch.h"
 #include "core/memory/track_memory.h"
 
@@ -71,7 +71,7 @@ void on_tick(void* user, uint16_t order_pos, const uint16_t* sample_indices, uin
     }
 }
 
-using LoadFn = bool (*)(formats::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
+using LoadFn = bool (*)(io::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
 
 void check_tick_observer(LoadFn load, const char* path, uint32_t frames) {
     const std::vector<uint8_t> bytes = read_whole_file(path);
@@ -83,7 +83,7 @@ void check_tick_observer(LoadFn load, const char* path, uint32_t frames) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
     if (!load(src.as_byte_source(), mem, song, &err, false)) {
         CHECK(false);
@@ -111,7 +111,7 @@ void check_tick_observer(LoadFn load, const char* path, uint32_t frames) {
     // Кусками по буферу, как на плате.
     constexpr uint32_t kChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES;
     std::vector<int32_t> mix_l(kChunk), mix_r(kChunk);
-    mixbus::SoundSource* s = eng.as_sound_source();
+    soundsinth::audio::SoundSource* s = eng.as_sound_source();
     for (uint32_t done = 0; done < frames; done += kChunk) {
         std::fill(mix_l.begin(), mix_l.end(), 0);
         std::fill(mix_r.begin(), mix_r.end(), 0);
@@ -146,11 +146,11 @@ void check_tick_observer(LoadFn load, const char* path, uint32_t frames) {
 // а тот случай, ради которого карта заводится.
 void test_tick_observer_reports_live_voices_and_position() {
     std::printf("test_tick_observer_reports_live_voices_and_position\n");
-    check_tick_observer(&formats::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100 * 20);
-    check_tick_observer(&formats::it::load, "SD/test_music/it/00009.it", 44100 * 20);
-    check_tick_observer(&formats::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100 * 20);
+    check_tick_observer(&tracker::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100 * 20);
+    check_tick_observer(&tracker::it::load, "SD/test_music/it/00009.it", 44100 * 20);
+    check_tick_observer(&tracker::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100 * 20);
     // Упирается в потолок голосов: 64 канала и фоновые голоса NNA. На всю длину.
-    check_tick_observer(&formats::it::load, "music/src/it/smoke/filt_ace-light.it", 0);
+    check_tick_observer(&tracker::it::load, "music/src/it/smoke/filt_ace-light.it", 0);
 }
 
 // Поканальная телеметрия: нота и громкость каждого канала. Их показывают
@@ -184,7 +184,7 @@ uint32_t check_channel_telemetry(LoadFn load, const char* path, uint32_t frames)
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
     if (!load(src.as_byte_source(), mem, song, &err, false)) {
         CHECK(false);
@@ -198,7 +198,7 @@ uint32_t check_channel_telemetry(LoadFn load, const char* path, uint32_t frames)
 
     constexpr uint32_t kChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES;
     std::vector<int32_t> mix_l(kChunk), mix_r(kChunk);
-    mixbus::SoundSource* s = eng.as_sound_source();
+    soundsinth::audio::SoundSource* s = eng.as_sound_source();
     for (uint32_t done = 0; done < frames; done += kChunk) {
         std::fill(mix_l.begin(), mix_l.end(), 0);
         std::fill(mix_r.begin(), mix_r.end(), 0);
@@ -248,9 +248,9 @@ void check_mod_panning(const char* path, uint32_t frames) {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
         const char* err = nullptr;
-        if (!formats::mod::load(src.as_byte_source(), mem, song, &err, false)) {
+        if (!tracker::mod::load(src.as_byte_source(), mem, song, &err, false)) {
             CHECK(false);
             memory::track_memory_destroy(mem);
             return;
@@ -258,7 +258,7 @@ void check_mod_panning(const char* path, uint32_t frames) {
         engine::TrackerEngine eng(song, mem, r.percent);
         constexpr uint32_t kChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES;
         std::vector<int32_t> mix_l(kChunk), mix_r(kChunk);
-        mixbus::SoundSource* s = eng.as_sound_source();
+        soundsinth::audio::SoundSource* s = eng.as_sound_source();
         for (uint32_t done = 0; done < frames; done += kChunk) {
             std::fill(mix_l.begin(), mix_l.end(), 0);
             std::fill(mix_r.begin(), mix_r.end(), 0);
@@ -293,10 +293,10 @@ void test_no_loader_sets_hermite() {
     const struct {
         const char* dir;
         LoadFn load;
-    } formats_[]    = {{"SD/test_music/mod", &formats::mod::load},
-                       {"SD/test_music/s3m", &formats::s3m::load},
-                       {"SD/test_music/xm", &formats::xm::load},
-                       {"SD/test_music/it", &formats::it::load}};
+    } formats_[]    = {{"SD/test_music/mod", &tracker::mod::load},
+                       {"SD/test_music/s3m", &tracker::s3m::load},
+                       {"SD/test_music/xm", &tracker::xm::load},
+                       {"SD/test_music/it", &tracker::it::load}};
     uint32_t loaded = 0;
     for (const auto& fmt : formats_) {
         std::error_code ec;
@@ -305,7 +305,7 @@ void test_no_loader_sets_hermite() {
             memory::TrackMemory mem;
             memory::track_memory_create(mem);
             soundsinth::model::Song song;
-            formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+            io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
             if (fmt.load(src.as_byte_source(), mem, song, nullptr, true)) {
                 CHECK((song.quirks & soundsinth::model::kQuirkHermiteInterpolation) == 0);
                 ++loaded;
@@ -325,12 +325,12 @@ std::vector<int32_t> render_file(LoadFn load, const char* path, uint32_t frames,
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     if (load(src.as_byte_source(), mem, song, nullptr, false)) {
         engine::TrackerEngine eng(song, mem, 100, mod_steps);
         constexpr uint32_t kChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES;
         std::vector<int32_t> l(kChunk), r(kChunk);
-        mixbus::SoundSource* s = eng.as_sound_source();
+        soundsinth::audio::SoundSource* s = eng.as_sound_source();
         for (uint32_t done = 0; done < frames; done += kChunk) {
             std::fill(l.begin(), l.end(), 0);
             std::fill(r.begin(), r.end(), 0);
@@ -351,19 +351,19 @@ std::vector<int32_t> render_file(LoadFn load, const char* path, uint32_t frames,
 void test_mod_steps_chain() {
     std::printf("test_mod_steps_chain\n");
     const char* const mod            = "SD/test_music/mod/00.mod";
-    const std::vector<int32_t> steps = render_file(&formats::mod::load, mod, 44100 * 5, true);
+    const std::vector<int32_t> steps = render_file(&tracker::mod::load, mod, 44100 * 5, true);
     if (steps.empty()) {
         std::printf("  SKIP (file not found): %s\n", mod);
         return;
     }
     engine::voice_set_hold_render(true);
-    const std::vector<int32_t> hold = render_file(&formats::mod::load, mod, 44100 * 5, false);
+    const std::vector<int32_t> hold = render_file(&tracker::mod::load, mod, 44100 * 5, false);
     engine::voice_set_hold_render(false);
-    const std::vector<int32_t> linear = render_file(&formats::mod::load, mod, 44100 * 5, false);
+    const std::vector<int32_t> linear = render_file(&tracker::mod::load, mod, 44100 * 5, false);
     CHECK(steps == hold);
     CHECK(steps != linear);
     const char* const xm = "SD/test_music/xm/001.xm";
-    CHECK(render_file(&formats::xm::load, xm, 44100 * 2, true) == render_file(&formats::xm::load, xm, 44100 * 2, false));
+    CHECK(render_file(&tracker::xm::load, xm, 44100 * 2, true) == render_file(&tracker::xm::load, xm, 44100 * 2, false));
 }
 
 void test_channel_telemetry_moves() {
@@ -371,15 +371,15 @@ void test_channel_telemetry_moves() {
     // На обычном материале нота по каналам ходит. Одно значение на все
     // четыре канала за двадцать секунд означало бы мёртвую телеметрию, а
     // её показывают экраны внешних плееров.
-    const uint32_t mod_total = check_channel_telemetry(&formats::mod::load, "SD/test_music/mod/00.mod", 44100 * 20);
+    const uint32_t mod_total = check_channel_telemetry(&tracker::mod::load, "SD/test_music/mod/00.mod", 44100 * 20);
     if (mod_total != 0) CHECK(mod_total > 8);
-    const uint32_t it_total = check_channel_telemetry(&formats::it::load, "SD/test_music/it/00009.it", 44100 * 20);
+    const uint32_t it_total = check_channel_telemetry(&tracker::it::load, "SD/test_music/it/00009.it", 44100 * 20);
     if (it_total != 0) CHECK(it_total > 8);
 
     // Здесь по одной ноте на канал - свойство файла: во всём модуле один-единственный период 214 и нота стоит в
     // 178 ячейках из 5120. Собран из длинных кусков, высоту им не меняют.
     // Экран плеера на нём стоит, и это не поломка.
-    const uint32_t one_note = check_channel_telemetry(&formats::mod::load, "music/src/mod/is_there_anything.mod", 44100 * 20);
+    const uint32_t one_note = check_channel_telemetry(&tracker::mod::load, "music/src/mod/is_there_anything.mod", 44100 * 20);
     if (one_note != 0) CHECK_EQ(one_note, 4u);
 }
 

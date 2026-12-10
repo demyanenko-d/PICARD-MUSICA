@@ -20,4 +20,34 @@ SECTIONS
     } AT> FLASH
     __bdi_code_source__ = LOADADDR(.bdi_code);
     ASSERT(__bdi_code_end__ <= bus_divmmc_ram + 0x20000, "BDI code does not fit into DivMMC banks 8-15")
+
+    /* Пул арены трека и окно сменного кода в его верхе: вместе 96 КБ
+       подряд, kResidentMetadataBytes. Код, загружаемый в окно, лежит во
+       флеше и собран на один адрес; platform::hot_code_load копирует
+       нужный при открытии трека, и арена этого трека кончается у окна.
+       Вместе эти объекты не играют, ссылок между ними нет (NOCROSSREFS).
+
+       Секции стоят здесь, до .data: она забрала бы .text объекта OPM
+       раньше. HOT_WINDOW_BYTES - kHotWindowBytes из track_memory.h;
+       расхождение с константами ядра ловит resident_storage_acquire. */
+    HOT_WINDOW_BYTES = 0x4000;
+    .arena_pool (NOLOAD) : {
+        . = ALIGN(16);
+        __arena_pool_start__ = .;
+        . += 0x18000 - HOT_WINDOW_BYTES;
+    } > RAM
+    __hot_window_start__ = __arena_pool_start__ + 0x18000 - HOT_WINDOW_BYTES;
+    __hot_window_end__ = __arena_pool_start__ + 0x18000;
+    OVERLAY __hot_window_start__ : NOCROSSREFS
+    {
+        .hot_z80 { *(.hotswap.z80*) }
+        .hot_opm { *libymfm.a:ymfm_opm.cpp.obj(.text*) *(.hotswap.opm*) }
+        .hot_m68k { *(.hotswap.m68k*) }
+    } > RAM AT> FLASH
+    /* Счётчик RAM - за конец окна: последние 8 байт окна занимает эта
+       секция, код окна в них не заходит. */
+    .hot_window_end (__hot_window_end__ - 8) (NOLOAD) : {
+        . += 8;
+    } > RAM
+    ASSERT(SIZEOF(.hot_z80) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_opm) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_m68k) <= HOT_WINDOW_BYTES - 8, "a tenant of the swap-code window is larger than the window")
 }

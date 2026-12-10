@@ -5,15 +5,7 @@
 
 #include "platform/memory.h"
 
-#include "core/model/song.h"
-
 namespace soundsinth::memory {
-
-// Типы резидентной арены: выравнивание не строже базы.
-static_assert(alignof(soundsinth::model::Instrument) <= kArenaBaseAlign && alignof(soundsinth::model::SampleDescriptor) <= kArenaBaseAlign &&
-                  alignof(soundsinth::model::Pattern) <= kArenaBaseAlign && alignof(soundsinth::model::Envelope) <= kArenaBaseAlign &&
-                  alignof(soundsinth::model::KeymapRange) <= kArenaBaseAlign,
-              "the arena type is aligned stricter than the base");
 
 void track_memory_create(TrackMemory& mem) {
     arena_init(mem.resident, platform::resident_storage_acquire(kResidentMetadataBytes), kResidentMetadataBytes);
@@ -37,11 +29,17 @@ void track_memory_poison(TrackMemory& mem) {
     psram_poison_track(mem.psram);
 }
 
+bool track_hot_code(TrackMemory& mem, platform::HotCode which) {
+    if (!arena_hold_top(mem.resident, kHotWindowBytes)) return false;
+    platform::hot_code_load(which);
+    return true;
+}
+
 void track_memory_reset_for_new_track(TrackMemory& mem) {
     arena_reset(mem.resident);
     mem.bank_table = nullptr;
 
-    // Буфер сценариев не трогается, только освобождается: движок прошлого
+    // Временный буфер не трогается, только освобождается: движок прошлого
     // трека снесён, следующий загрузчик перезапишет содержимое раньше, чем
     // его кто-то прочитает.
     mem.scratch.tenant = Scratch::None;

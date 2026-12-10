@@ -6,9 +6,13 @@
 // хостовая не собиралась бы.
 
 #include "devices/hal/bus_worker.h"
-#include "devices/hal/z80_ports.h"
+#include "devices/hal/z80_dos.h"
 
 uint8_t* devices::hal::z80_nav_page() {
+    return nullptr;
+}
+
+uint8_t* devices::hal::z80_nav_data() {
     return nullptr;
 }
 
@@ -43,6 +47,8 @@ void devices::hal::bus_worker_unlock(uint32_t) {}
 bool devices::hal::z80_port_dos_cell(uint8_t, const uint8_t*) {
     return false;
 }
+
+void devices::hal::z80_port_dos_route(uint8_t, const uint8_t*) {}
 
 void devices::hal::z80_port_dos_on_read_done(PortReadDoneFn fn) {
     (void)fn;

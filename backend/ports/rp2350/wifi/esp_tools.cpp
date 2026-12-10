@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Терминал модуля Wi-Fi в конфигураторе. В этом режиме задача модуля к
 // сети не подключается и занята только им. Состояние экрана лежит в
-// кольце тела ответа в PSRAM: без сети оно свободно.
+// кольце тела ответа: без сети оно свободно.
 
 #include <cinttypes>
 #include <cstdio>
@@ -16,19 +16,23 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
-#include "player/config/config_tools.h"
-#include "player/config/tool_wifi.h"
+#include "setup/ui/tool_screen.h"
+#include "setup/tools/tool_wifi.h"
 
+#include "wifi/esp_link.h"
 #include "wifi/esp_link_internal.h"
 
 namespace rp2350::wifi {
 namespace {
 
-using namespace soundsinth::config;
+using namespace setup::ui;
+using namespace setup::tools;
 
 constexpr uint32_t kTickMs    = 5;
 constexpr uint32_t kRedrawMs  = 50;
 constexpr uint32_t kPollBytes = 64;
+
+static_assert(sizeof(AtTerminal) <= kToolsRingBytes, "the AT terminal fits the tools ring");
 
 AtTerminal* s_term = nullptr;
 bool s_open        = false;
@@ -49,9 +53,10 @@ void term_draw(ToolScreen& scr) {
 // на AT молчит, но отвечает на синхронизацию esptool: пакет SLIP, ответ
 // начинается с C0 01 08. Скорость он подбирает по пакету; если подбор не
 // вышел, слушает на скорости своего стартового сообщения - 74880 у ESP8266
-// с кварцем 26 МГц. Ждёт команд до сброса модуля. 0 - не ответил.
+// с кварцем 26 МГц. Ждёт команд до сброса модуля.
 bool rom_sync();
 
+// Скорость, на которой ответил загрузчик; 0 - не ответил.
 uint32_t rom_loader_baud() {
     for (const uint32_t baud : {115200u, 74880u}) {
         link_uart_baud(baud);

@@ -28,9 +28,6 @@ constexpr bool amiga_table_inside_protracker() {
 }
 static_assert(amiga_table_inside_protracker(), "the three Amiga octaves are part of the ProTracker table");
 
-// Период ноты по таблице трёх октав, за её пределами - удвоением по октавам
-// (период вдвое меньше на октаву выше, вдвое больше ниже), с ограничением
-// 16-битным периодом вместо переполнения.
 constexpr uint16_t period_by_octaves(int32_t note) {
     int32_t table_note   = note;
     int32_t octave_shift = 0; // >0 - октав выше таблицы (период делится), <0 - ниже (умножается)

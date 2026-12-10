@@ -3,7 +3,7 @@ REM Build the SD card image: SD\ -> build\sd.img (FAT32, 100 MB).
 REM
 REM ASCII ONLY. cmd reads this file as CP866.
 REM
-REM The image holds Wild Commander with the plugin and SD\test_music.
+REM The image is a copy of SD\: Wild Commander with the plugin, test music.
 REM The PC FatFs test mounts it, emulators take it as the card.
 
 setlocal

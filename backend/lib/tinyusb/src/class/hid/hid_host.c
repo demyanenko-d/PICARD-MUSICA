@@ -1,25 +1,6 @@
 /*
- * The MIT License (MIT)
- *
- * Copyright (c) 2019 Ha Thach (tinyusb.org)
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-FileCopyrightText: Copyright (c) 2019 Ha Thach (tinyusb.org)
+ * SPDX-License-Identifier: MIT
  *
  * This file is part of the TinyUSB stack.
  */
@@ -32,6 +13,7 @@
 #include "host/usbh_pvt.h"
 
 #include "hid_host.h"
+#include "host/soundsinth_diag.h"
 
 // Level where CFG_TUSB_DEBUG must be at least for this driver is logged
 #ifndef CFG_TUH_HID_LOG_LEVEL
@@ -83,6 +65,17 @@ TU_ATTR_WEAK void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
 
 TU_ATTR_WEAK void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *report, uint16_t len) {
   (void) dev_addr; (void) idx; (void) report; (void) len;
+}
+
+TU_ATTR_WEAK void tuh_hid_report_failed_cb(uint8_t dev_addr, uint8_t idx, xfer_result_t result) {
+  // keep polling after a transient error, as an application does from tuh_hid_report_received_cb(). A stalled
+  // endpoint stays halted until a CLEAR_FEATURE(ENDPOINT_HALT), and an aborted transfer was cancelled: no re-arm.
+  // The re-arm can still be refused by the host controller, which only stops polling: log it, never trap.
+  if (result != XFER_RESULT_STALLED && result != XFER_RESULT_ABORTED) {
+    if (!tuh_hid_receive_report(dev_addr, idx)) {
+      TU_LOG_DRV("  [idx=%u] re-arm after a failed report failed\r\n", idx);
+    }
+  }
 }
 
 TU_ATTR_WEAK void tuh_hid_report_sent_cb(uint8_t dev_addr, uint8_t idx, uint8_t const* report, uint16_t len) {
@@ -382,13 +375,13 @@ static bool hidh_set_idle(uint8_t daddr, uint8_t itf_num, uint16_t idle_rate,
 // Check if HID interface is ready to receive report
 bool tuh_hid_receive_ready(uint8_t dev_addr, uint8_t idx) {
   hidh_interface_t* p_hid = get_hid_itf(dev_addr, idx);
-  TU_VERIFY(p_hid);
+  TU_VERIFY(p_hid && p_hid->ep_in);
   return !usbh_edpt_busy(dev_addr, p_hid->ep_in);
 }
 
 bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {
   hidh_interface_t* p_hid = get_hid_itf(daddr, idx);
-  TU_VERIFY(p_hid);
+  TU_VERIFY(p_hid && p_hid->ep_in); // no IN endpoint, or it was not opened
   hidh_epbuf_t* epbuf = get_hid_epbuf(idx);
 
   // claim endpoint
@@ -403,7 +396,7 @@ bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {
 }
 bool tuh_hid_receive_abort(uint8_t dev_addr, uint8_t idx) {
   hidh_interface_t* p_hid = get_hid_itf(dev_addr, idx);
-  TU_VERIFY(p_hid);
+  TU_VERIFY(p_hid && p_hid->ep_in);
   return tuh_edpt_abort_xfer(dev_addr, p_hid->ep_in);
 }
 
@@ -464,9 +457,52 @@ bool hidh_deinit(void) {
   return true;
 }
 
-bool hidh_xfer_cb(uint8_t daddr, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
-  (void) result;
+soundsinth_hid_diag_t soundsinth_hid_diag;
 
+// SoundSinth: a stalled interrupt IN stays halted until CLEAR_FEATURE(ENDPOINT_HALT), as Linux usbhid sends it.
+// The endpoint is held claimed meanwhile, so the application's re-arm waits for the clear.
+static void clear_halt_complete(tuh_xfer_t* xfer) {
+  hidh_interface_t* p_hid = get_hid_itf(xfer->daddr, (uint8_t) xfer->user_data);
+  if (p_hid == NULL || p_hid->ep_in == 0) return; // unplugged meanwhile
+  // Clear HALT resets the device's data toggle to DATA0 (USB 2.0 9.4.5): reset the host's to match
+  if (xfer->result == XFER_RESULT_SUCCESS && usbh_edpt_clear_stall(xfer->daddr, p_hid->ep_in)) {
+    soundsinth_hid_diag.halt_cleared++;
+  }
+  (void) usbh_edpt_release(xfer->daddr, p_hid->ep_in);
+}
+
+static void clear_halt(uint8_t daddr, uint8_t idx, uint8_t ep_in) {
+  if (!usbh_edpt_claim(daddr, ep_in)) return;
+  const tusb_control_request_t req = {
+      .bmRequestType_bit = {
+          .recipient = TUSB_REQ_RCPT_ENDPOINT,
+          .type      = TUSB_REQ_TYPE_STANDARD,
+          .direction = TUSB_DIR_OUT
+      },
+      .bRequest = TUSB_REQ_CLEAR_FEATURE,
+      .wValue   = TUSB_REQ_FEATURE_EDPT_HALT,
+      .wIndex   = ep_in,
+      .wLength  = 0
+  };
+  tuh_xfer_t xfer = {
+      .daddr       = daddr,
+      .ep_addr     = 0,
+      .setup       = &req,
+      .buffer      = NULL,
+      .complete_cb = clear_halt_complete,
+      .user_data   = idx
+  };
+  if (!tuh_control_xfer(&xfer)) (void) usbh_edpt_release(daddr, ep_in); // control pipe busy: next stall retries
+}
+
+bool hidh_xfer_cb(uint8_t daddr, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
+  if (result != XFER_RESULT_SUCCESS) {
+    soundsinth_hid_diag.xfer_failed++;
+    soundsinth_hid_diag.xfer_daddr  = daddr;
+    soundsinth_hid_diag.xfer_result = (uint8_t) result;
+  } else if (xferred_bytes == 0) {
+    soundsinth_hid_diag.xfer_empty++;
+  }
   uint8_t const dir = tu_edpt_dir(ep_addr);
   uint8_t const idx = get_idx_by_epaddr(daddr, ep_addr);
 
@@ -475,9 +511,17 @@ bool hidh_xfer_cb(uint8_t daddr, uint8_t ep_addr, xfer_result_t result, uint32_t
   hidh_epbuf_t* epbuf = get_hid_epbuf(idx);
 
   if (dir == TUSB_DIR_IN) {
-    TU_LOG_DRV("  [idx=%u] Get Report callback\r\n", idx);
-    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);
-    tuh_hid_report_received_cb(daddr, idx, epbuf->epin, (uint16_t) xferred_bytes);
+    if (result == XFER_RESULT_SUCCESS) {
+      TU_LOG_DRV("  [idx=%u] Get Report callback\r\n", idx);
+      TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);
+      tuh_hid_report_received_cb(daddr, idx, epbuf->epin, (uint16_t) xferred_bytes);
+    } else {
+      // a failed transfer is not a report: the buffer holds stale data, and a zero length cannot tell it from
+      // the legitimate zero-length reports some devices send
+      TU_LOG_DRV("  [idx=%u] Get Report failed: result=%u\r\n", idx, result);
+      if (result == XFER_RESULT_STALLED) clear_halt(daddr, idx, ep_addr);
+      tuh_hid_report_failed_cb(daddr, idx, result);
+    }
   } else {
     tuh_hid_report_sent_cb(daddr, idx, epbuf->epout, (uint16_t) xferred_bytes);
   }
@@ -490,7 +534,9 @@ void hidh_close(uint8_t daddr) {
     hidh_interface_t* p_hid = &_hidh_itf[i];
     if (p_hid->daddr == daddr) {
       TU_LOG_DRV("  HIDh close addr = %u index = %u\r\n", daddr, i);
-      tuh_hid_umount_cb(daddr, i);
+      if (p_hid->mounted) {
+        tuh_hid_umount_cb(daddr, i); // only an interface the application got tuh_hid_mount_cb() for
+      }
       tu_memclr(p_hid, sizeof(hidh_interface_t));
     }
   }
@@ -499,55 +545,82 @@ void hidh_close(uint8_t daddr) {
 //--------------------------------------------------------------------+
 // Enumeration
 //--------------------------------------------------------------------+
+volatile uint8_t soundsinth_hid_open_fail; // SOUNDSINTH_HID_OPEN_*
+
 uint16_t hidh_open(uint8_t rhport, uint8_t daddr, const tusb_desc_interface_t *desc_itf, uint16_t max_len) {
   (void) rhport;
-  (void) max_len;
+  const uint8_t *desc_end = (const uint8_t *) desc_itf + max_len;
+  soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_SHORT;
 
+  TU_VERIFY(tu_desc_in_bounds((const uint8_t *) desc_itf, desc_end) &&
+              tu_desc_len(desc_itf) >= sizeof(tusb_desc_interface_t), 0);
   TU_VERIFY(TUSB_CLASS_HID == desc_itf->bInterfaceClass, 0);
   TU_LOG_DRV("[%u] HID opening Interface %u\r\n", daddr, desc_itf->bInterfaceNumber);
 
-  // len = interface + hid + n*endpoints
-  const uint16_t drv_len = (uint16_t)(sizeof(tusb_desc_interface_t) + sizeof(tusb_hid_descriptor_hid_t) +
-                                      desc_itf->bNumEndpoints * sizeof(tusb_desc_endpoint_t));
-  TU_ASSERT(drv_len <= max_len, 0);
-  const uint8_t *p_desc = (const uint8_t *)desc_itf;
-
+  // Validate the HID and endpoint descriptors before allocating. A descriptor longer than defined is valid and its
+  // extra bytes are skipped (USB 2.0 9.5), so walk by bLength within max_len.
   // HID descriptor: mostly right after interface descriptor, in some rare case it might be after endpoint descriptors
-  p_desc = tu_desc_next(p_desc);
-  const tusb_hid_descriptor_hid_t *desc_hid;
-  if (tu_desc_type(p_desc) == HID_DESC_TYPE_HID) {
+  const uint8_t                   *p_desc   = tu_desc_next(desc_itf);
+  const tusb_hid_descriptor_hid_t *desc_hid = NULL;
+  if (tu_desc_in_bounds(p_desc, desc_end) && tu_desc_len(p_desc) >= sizeof(tusb_hid_descriptor_hid_t) &&
+      tu_desc_type(p_desc) == HID_DESC_TYPE_HID) {
     // HID after interface
-    desc_hid = (const tusb_hid_descriptor_hid_t *)p_desc;
+    desc_hid = (const tusb_hid_descriptor_hid_t *) p_desc;
     p_desc   = tu_desc_next(p_desc);
-  } else {
-    // HID after endpoint
-    desc_hid = (const tusb_hid_descriptor_hid_t *)(p_desc + sizeof(tusb_desc_endpoint_t) * desc_itf->bNumEndpoints);
-    TU_ASSERT(tu_desc_type(desc_hid) == HID_DESC_TYPE_HID, 0);
   }
+
+  const uint8_t *desc_ep_first = p_desc;
+  for (uint8_t i = 0; i < desc_itf->bNumEndpoints; i++) {
+    TU_ASSERT(tu_desc_in_bounds(p_desc, desc_end) && tu_desc_len(p_desc) >= sizeof(tusb_desc_endpoint_t), 0);
+    soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_NOT_EP;
+    TU_ASSERT(TUSB_DESC_ENDPOINT == tu_desc_type(p_desc), 0);
+    soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_SHORT;
+    p_desc = tu_desc_next(p_desc);
+  }
+
+  if (desc_hid == NULL) {
+    // HID after endpoint
+    soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_NO_HID;
+    TU_ASSERT(tu_desc_in_bounds(p_desc, desc_end) && tu_desc_len(p_desc) >= sizeof(tusb_hid_descriptor_hid_t) &&
+                tu_desc_type(p_desc) == HID_DESC_TYPE_HID, 0);
+    desc_hid = (const tusb_hid_descriptor_hid_t *) p_desc;
+    p_desc   = tu_desc_next(p_desc);
+  }
+  const uint16_t drv_len = (uint16_t) (p_desc - (const uint8_t *) desc_itf);
 
   // Allocate new interface
   hidh_interface_t *p_hid = find_new_itf();
+  soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_NO_SLOT;
   TU_ASSERT(p_hid, 0); // not enough interface, try to increase CFG_TUH_HID
   p_hid->daddr   = daddr;
   p_hid->itf_num = desc_itf->bInterfaceNumber;
 
   // Endpoint Descriptors
+  soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_EP_OPEN;
+  p_desc = desc_ep_first;
   for (uint8_t i = 0; i < desc_itf->bNumEndpoints; i++) {
     const tusb_desc_endpoint_t *desc_ep = (const tusb_desc_endpoint_t *)p_desc;
-    TU_ASSERT(TUSB_DESC_ENDPOINT == desc_ep->bDescriptorType, 0);
-    TU_ASSERT(tuh_edpt_open(daddr, desc_ep), 0);
+    const uint16_t mps = tu_edpt_packet_size(desc_ep);
 
     if (tu_edpt_dir(desc_ep->bEndpointAddress) == TUSB_DIR_IN) {
-      p_hid->ep_in = desc_ep->bEndpointAddress;
-      p_hid->epin_size = tu_edpt_packet_size(desc_ep);
+      // every IN transfer is wMaxPacketSize long: leave an endpoint the buffer cannot hold unopened
+      if (mps > CFG_TUH_HID_EPIN_BUFSIZE) {
+        TU_LOG_DRV("  skip IN wMaxPacketSize %u > CFG_TUH_HID_EPIN_BUFSIZE\r\n", mps);
+      } else {
+        TU_ASSERT(tuh_edpt_open(daddr, desc_ep), 0);
+        p_hid->ep_in = desc_ep->bEndpointAddress;
+        p_hid->epin_size = mps;
+      }
     } else {
+      TU_ASSERT(tuh_edpt_open(daddr, desc_ep), 0);
       p_hid->ep_out = desc_ep->bEndpointAddress;
-      p_hid->epout_size = tu_edpt_packet_size(desc_ep);
+      p_hid->epout_size = mps;
     }
 
     p_desc = tu_desc_next(p_desc);
   }
 
+  soundsinth_hid_open_fail = SOUNDSINTH_HID_OPEN_OK;
   // Assume bNumDescriptors = 1
   p_hid->report_desc_type = desc_hid->bReportType;
   // Use offsetof to avoid pointer to the odd/misaligned address
@@ -555,7 +628,9 @@ uint16_t hidh_open(uint8_t rhport, uint8_t daddr, const tusb_desc_interface_t *d
 
   // Per HID Specs: default is Report protocol
   p_hid->protocol_mode = HID_PROTOCOL_REPORT;
-  if (HID_SUBCLASS_BOOT == desc_itf->bInterfaceSubClass) {
+  // only keyboard and mouse are defined for the boot subclass, 3-255 are reserved: treat those as non-boot
+  if (HID_SUBCLASS_BOOT == desc_itf->bInterfaceSubClass &&
+      desc_itf->bInterfaceProtocol <= HID_ITF_PROTOCOL_MOUSE) {
     p_hid->itf_protocol = desc_itf->bInterfaceProtocol;
   }
 
@@ -592,14 +667,12 @@ bool hidh_set_config(uint8_t daddr, uint8_t itf_num) {
   return true;
 }
 
+// SoundSinth: resends of the report descriptor request for the interface being configured (one at a time)
+static uint8_t soundsinth_desc_tries;
+
 static void process_set_config(tuh_xfer_t* xfer) {
   // Stall is a valid response for SET_IDLE, sometime SET_PROTOCOL as well
-  // therefore we could ignore its result
-  if (!(xfer->setup->bRequest == HID_REQ_CONTROL_SET_IDLE ||
-        xfer->setup->bRequest == HID_REQ_CONTROL_SET_PROTOCOL)) {
-    TU_ASSERT(xfer->result == XFER_RESULT_SUCCESS,);
-  }
-
+  // therefore we could ignore its result. Only the report descriptor request (CONFIG_COMPLETE) checks it.
   uintptr_t const state = xfer->user_data;
   uint8_t const itf_num = (uint8_t) tu_le16toh(xfer->setup->wIndex);
   uint8_t const daddr = xfer->daddr;
@@ -608,19 +681,27 @@ static void process_set_config(tuh_xfer_t* xfer) {
   hidh_interface_t* p_hid = get_hid_itf(daddr, idx);
   TU_VERIFY(p_hid,);
 
+  bool queued = true;
   switch (state) {
     case CONFG_SET_IDLE: {
+      soundsinth_desc_tries = 0;
       // Idle rate = 0 mean only report when there are changes
       const uint16_t idle_rate = 0;
       const uintptr_t next_state = (p_hid->itf_protocol != HID_ITF_PROTOCOL_NONE)
                                    ? CONFIG_SET_PROTOCOL : CONFIG_GET_REPORT_DESC;
-      hidh_set_idle(daddr, itf_num, idle_rate, process_set_config, next_state);
+      queued = hidh_set_idle(daddr, itf_num, idle_rate, process_set_config, next_state);
       break;
     }
 
     case CONFIG_SET_PROTOCOL:
   #if CFG_TUH_HID_SET_PROTOCOL_ON_ENUM
-      hidh_set_protocol(daddr, p_hid->itf_num, _hidh_default_protocol, process_set_config, CONFIG_GET_REPORT_DESC);
+      // SoundSinth: мышь - в протоколе отчётов, клавиатура - в загрузочном.
+      // Загрузочный отчёт мыши - три байта без колеса и с осями по байту;
+      // карта мыши строится по дескриптору. Явный REPORT, а не пропуск:
+      // после тёплого перезапуска мышь за хабом помнит прошлый протокол.
+      queued = hidh_set_protocol(daddr, p_hid->itf_num,
+                                 p_hid->itf_protocol == HID_ITF_PROTOCOL_MOUSE ? HID_PROTOCOL_REPORT : _hidh_default_protocol,
+                                 process_set_config, CONFIG_GET_REPORT_DESC);
       break;
   #else
       TU_ATTR_FALLTHROUGH;
@@ -634,17 +715,38 @@ static void process_set_config(tuh_xfer_t* xfer) {
       // using usbh enumeration buffer since the report descriptor can be very long
       if (p_hid->report_desc_len > CFG_TUH_ENUMERATION_BUFSIZE) {
         TU_LOG_DRV("HID Skip Report Descriptor since it is too large %u bytes\r\n", p_hid->report_desc_len);
+        soundsinth_hid_diag.desc_too_large = p_hid->report_desc_len;
         config_driver_mount_complete(daddr, idx, NULL, 0);
       } else {
-        tuh_descriptor_get_hid_report(daddr, itf_num, p_hid->report_desc_type, 0,
-                                      usbh_get_enum_buf(), p_hid->report_desc_len,
-                                      process_set_config, CONFIG_COMPLETE);
+        queued = tuh_descriptor_get_hid_report(daddr, itf_num, p_hid->report_desc_type, 0,
+                                               usbh_get_enum_buf(), p_hid->report_desc_len,
+                                               process_set_config, CONFIG_COMPLETE);
       }
       break;
 
     case CONFIG_COMPLETE: {
+      if (xfer->result != XFER_RESULT_SUCCESS) {
+        soundsinth_hid_diag.cfg_failed++;
+        soundsinth_hid_diag.cfg_daddr   = daddr;
+        soundsinth_hid_diag.cfg_request = xfer->setup->bRequest;
+        soundsinth_hid_diag.cfg_result  = (uint8_t) xfer->result;
+        soundsinth_hid_diag.cfg_itf     = itf_num;
+        // SoundSinth: a request cut by the control timeout (lost packets behind a hub) succeeds when sent again, while
+        // without the descriptor a mouse with report IDs is read a byte off. Two more tries, then mount without it.
+        if (soundsinth_desc_tries < 2) {
+          soundsinth_desc_tries++;
+          queued = tuh_descriptor_get_hid_report(daddr, itf_num, p_hid->report_desc_type, 0, usbh_get_enum_buf(),
+                                                 p_hid->report_desc_len, process_set_config, CONFIG_COMPLETE);
+          break;
+        }
+        soundsinth_hid_diag.cfg_given_up++;
+        TU_LOG_DRV("HID Get Report Descriptor failed, mount without it\r\n");
+        config_driver_mount_complete(daddr, idx, NULL, 0);
+        break;
+      }
+      // a device may return less than wReportLength: pass only what it sent, not the rest of the enum buffer
       const uint8_t *desc_report = usbh_get_enum_buf();
-      const uint16_t desc_len    = tu_le16toh(xfer->setup->wLength);
+      const uint16_t desc_len    = (uint16_t) xfer->actual_len;
 
       config_driver_mount_complete(daddr, idx, desc_report, desc_len);
       break;
@@ -652,6 +754,12 @@ static void process_set_config(tuh_xfer_t* xfer) {
 
     default:
       break;
+  }
+
+  // a request that failed to queue never calls back: mount without the descriptor so enumeration continues.
+  // No disconnect check: usbh closes class drivers before clearing the device, and get_hid_itf() fails after close.
+  if (!queued) {
+    config_driver_mount_complete(daddr, idx, NULL, 0);
   }
 }
 
@@ -692,10 +800,22 @@ uint8_t tuh_hid_parse_report_descriptor(tuh_hid_report_info_t* report_info_arr, 
 //  uint8_t ri_report_count = 0;
 //  uint8_t ri_report_size = 0;
 
-  uint8_t ri_collection_depth = 0;
+  // every item takes at least one byte of the uint16_t desc_len, so the depth cannot wrap
+  uint16_t ri_collection_depth = 0;
   while (desc_len && report_num < arr_count) {
     header.byte = *desc_report++;
     desc_len--;
+
+    // long item (HID 1.11 6.2.2.3): bDataSize, bLongItemTag, then bDataSize bytes of data. No long item tag is
+    // defined, so skip it whole; decoding it as a short item would parse its data as items
+    if (header.byte == 0xFE) {
+      if (desc_len == 0) break;
+      uint16_t const long_size = (uint16_t) (2u + desc_report[0]);
+      if (long_size > desc_len) break;
+      desc_report += long_size;
+      desc_len -= long_size;
+      continue;
+    }
 
     uint8_t const tag = header.tag;
     uint8_t const type = header.type;
@@ -727,6 +847,9 @@ uint8_t tuh_hid_parse_report_descriptor(tuh_hid_report_info_t* report_info_arr, 
             break;
 
           case RI_MAIN_COLLECTION_END:
+            // ignore an unbalanced END_COLLECTION: decrementing would wrap the counter to 255
+            // and the rest of the descriptor would no longer be parsed
+            if (ri_collection_depth == 0) break;
             ri_collection_depth--;
             if (ri_collection_depth == 0) {
               info++;

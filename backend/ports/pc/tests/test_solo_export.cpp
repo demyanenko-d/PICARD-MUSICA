@@ -11,9 +11,9 @@
 #include <fstream>
 #include <vector>
 
-#include "core/engine/tracker_engine.h"
-#include "core/formats/it.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/sequencer/tracker_engine.h"
+#include "core/tracker/it.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 
 namespace {
@@ -33,7 +33,7 @@ constexpr uint32_t kChunk = 1000;
 void render(engine::TrackerEngine& e, std::vector<int32_t>& l, std::vector<int32_t>& r, uint32_t n) {
     l.assign(n, 0);
     r.assign(n, 0);
-    mixbus::SoundSource* s = e.as_sound_source();
+    soundsinth::audio::SoundSource* s = e.as_sound_source();
     for (uint32_t d = 0; d < n; d += kChunk) {
         const uint32_t k = (n - d) < kChunk ? (n - d) : kChunk;
         s->render_add(s->self, l.data() + d, r.data() + d, k);
@@ -50,9 +50,9 @@ void check_solo_sum(const char* path, uint32_t frames) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
-    if (!formats::it::load(src.as_byte_source(), mem, song, &err, false)) {
+    if (!tracker::it::load(src.as_byte_source(), mem, song, &err, false)) {
         CHECK(false);
         memory::track_memory_destroy(mem);
         return;

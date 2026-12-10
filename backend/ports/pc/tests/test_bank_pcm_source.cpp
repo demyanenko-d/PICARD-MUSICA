@@ -6,7 +6,7 @@
 #include <fstream>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/codec/block_locate.h"
 #include "core/codec/dpcm8.h"
 #include "core/model/instrument.h"
@@ -14,9 +14,9 @@
 
 // Таблица распаковки из модели банка, как у загрузчика .mid. Одна на всех:
 // у банков одного теста модель одна.
-static const soundsinth::bank::BankDecodeTable* decode_table(const soundsinth::bank::Bank& b) {
-    static soundsinth::bank::BankDecodeTable table;
-    soundsinth::bank::bank_build_decode_table(*b.model, table);
+static const soundsinth::midi::bank::BankDecodeTable* decode_table(const soundsinth::midi::bank::Bank& b) {
+    static soundsinth::midi::bank::BankDecodeTable table;
+    soundsinth::midi::bank::bank_build_decode_table(*b.model, table);
     return &table;
 }
 
@@ -78,9 +78,9 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     }
     std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
-    bank::Bank direct;
+    midi::bank::Bank direct;
     const char* err = nullptr;
-    if (!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), direct, &err)) {
+    if (!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), direct, &err)) {
         // Банк в release/ - локальный артефакт, не часть репозитория, и легко
         // оказывается испечённым предыдущей версией формата. Это устаревший
         // файл, а не провал кода: тест должен сообщить об этом, а не падать.
@@ -91,9 +91,9 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     // Тот же банк, но PCM только через источник. Таблицы остаются на
     // месте: на плате они лежат в PSRAM, тоже по указателю.
     Feed feed{direct.pcm, direct.header->pcm_bytes, 0, 0};
-    bank::Bank chunked = direct;
-    chunked.pcm        = nullptr;
-    chunked.pcm_source = bank::BankPcmSource{feed_read, &feed};
+    midi::bank::Bank chunked = direct;
+    chunked.pcm              = nullptr;
+    chunked.pcm_source       = midi::bank::BankPcmSource{feed_read, &feed};
 
     static memory::PsramStore store_a;
     static memory::PsramStore store_b;
@@ -107,7 +107,7 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     // step 17 - как в сквозной проверке sf2bake: разные размеры, оба кодека,
     // с чекпоинтами и без; step 1 - все сэмплы.
     for (uint32_t i = 0; i < count; i += step) {
-        const bank::BankSample& s = direct.samples[i];
+        const midi::bank::BankSample& s = direct.samples[i];
         if (s.pcm_bytes == 0) continue;
         feed.run_end = s.pcm_offset + s.pcm_packed_bytes;
 
@@ -116,8 +116,8 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
         memory::psram_reset_track(store_b);
         (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
         uint16_t cp_a = memory::kPageChainEnd, cp_b = memory::kPageChainEnd;
-        const uint16_t fa = bank::bank_make_resident(direct, decode_table(direct), static_cast<uint16_t>(i), store_a, &cp_a);
-        const uint16_t fb = bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(i), store_b, &cp_b);
+        const uint16_t fa = midi::bank::bank_make_resident(direct, decode_table(direct), static_cast<uint16_t>(i), store_a, &cp_a);
+        const uint16_t fb = midi::bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(i), store_b, &cp_b);
         CHECK(fa != memory::kPageChainEnd);
         CHECK(fb != memory::kPageChainEnd);
 
@@ -133,10 +133,10 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     }
 
     CHECK(checked > 0);
-    CHECK(with_checkpoints > 0);                    // иначе проверили только короткие
-    CHECK(feed.calls > 0);                          // источник действительно работал
-    CHECK(feed.max_chunk <= bank::kBankInputBytes); // кусками, а не прогоном целиком
-    CHECK_EQ(feed.past_run, 0u);                    // чтение не выходит за прогон сэмпла
+    CHECK(with_checkpoints > 0);                          // иначе проверили только короткие
+    CHECK(feed.calls > 0);                                // источник действительно работал
+    CHECK(feed.max_chunk <= midi::bank::kBankInputBytes); // кусками, а не прогоном целиком
+    CHECK_EQ(feed.past_run, 0u);                          // чтение не выходит за прогон сэмпла
     std::printf("  samples %u (with checkpoints %u), source accesses %u, past the end of the run %u\n", checked, with_checkpoints, feed.calls, feed.past_run);
 }
 
@@ -165,28 +165,28 @@ void test_bank_tables_only_from_file() {
     }
 
     // Таблицы читаются целиком, PCM не читается вовсе - как на плате.
-    bank::BankHeader head{};
+    midi::bank::BankHeader head{};
     CHECK(std::fread(&head, 1, sizeof(head), f) == sizeof(head));
     std::vector<uint8_t> tables(head.pcm_offset);
     CHECK(std::fseek(f, 0, SEEK_SET) == 0);
     CHECK(std::fread(tables.data(), 1, tables.size(), f) == tables.size());
 
-    bank::Bank sd;
+    midi::bank::Bank sd;
     const char* err = nullptr;
-    if (!bank::bank_open(tables.data(), head.pcm_offset, sd, &err, /*tables_only=*/true)) {
+    if (!midi::bank::bank_open(tables.data(), head.pcm_offset, sd, &err, /*tables_only=*/true)) {
         std::printf("  SKIP: bank did not open (%s), bake it again\n", err ? err : "?");
         std::fclose(f);
         return;
     }
     CHECK(sd.pcm == nullptr);
     FileFeed ff{f, head.pcm_offset};
-    sd.pcm_source = bank::BankPcmSource{file_read, &ff};
+    sd.pcm_source = midi::bank::BankPcmSource{file_read, &ff};
 
     // Эталон - тот же банк, загруженный целиком.
     std::ifstream in("release/banks/GeneralUser-GS.ssb", std::ios::binary);
     std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank whole;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), whole, &err));
+    midi::bank::Bank whole;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), whole, &err));
 
     static memory::PsramStore store_a;
     static memory::PsramStore store_b;
@@ -197,14 +197,14 @@ void test_bank_tables_only_from_file() {
 
     uint32_t checked = 0;
     for (uint32_t i = 0; i < whole.header->sample_count; i += 53) {
-        const bank::BankSample& s = whole.samples[i];
+        const midi::bank::BankSample& s = whole.samples[i];
         if (s.pcm_bytes == 0) continue;
         memory::psram_reset_track(store_a);
         (void)memory::psram_freeze_pattern_zone(store_a); // паттернов нет: блок трека - сэмплам
         memory::psram_reset_track(store_b);
         (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
-        const uint16_t fa = bank::bank_make_resident(whole, decode_table(whole), static_cast<uint16_t>(i), store_a, nullptr);
-        const uint16_t fb = bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store_b, nullptr);
+        const uint16_t fa = midi::bank::bank_make_resident(whole, decode_table(whole), static_cast<uint16_t>(i), store_a, nullptr);
+        const uint16_t fb = midi::bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store_b, nullptr);
         CHECK(fa != memory::kPageChainEnd);
         CHECK(fb != memory::kPageChainEnd);
         CHECK(flatten(store_a, fa, s.pcm_bytes) == flatten(store_b, fb, s.pcm_bytes));
@@ -229,54 +229,57 @@ void test_bank_checkpoints_match_sequential_decode(const char* bank_path) {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    bank::BankHeader head{};
+    midi::bank::BankHeader head{};
     CHECK(std::fread(&head, 1, sizeof(head), f) == sizeof(head));
     std::vector<uint8_t> tables(head.pcm_offset);
     CHECK(std::fseek(f, 0, SEEK_SET) == 0);
     CHECK(std::fread(tables.data(), 1, tables.size(), f) == tables.size());
-    bank::Bank sd;
-    if (!bank::bank_open(tables.data(), head.pcm_offset, sd, nullptr, /*tables_only=*/true)) {
+    midi::bank::Bank sd;
+    if (!midi::bank::bank_open(tables.data(), head.pcm_offset, sd, nullptr, /*tables_only=*/true)) {
         std::printf("  SKIP: bank did not open\n");
         std::fclose(f);
         return;
     }
     FileFeed ff{f, head.pcm_offset};
-    sd.pcm_source = bank::BankPcmSource{file_read, &ff};
+    sd.pcm_source = midi::bank::BankPcmSource{file_read, &ff};
 
     static memory::PsramStore store;
     memory::psram_create(store);
     (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
     uint32_t samples = 0, points = 0, bad_count = 0, bad_points = 0, failed = 0;
     for (uint32_t i = 0; i < head.sample_count; ++i) {
-        const bank::BankSample& s = sd.samples[i];
+        const midi::bank::BankSample& s = sd.samples[i];
         if (s.resident_encoding != static_cast<uint8_t>(soundsinth::model::ResidentEncoding::Dpcm8)) continue;
         memory::psram_reset_track(store);
         (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
         uint16_t cp_first    = memory::kPageChainEnd;
-        const uint16_t first = bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store, &cp_first);
+        const uint16_t first = midi::bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store, &cp_first);
         if (first == memory::kPageChainEnd) {
             ++failed;
             continue;
         }
         ++samples;
-        const uint32_t want = (s.length_samples + dpcm8::kCheckpointIntervalSamples - 1) / dpcm8::kCheckpointIntervalSamples;
+        const uint32_t want =
+            (s.length_samples + soundsinth::codec::dpcm8::kCheckpointIntervalSamples - 1) / soundsinth::codec::dpcm8::kCheckpointIntervalSamples;
         if (s.checkpoint_count != want || (want > 0 && cp_first == memory::kPageChainEnd)) {
             ++bad_count;
             continue;
         }
-        dpcm8::Dpcm8State st{};
+        soundsinth::codec::dpcm8::Dpcm8State st{};
         uint16_t page = first;
         uint32_t pos  = 0;
         for (uint32_t n = 0; n < s.length_samples; ++n) {
-            if (n % dpcm8::kCheckpointIntervalSamples == 0) {
+            if (n % soundsinth::codec::dpcm8::kCheckpointIntervalSamples == 0) {
                 ++points;
-                if (dpcm8::read_checkpoint(store, cp_first, n / dpcm8::kCheckpointIntervalSamples).predictor != st.predictor) ++bad_points;
+                if (soundsinth::codec::dpcm8::read_checkpoint(store, cp_first, n / soundsinth::codec::dpcm8::kCheckpointIntervalSamples).predictor !=
+                    st.predictor)
+                    ++bad_points;
             }
             if (pos == memory::kPsramPageBytes) {
                 page = memory::psram_page_next(store, page);
                 pos  = 0;
             }
-            dpcm8::decode_delta(memory::psram_page_ptr(store, page)[pos++], st);
+            soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(store, page)[pos++], st);
         }
     }
     std::printf("  Dpcm8 samples %u, points %u, wrong count %u, differences %u, failed to decode %u\n", samples, points, bad_count, bad_points, failed);
@@ -315,8 +318,8 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
         return;
     }
     std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank direct;
-    if (!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), direct, nullptr)) {
+    midi::bank::Bank direct;
+    if (!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), direct, nullptr)) {
         std::printf("  SKIP: bank did not open\n");
         return;
     }
@@ -327,10 +330,10 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
     if (idx >= direct.header->sample_count) return;
 
     FailingFeed ff{{direct.pcm, direct.header->pcm_bytes, 0, 0}, 3};
-    bank::Bank chunked = direct;
-    chunked.pcm        = nullptr;
-    chunked.pcm_source = bank::BankPcmSource{failing_read, &ff};
-    chunked.serve      = &count_serve;
+    midi::bank::Bank chunked = direct;
+    chunked.pcm              = nullptr;
+    chunked.pcm_source       = midi::bank::BankPcmSource{failing_read, &ff};
+    chunked.serve            = &count_serve;
 
     static memory::PsramStore store;
     memory::psram_create(store);
@@ -341,7 +344,7 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
     g_serve_calls              = 0;
     bool read_failed           = false;
     uint16_t cp                = memory::kPageChainEnd;
-    const uint16_t first       = bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(idx), store, &cp, &read_failed);
+    const uint16_t first       = midi::bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(idx), store, &cp, &read_failed);
     CHECK(first == memory::kPageChainEnd);
     CHECK(read_failed);
     CHECK_EQ(memory::psram_free_page_count(store), free_before);
@@ -352,8 +355,8 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
     memory::psram_reset_track(store);
     (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
     Feed ok{direct.pcm, direct.header->pcm_bytes, 0, 0};
-    chunked.pcm_source = bank::BankPcmSource{feed_read, &ok};
-    CHECK(bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(idx), store, &cp, &read_failed) != memory::kPageChainEnd);
+    chunked.pcm_source = midi::bank::BankPcmSource{feed_read, &ok};
+    CHECK(midi::bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(idx), store, &cp, &read_failed) != memory::kPageChainEnd);
     CHECK(!read_failed);
 }
 
@@ -367,42 +370,42 @@ void test_bank_open_rejects_bad_header(const char* bank_path) {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank b;
-    if (!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), b, nullptr)) {
+    midi::bank::Bank b;
+    if (!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), b, nullptr)) {
         std::printf("  SKIP: bank did not open\n");
         return;
     }
-    const bank::BankHeader good = *b.header;
-    auto rejects                = [&](void (*spoil)(bank::BankHeader&)) {
+    const midi::bank::BankHeader good = *b.header;
+    auto rejects                      = [&](void (*spoil)(midi::bank::BankHeader&)) {
         std::vector<uint8_t> copy = blob;
-        bank::BankHeader h        = good;
+        midi::bank::BankHeader h  = good;
         spoil(h);
         std::memcpy(copy.data(), &h, sizeof(h));
-        bank::Bank out;
+        midi::bank::Bank out;
         const char* err = nullptr;
-        const bool ok   = bank::bank_open(copy.data(), static_cast<uint32_t>(copy.size()), out, &err);
+        const bool ok   = midi::bank::bank_open(copy.data(), static_cast<uint32_t>(copy.size()), out, &err);
         return !ok && err != nullptr && !out.valid();
     };
-    CHECK(rejects([](bank::BankHeader& h) { h.presets_offset = 0x7FFFFFF0u; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.layers_offset = h.pcm_offset; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.instruments_offset = h.pcm_offset + 16u; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.samples_offset = h.pcm_offset - 4u; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.model_offset = h.pcm_offset - 4u; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.sample_count = 65535; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.keymap_count = 0xFFFFFFFFu; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.pcm_offset = 40; }));
-    CHECK(rejects([](bank::BankHeader& h) { h.magic ^= 1u; }));
-    CHECK(rejects([](bank::BankHeader& h) { ++h.version; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.presets_offset = 0x7FFFFFF0u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.layers_offset = h.pcm_offset; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.instruments_offset = h.pcm_offset + 16u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.samples_offset = h.pcm_offset - 4u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.model_offset = h.pcm_offset - 4u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.sample_count = 65535; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.keymap_count = 0xFFFFFFFFu; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.pcm_offset = 40; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.magic ^= 1u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { ++h.version; }));
 
     // Обрезанный блоб: целиком - отказ на байт короче; только таблицы -
     // ровно до PCM открывается, на байт короче - нет.
-    bank::Bank out;
+    midi::bank::Bank out;
     const char* err = nullptr;
-    CHECK(!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()) - 1u, out, &err) && err != nullptr);
-    CHECK(bank::bank_open(blob.data(), good.pcm_offset, out, &err, true));
+    CHECK(!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()) - 1u, out, &err) && err != nullptr);
+    CHECK(midi::bank::bank_open(blob.data(), good.pcm_offset, out, &err, true));
     CHECK(out.pcm == nullptr);
-    CHECK(!bank::bank_open(blob.data(), good.pcm_offset - 1u, out, &err, true) && err != nullptr);
-    CHECK(!bank::bank_open(blob.data(), static_cast<uint32_t>(sizeof(bank::BankHeader)) - 1u, out, &err));
+    CHECK(!midi::bank::bank_open(blob.data(), good.pcm_offset - 1u, out, &err, true) && err != nullptr);
+    CHECK(!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(sizeof(midi::bank::BankHeader)) - 1u, out, &err));
 
     // Испорченная строка модели при верном CRC: сумма частот контекста не
     // та - банк отвергнут.
@@ -410,12 +413,13 @@ void test_bank_open_rejects_bad_header(const char* bank_path) {
         std::vector<uint8_t> copy = blob;
         auto* freq                = reinterpret_cast<uint16_t*>(copy.data() + good.model_offset) + 3u * 256u;
         spoil(freq);
-        bank::BankHeader h = good;
-        h.table_crc32      = bank::bank_crc(copy.data() + sizeof(bank::BankHeader), good.pcm_offset - static_cast<uint32_t>(sizeof(bank::BankHeader)));
+        midi::bank::BankHeader h = good;
+        h.table_crc32 =
+            midi::bank::bank_crc(copy.data() + sizeof(midi::bank::BankHeader), good.pcm_offset - static_cast<uint32_t>(sizeof(midi::bank::BankHeader)));
         std::memcpy(copy.data(), &h, sizeof(h));
-        bank::Bank o;
+        midi::bank::Bank o;
         const char* e = nullptr;
-        return !bank::bank_open(copy.data(), static_cast<uint32_t>(copy.size()), o, &e) && e != nullptr;
+        return !midi::bank::bank_open(copy.data(), static_cast<uint32_t>(copy.size()), o, &e) && e != nullptr;
     };
     CHECK(rejects_model([](uint16_t* freq) { freq[100] = static_cast<uint16_t>(freq[100] + 1u); }));
     CHECK(rejects_model([](uint16_t* freq) { freq[255] = static_cast<uint16_t>(freq[255] - 1u); }));
@@ -434,41 +438,41 @@ void test_bank_structure(const char* bank_path) {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank b;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), b, nullptr));
+    midi::bank::Bank b;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), b, nullptr));
     if (!b.valid()) return;
-    const bank::BankHeader& h = *b.header;
+    const midi::bank::BankHeader& h = *b.header;
     uint32_t bad_presets = 0, bad_layers = 0, inverted = 0, bad_inst = 0, unsorted = 0, bad_keymap = 0, bad_samples = 0, bad_env = 0, bad_model = 0;
-    for (uint32_t i = 0; i < bank::kPresetSlots; ++i) {
-        if (static_cast<uint32_t>(b.presets[i].first_layer) + bank::preset_layer_count(b.presets[i]) > h.layer_count) ++bad_presets;
+    for (uint32_t i = 0; i < midi::bank::kPresetSlots; ++i) {
+        if (static_cast<uint32_t>(b.presets[i].first_layer) + midi::bank::preset_layer_count(b.presets[i]) > h.layer_count) ++bad_presets;
     }
     for (uint32_t i = 0; i < h.layer_count; ++i) {
         if (b.layers[i].instrument >= h.instrument_count) ++bad_layers;
         if (b.layers[i].vel_lo > b.layers[i].vel_hi) ++inverted;
     }
-    auto env_ok = [&](uint16_t e) { return e == bank::kNoIndex || e < h.envelope_count; };
+    auto env_ok = [&](uint16_t e) { return e == midi::bank::kNoIndex || e < h.envelope_count; };
     for (uint32_t i = 0; i < h.instrument_count; ++i) {
-        const bank::BankInstrument& inst = b.instruments[i];
+        const midi::bank::BankInstrument& inst = b.instruments[i];
         if (static_cast<uint32_t>(inst.keymap_first) + inst.keymap_count > h.keymap_count ||
-            (inst.default_sample != bank::kNoIndex && inst.default_sample >= h.sample_count) || !env_ok(inst.env_volume) || !env_ok(inst.env_panning) ||
+            (inst.default_sample != midi::bank::kNoIndex && inst.default_sample >= h.sample_count) || !env_ok(inst.env_volume) || !env_ok(inst.env_panning) ||
             !env_ok(inst.env_pitch) || !env_ok(inst.env_filter)) {
             ++bad_inst;
             continue;
         }
-        const bank::BankKeymapRange* r = b.keymap + inst.keymap_first;
+        const midi::bank::BankKeymapRange* r = b.keymap + inst.keymap_first;
         for (uint32_t k = 0; k < inst.keymap_count; ++k) {
-            if (r[k].sample_index != bank::kNoSample && r[k].sample_index >= h.sample_count) ++bad_keymap;
+            if (r[k].sample_index != midi::bank::kNoSample && r[k].sample_index >= h.sample_count) ++bad_keymap;
             if (k > 0 && r[k].start_note <= r[k - 1].start_note) ++unsorted;
         }
     }
     for (uint32_t i = 0; i < h.sample_count; ++i) {
-        const bank::BankSample& s = b.samples[i];
+        const midi::bank::BankSample& s = b.samples[i];
         if (static_cast<uint64_t>(s.pcm_offset) + s.pcm_packed_bytes > h.pcm_bytes) ++bad_samples;
     }
     for (uint32_t i = 0; i < h.envelope_count; ++i) {
-        if (b.envelopes[i].point_count > bank::kMaxEnvelopePoints) ++bad_env;
+        if (b.envelopes[i].point_count > midi::bank::kMaxEnvelopePoints) ++bad_env;
     }
-    if (!bank::model_valid(*b.model)) ++bad_model;
+    if (!midi::bank::model_valid(*b.model)) ++bad_model;
     std::printf("  presets %u, layers %u (inverted %u), instruments %u, keymap %u (not ascending %u), "
                 "samples %u, envelopes %u, model %u\n",
                 bad_presets, bad_layers, inverted, bad_inst, bad_keymap, unsorted, bad_samples, bad_env, bad_model);

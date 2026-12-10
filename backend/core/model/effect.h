@@ -136,7 +136,7 @@ enum class FxParam : uint8_t {
 inline constexpr uint8_t kFxParamDefault = 64;
 static_assert(static_cast<uint32_t>(FxParam::Count) <= 4, "FxParam does not fit the two-bit rate field");
 
-// type и rate - один байт (6 + 2 бита), причина - у enum Effect.
+// type и rate - один байт (6 + 2 бита): словарь паттерна в PSRAM - 6 байт на ячейку.
 inline constexpr uint32_t kEffectTypeBits = 6;
 
 struct EffectCommand {
@@ -144,7 +144,7 @@ struct EffectCommand {
     // C++17 - поэтому через конструктор.
     Effect type : kEffectTypeBits;
     SlideRate rate : 2; // значим для слайдов и портаменто, у остальных эффектов свободен
-    uint8_t param;      // параметр без верхнего нибла тонкого/сверхтонкого слайда (см. rate)
+    uint8_t param;      // параметр без верхнего нибла тонкого/сверхтонкого слайда
 
     EffectCommand() : type(Effect::None), rate(SlideRate::PerTick), param(0) {}
 };

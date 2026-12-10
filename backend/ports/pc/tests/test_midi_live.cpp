@@ -19,11 +19,11 @@
 #include <string>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/model/song.h"
-#include "core/formats/midi.h"
-#include "core/formats/midi_live.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/midi/midi.h"
+#include "core/midi/midi_live.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 
 using namespace soundsinth;
@@ -31,7 +31,7 @@ using namespace soundsinth;
 namespace {
 
 constexpr const char* kBankPath = "release/banks/GeneralUser-GS.ssb";
-constexpr uint32_t kChannels    = formats::midi::kMaxChannels;
+constexpr uint32_t kChannels    = midi::kMaxChannels;
 
 struct TraceEvent {
     uint8_t status, d1, d2, delay;
@@ -41,7 +41,7 @@ struct TraceEvent {
 struct Trace {
     std::vector<std::vector<TraceEvent>> events{1};
     std::vector<soundsinth::model::PatternCell> cells;
-    formats::midi::ConvertTrace hook;
+    midi::ConvertTrace hook;
 
     static void on_event(void* user, uint8_t status, uint8_t d1, uint8_t d2, uint8_t delay) {
         static_cast<Trace*>(user)->events.back().push_back(TraceEvent{status, d1, d2, delay});
@@ -109,9 +109,9 @@ std::vector<uint8_t> read_file(const std::string& path) {
 // Запросы PCM и отдача записей; подтверждение отдачи - сразу, как если бы
 // загрузчик на другом ядре уже выбросил PCM.
 struct Requests {
-    formats::midi::LiveMidi* live = nullptr;
-    uint32_t count                = 0;
-    uint16_t max_index            = 0;
+    midi::LiveMidi* live = nullptr;
+    uint32_t count       = 0;
+    uint16_t max_index   = 0;
     static void on_retire(void* user, uint16_t song_sample) { static_cast<Requests*>(user)->live->record_retired(song_sample); }
     static void on_request(void* user, uint16_t song_sample) {
         auto* r = static_cast<Requests*>(user);
@@ -125,8 +125,8 @@ struct Requests {
 void test_midi_live_matches_file_loader() {
     std::printf("test_midi_live_matches_file_loader\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -154,7 +154,7 @@ void test_midi_live_matches_file_loader() {
     memory::track_memory_create(*live_mem);
     auto file_song = std::make_unique<soundsinth::model::Song>();
     auto live_song = std::make_unique<soundsinth::model::Song>();
-    auto live      = std::make_unique<formats::midi::LiveMidi>();
+    auto live      = std::make_unique<midi::LiveMidi>();
 
     uint32_t checked = 0, skipped_effects = 0, skipped_caps = 0, bad_files = 0, rows = 0, bad_rows = 0, bad_instruments = 0, requests = 0;
     uint32_t caps_arena = 0, caps_samples = 0, caps_instruments = 0, max_arena = 0, max_samples = 0, max_instruments = 0, evicted = 0, with_eviction = 0;
@@ -165,10 +165,10 @@ void test_midi_live_matches_file_loader() {
         trace.hook.row_done = &Trace::on_row;
         trace.hook.user     = &trace;
         memory::track_memory_reset_for_new_track(*file_mem);
-        formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
-        formats::midi::set_convert_trace(&trace.hook);
-        const bool ok = formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
-        formats::midi::set_convert_trace(nullptr);
+        io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+        midi::set_convert_trace(&trace.hook);
+        const bool ok = midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), *file_mem, bnk, *file_song, nullptr, true);
+        midi::set_convert_trace(nullptr);
         if (!ok) continue;
         if (trace.hook.row_effects != 0) {
             ++skipped_effects;
@@ -213,7 +213,7 @@ void test_midi_live_matches_file_loader() {
         if (arena > max_arena) max_arena = arena;
         if (live_song->sample_count > max_samples) max_samples = live_song->sample_count;
         if (live_song->instrument_count > max_instruments) max_instruments = live_song->instrument_count;
-        if (live->stats().notes_over_cap != formats::midi::last_load_stats().notes_over_cap || live->instruments_failed() != 0 || live->samples_capped() != 0) {
+        if (live->stats().notes_over_cap != midi::last_load_stats().notes_over_cap || live->instruments_failed() != 0 || live->samples_capped() != 0) {
             if (live->instruments_failed() != 0) ++caps_arena;
             if (live->samples_capped() != 0) ++caps_samples;
             if (live->stats().notes_over_cap != 0) ++caps_instruments;
@@ -262,8 +262,8 @@ void test_midi_live_matches_file_loader() {
 void test_midi_live_eviction_long_session() {
     std::printf("test_midi_live_eviction_long_session\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
@@ -271,7 +271,7 @@ void test_midi_live_eviction_long_session() {
     memory::track_memory_create(*mem);
     memory::track_memory_reset_for_new_track(*mem);
     auto song = std::make_unique<soundsinth::model::Song>();
-    auto live = std::make_unique<formats::midi::LiveMidi>();
+    auto live = std::make_unique<midi::LiveMidi>();
     Requests req;
     req.live = live.get();
     CHECK(live->begin(*song, *mem, bnk, 6, 125, &Requests::on_request, &Requests::on_retire, &req) == nullptr);
@@ -302,9 +302,9 @@ void test_midi_live_eviction_long_session() {
         live->finish_row();
         ++notes;
         // Инструменты пресета этой ноты - по банку, как выбирает конвертер.
-        const bank::BankPreset& preset = bank::bank_preset(bnk, h.ch == 9 ? 128 : h.bank_no, h.program);
-        bank::NoteLayer layers[bank::kMaxNoteLayers];
-        const uint32_t n = bank::select_note_layers(bnk, preset, h.note, 100, [](uint16_t, uint16_t) { return true; }, layers);
+        const midi::bank::BankPreset& preset = midi::bank::bank_preset(bnk, h.ch == 9 ? 128 : h.bank_no, h.program);
+        midi::bank::NoteLayer layers[midi::bank::kMaxNoteLayers];
+        const uint32_t n = midi::bank::select_note_layers(bnk, preset, h.note, 100, [](uint16_t, uint16_t) { return true; }, layers);
         uint32_t found   = 0;
         for (uint32_t c = 0; c < kChannels; ++c) {
             const soundsinth::model::PatternCell& cell = live->row()[c];
@@ -338,7 +338,7 @@ void test_midi_live_eviction_long_session() {
     CHECK_EQ(wrong, 0u);
     CHECK(live->instruments_evicted() > 0);
     CHECK_EQ(live->instruments_failed(), 0u);
-    CHECK(song->instrument_count <= formats::midi::kLiveMaxInstruments);
+    CHECK(song->instrument_count <= midi::kLiveMaxInstruments);
     memory::track_memory_destroy(*mem);
 }
 
@@ -347,15 +347,15 @@ void test_midi_live_eviction_long_session() {
 void test_midi_live_prefetch_matches() {
     std::printf("test_midi_live_prefetch_matches\n");
     std::vector<uint8_t> blob = read_file(kBankPath);
-    bank::Bank bnk;
-    if (blob.empty() || !bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
         std::printf("  SKIP: no bank\n");
         return;
     }
     struct Side {
         std::unique_ptr<memory::TrackMemory> mem      = std::make_unique<memory::TrackMemory>();
         std::unique_ptr<soundsinth::model::Song> song = std::make_unique<soundsinth::model::Song>();
-        std::unique_ptr<formats::midi::LiveMidi> live = std::make_unique<formats::midi::LiveMidi>();
+        std::unique_ptr<midi::LiveMidi> live          = std::make_unique<midi::LiveMidi>();
         Requests req;
     };
     Side with, without;

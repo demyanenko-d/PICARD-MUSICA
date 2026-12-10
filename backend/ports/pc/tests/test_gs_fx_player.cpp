@@ -10,9 +10,9 @@
 #include <cstdio>
 #include <vector>
 
-#include "player/gs/fx_player.h"
+#include "machine/gs/fx_player.h"
 
-using player::gs::FxPlayer;
+using machine::gs::FxPlayer;
 
 namespace {
 
@@ -49,7 +49,7 @@ devices::gs::FxStart start_of(const Area& a, uint8_t channel, uint8_t handle, ui
 // Один проход рендера, и ровно тем же путём, каким его зовёт микшер:
 // через контракт источника звука, а не внутренним методом.
 void render_into(FxPlayer& fx, int32_t* l, int32_t* r, uint32_t frames) {
-    soundsinth::mixbus::SoundSource* src = fx.as_sound_source();
+    soundsinth::audio::SoundSource* src = fx.as_sound_source();
     src->render_add(src->self, l, r, frames);
 }
 

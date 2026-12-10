@@ -27,6 +27,7 @@
 
 #include "bus.h" // PIN_BOOT_JUMPER
 #include "hal/boot_save.h"
+#include "psram/psram_driver.h"
 
 namespace {
 
@@ -52,8 +53,7 @@ uint32_t flags_of(const platform::BootRequest& req) {
 void platform::boot_reboot(const BootRequest& req) {
     powman_hw->scratch[kSlotFlags] = flags_of(req);
 
-    // Перезагрузка без возврата; срок ненулевой, иначе сторож не успевает
-    // взвестись.
+    // Перезагрузка сторожем без возврата.
     watchdog_reboot(0, 0, 1);
     for (;;) {
         tight_loop_contents();
@@ -169,26 +169,39 @@ bool platform::boot_request_take(BootRequest& out) {
 }
 
 bool platform::boot_jumper_closed() {
-    gpio_init(bus::PIN_BOOT_JUMPER);
-    gpio_set_dir(bus::PIN_BOOT_JUMPER, GPIO_IN);
-    gpio_pull_up(bus::PIN_BOOT_JUMPER);
+    gpio_init(rp2350::hostlink::PIN_BOOT_JUMPER);
+    gpio_set_dir(rp2350::hostlink::PIN_BOOT_JUMPER, GPIO_IN);
+    gpio_pull_up(rp2350::hostlink::PIN_BOOT_JUMPER);
     // Подтяжке нужно время поднять вход: ёмкость провода к перемычке на
-    // порядок больше ёмкости пада.
+    // порядок больше ёмкости вывода.
     busy_wait_us(100);
-    const bool closed = !gpio_get(bus::PIN_BOOT_JUMPER);
+    const bool closed = !gpio_get(rp2350::hostlink::PIN_BOOT_JUMPER);
     return closed;
 }
 
 bool platform::config_rom_active() {
-    return bus::config_rom_enabled();
+    return rp2350::hostlink::config_rom_enabled();
 }
 
 uint8_t* platform::config_rom_page() {
-    return bus::config_rom_enabled() ? bus::config_rom_page() : nullptr;
+    return rp2350::hostlink::config_rom_enabled() ? rp2350::hostlink::config_rom_page() : nullptr;
 }
 
 uint32_t platform::config_rom_page_bytes() {
-    return bus::config_rom_page_bytes();
+    return rp2350::hostlink::config_rom_page_bytes();
+}
+
+namespace {
+uint32_t s_flash_id = 0;
+} // namespace
+
+void platform::board_flash_id_read() {
+    const uint8_t tx[4] = {0x9f, 0, 0, 0};
+    uint8_t rx[4]       = {};
+    const uint32_t mask = save_and_disable_interrupts();
+    flash_do_cmd(tx, rx, sizeof(tx));
+    restore_interrupts(mask);
+    s_flash_id = (uint32_t{rx[1]} << 16) | (uint32_t{rx[2]} << 8) | rx[3];
 }
 
 platform::BoardInfo platform::board_info() {
@@ -196,6 +209,11 @@ platform::BoardInfo platform::board_info() {
     b.chip_revision = rp2350_chip_version();
     b.sys_hz        = clock_get_hz(clk_sys);
     b.flash_bytes   = PICO_FLASH_SIZE_BYTES;
+    b.flash_id      = s_flash_id;
     b.psram_bytes   = PICO_PSRAM_SIZE_BYTES;
+    uint32_t div = 0, rx = 0;
+    rp2350::psram::psram_get_timing(div, rx);
+    b.psram_sck_hz  = div != 0 ? b.sys_hz / div : 0u;
+    b.psram_rxdelay = static_cast<uint8_t>(rx);
     return b;
 }

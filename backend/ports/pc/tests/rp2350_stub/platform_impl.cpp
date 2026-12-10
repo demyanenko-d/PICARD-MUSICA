@@ -7,6 +7,7 @@
 // счётчики.
 
 #include "platform/log.h"
+#include "platform/log_rings.h"
 #include "platform/mono_time.h"
 
 #include <cstdarg>
@@ -56,4 +57,8 @@ void platform::debug_logf(const char* fmt, ...) {
     va_end(ap);
     if (n < 0 || static_cast<unsigned>(n) >= sizeof(buf)) return;
     platform::debug_log(buf);
+}
+
+bool platform::log_pending() {
+    return false;
 }

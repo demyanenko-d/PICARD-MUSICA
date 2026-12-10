@@ -7,8 +7,8 @@
 #include <vector>
 
 #include "core/codec/dpcm8.h"
-#include "core/engine/engine_defs.h" // kSampleRateHz
-#include "core/engine/tracker_engine.h"
+#include "core/voice/engine_defs.h" // kSampleRateHz
+#include "core/sequencer/tracker_engine.h"
 #include "core/model/song.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_packer.h"
@@ -94,9 +94,9 @@ struct Fixture {
 
     uint16_t add_constant_sample(int16_t value, uint32_t length) {
         std::vector<int16_t> native(length, value);
-        sample_pack::SamplePacker packer(mem.psram, sample_pack::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
-        const sample_pack::PackResult result = packer.finish();
+        const codec::PackResult result = packer.finish();
         CHECK(result.ok);
 
         soundsinth::model::SampleDescriptor sd;
@@ -136,7 +136,7 @@ struct Fixture {
 
     void add_pattern(const std::vector<std::vector<PatternCell>>& rows, uint8_t channel_count) {
         const uint16_t row_count = static_cast<uint16_t>(rows.size());
-        patterns::PatternPacker packer(scratch.data(), static_cast<uint32_t>(scratch.size()), row_count, channel_count);
+        codec::PatternPacker packer(scratch.data(), static_cast<uint32_t>(scratch.size()), row_count, channel_count);
         for (const auto& row : rows) {
             CHECK(row.size() == channel_count);
             CHECK(packer.add_row(row.data()));
@@ -158,9 +158,9 @@ struct Fixture {
         std::vector<int16_t> native(length);
         for (uint32_t i = 0; i < length; ++i)
             native[i] = (i % period) < period / 2 ? 1000 : -1000;
-        sample_pack::SamplePacker packer(mem.psram, sample_pack::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
-        const sample_pack::PackResult result = packer.finish();
+        const codec::PackResult result = packer.finish();
         CHECK(result.ok);
         soundsinth::model::SampleDescriptor sd;
         sd.resident_encoding = soundsinth::model::ResidentEncoding::Dpcm8;
@@ -198,10 +198,10 @@ struct Fixture {
 // суммарной амплитуде всех звучащих голосов - см. заголовок файла.
 std::vector<float> render_sum(engine::TrackerEngine& engine, uint32_t n_frames) {
     std::vector<int32_t> mix_l(n_frames, 0), mix_r(n_frames, 0);
-    mixbus::SoundSource* src = engine.as_sound_source();
+    soundsinth::audio::SoundSource* src = engine.as_sound_source();
     src->render_add(src->self, mix_l.data(), mix_r.data(), n_frames);
     // Шина в Q24.8 - в единицы int16, как на выходе MixBus.
-    constexpr float kUnit = static_cast<float>(1u << mixbus::kMixFracBits);
+    constexpr float kUnit = static_cast<float>(1u << soundsinth::audio::kMixFracBits);
     std::vector<float> sum(n_frames);
     for (uint32_t i = 0; i < n_frames; ++i)
         sum[i] = std::fabs(static_cast<float>(mix_l[i] + mix_r[i])) / kUnit;
@@ -636,7 +636,7 @@ void test_retrigger_keeps_channel_pitch() {
     engine::TrackerEngine& eng = f.finalize(1, /*speed=*/6);
 
     std::vector<int32_t> mix_l(6 * kSamplesPerRow, 0), mix_r(6 * kSamplesPerRow, 0);
-    mixbus::SoundSource* src = eng.as_sound_source();
+    soundsinth::audio::SoundSource* src = eng.as_sound_source();
     src->render_add(src->self, mix_l.data(), mix_r.data(), static_cast<uint32_t>(mix_l.size()));
     std::vector<float> x(mix_l.size());
     for (size_t i = 0; i < x.size(); ++i)
@@ -671,7 +671,7 @@ std::vector<float> glissando_periods(soundsinth::model::QuirkFlags quirks, bool 
     f.song.quirks              = quirks;
     engine::TrackerEngine& eng = f.finalize(1, /*speed=*/6);
     std::vector<int32_t> mix_l(24 * kSamplesPerRow, 0), mix_r(24 * kSamplesPerRow, 0);
-    mixbus::SoundSource* src = eng.as_sound_source();
+    soundsinth::audio::SoundSource* src = eng.as_sound_source();
     for (uint32_t d = 0; d < mix_l.size(); d += SOUNDSINTH_AUDIO_BUFFER_FRAMES) {
         const uint32_t k =
             static_cast<uint32_t>(mix_l.size()) - d < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? static_cast<uint32_t>(mix_l.size()) - d : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
@@ -736,7 +736,7 @@ void test_pan_law_right_edge() {
         f.song.channel_pan[0]      = pan;
         engine::TrackerEngine& eng = f.finalize(1);
         std::vector<int32_t> mix_l(kSamplesPerRow, 0), mix_r(kSamplesPerRow, 0);
-        mixbus::SoundSource* src = eng.as_sound_source();
+        soundsinth::audio::SoundSource* src = eng.as_sound_source();
         src->render_add(src->self, mix_l.data(), mix_r.data(), kSamplesPerRow);
         *l = mix_l[800];
         *r = mix_r[800];
@@ -854,9 +854,9 @@ void test_tail_over_full_list_fades_not_freezes() {
 // Raw16 - значения без потерь кодека.
 uint16_t add_raw16(Fixture& f, const std::vector<int16_t>& native) {
     const uint32_t length = static_cast<uint32_t>(native.size());
-    sample_pack::SamplePacker packer(f.mem.psram, sample_pack::ResidentEncoding::Raw16);
+    codec::SamplePacker packer(f.mem.psram, codec::ResidentEncoding::Raw16);
     CHECK(packer.add_samples(native.data(), length));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     soundsinth::model::SampleDescriptor sd;
     sd.resident_encoding = soundsinth::model::ResidentEncoding::Raw16;
@@ -881,14 +881,14 @@ uint16_t add_sine_raw16(Fixture& f, int16_t amplitude, uint32_t length) {
 // L+R кусками по буферу, как на плате.
 std::vector<float> render_lr_chunked(engine::TrackerEngine& eng, uint32_t n_frames) {
     std::vector<int32_t> mix_l(n_frames, 0), mix_r(n_frames, 0);
-    mixbus::SoundSource* src = eng.as_sound_source();
+    soundsinth::audio::SoundSource* src = eng.as_sound_source();
     for (uint32_t d = 0; d < n_frames; d += SOUNDSINTH_AUDIO_BUFFER_FRAMES) {
         const uint32_t k = n_frames - d < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? n_frames - d : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
         src->render_add(src->self, mix_l.data() + d, mix_r.data() + d, k);
     }
     std::vector<float> x(n_frames);
     for (uint32_t i = 0; i < n_frames; ++i) {
-        x[i] = static_cast<float>(mix_l[i] + mix_r[i]) / static_cast<float>(1u << mixbus::kMixFracBits);
+        x[i] = static_cast<float>(mix_l[i] + mix_r[i]) / static_cast<float>(1u << soundsinth::audio::kMixFracBits);
     }
     return x;
 }
@@ -1087,7 +1087,7 @@ void evict_unmapped(void* user, uint16_t, const uint16_t* sample_indices, uint8_
         if (mapped || entry == nullptr) continue;
         memory::sample_cache_evict(e->f->mem.sample_cache, e->f->mem.psram, entry);
         std::vector<int16_t> loud(kCullTestSampleLength, 30000);
-        sample_pack::SamplePacker packer(e->f->mem.psram, sample_pack::ResidentEncoding::Raw16);
+        codec::SamplePacker packer(e->f->mem.psram, codec::ResidentEncoding::Raw16);
         CHECK(packer.add_samples(loud.data(), static_cast<uint32_t>(loud.size())));
         CHECK(packer.finish().ok);
         ++e->evicted;

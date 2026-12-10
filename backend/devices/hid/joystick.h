@@ -25,11 +25,12 @@ inline constexpr uint8_t kJoyFire4 = 0x80;
 
 void joystick_reset();
 
-// Источников два, и они складываются: геймпад и клавиатура в режиме
+// Источники складываются: два гнезда геймпадов и клавиатура в режиме
 // "стрелки - это Kempston". Каждый ставит своё состояние целиком - у
 // джойстика нет состояния между отчётами, - а на порт уходит сумма.
 // Врозь они нужны, чтобы отпускание на одном не гасило другой.
-void joystick_set_pad(uint8_t bits);
+inline constexpr uint8_t kJoyPadSources = 2;
+void joystick_set_pad(uint8_t slot, uint8_t bits);
 void joystick_set_keys(uint8_t bits);
 
 uint8_t joystick_state();
@@ -53,8 +54,8 @@ bool joystick_keys_held();
 bool joystick_pad_held();
 bool joystick_allowed();
 
-// Восьмиразрядный вариант: разряды 5..7 доходят до порта. В
-// пятиразрядном они нули при любых источниках.
+// Восьмиразрядный вариант для клавиш: разряды 5..7 доходят до порта, в
+// пятиразрядном - нули. У геймпада они идут, когда назначены в профиле.
 void joystick_set_wide(bool on);
 
 } // namespace devices::hid

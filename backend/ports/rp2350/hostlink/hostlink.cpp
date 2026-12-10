@@ -14,12 +14,11 @@
 
 #include "devices/bdi/bdi.h"
 
-#include "player/shared_state.h" // чем занято ядро в самый долгий промежуток
+#include "machine/core1_diag.h" // чем занято ядро в самый долгий промежуток
 
 #include "bus.h"
-#include "divmmc.h"
 
-namespace hostlink {
+namespace rp2350::hostlink {
 
 namespace {
 
@@ -27,17 +26,14 @@ namespace {
 // вызове, без ограничения.
 constexpr uint32_t kDiagIntervalUs = 20000; // 50 раз в секунду
 
-player::protocol::HostProtocol* s_protocol = nullptr;
+machine::protocol::HostProtocol* s_protocol = nullptr;
 
 // Отметка последней печати диагностики; service_and_wait() идёт через
 // service(), таймер один.
 uint32_t s_last_diag_us = 0;
 
-// Наибольший промежуток между двумя опросами протокола за период. Хост
-// опрашивает порт по своему времени, и всё, что цикл провёл в чужой
-// работе, он видит как молчание платы. Число отличает "теряем байты" от
-// "не успеваем ответить": первое видно по lost и serve_late, второе -
-// только отсюда.
+// Наибольший промежуток между опросами протокола за период: его хост видит
+// как молчание платы, в lost и serve_late он не попадает.
 uint32_t s_last_poll_us    = 0;
 uint32_t s_poll_gap_max_us = 0;
 // Чем ядро было занято, когда промежуток оказался наибольшим: без этого
@@ -57,8 +53,7 @@ char s_out[192];
 // нагрузка.
 constexpr uint32_t kBusSummaryPeriodMs = 10000;
 
-// Наибольший промежуток опроса за период - и сброс: следующий период
-// меряется заново. Период - kBusSummaryPeriodMs, замер - в service().
+// Наибольший промежуток опроса за период, со сбросом.
 uint32_t take_poll_gap_max() {
     const uint32_t gap = s_poll_gap_max_us;
     s_poll_gap_max_us  = 0;
@@ -66,7 +61,7 @@ uint32_t take_poll_gap_max() {
 }
 
 // Потери шины - сразу, как появились.
-SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const bus::PioStats& st, const bus::BusMeasurements& bm) {
+SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const PioStats& st, const BusMeasurements& bm) {
     static uint32_t s_last_overruns = 0;
     // Ненулевое - хост пишет чаще, чем bus_wr_isr успевает разбирать.
     if (st.wr_fifo_overruns != s_last_overruns) {
@@ -75,10 +70,8 @@ SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const bus::PioStats& st, const
         s_last_overruns = st.wr_fifo_overruns;
     }
 
-    // Потери в очередях трапов: каждая такая потеря - несработавший вход
-    // или выход DivMMC, то есть машина исполняет чужую память. Нули в
-    // норме, и нули тут же отличают потерю в очереди от неверного разбора
-    // адреса. Числа - опросов, заставших флаг, а не слов.
+    // Потери в очередях трапов - несработавший вход или выход DivMMC. Числа -
+    // опросов, заставших флаг, а не слов.
     static uint32_t s_last_lost = 0;
     const uint32_t lost         = bm.trap_lost + bm.join_lost + bm.route_lost + bm.detect_lost;
     if (lost != s_last_lost) {
@@ -91,13 +84,11 @@ SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const bus::PioStats& st, const
 
 // Сводка шины: порты протокола, очереди трапов, промежуток опроса gap_us
 // и фаза Core1 при нём.
-SOUNDSINTH_NOINLINE void log_bus_summary(const bus::PioStats& st, const bus::BusMeasurements& bm, uint32_t gap_us, uint8_t gap_phase) {
-    // Счётчика состоявшихся чтений нет: плата на чтение кодом не отвечает,
-    // ответ выдаёт PIO из таблицы, ISR готовит следующее слово.
-    // Путь портов один на оба режима: что отвечается по портам,
-    // serve_late (байт не выставлен: RD_N уже высокий) и потерянные записи
-    // bus_wr (lost, должно быть 0).
-    const bus::GenericPortsState g = bus::generic_ports_state();
+SOUNDSINTH_NOINLINE void log_bus_summary(const PioStats& st, const BusMeasurements& bm, uint32_t gap_us, uint8_t gap_phase) {
+    // Счётчика чтений нет: ответ выдаёт PIO из таблицы, ISR готовит
+    // следующее слово. serve_late - байт не выставлен (RD_N уже высокий),
+    // lost - потерянные записи bus_wr, должно быть 0.
+    const GenericPortsState g = generic_ports_state();
     snprintf(s_out, sizeof(s_out),
              "proto: command bytes %" PRIu32 ", data bytes %" PRIu32 " | porttab[CMD]=%08" PRIX32 " val=%02X porttab[DAT]=%08" PRIX32
              " val=%02X serve_late=%" PRIu32 " lost=%" PRIu32 "\n",
@@ -112,8 +103,8 @@ SOUNDSINTH_NOINLINE void log_bus_summary(const bus::PioStats& st, const bus::Bus
              " | variant waits=%" PRIu32 " clears=%" PRIu32 "\n",
              bm.trap_lost, bm.join_lost, bm.route_lost, bm.detect_lost, bm.join_stall, bm.route_stall, bm.variant_waits, bm.variant_clears);
     debug_log(s_out);
-    // Худший проход обработчика записей: базовая строка бюджета для
-    // применения ВГ93 в нём же (план Б2). Кумулятивно с загрузки.
+    // Худший проход обработчика записей, такты и слова. Кумулятивно с
+    // загрузки.
     const uint32_t cyc_per_us = clock_get_hz(clk_sys) / 1000000u;
     const uint32_t tenths     = bm.wr_isr_cyc_max * 10u / (cyc_per_us ? cyc_per_us : 1u);
     snprintf(s_out, sizeof(s_out), "bus: wr isr worst %" PRIu32 " cycles = %" PRIu32 ".%" PRIu32 " us, drained %" PRIu32 " words\n", bm.wr_isr_cyc_max,
@@ -136,17 +127,17 @@ SOUNDSINTH_NOINLINE void log_bus_summary(const bus::PioStats& st, const bus::Bus
     }
     // Промежуток и фаза - своей строкой: вместе со счётчиками выше это 231
     // байт из 192 буфера, и обрезок уходит без перевода строки, слипаясь со
-    // следующей. Имя фазы - единственное, что говорит, кто держал цикл.
+    // следующей.
     snprintf(s_out, sizeof(s_out), "proto: poll not called for up to %" PRIu32 " us (phase %s)\n", gap_us,
-             shared::core1_phase_name(static_cast<shared::Core1Phase>(gap_phase)));
+             machine::core1_phase_name(static_cast<machine::Core1Phase>(gap_phase)));
     debug_log(s_out);
 }
 
 // Снимок протокола. Хост не опрашивает (armed, ack=1, байты не растут),
 // плата ждёт окна (data=1) или выставлять нечего (всё нули) - по сводке
 // шины одинаковы.
-SOUNDSINTH_NOINLINE void log_protocol_state(const player::protocol::HostProtocol& protocol, uint32_t now_ms) {
-    const player::protocol::HostProtocol::StateSnapshot ps = protocol.state_snapshot();
+SOUNDSINTH_NOINLINE void log_protocol_state(const machine::protocol::HostProtocol& protocol, uint32_t now_ms) {
+    const machine::protocol::HostProtocol::StateSnapshot ps = protocol.state_snapshot();
     snprintf(s_out, sizeof(s_out),
              "proto: t=%" PRIu32 " armed=0x%02X ack=%u ready=%u q=%u data=%u pos=%u dirty=0x%02X"
              " overruns=%" PRIu32 " unknown=%" PRIu32 " short=%" PRIu32 "/%" PRIu32 "\n",
@@ -159,10 +150,10 @@ SOUNDSINTH_NOINLINE void log_protocol_state(const player::protocol::HostProtocol
 // Здоровье шины: потери - при изменении; сводка и снимок протокола - раз в
 // kBusSummaryPeriodMs. Не встраивается: снимки счётчиков легли бы в кадр
 // service_and_wait.
-SOUNDSINTH_NOINLINE void print_bus_health(const player::protocol::HostProtocol& protocol) {
+SOUNDSINTH_NOINLINE void print_bus_health(const machine::protocol::HostProtocol& protocol) {
     static uint32_t s_last_report_ms = 0;
-    const bus::PioStats st           = bus::bus_stats();
-    const bus::BusMeasurements bm    = bus::bus_measurements();
+    const PioStats st                = bus_stats();
+    const BusMeasurements bm         = bus_measurements();
     log_bus_losses_on_change(st, bm);
 
     // От 64-битного счётчика: миллисекунды из time_us_32() прыгают на ноль
@@ -178,10 +169,10 @@ SOUNDSINTH_NOINLINE void print_bus_health(const player::protocol::HostProtocol& 
 // потери связи в строке "window check" растут ложно. Не встраивается:
 // буфер строки иначе лёг бы в кадр service_and_wait на самом глубоком стеке
 // Core1.
-SOUNDSINTH_NOINLINE void drain_protocol_diag(player::protocol::HostProtocol& protocol) {
-    using Kind = player::protocol::HostProtocol::DebugEventKind;
+SOUNDSINTH_NOINLINE void drain_protocol_diag(machine::protocol::HostProtocol& protocol) {
+    using Kind = machine::protocol::HostProtocol::DebugEventKind;
 
-    player::protocol::HostProtocol::DebugEvent e;
+    machine::protocol::HostProtocol::DebugEvent e;
     for (uint8_t i = 0; i < kProtocolDiagDrainPerPass; ++i) {
         if (!protocol.try_pop_debug_event(e)) break;
         // Пустая строка до разбора: необработанный вид события иначе отдал бы
@@ -206,10 +197,9 @@ SOUNDSINTH_NOINLINE void drain_protocol_diag(player::protocol::HostProtocol& pro
             case Kind::SessionRejected:
                 snprintf(m, sizeof(m), "proto: session start REJECTED, sector size code %u\n", static_cast<unsigned>(e.arg0));
                 break;
-            // Хост не разобрал аргументы: мера чистоты канала к хосту, ноль -
-            // кадры доходят целыми.
-            // arg2 - команда ещё не подтверждена: NAK по живой команде. Ноль -
-            // NAK по уже подтверждённой, retry_armed его глотает.
+            // Хост не разобрал кадр: ноль таких - канал к хосту чист. arg1 -
+            // NAK подряд, arg2: 1 - по неподтверждённой команде, 0 - по
+            // подтверждённой (такой NAK глотает retry_armed).
             case Kind::Nak:
                 snprintf(m, sizeof(m), "proto: host did not parse frame 0x%02X, %u in a row, %s\n", static_cast<unsigned>(e.arg0),
                          static_cast<unsigned>(e.arg1), e.arg2 ? "unacked" : "already acked");
@@ -222,9 +212,8 @@ SOUNDSINTH_NOINLINE void drain_protocol_diag(player::protocol::HostProtocol& pro
                 break;
             // Управление от хоста: пауза, перемотка.
             case Kind::Transport: {
-                using Op = player::protocol::TransportOp;
-                // Значение приходит с шины и в enum может не попасть: тогда
-                // switch не совпадёт ни с одной веткой и останется "?".
+                using Op = machine::protocol::TransportOp;
+                // Неизвестное значение - "?".
                 // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
                 const char* op = "?";
                 switch (static_cast<Op>(e.arg0)) {
@@ -275,10 +264,10 @@ SOUNDSINTH_NOINLINE void drain_protocol_diag(player::protocol::HostProtocol& pro
 
 } // namespace
 
-void init(player::protocol::HostProtocol& protocol, const Callbacks& callbacks) {
+void init(machine::protocol::HostProtocol& protocol, const Callbacks& callbacks) {
     s_protocol = &protocol;
     protocol.set_callbacks(callbacks);
-    bus::plugin_ports_init(protocol);
+    plugin_ports_init(protocol);
 }
 
 void __not_in_flash_func(service)() {
@@ -289,7 +278,7 @@ void __not_in_flash_func(service)() {
         const uint32_t gap = now - s_last_poll_us;
         if (gap > s_poll_gap_max_us) {
             s_poll_gap_max_us = gap;
-            s_poll_gap_phase  = static_cast<uint8_t>(shared::g_core1_phase.load(std::memory_order_relaxed));
+            s_poll_gap_phase  = static_cast<uint8_t>(machine::g_core1_phase.load(std::memory_order_relaxed));
         }
     }
     s_last_poll_us = now;
@@ -312,4 +301,4 @@ void set_file_info(uint8_t minutes, uint8_t seconds, uint16_t num_samples, uint1
     }
 }
 
-} // namespace hostlink
+} // namespace rp2350::hostlink

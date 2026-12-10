@@ -5,11 +5,11 @@ REM
 REM ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns
 REM into garbage that breaks command parsing.
 REM
-REM Memory map (see frontend/nav_rom/crt0.s):
-REM   0x0000 code, 0x0066 entry   0x1700 font, 2 KB   0x1FFE RETN
+REM Memory map:
+REM   0x0000 code, 0x0066 entry   0x18FD font 0x20..0xFF   0x1FFD EI, RETN
 REM   0x2000 exchange page        0x2800 data         0x3C00 guard, stack
 REM
-REM The page layout comes from backend/player/nav/nav_page.h.
+REM The page layout comes from backend/machine/nav/nav_page.h.
 REM Output is a C header with the image, compiled into the firmware.
 
 setlocal
@@ -20,7 +20,7 @@ if not exist obj mkdir obj
 set FW=..\z80_fw
 set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size --disable-warning 85
 set ASFLAGS=-plosgff
-set PAGE_H=..\..\backend\player\nav\nav_page.h
+set PAGE_H=..\..\backend\machine\nav\nav_page.h
 
 echo [1/5] Page layout from the board header...
 node "%~dp0tools\mkcdefs.js" %PAGE_H% obj\nav_page.h NP
@@ -29,7 +29,12 @@ node "%~dp0tools\mkcdefs.js" %PAGE_H% obj\nav_page.inc NP
 if errorlevel 1 ( echo FAIL nav_page.inc && exit /b 1 )
 
 echo [2/5] Assembling...
-for %%F in (scr kbd font) do (
+REM Font without control codes 0x00..0x1F: 256 bytes more for the code.
+node "%~dp0tools\mkfontlow.js" %FW%\font.s obj\font_nav.s 32 224 >nul
+if errorlevel 1 ( echo FAIL font_nav.s && exit /b 1 )
+sdasz80 %ASFLAGS% obj\font_nav.rel obj\font_nav.s >nul
+if errorlevel 1 ( echo FAIL font_nav.s && exit /b 1 )
+for %%F in (scr kbd) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %FW%\%%F.s >nul
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
@@ -45,9 +50,9 @@ if errorlevel 1 ( echo FAIL main.c && exit /b 1 )
 echo [4/5] Linking...
 REM crt0 goes first: its _CODE holds the entry at 0x0066.
 sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x0000 --data-loc 0x2800 ^
-    -Wl-b_FONT=0x1700 -Wl-b_EXIT=0x1FFE ^
+    -Wl-b_FONT=0x18FD -Wl-b_EXIT=0x1FFD ^
     obj\crt0.rel obj\main.rel obj\nav_io.rel ^
-    obj\scr.rel obj\kbd.rel obj\font.rel ^
+    obj\scr.rel obj\kbd.rel obj\font_nav.rel ^
     -o obj\nav_rom.ihx
 if errorlevel 1 ( echo FAIL link && exit /b 1 )
 

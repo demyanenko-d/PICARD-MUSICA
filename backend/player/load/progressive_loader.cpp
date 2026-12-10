@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "player/load/progressive_loader.h"
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/memory/psram_store.h"
 #include "core/memory/sample_cache_catalog.h"
 
@@ -20,7 +20,7 @@ bool held(ProgressiveLoader& pl, const SamplesInUse& in_use, uint16_t idx) {
     return true;
 }
 
-// Plan с картой позиций: жертва - тот, кто понадобится позже всех. Сэмпл,
+// С картой позиций: жертва - тот, кто понадобится позже всех. Сэмпл,
 // отыгравший до конца песни, получает расстояние через её начало (повтор),
 // не звучащий вовсе - наибольшее. Жертва обязана быть нужна позже
 // incoming: иначе одна молчащая нота меняется на другую, раньше.
@@ -81,6 +81,27 @@ bool progressive_evict_one(ProgressiveLoader& pl, soundsinth::memory::TrackMemor
 
 namespace {
 
+// Загрузить сэмпл idx, вытесняя не больше max_evict сэмплов. Банк не
+// читается с карты - вытеснение не поможет. Повтор - только когда
+// вытеснение что-то дало: страниц стало больше или отказ был по каталогу
+// (слот освобождается и без страниц). Вытеснение записи на общей цепочке
+// PCM (.mid) страниц не возвращает, и повтор при тех же свободных
+// страницах отказал бы там же, распаковав прогон ещё раз.
+bool load_evicting(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
+                   void* user, uint16_t idx, uint16_t max_evict, const char*& why) {
+    why     = "?";
+    bool ok = load(user, idx, &why);
+    for (uint16_t tries = 0; !ok && why != soundsinth::midi::bank::kBankReadError && tries < max_evict; ++tries) {
+        const uint32_t free_before = soundsinth::memory::psram_free_page_count(mem.psram);
+        if (!progressive_evict_one(pl, mem, order_pos, in_use, idx)) break;
+        if (why != soundsinth::memory::kSampleCatalogFull && soundsinth::memory::psram_free_page_count(mem.psram) == free_before) {
+            continue;
+        }
+        ok = load(user, idx, &why);
+    }
+    return ok;
+}
+
 // Шаг повторного прохода по плану. За вызов просматривает не больше
 // kRescanPerStep записей и грузит не больше одной: сплошная сверка всего
 // плана с каталогом стоила бы сотню тысяч действий, а трек уже играет.
@@ -107,15 +128,13 @@ ProgressiveStep plan_rescan_step(ProgressiveLoader& pl, soundsinth::memory::Trac
         if (soundsinth::memory::sample_cache_find(mem.sample_cache, idx) != nullptr) continue;
 
         if (loaded_index) *loaded_index = idx;
-        const char* why = "?";
-        if (!load(user, idx, &why)) {
-            // Не влезло - одно вытеснение и одна попытка; следующий оборот
-            // прохода вернётся сюда сам.
-            if (!progressive_evict_one(pl, mem, order_pos, in_use, idx) || !load(user, idx, &why)) {
-                if (reason_out) *reason_out = why;
-                ++pl.rescan_failed;
-                return ProgressiveStep::Waiting;
-            }
+        // Не влезло - одно вытеснение; следующий оборот прохода вернётся
+        // сюда сам.
+        const char* why = nullptr;
+        if (!load_evicting(pl, mem, order_pos, in_use, load, user, idx, 1, why)) {
+            if (reason_out) *reason_out = why;
+            ++pl.rescan_failed;
+            return ProgressiveStep::Waiting;
         }
         ++pl.reloaded;
         return ProgressiveStep::Loaded;
@@ -155,7 +174,8 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     // Своевременный вынимается сдвигом, а не перестановкой с головой:
     // план отсортирован по смещению в файле, и у плагина прыжок назад -
     // перечитывание файла с начала. Сдвиг сохраняет порядок хвоста, и
-    // пропущенный префикс остаётся на месте относительно plan_next.
+    // пропущенный префикс остаётся на месте относительно plan_next: отметка
+    // lead_scan переживает выдачу.
     if (pick != pl.plan_next) {
         const uint16_t idx_pick = pl.plan_indices[pick];
         for (uint16_t i = pick; i > pl.plan_next; --i) {
@@ -170,24 +190,11 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     return true;
 }
 
-// Загрузить сэмпл idx; не влезло - вытеснить один сэмпл и попробовать
-// снова. Банк не читается с карты - вытеснение не поможет.
-// Повтор - только когда вытеснение что-то дало: страниц стало больше или
-// отказ был по каталогу (слот освобождается и без страниц). Вытеснение
-// записи на общей цепочке PCM (.mid) страниц не возвращает, и повтор при
-// тех же свободных страницах отказал бы там же, распаковав прогон ещё раз.
+// Загрузить сэмпл idx; не влезло - вытеснять до kMaxEvictRetries раз.
 ProgressiveStep load_with_eviction(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use,
                                    ProgressiveLoadFn load, void* user, uint16_t idx, const char** reason_out) {
-    const char* why = "?";
-    bool ok         = load(user, idx, &why);
-    for (uint16_t tries = 0; !ok && why != soundsinth::bank::kBankReadError && tries < kMaxEvictRetries; ++tries) {
-        const uint32_t free_before = soundsinth::memory::psram_free_page_count(mem.psram);
-        if (!progressive_evict_one(pl, mem, order_pos, in_use, idx)) break;
-        if (why != soundsinth::memory::kSampleCatalogFull && soundsinth::memory::psram_free_page_count(mem.psram) == free_before) {
-            continue;
-        }
-        ok = load(user, idx, &why);
-    }
+    const char* why = nullptr;
+    const bool ok   = load_evicting(pl, mem, order_pos, in_use, load, user, idx, kMaxEvictRetries, why);
     if (reason_out) *reason_out = ok ? nullptr : why;
     if (!ok) {
         ++pl.plan_failed;

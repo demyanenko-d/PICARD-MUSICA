@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// ByteSource поверх FatFs, образ диска через platform_pc::mount_disk_image.
+// ByteSource поверх FatFs, образ диска через pc::mount_disk_image.
 // Только ПК (тест test_fatfs_mod, mass_load_scan): прошивка читает трек по
 // шине (BusByteSource), свою карту через FatFs не открывает. ff.h
 // здесь не подключается: FIL спрятан за непрозрачным хранилищем, чтобы
@@ -9,9 +9,9 @@
 
 #include <cstdint>
 
-#include "core/formats/byte_source.h"
+#include "core/io/byte_source.h"
 
-namespace soundsinth::formats {
+namespace pc {
 
 class FatFsByteSource {
 public:
@@ -27,7 +27,7 @@ public:
     void close();
     bool is_open() const;
 
-    ByteSource as_byte_source();
+    soundsinth::io::ByteSource as_byte_source();
 
 private:
     static uint32_t read_fn(void* self, void* dst, uint32_t n);
@@ -41,4 +41,4 @@ private:
     void* file_;
 };
 
-} // namespace soundsinth::formats
+} // namespace pc

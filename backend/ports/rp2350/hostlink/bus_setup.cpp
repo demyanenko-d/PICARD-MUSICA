@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Монтаж шины: раздача автоматов PIO, цепочки DMA, прерывания. Логика - в
-// bus.cpp, развязка - bus_setup.h.
+// Монтаж шины: раздача автоматов PIO, цепочки DMA, прерывания.
 
 #include "bus_setup.h"
 
@@ -31,7 +30,7 @@
 // Только для счёта команд ниже: программа звука грузится в i2s_sink.
 #include "i2s_pio.pio.h"
 
-namespace bus {
+namespace rp2350::hostlink {
 
 // Память команд PIO - 32 на блок. Лишняя команда даёт panic в
 // pio_add_program, и не на загрузке: i2s_out грузится последним, на
@@ -69,7 +68,7 @@ static_assert(pio_words(port_join_hold_program_instructions, trdos_gate_program_
                   kPioWords,
               "PIO2 instruction memory overflows in the TR-DOS mode");
 // Своё ПЗУ Пентагона: pio0 - отдача и вход в DOS; pio2 - склейщик портов,
-// вывод DOS_N и звук. Сторожа сброса нет: сброс ловит счётчик M1 на PWM.
+// вывод DOS_N и звук. reset_watch нет: сброс ловит счётчик M1 на PWM.
 static_assert(pio_words(pentagon_rom_program_instructions, dos_enter_program_instructions) <= kPioWords,
               "PIO0 instruction memory overflows in the Pentagon ROM mode");
 static_assert(pio_words(port_join_program_instructions, paging_filter_program_instructions, dos_drive_program_instructions, i2s_out_program_instructions) <=
@@ -259,8 +258,8 @@ void setup_bus_wr(BringUp mode) {
     const uint irq = pio_get_irq_num(PIO_WATCH, 0);
     pio_set_irq0_source_enabled(PIO_WATCH, wake, true);
     irq_set_exclusive_handler(irq, bus_wr_isr);
-    // 0x40: выше чтения портов. Запись должна успеть до чтения того же байта,
-    // около 1.7 мкс: ПЗУ DivMMC проверяет ОЗУ (inc (hl) / cp (hl) по 0x3D00).
+    // Выше чтения портов: запись должна успеть до чтения того же байта, около
+    // 1.7 мкс - ПЗУ DivMMC проверяет ОЗУ (inc (hl) / cp (hl) по 0x3D00).
     irq_set_priority(irq, IRQ_PRIO_BUS_WR);
     irq_set_enabled(irq, true);
 
@@ -354,7 +353,7 @@ void setup_ports(BringUp mode, bool hold = false) {
     const uint join_sm = static_cast<uint>(s_sm_port_join);
     if (hold) {
         port_join_hold_program_init(PIO_AUDIO, join_sm, pio_add_program(PIO_AUDIO, &port_join_hold_program), PIN_A8, PIN_WAIT_N);
-        // /WAIT: уровень 0 и вход, пока вывод не отдан блоку (port_dos_hold) -
+        // /WAIT: уровень 0 и вход, пока вывод не отдан блоку -
         // удержание тянет линию только направлением.
         pio_sm_set_pins_with_mask64(PIO_AUDIO, join_sm, 0, 1ull << PIN_WAIT_N);
         pio_sm_set_pindirs_with_mask64(PIO_AUDIO, join_sm, 0, 1ull << PIN_WAIT_N);
@@ -409,14 +408,9 @@ void setup_ports(BringUp mode, bool hold = false) {
 
 namespace {
 
-// Линия NMI - вход. Линия монтажная, её ведёт машина; постоянный выход
-// работал бы навстречу, а выход в единицу при нажатой кнопке (она замыкает
-// линию на землю) - это короткое замыкание. /NMI у Z80 срабатывает по
-// фронту и защёлкивается в процессоре, держать линию вверху не нужно.
-//
-// Защёлка выхода в нуле: переключение направления в выход притягивает
-// линию вниз, и это и есть запрос NMI. Так его подаёт клавиатура; кнопка
-// замыкает ту же линию сама.
+// NMI - вход: линию ведёт машина, выход в единицу при нажатой кнопке -
+// короткое замыкание. Защёлка выхода в нуле: запрос NMI - переключение в
+// выход; /NMI срабатывает по фронту, держать линию не нужно.
 //
 // Буфер ввода включён: Errata E9 не грозит, линия подтянута машиной.
 void nmi_line_to_input() {
@@ -464,9 +458,8 @@ void setup_serve() {
     oe_handoff(PIO_SERVE, SM_SERVE, pio_encode_sideset_opt(1, 1));
 }
 
-// Чтение памяти: детектор и rom_join, четыре
-// канала двух цепочек, запуск по порядку. База детектора - из
-// s_page_variant: звать после divmmc_reset.
+// Чтение памяти: детектор и rom_join, четыре канала двух цепочек, запуск
+// по порядку. База детектора - из s_page_variant: звать после divmmc_reset.
 void setup_memory_read() {
     // Путь по цепочкам DMA.
     const uint off_detect = pio_add_program(PIO_DETECT, &rom_detect_program);
@@ -630,7 +623,7 @@ void setup_dos_drive() {
     pio_sm_set_enabled(PIO_AUDIO, drive_sm, true);
 }
 
-// Сброс машины без сторожа в pio0: спады M1 считает PWM (вход B у GPIO3).
+// Сброс машины без reset_watch: спады M1 считает PWM (вход B у GPIO3).
 // Выход пина PWM запрещён перекрытием: линию M1 ведёт процессор. Вход пина
 // видят все блоки сразу, автоматы PIO читают его как прежде.
 void setup_m1_counter() {
@@ -644,8 +637,8 @@ void setup_m1_counter() {
 }
 
 // Шина своего ПЗУ: порты как без эмуляции (захват записи без ветки памяти),
-// канал выдачи байта - общий с памятью. ROM_BLK_N - выход SIO в нуле с
-// запуска автоматов до выключения платы: ПЗУ машины не отвечает никогда.
+// канал выдачи байта - общий с памятью. ROM_BLK_N - выход SIO в нуле до
+// выключения платы: с запуска автоматов или с первого сброса машины.
 void bring_up_pentagon() {
     setup_gpio(BringUp::RomEmulation);
     setup_serve();
@@ -671,28 +664,34 @@ void bring_up_pentagon() {
 // Триггер TR-DOS: отметка выборки в pio0, решение и вывод DOS_N в pio2.
 // Блоки разные: M1, RD и адрес видит только блок с окном выводов 0..31, а
 // до DOS_N достаёт только блок с окном 16..47. Флаг отметки автомат pio2
-// берёт у соседнего блока сам. Сброс машины считает PWM: сторожу в pio0
-// места нет.
+// берёт у соседнего блока сам. Сброс машины считает PWM: reset_watch в
+// pio0 не помещается.
 void setup_trdos() {
     trdos_state_after_reset();
     const uint off_fetch = pio_add_program(PIO_DETECT, &trdos_fetch_program);
     pio_sm_claim(PIO_DETECT, SM_TRDOS_FETCH);
     trdos_fetch_program_init(PIO_DETECT, SM_TRDOS_FETCH, off_fetch, PIN_A0, PIN_M1_N, nav_page() != nullptr ? kNavEntry : kNavNoEntry);
 
-    // Окно выводов блока - общее с звуком, и значение у них одно.
+    // Окно выводов блока - общее со звуком, и значение у них одно.
     pio_set_gpio_base(PIO_AUDIO, 16);
-    const uint off_gate = pio_add_program(PIO_AUDIO, &trdos_gate_program);
-    const uint gate_sm  = pio_claim_unused_sm(PIO_AUDIO, true);
-    trdos_gate_program_init(PIO_AUDIO, gate_sm, off_gate, PIN_A8, kTrDosWindowHi);
-    setup_dos_drive();
+    const uint gate_sm = pio_claim_unused_sm(PIO_AUDIO, true);
+    // Рядом Beta Disk машины: DOS_N ведёт его триггер, флаг DOS - по линии.
+    if (s_trdos_ext) {
+        gpio_pull_up(PIN_DOS_N);
+        gpio_set_dir(PIN_DOS_N, GPIO_IN);
+        dos_follow_program_init(PIO_AUDIO, gate_sm, pio_add_program(PIO_AUDIO, &dos_follow_program), PIN_DOS_N);
+        debug_log("bus: TR-DOS follows the DOS_N line of the machine Beta Disk\n");
+    } else {
+        trdos_gate_program_init(PIO_AUDIO, gate_sm, pio_add_program(PIO_AUDIO, &trdos_gate_program), PIN_A8, kTrDosWindowHi);
+        setup_dos_drive();
+    }
     setup_m1_counter();
     s_trdos_up = true;
     pio_sm_set_enabled(PIO_AUDIO, gate_sm, true);
 }
 
-// Отдача ПЗУ навигатора: цепочка одна, как у своего ПЗУ - автомат отдаёт
-// готовый адрес байта. Без навигатора автомат заведён тот же, флага ему не
-// ставит никто.
+// Отдача ПЗУ навигатора: цепочка одна - автомат отдаёт готовый адрес байта.
+// Без навигатора автомат заведён тот же, флага ему не ставит никто.
 void setup_trdos_read() {
     const uint off = pio_add_program(PIO_DETECT, &trdos_nav_program);
     pio_sm_claim(PIO_DETECT, SM_TRDOS_NAV);
@@ -735,7 +734,7 @@ void bring_up_ports_only() {
 }
 } // namespace
 
-void plugin_ports_init(player::protocol::HostProtocol& protocol) {
+void plugin_ports_init(machine::protocol::HostProtocol& protocol) {
     s_protocol = &protocol;
 
     s_wr_table[PORT_DAT] = port_write_dat;
@@ -745,7 +744,7 @@ void plugin_ports_init(player::protocol::HostProtocol& protocol) {
     // Выставление кадра отдаётся протоколу: он решает, что выставить, платформа -
     // как (кодирует слова и публикует статус последним).
     protocol.set_arm(&arm_frame, nullptr, &hide_frame);
-    port_set_read(PORT_CMD, player::protocol::HostProtocol::kStNone);
+    port_set_read(PORT_CMD, machine::protocol::HostProtocol::kStNone);
 
     // С эмуляцией ПЗУ путь портов поднял rom_emu_init.
     if (rom_emu_enabled()) return;
@@ -758,4 +757,4 @@ void plugin_ports_init(player::protocol::HostProtocol& protocol) {
     }
 }
 
-} // namespace bus
+} // namespace rp2350::hostlink

@@ -8,16 +8,18 @@
 #include "platform/compiler.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
+#include "platform/usb_host.h"
 
 #include "devices/hal/media.h"
 
 #include "usb_host.h"
+#include "usb_internal.h"
 
 namespace rp2350::usb {
 namespace {
 
 // Дисков держим один: второй флешке на плате делать нечего, а каждая
-// занимает адрес и буфер. Появится второй - будет видно в журнале.
+// занимает адрес и буфер.
 uint8_t s_addr     = 0;
 uint8_t s_lun      = 0;
 uint32_t s_sectors = 0;
@@ -79,7 +81,7 @@ SOUNDSINTH_NOINLINE bool transfer(uint32_t lba, uint32_t count, void* buf, bool 
     if (s_busy) {
         ++s_stats.reentry;
         ++s_stats.failed;
-        return false; // обмен уже идёт: звать можно только из цикла Core1
+        return false; // обмен уже идёт: вложенный вызов из ожидания обмена
     }
     s_busy                    = true;
     s_ok                      = false;
@@ -126,17 +128,42 @@ MscStats msc_stats() {
     return s_stats;
 }
 
-void msc_task() {
-    // Своего витка у MSC нет: всё делает tuh_task. Функция оставлена
-    // точкой, где появится фоновая работа с диском.
-    //
-    // Длинных обменов здесь быть не должно: момент появления диска -
-    // середина перечисления следующего устройства. Шестнадцать чтений
-    // занимают виток на 29 мс, и клавиатура в это окно не попадает.
+namespace {
+// Своего витка у MSC нет: всё делает tuh_task. Задача модуля - смена признака
+// "флешка встаёт": он зависит от времени, событием его не поймать.
+void msc_tick(uint32_t) {
+    static bool s_pending = false;
+    if (msc_pending() != s_pending) {
+        s_pending = !s_pending;
+        devices::hal::media_state_publish(devices::hal::Medium::Usb);
+    }
 }
+
+uint8_t msc_roles(uint8_t addr) {
+    return tuh_msc_mounted(addr) ? platform::kUsbRoleDisk : 0;
+}
+
+// Флешку ждут, только если её берёт включённый эмулятор, и не в
+// конфигураторе: ему носитель не нужен.
+bool msc_expected_missing() {
+    return medium_expected() && msc_drive_count() == 0;
+}
+
+// С флешки уже читали - машина с неё грузится: без носителя она встанет,
+// это хуже, чем остаться без клавиатуры.
+bool msc_in_use() {
+    return s_stats.read_cmds != 0;
+}
+} // namespace
+
+const UsbModule kMscModule = {"disk", nullptr, msc_tick, msc_roles, msc_expected_missing, msc_in_use, nullptr};
 
 bool msc_present() {
     return s_addr != 0 && tuh_msc_mounted(s_addr);
+}
+
+bool msc_pending() {
+    return !msc_present() && host_settling();
 }
 
 uint32_t msc_sector_count() {
@@ -169,6 +196,12 @@ bool msc_write(uint32_t lba, const uint8_t* src) {
 //
 // Зовутся из tuh_task, то есть из цикла Core1.
 
+} // namespace rp2350::usb
+
+// Обратные вызовы - в глобальной области: TinyUSB объявляет их там, а
+// определение внутри пространства стало бы другой функцией.
+using namespace rp2350::usb;
+
 extern "C" {
 
 void tuh_msc_mount_cb(uint8_t dev_addr) {
@@ -188,6 +221,8 @@ void tuh_msc_mount_cb(uint8_t dev_addr) {
         s_sectors = 0;
         return;
     }
+    // Без чтений: подключение диска приходит посреди перечисления следующего
+    // устройства, 16 чтений заняли бы виток на 29 мс.
     devices::hal::media_state_publish(devices::hal::Medium::Usb);
     debug_logf("usb: disk %u, sectors %" PRIu32 " of %" PRIu32 " bytes\n", dev_addr, s_sectors, block);
 }
@@ -204,5 +239,3 @@ void tuh_msc_umount_cb(uint8_t dev_addr) {
 }
 
 } // extern "C"
-
-} // namespace rp2350::usb

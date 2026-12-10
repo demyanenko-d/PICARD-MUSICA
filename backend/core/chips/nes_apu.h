@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Звук NES (2A03): два прямоугольника, треугольник, шум, DMC; по желанию -
+// FDS (волна 64 отсчёта с модулятором). Поведение - как у ядра NSFPlay,
+// которым играет VGMPlay: счёт на частоте вход / 4, таблицы нелинейного
+// смесителя, сглаживание шума внутри отсчёта, фильтр FDS на 2 кГц.
+//
+// Регистры - как их пишет журнал VGM: 0x00-0x17 - 0x4000-0x4017 APU,
+// 0x20-0x3E - 0x4080-0x409E FDS, 0x3F - 0x4023 FDS, 0x40-0x7F - волна FDS
+// (0x4040-0x407F). Память DMC (0x8000-0xFFFF) читает read.
+
+#include <cstdint>
+
+namespace soundsinth::chips {
+
+class NesApu {
+public:
+    // Байт памяти DMC по адресу 0x8000-0xFFFF.
+    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
+
+    // clock - вход, Гц; fds - есть ли FDS.
+    void init(uint32_t clock, bool fds, ReadFn read, void* ctx);
+    void write(uint8_t reg, uint8_t data);
+    // n отсчётов на частоте вход / 4, в шкале int16 (сумма каналов / 2).
+    void generate(int16_t* out, uint32_t n);
+    // Каналов со звуком, для телеметрии.
+    uint32_t heard() const;
+
+private:
+    void make_tables();
+
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    int16_t pulse_mix_[16][16] = {};
+    uint16_t lin_t_[16] = {}, lin_n_[16] = {}, lin_d_[128] = {};
+    int32_t fds_master_[4] = {};
+    struct Pulse {
+        int32_t counter = 0, phase = 0, duty = 0, volume = 0, freq = 0, sfreq = 0;
+        bool sweep_on = false, sweep_neg = false, sweep_write = false;
+        int32_t sweep_period = 0, sweep_div = 1, sweep_shift = 0;
+        bool env_off = false, env_loop = false, env_write = false;
+        int32_t env_period = 0, env_div = 0, env = 0;
+        int32_t length = 0;
+        bool enable    = false;
+    };
+    struct Fds {
+        bool io = true, wav_write = false, wav_halt = true, env_halt = true, mod_halt = true;
+        uint8_t master_vol = 0;
+        uint8_t wave[64]   = {};
+        uint8_t mod[64]    = {};
+        uint32_t freq[2] = {}, phase[2] = {};
+        uint32_t mod_pos = 0;
+        bool env_mode[2] = {}, env_off[2] = {true, true};
+        uint32_t env_timer[2] = {}, env_speed[2] = {}, env_out[2] = {};
+        uint32_t master_speed = 0xff;
+        int32_t out = 0, rc = 0, rc_k = 0, rc_l = 0;
+    };
+
+    void sweep(int i);
+    void frame(int step);
+    int32_t pulse(int i, uint32_t clocks);
+    uint32_t triangle(uint32_t clocks);
+    uint32_t noise(uint32_t clocks);
+    uint32_t dmc(uint32_t clocks);
+    int32_t fds_tick(uint32_t clocks);
+    void fds_write(uint32_t adr, uint8_t v);
+    int32_t tnd_mix(uint32_t t, uint32_t n, uint32_t d);
+
+    Pulse sq_[2];
+    // Треугольник, шум, DMC.
+    uint32_t tri_counter_ = 0, tri_freq_ = 0;
+    int32_t tri_phase_ = 0;
+    int32_t lin_ = 0, lin_reload_ = 0;
+    bool lin_halt_ = false, lin_control_ = false;
+    int32_t tri_length_ = 0;
+    // noise_ = 1 | 41 - как у эталона VGMPlay: шум стартует с 1 | rand(), а первый
+    // rand() MSVC без srand - 41.
+    uint32_t noise_counter_ = 0, noise_freq_ = 4, noise_ = 1 | 41, noise_tap_ = 2;
+    int32_t noise_volume_ = 0, noise_length_ = 0;
+    bool nenv_off_ = false, nenv_loop_ = false, nenv_write_ = false;
+    int32_t nenv_period_ = 0, nenv_div_ = 0, nenv_ = 0;
+    bool enable_[3]       = {};
+    uint32_t dmc_counter_ = 0, dmc_freq_ = 428, dmc_addr_ = 0, dmc_len_ = 0, dmc_data_ = 0x100;
+    uint32_t dmc_adr_reg_ = 0, dmc_len_reg_ = 0;
+    int32_t damp_ = 0, dac_lsb_ = 0, dmc_mode_ = 0;
+    bool dmc_active_ = false;
+    bool pal_        = false;
+    // Кадровый счётчик.
+    int32_t fs_count_ = 0, fs_length_ = 7458, fs_step_ = 0, fs_steps_ = 4;
+    // Время: тактов чипа на отсчёт, Q24.
+    uint32_t tick_ = 0, tick_step_ = 0, tick_last_ = 0;
+    // Последний отсчёт треугольника, шума и DMC с их смесью.
+    uint32_t tnd_key_ = 0xffffffffu;
+    int32_t tnd_val_  = 0;
+    bool has_fds_     = false;
+    Fds fds_;
+    ReadFn read_ = nullptr;
+    void* ctx_   = nullptr;
+};
+
+} // namespace soundsinth::chips

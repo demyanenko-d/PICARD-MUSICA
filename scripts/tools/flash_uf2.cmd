@@ -3,17 +3,12 @@ REM ==========================================================================
 REM  flash_uf2.cmd <path-to-uf2>   --  load one UF2 onto the board
 REM
 REM  ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns
-REM  into garbage that breaks command parsing. Same rule as build.bat.
+REM  into garbage that breaks command parsing.
 REM
-REM  The firmware logs over the PHYSICAL UART (GPIO32/33), not USB CDC, so
-REM  there is no reset endpoint for picotool to poke: the board cannot be
-REM  rebooted into BOOTSEL from here. Holding the button is the only way,
-REM  which is why this waits instead of failing outright.
+REM  No USB CDC, so picotool cannot reboot the board into BOOTSEL: hold the button.
 REM
-REM  NEVER use "if errorlevel 1" on picotool. With no board attached it
-REM  returns -7, and "if errorlevel N" is a SIGNED >= test: -7 >= 1 is false,
-REM  so the check reads as success and the script cheerfully reports a flash
-REM  that never happened. Measured, not guessed. Compare against "0" instead.
+REM  picotool returns -7 with no board; 'if errorlevel 1' is a signed >= test
+REM  and passes it. Compare against 0.
 REM ==========================================================================
 setlocal
 

@@ -13,6 +13,15 @@
 
 #include "ymfm.h"
 
+// SoundSinth: per-sample code outside ymfm_batch_hot.cpp the firmware keeps
+// in SRAM too (the pico SDK places .time_critical.* there); its tables stay
+// in flash. Not inlined: a caller in flash would take the loop with it
+#if defined(__arm__) && !defined(_MSC_VER)
+#define BATCH_SRAM __attribute__((section(".time_critical.ymfm"), noinline))
+#else
+#define BATCH_SRAM
+#endif
+
 namespace ymfm
 {
 
@@ -37,6 +46,12 @@ struct wave_ref
 	uint16_t zero;   // the sine at index 0
 };
 wave_ref batch_wave(uint16_t const (*tables)[0x400], uint32_t waveform);
+
+// a waveform that is one whole table: the sine, the OPL3 square
+inline bool batch_whole_table(wave_ref const &w)
+{
+	return w.imask == 0x3ff && w.mute == 0 && w.shift == 0;
+}
 
 // the waveform value at a phase: attenuation, sign in bit 15
 inline uint32_t batch_wave_sample(wave_ref const &w, uint32_t phase)
@@ -120,11 +135,40 @@ struct batch_op
 	uint8_t ssg;            // SSG-EG: 0 - off, 8 | mode
 };
 
+// The PM step of an operator from the base row of its channel, as the batch
+// phase: (((base + det) >> sh) * mul) >> 12, the product in 64 bits; mul has
+// the ratio in.
+struct batch_pm
+{
+	uint32_t det, sh, mul;
+};
+inline uint32_t batch_pm_step(batch_pm const &m, uint32_t base)
+{
+	return uint32_t((uint64_t((base + m.det) >> m.sh) * m.mul) >> 12);
+}
+
+// What the LFO does to the operators of a channel, in the forms the 4-op
+// kernel takes per sample without asking the register class. The PM: a base
+// row of the channel and a step of the operator from it - pm_row gives the
+// row group[k] at the PM values pm[0..n), n <= 32; it holds while the other
+// rows of the channel are asked for the same pm and n. The AM: its offset is
+// am << am_shift[k].
+struct batch_lfo
+{
+	uint32_t pm_ops = 0, am_ops = 0;  // the operators in these forms
+	batch_pm pm[4];
+	uint8_t group[4];
+	uint8_t am_shift[4];
+	uint32_t const *(*pm_row)(void *self, uint32_t group, int8_t const *pm, uint32_t n) = nullptr;
+	void *self = nullptr;
+};
+
 // the register class answers per piece
 struct batch_source
 {
 	virtual uint32_t phase_step(uint32_t k, int32_t pm) const = 0;  // operator k at PM LFO value pm
 	virtual uint32_t am_offset(uint32_t k, uint32_t am) const = 0;  // operator k at AM LFO state am, 0 if off
+	batch_lfo const *lfo = nullptr;  // the same in the forms taken per sample, if the register class has them
 };
 
 // the batch: per output sample and per chip sample grids of
@@ -140,6 +184,7 @@ struct batch_frame
 	uint8_t const *frac;    // output sample past its last chip sample, 1/256 of a chip sample
 	uint32_t ratio;         // chip samples per output sample, Q24
 	fm_tables const *tables;
+	uint16_t const *cf;     // per output sample: its chip samples (high byte, 0-2) and frac (low byte)
 };
 
 // the envelope at the full attenuation in sustain or release: no clock
@@ -191,6 +236,32 @@ inline int32_t batch_volume(uint16_t const *power, uint32_t s, uint32_t env)
 inline int32_t batch_volume(uint16_t const *power, wave_ref const &wave, uint32_t phase, uint32_t env)
 {
 	return batch_volume(power, batch_wave_sample(wave, phase), env);
+}
+
+// chip sample >= from, below limit, where clock_envelope() changes the
+// attenuation; limit if none
+inline uint32_t batch_next_step(batch_op const &op, batch_clock const &clock, uint32_t from, uint32_t limit)
+{
+	// SSG-EG clocks on every chip sample
+	if (op.ssg != 0)
+		return (from < limit) ? from : limit;
+	// rates 0 and 1 never change the attenuation
+	uint32_t rate = op.rate[*op.state];
+	if (rate < 2 || from >= limit || batch_envelope_ended(*op.att, *op.state))
+		return limit;
+	uint32_t rate_shift = rate >> 2;
+	uint32_t at = clock.next(from, (rate_shift >= 11) ? 1 : 1u << (11 - rate_shift));
+	return (at < limit) ? at : limit;
+}
+
+// the envelope goes as a row per sample: stepping every 64 chip samples or
+// more often; every - any stepping envelope (4-op, active)
+inline bool batch_fast_envelope(batch_op const &op, bool every)
+{
+	if (op.ssg != 0)
+		return true;
+	uint32_t rate = op.rate[*op.state];
+	return rate >= 2 && (every || (rate >> 2) >= 5) && !batch_envelope_ended(*op.att, *op.state);
 }
 
 // clock_envelope() without SSG-EG, depress and reverb for runs of chip
@@ -383,7 +454,34 @@ struct batch_piece
 	bool chip;              // operator 1 per chip sample
 	bool fast[N];           // envelope stepping every 64 chip samples or more often
 	bool any_fast;
+	// the LFO per sample inside the piece (4-op, no SSG-EG): the operators of
+	// pm_rows take their phase step from the base row of lfo by pm[], of
+	// am_rows their AM offset per output sample; zero - the piece has one LFO
+	// value
+	batch_source const *src;
+	batch_lfo const *lfo;
+	uint32_t pm_rows, am_rows;
 };
+
+// the attenuations of operator k of a 4-op piece with its AM offset per
+// sample over n output samples from c into row, its envelope stepped as
+// batch_fill_envelope (ymfm_batch.cpp)
+void batch_am_row(batch_piece<4> const &p, uint32_t k, uint32_t c, uint32_t n, uint16_t *row);
+// the phase moved by the PM steps of a base row over n output samples: per
+// chip sample (chips not null) or per output sample (ymfm_batch_hot.cpp)
+uint32_t batch_pm_sum(batch_pm const &m, uint32_t const *base, uint16_t const *chips, uint32_t n);
+
+// The short way of batch_render for an active 4-op channel on the sine
+// without SSG-EG, its PM in the base row form: the range is one piece, no
+// call into the register class. false - not such a channel, nothing done
+// (ymfm_batch_hot.cpp).
+bool batch_render_4op(batch_op *ops, batch_source const &src, batch_frame const &frame, uint32_t from, uint32_t to, kernel_4op &kernel);
+// The same for an inactive 4-op channel without SSG-EG: the envelopes step
+// over the range at once, the phases move by their steps. An operator under
+// the PM keeps its phase: in release past the quiet level it gives zero
+// until a key on, and that sets the phase anew. false - an operator under
+// the PM is not there yet, nothing done.
+bool batch_idle_4op(batch_op *ops, batch_frame const &frame, uint32_t from, uint32_t to, kernel_4op &kernel);
 
 // the per-sample loops of a piece (ymfm_batch_hot.cpp)
 void batch_run(batch_piece<2> &p, kernel_2op &kernel);

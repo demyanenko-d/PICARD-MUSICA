@@ -2,7 +2,10 @@
 #include "player/audio/render_task.h"
 
 #include "platform/clock.h"
-#include "player/config.h"
+
+#include "core/sample_rate.h"
+#include "player/audio/test_tone.h"
+#include "player/base/config.h"
 
 namespace player::audio {
 
@@ -17,7 +20,7 @@ ParkedTask s_task;
 
 } // namespace
 
-RenderTask::RenderTask(soundsinth::mixbus::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter)
+RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter)
     : bus_(bus)
     , pool_(pool)
     , busy_us_counter_(busy_us_counter) {
@@ -50,7 +53,10 @@ void RenderTask::run() {
         int16_t* w             = pool_.begin_write(); // ожидание, это не занятость ядра
         const uint32_t t0      = platform::time_us();
         const uint32_t wait_us = t0 - wait0;
-        bus_.render(w, pool_.frames_per_buffer());
+        // Проверка выхода: сигнал генератора вместо шины целиком. На частоте
+        // вывода выше 44100 шина не считается: буфер короче во столько же раз.
+        if (test_tone_rate() == soundsinth::kSampleRateHz) bus_.render(w, pool_.frames_per_buffer());
+        if (test_tone_on()) test_tone_fill(w, pool_.frames_per_buffer());
         const uint32_t done_us   = platform::time_us();
         const uint32_t render_us = done_us - t0;
         // Писатель один - load и store, без RMW (читает другое ядро).
@@ -62,7 +68,7 @@ void RenderTask::run() {
             worst_render_us_.store(render_us, std::memory_order_relaxed);
         }
         // Промежуток между готовыми буферами: в него входит и ожидание
-        // свободного буфера в begin_write, но пока синк успевает, ждать там
+        // свободного буфера в begin_write, но пока вывод успевает, ждать там
         // нечего - буфер освобождается раньше.
         if (have_prev) {
             const uint32_t gap = done_us - prev_done_us;

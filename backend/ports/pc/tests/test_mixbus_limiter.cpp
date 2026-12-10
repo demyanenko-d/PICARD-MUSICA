@@ -25,11 +25,11 @@ struct Canned {
         for (uint32_t i = 0; i < n; ++i, ++c->pos) {
             const uint32_t p = c->pos < c->len ? c->pos : c->len - 1;
             // Вход задан в единицах int16, шина - в Q24.8.
-            ml[i] += c->l[p] * (1 << mixbus::kMixFracBits);
-            mr[i] += c->r[p] * (1 << mixbus::kMixFracBits);
+            ml[i] += c->l[p] * (1 << soundsinth::audio::kMixFracBits);
+            mr[i] += c->r[p] * (1 << soundsinth::audio::kMixFracBits);
         }
     }
-    mixbus::SoundSource as_source() { return mixbus::SoundSource{this, &render_add}; }
+    soundsinth::audio::SoundSource as_source() { return soundsinth::audio::SoundSource{this, &render_add}; }
 };
 
 // Компрессор здесь отключён нарочно, порогом выше шкалы.
@@ -41,8 +41,8 @@ struct Canned {
 // лимитере: законный -32768 компрессор поджимает, так и задумано.
 std::vector<int16_t> run(const std::vector<int32_t>& l, const std::vector<int32_t>& r, bool limiter) {
     Canned src{l.data(), r.data(), 0, static_cast<uint32_t>(l.size())};
-    mixbus::SoundSource s = src.as_source();
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s = src.as_source();
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_limiter(limiter);
     bus.set_compressor(0x7FFFFFFF, 0);
@@ -142,8 +142,8 @@ void test_soft_clip_curve() {
         neg[i] = -in[i];
 
     Canned src{in.data(), neg.data(), 0, static_cast<uint32_t>(in.size())};
-    mixbus::SoundSource s = src.as_source();
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s = src.as_source();
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_soft_clip(true);
     std::vector<int16_t> out(in.size() * 2);
@@ -179,10 +179,10 @@ void test_finish_stops_sources() {
     const uint32_t n = 8192;
     std::vector<int32_t> l(n, 20000), r(n, -20000);
     Canned src{l.data(), r.data(), 0, n};
-    mixbus::SoundSource s = src.as_source();
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s = src.as_source();
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
-    const uint32_t kF = mixbus::MixBus::kFadeFrames;
+    const uint32_t kF = soundsinth::audio::MixBus::kFadeFrames;
     std::vector<int16_t> buf(kF * 2);
 
     bus.render(buf.data(), kF);
@@ -217,10 +217,10 @@ void test_fade_out_and_end_frame() {
     const uint32_t n = 4096;
     std::vector<int32_t> l(n, 20000), r(n, -20000);
     Canned src{l.data(), r.data(), 0, n};
-    mixbus::SoundSource s = src.as_source();
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s = src.as_source();
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
-    const uint32_t kF = mixbus::MixBus::kFadeFrames;
+    const uint32_t kF = soundsinth::audio::MixBus::kFadeFrames;
     std::vector<int16_t> buf(kF * 2);
 
     bus.render(buf.data(), kF);
@@ -304,8 +304,8 @@ void test_bus_rounding() {
     const int32_t in[7]   = {127, 128, 129, -127, -128, -129, -384};
     const int16_t want[7] = {0, 1, 1, 0, 0, -1, -1};
     RawQ src{in, 7};
-    mixbus::SoundSource s{&src, &RawQ::render_add};
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s{&src, &RawQ::render_add};
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_limiter(false);
     bus.set_compressor(0x7FFFFFFF, 0);
@@ -324,8 +324,8 @@ void test_bus_counters_across_buffers() {
         for (uint32_t i = 300; i < 600; ++i)
             l[i] = 30000;
         Canned src{l.data(), r.data(), 0, 600};
-        mixbus::SoundSource s = src.as_source();
-        mixbus::MixBus bus;
+        soundsinth::audio::SoundSource s = src.as_source();
+        soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_compressor(0x7FFFFFFF, 0);
         std::vector<int16_t> out(1200);
@@ -338,10 +338,10 @@ void test_bus_counters_across_buffers() {
     {
         std::vector<int32_t> l(600, 0), r(600, 0);
         for (uint32_t i = 300; i < 600; ++i)
-            l[i] = mixbus::MixBus::kJumpThreshold;
+            l[i] = soundsinth::audio::MixBus::kJumpThreshold;
         Canned src{l.data(), r.data(), 0, 600};
-        mixbus::SoundSource s = src.as_source();
-        mixbus::MixBus bus;
+        soundsinth::audio::SoundSource s = src.as_source();
+        soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_compressor(0x7FFFFFFF, 0);
         std::vector<int16_t> out(1200);
@@ -358,8 +358,8 @@ void test_bus_counters_across_buffers() {
         for (uint32_t i = 600; i < 610; ++i)
             l[i] = 40000;
         Canned src{l.data(), r.data(), 0, 800};
-        mixbus::SoundSource s = src.as_source();
-        mixbus::MixBus bus;
+        soundsinth::audio::SoundSource s = src.as_source();
+        soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_limiter(false);
         bus.set_compressor(0x7FFFFFFF, 0);
@@ -379,7 +379,7 @@ void test_bus_counters_across_buffers() {
 struct RefBus {
     bool limiter           = false;
     bool soft              = false;
-    int32_t knee           = mixbus::MixBus::kSoftKneeDefault;
+    int32_t knee           = soundsinth::audio::MixBus::kSoftKneeDefault;
     int32_t comp_threshold = SOUNDSINTH_MIDI_COMPRESSOR_THRESHOLD;
     int32_t comp_amount    = SOUNDSINTH_MIDI_COMPRESSOR_AMOUNT;
     int32_t gain           = 32768;
@@ -427,7 +427,7 @@ struct RefBus {
         int32_t orr = soft ? soft_clip(r) : std::clamp(r, -32768, 32767);
         if (soft && (ol != l || orr != r)) ++soft_clipped;
         const int32_t d = std::max(std::abs(ol - pl), std::abs(orr - pr));
-        if (d > mixbus::MixBus::kJumpThreshold) {
+        if (d > soundsinth::audio::MixBus::kJumpThreshold) {
             ++jumps;
             if (static_cast<uint32_t>(d) > max_jump) max_jump = static_cast<uint32_t>(d);
         }
@@ -494,8 +494,8 @@ void test_bus_matches_oracle() {
     for (int mode = 0; mode < 4; ++mode) {
         const bool limiter = (mode & 1) != 0, soft = (mode & 2) != 0;
         Two src{ql.data(), qr.data()};
-        mixbus::SoundSource s{&src, &Two::render_add};
-        mixbus::MixBus bus;
+        soundsinth::audio::SoundSource s{&src, &Two::render_add};
+        soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_limiter(limiter);
         bus.set_soft_clip(soft);
@@ -539,8 +539,8 @@ void test_highpass() {
     std::vector<int32_t> dc(n, 10000);
     auto render = [&](uint32_t hz) {
         Canned src{dc.data(), dc.data(), 0, n};
-        mixbus::SoundSource s = src.as_source();
-        mixbus::MixBus bus;
+        soundsinth::audio::SoundSource s = src.as_source();
+        soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_compressor(0x7FFFFFFF, 0);
         bus.set_highpass_hz(hz, 44100);
@@ -578,8 +578,8 @@ void test_highpass() {
     std::fill(dc.begin(), dc.end(), 10000);
     const std::vector<int32_t> zero(n, 0);
     Canned a{dc.data(), dc.data(), 0, n / 2}, z{zero.data(), zero.data(), 0, n};
-    mixbus::SoundSource sa = a.as_source(), sz = z.as_source();
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource sa = a.as_source(), sz = z.as_source();
+    soundsinth::audio::MixBus bus;
     bus.add_source(&sa);
     bus.set_compressor(0x7FFFFFFF, 0);
     bus.set_highpass_hz(5, 44100);
@@ -612,8 +612,8 @@ void test_bus_highpass_matches_oracle() {
         hr[i] = static_cast<int32_t>(std::floor(yr));
     }
     Two src{ql.data(), qr.data()};
-    mixbus::SoundSource s{&src, &Two::render_add};
-    mixbus::MixBus bus;
+    soundsinth::audio::SoundSource s{&src, &Two::render_add};
+    soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_limiter(true);
     bus.set_highpass_hz(5, 44100);

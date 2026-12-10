@@ -4,8 +4,8 @@ WC_ENTRY = 0x6006
         .globl _wc_prsrw_attr
 _wc_prsrw_attr::
         push    ix
-        push    hl                      ; save win (HL = 1st arg)
-        push    de                      ; save str (DE = 2nd arg)
+        push    hl                      ; сохранить win (HL = 1-й аргумент)
+        push    de                      ; сохранить str (DE = 2-й аргумент)
         ld      ix, #0
         add     ix, sp
 
@@ -33,15 +33,15 @@ _wc_prsrw_attr::
         exx                             ; HL = win (из HL'), BC=len, DE=y|x
         push    hl
         pop     ix                      ; IX = win
-        exx                             ; restore BC=len, DE=y|x
+        exx                             ; вернуть BC=len, DE=y|x
         ld      a, #0x04
         call    WC_ENTRY
 
-        pop     de                      ; remove saved str
-        pop     hl                      ; remove saved win
-        pop     ix                      ; restore caller IX
-        ; callee cleans 5 bytes: y(1)+x(1)+len(2)+attr(1)
-        pop     hl                      ; HL = return address
+        pop     de                      ; снять сохранённый str
+        pop     hl                      ; снять сохранённый win
+        pop     ix                      ; вернуть IX вызывающего
+        ; 5 байт со стека снимает функция: y(1)+x(1)+len(2)+attr(1)
+        pop     hl                      ; HL = адрес возврата
         inc     sp
         inc     sp
         inc     sp

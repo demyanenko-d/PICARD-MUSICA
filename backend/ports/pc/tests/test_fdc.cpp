@@ -241,7 +241,6 @@ void test_fdc_vs_vg93w() {
         {"format", {}, 0xF0, 3200, 10, 0},
         {"read addr after format", {}, 0xC0, 3200, 10, 0},
         {"seek 0 again", {{3, 0}}, 0x18, 0, -1, 0},
-        {"unload wait then read", {{2, 1}}, 0x80, 3100000, 10, 0},
     };
     uint64_t t0 = 1000000;
     for (const Step& s : steps) {
@@ -267,6 +266,14 @@ void test_fdc_vs_vg93w() {
         if (eo.size() != ef.size()) std::printf("  %s: events vg93w %zu, fsm %zu\n", s.name, eo.size(), ef.size());
         CHECK(same);
     }
+    // Дисковод выбран без HLD (как у Proteus и Unreal), а Vg93w - разводка
+    // Пентагона, READY = HLD: после выгрузки головки чтение у него кончается
+    // сразу с NOT READY. Автомат загружает головку и ищет сектор; на дорожке
+    // 0 после format заголовков нет - RNF через пять оборотов.
+    const Step unload{"unload wait then read", {{2, 1}}, 0x80, 3100000, 10, 0};
+    uint64_t e    = 0;
+    const auto ef = run(f, unload, t0, e);
+    CHECK(!ef.empty() && ef[0].kind == 'I' && (ef[0].st & 0x91) == 0x10);
 }
 
 // Упор головки - 83-й цилиндр; у образа длиннее - его последний.
@@ -304,4 +311,32 @@ void test_fdc_head_limit() {
         CHECK_EQ(f.cylinder(), cyls == 128 ? 120 : 83);
         CHECK_EQ(f.reg(1), 120);
     }
+}
+
+// Win+F3 посреди Read Sector: остаток сектора от другого диска не отдаётся,
+// команда кончается RNF.
+void test_fdc_swap_mid_read() {
+    std::printf("test_bdi_fdc_swap_mid_read\n");
+    format_disk();
+    static Fsm f;
+    static Fsm::Src other;
+    f.init();
+    std::memcpy(other.t, g_disk, sizeof g_disk);
+    f.f.insert(1, &other, 0);
+    f.w(4, 0x3C, 0);
+    f.w(0, 0xD0, 200);
+    f.w(0, 0x08, 1000); // Restore
+    f.w(2, 1, 500000);
+    f.w(0, 0x80, 500100); // Read Sector 1
+    uint64_t us = 500100;
+    while ((f.sys() & 0x40) == 0 && us < 1500000) {
+        f.adv(++us);
+    }
+    CHECK((f.sys() & 0x40) != 0);
+    f.f.swap(2 * us);
+    while ((f.sys() & 0x80) == 0 && us < 2000000) {
+        f.adv(++us);
+    }
+    std::printf("  status after swap %02X\n", f.st());
+    CHECK((f.st() & 0x10) != 0);
 }

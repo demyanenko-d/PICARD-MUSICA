@@ -13,8 +13,7 @@
 
 namespace rp2350 {
 
-// Узор незанятого стека. Заливает каждое ядро своё, от дна до текущего sp с
-// запасом: ниже sp кадры ещё не легли.
+// Узор незанятого стека; заливка кончается с запасом ниже текущего sp.
 inline constexpr uint32_t kStackPattern          = 0xa5a5a5a5u;
 inline constexpr uint32_t kStackPaintMarginWords = 16;
 

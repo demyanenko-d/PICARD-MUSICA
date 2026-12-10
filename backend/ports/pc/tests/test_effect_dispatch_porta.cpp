@@ -5,8 +5,8 @@
 #include <initializer_list>
 #include <vector>
 
-#include "core/engine/effect_dispatch.h"
-#include "core/engine/voice.h"
+#include "core/sequencer/effect_dispatch.h"
+#include "core/voice/voice.h"
 #include "core/model/amiga_period.h"
 
 // Синтетика для Effect::PortaUp/PortaDown/TonePorta/Vibrato/Tremolo/

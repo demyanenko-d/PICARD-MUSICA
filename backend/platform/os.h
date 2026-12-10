@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Синхронизация и задачи FreeRTOS под своими именами.
-//
-// Задел под другую ОС это не даёт и не обещает: реализация одна,
-// os_freertos.cpp, и её собирают оба порта - плата и ПК (там симулятор
-// Windows). Различие между ними ровно одно, макрос
-// SOUNDSINTH_OS_YIELD_FROM_ISR, и живёт оно в FreeRTOSConfig.h каждого
-// порта, а не здесь.
-//
-// Заголовок существует ради другого: Semaphore и Queue тут непрозрачные, и
-// потому FreeRTOS.h не попадает в общие заголовки. На ПК порт FreeRTOS
-// тянет windows.h - в player/audio/buffer_pool.h ему делать нечего.
-//
-// Отсюда и правило: звать это должен тот, кто FreeRTOS не видит, то есть
-// player. Порт включает FreeRTOS.h сам и обращается к ядру напрямую.
+// Семафоры, очереди и задачи FreeRTOS для кода без FreeRTOS.h (player):
+// Semaphore и Queue непрозрачны, чтобы FreeRTOS.h, а на ПК и windows.h, не
+// попадал в общие заголовки. Порт обращается к ядру FreeRTOS напрямую.
 
 #include <cstdint>
 
@@ -28,6 +17,8 @@ void os_sem_wait(Semaphore* sem);
 // Ждать не дольше ms; false - срок вышел.
 bool os_sem_wait_ms(Semaphore* sem, uint32_t ms);
 void os_sem_post(Semaphore* sem);
+// Из прерывания: без ожидания, с переключением на разбуженную задачу.
+void os_sem_post_from_isr(Semaphore* sem);
 
 // Неблокирующая проверка: true и захват, если счётчик > 0; иначе false без
 // ожидания. Для опроса "не пора ли остановиться" из фоновой задачи.
@@ -43,22 +34,17 @@ using TaskFn = void (*)(void* arg);
 // os_task_create_static - на плате кучи нет вовсе.
 void os_task_create(TaskFn fn, void* arg, const char* name, uint32_t stack_words, uint32_t priority);
 
-// Постоянные задачи: место под стек и служебную запись - статическое, по
-// роли. Роли перечислены здесь, а не выводятся из имени, потому что размер
-// стека надо знать линкеру; потолок каждой - kOsTaskStackWords рядом.
-//
-// Заведённая так задача снимается только перезагрузкой: повторный запуск на
-// то же место порвал бы списки планировщика. Между работой её парковать -
-// на семафоре, а не удалять.
-// Роли только те, что заводит общий код: задачи порта порт создаёт сам,
-// напрямую ядром, вместе со своим местом.
-enum class TaskRole : uint8_t { Render = 0, Sequencer = 1, Count = 2 };
+// Постоянная задача: стек и служебная запись статические, по роли - их
+// размер нужен компоновщику. Снимается только перезагрузкой: повторный
+// запуск на то же место рвёт списки планировщика; между работой ждёт на
+// семафоре.
+enum class TaskRole : uint8_t { Render = 0, Sequencer = 1, Live = 2, Count = 3 };
 
 // Потолок стека по ролям, в словах. Просьба сверх потолка - остановка на
 // configASSERT при заведении задачи, а не порча соседней памяти.
-// Значения по замеру платы (строка "стек свободно"), сверяются со своими
-// постоянными у вызывающих.
-inline constexpr uint32_t kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Count)] = {1024, 768};
+// Значения по замеру платы, строка журнала "stack free:"; совпадение с
+// постоянными вызывающих проверяет static_assert.
+inline constexpr uint32_t kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Count)] = {1152, 768, 640};
 
 void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t stack_words, uint32_t priority);
 
@@ -86,10 +72,9 @@ void* os_queue_receive(Queue* q);
 // Контекст задачи без ожидания: false - очередь пуста.
 bool os_queue_try_receive(Queue* q, void** out_item);
 
-// Контекст прерывания: на MCU настоящий ISR (DMA I2S опустошил буфер), на PC
-// задача FreeRTOS в роли прерывания, внутри критической секции. Поток Windows
-// вне FreeRTOS их звать не может. Не блокируют, false - если операция не
-// удалась сразу.
+// Из прерывания: на плате - обработчик DMA I2S, на ПК - задача FreeRTOS в
+// критической секции; поток Windows вне FreeRTOS звать не может. Не
+// блокируют; false - не удалось сразу.
 bool os_queue_try_receive_from_isr(Queue* q, void** out_item);
 bool os_queue_send_from_isr(Queue* q, void* item);
 // Сколько элементов в очереди.

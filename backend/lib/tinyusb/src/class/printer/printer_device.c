@@ -1,25 +1,6 @@
 /*
- * The MIT License (MIT)
- *
- * Copyright (c) 2026 Ha Thach (tinyusb.org)
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
- * THE SOFTWARE.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Ha Thach (tinyusb.org)
+ * SPDX-License-Identifier: MIT
  *
  * This file is part of the TinyUSB stack.
  */
@@ -228,6 +209,12 @@ uint16_t printerd_open(uint8_t rhport, const tusb_desc_interface_t *itf_desc, ui
       tu_edpt_stream_clear(stream_tx);
     } else {
       tu_edpt_stream_t *stream_rx = &p->rx_stream;
+      // The rx stream arms one packet into its buffer, CFG_TUD_PRINTER_RX_EPSIZE, which must hold it (512 bytes at
+      // high speed): else a full packet writes past it. Failing here fails the open, so SET_CONFIGURATION stalls. A
+      // dedicated hw FIFO has no RAM buffer
+      TU_ASSERT(TUD_VALIDATE_BASIC(stream_rx->ep_buf == NULL ||
+                                   tu_edpt_rx_buf_fits(desc_ep, CFG_TUD_PRINTER_RX_EPSIZE, false)),
+                0);
       tu_edpt_stream_open(stream_rx, rhport, desc_ep, tu_edpt_packet_size(desc_ep));
       tu_edpt_stream_clear(stream_rx);
       TU_ASSERT(tu_edpt_stream_read_xfer(stream_rx) > 0, 0);
@@ -267,6 +254,8 @@ bool printerd_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_control_
   if (stage == CONTROL_STAGE_SETUP) {
     switch (request->bRequest) {
       case TUSB_PRINTER_REQUEST_GET_DEVICE_ID: {
+        // device-to-host (Printer 1.1 4.2.1): an OUT data stage would write host data into the application's device ID
+        TU_VERIFY(request->bmRequestType_bit.direction == TUSB_DIR_IN);
         const uint8_t *device_id = tud_printer_get_device_id_cb(itf);
         TU_VERIFY(device_id);
         const uint16_t total_len = (uint16_t)((device_id[0] << 8) | device_id[1]);

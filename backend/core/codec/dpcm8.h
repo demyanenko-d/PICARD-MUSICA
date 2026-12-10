@@ -13,9 +13,9 @@
 
 #include "platform/hot_path.h"
 
-#include "core/audio/saturate.h"
+#include "core/saturate.h"
 
-namespace soundsinth::dpcm8 {
+namespace soundsinth::codec::dpcm8 {
 
 struct Dpcm8State {
     int16_t predictor = 0;
@@ -27,13 +27,10 @@ struct Dpcm8Checkpoint {
 
 inline constexpr uint32_t kCheckpointIntervalSamples = 256;
 
-// Прогрессия примерно x3, верхний масштаб не 2187 (3^7): value доходит до
-// -16, а -16*2187 = -34992 переполняет int16. Нужно -16*S >= -32768
-// (S <= 2048) и 15*S <= 32767 (S <= 2184), отсюда 2048: -16*2048 = -32768
-// ровно, 15*2048 = 30720.
+// Прогрессия x3, верх 2048, а не 2187 (3^7): -16*2187 переполняет int16.
 inline constexpr int32_t kScaleTable[8] = {1, 3, 9, 27, 81, 243, 729, 2048};
 
-// Поля байта-кода (раскладка в шапке файла). Кодировщик и декодер обязаны
+// Поля байта-кода. Кодировщик и декодер обязаны
 // совпадать, поэтому числа только здесь.
 inline constexpr uint32_t kCodeScaleLsb     = 5;
 inline constexpr uint32_t kCodeValueBits    = 0x1fu;
@@ -107,4 +104,4 @@ uint32_t encode_block(const int16_t* samples, uint32_t sample_count, uint32_t gl
 // контрольной точки) в samples_out.
 void decode_block(const int8_t* dpcm_in, uint32_t sample_count, Dpcm8State state, int16_t* samples_out);
 
-} // namespace soundsinth::dpcm8
+} // namespace soundsinth::codec::dpcm8

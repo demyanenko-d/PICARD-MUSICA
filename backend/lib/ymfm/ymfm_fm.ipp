@@ -592,9 +592,10 @@ void fm_operator<RegisterType>::start_attack(bool is_restart)
 
 	// reset the phase when we start an attack due to a key on
 	// (but not when due to an SSG-EG restart except in certain cases
-	// managed directly by the SSG-EG code)
+	// managed directly by the SSG-EG code); SoundSinth: with the fraction of
+	// the batch renderer - the chip has none, its phase starts at 0
 	if (!is_restart)
-		m_phase = 0;
+		m_phase = 0, m_phase_frac = 0;
 
 	// if the attack rate >= 62 then immediately go to max attenuation
 	if (m_cache.eg_rate[EG_ATTACK] >= 62)
@@ -1714,6 +1715,18 @@ bool fm_channel<RegisterType>::dead() const
 //  operators through kernel by batch_render
 //-------------------------------------------------
 
+// the register class gives the AM offset as a shift of the LFO value
+template<class R, class = void>
+struct has_am_shift : std::false_type {};
+template<class R>
+struct has_am_shift<R, std::void_t<decltype(&R::lfo_am_shift)>> : std::true_type {};
+
+// the register class gives the PM as a base row of the channel
+template<class R, class = void>
+struct has_phase_steps : std::false_type {};
+template<class R>
+struct has_phase_steps<R, std::void_t<decltype(&R::key_code_steps)>> : std::true_type {};
+
 template<class RegisterType>
 template<uint32_t N, class Kernel>
 void fm_channel<RegisterType>::render_ops(fm_operator<RegisterType> *const *ops, batch_context const &ctx, uint32_t from, uint32_t to, bool active, Kernel &kernel)
@@ -1740,7 +1753,38 @@ void fm_channel<RegisterType>::render_ops(fm_operator<RegisterType> *const *ops,
 			op.m_cache.phase_step, op.m_cache.total_level, (op.m_phase << 12) | op.m_phase_frac, &op.m_ssg_inverted,
 			uint8_t(RegisterType::EG_HAS_SSG && m_regs.op_ssg_eg_enable(op.m_opoffs) ? 8 | m_regs.op_ssg_eg_mode(op.m_opoffs) : 0)};
 	}
-	batch_render<N>(b, src, ctx.frame, from, to, active, kernel);
+	// the LFO in the forms the 4-op kernel takes per sample: the PM as the
+	// key code row of the channel, the AM offset as a shift
+	batch_lfo lfo;
+	if constexpr (has_phase_steps<RegisterType>::value && has_am_shift<RegisterType>::value)
+	{
+		// operator 1 per chip sample: the step not scaled by the ratio
+		bool const chip = ctx.frame.ratio != (1u << 24) && kernel.recursive();
+		lfo.pm_row = &RegisterType::key_code_row;
+		lfo.self = &m_regs;
+		m_regs.key_codes_begin(m_choffs, ops[0]->m_cache.block_freq);
+		for (uint32_t k = 0; k < N; k++)
+		{
+			auto &op = *ops[k];
+			if (op.m_cache.phase_step == opdata_cache::PHASE_STEP_DYNAMIC && m_regs.pm_step_params(op.m_cache, (k == 0 && chip) ? 1u << 24 : ctx.frame.ratio, lfo.pm[k]))
+			{
+				lfo.pm_ops |= 1u << k;
+				lfo.group[k] = uint8_t(m_regs.key_code_group(op.m_opoffs));
+			}
+			uint32_t shift;
+			if (m_regs.op_lfo_am_enable(op.m_opoffs) && m_regs.lfo_am_shift(m_choffs, shift))
+			{
+				lfo.am_ops |= 1u << k;
+				lfo.am_shift[k] = uint8_t(shift);
+			}
+		}
+		src.lfo = &lfo;
+	}
+	bool done = false;
+	if constexpr (std::is_same<Kernel, kernel_4op>::value)
+		done = active ? batch_render_4op(b, src, ctx.frame, from, to, kernel) : batch_idle_4op(b, ctx.frame, from, to, kernel);
+	if (!done)
+		batch_render<N>(b, src, ctx.frame, from, to, active, kernel);
 	for (uint32_t k = 0; k < N; k++)
 	{
 		ops[k]->m_phase = b[k].phase >> 12;
@@ -1792,14 +1836,13 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 		return true;
 	}
 
-	// a dead channel: silence, the feedback history moves. Only with the
-	// chip rate as the output rate - off it the phase fraction outlives the
-	// key on. Never channels 6-8 of the 2-op families: the hat and the
-	// cymbal read their phases (output() - of operators 13 and 17, in OPLL
+	// a dead channel: silence, the feedback history moves; its phase is not
+	// heard before a key on sets it to 0. Never channels 6-8 of the 2-op
+	// families: the hat and the cymbal read their phases (output() - of operators 13 and 17, in OPLL
 	// that is channel 6), rhythm on or to be turned on. Before the SSG-EG
 	// path: the key on sets the phase and the inversion anew
 	bool drums = RegisterType::OPERATORS / RegisterType::CHANNELS == 2 && chnum >= 6 && chnum <= 8;
-	if (!active && !drums && ctx.frame.ratio == (1u << 24) && dead())
+	if (!active && !drums && dead())
 	{
 		std::fill(out + from, out + to, int16_t(0));
 		shift_feedback(count);
@@ -1978,13 +2021,14 @@ uint32_t fm_engine_base<RegisterType>::generate_channels(uint32_t chanmask, int1
 	int8_t pm[MAX_BATCH];
 	uint8_t noise[MAX_BATCH];
 	uint8_t frac[MAX_BATCH];
+	uint16_t cf[MAX_BATCH];
 	int8_t pm_chip[2 * MAX_BATCH];
 	uint8_t am_chip[2 * MAX_BATCH];
 	uint8_t noise_chip[2 * MAX_BATCH];
 	uint16_t chips[MAX_BATCH + 1];
 	uint8_t owner[2 * MAX_BATCH];
 	assert(m_tables != nullptr);
-	typename fm_channel<RegisterType>::batch_context ctx{{{m_env_counter >> 2, m_env_counter & 3, RegisterType::EG_CLOCK_DIVIDER}, chips, owner, am, pm, noise, frac, ratio, m_tables},
+	typename fm_channel<RegisterType>::batch_context ctx{{{m_env_counter >> 2, m_env_counter & 3, RegisterType::EG_CLOCK_DIVIDER}, chips, owner, am, pm, noise, frac, ratio, m_tables, cf},
 		pm_chip, am_chip, noise_chip, rshift, clipmax, m_channel[8 % CHANNELS].get()};
 	uint32_t chip = 0;
 	uint32_t start = 0;
@@ -2089,6 +2133,7 @@ uint32_t fm_engine_base<RegisterType>::generate_channels(uint32_t chanmask, int1
 		am[samp] = m_regs.lfo_am_raw();
 		noise[samp] = uint8_t(bitfield(m_regs.noise_state(), 0));
 		frac[samp] = uint8_t(m_chip_frac >> 16);
+		cf[samp] = uint16_t(((chip - chips[samp]) << 8) | frac[samp]);
 	}
 	chips[count] = uint16_t(chip);
 	render(start, count);

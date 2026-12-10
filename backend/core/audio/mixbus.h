@@ -7,7 +7,7 @@
 #include "core/audio/meter.h"
 #include "core/audio/sound_source.h"
 
-namespace soundsinth::mixbus {
+namespace soundsinth::audio {
 
 // Шина источников звука: суммирует активные SoundSource в общий
 // аккумулятор int32 (Q24.8, kMixFracBits), один раз округляет до целых и
@@ -17,6 +17,7 @@ class MixBus {
 public:
     static constexpr uint32_t kMaxSources        = 8;
     static constexpr uint32_t kMaxMachineSources = 4;
+    static constexpr uint32_t kMaxLiveSources    = 4;
 
     // Порог мягкого насыщения по умолчанию - 0.75 шкалы, выбран на слух.
     static constexpr int32_t kSoftKneeDefault = 24576;
@@ -26,8 +27,17 @@ public:
     // Источник машины (живые чипы, эффекты GS): звучит и на паузе трека, и
     // после его конца, мимо уровня, лимитера и затухания трека - складывается
     // с готовым выходом трека, со своим ФВЧ. Гасит его только set_muted().
-    // Без таких источников выход трека побайтно прежний.
+    // Без таких источников выход трека от них не зависит.
     bool add_machine_source(SoundSource* source);
+    // Живой источник машины (чипы на шине): как источник машины, но
+    // складывается не в render(), а на последней ступени вывода - mix_live(),
+    // за два буфера до звука, а не за всю очередь готовых. Гасит его тоже
+    // set_muted(), своим затуханием.
+    bool add_live_source(SoundSource* source);
+    // Последняя ступень: живые источники в готовый буфер. Зовёт задача вывода,
+    // не та, что зовёт render().
+    // dst == nullptr - буфер ушёл без ступени, источникам только шаг.
+    void mix_live(int16_t* dst_interleaved, uint32_t n_frames);
 
     // Рендерит ровно n_frames (<= SOUNDSINTH_AUDIO_BUFFER_FRAMES) в dst
     // (стерео int16, чередование).
@@ -86,15 +96,11 @@ public:
     // (#2A карты GS). Меняется раз на блок; источники машины не трогает.
     void set_track_gain(uint16_t q12) { track_gain_ = q12; }
 
-    // Авторегулировка громкости: усиление шины ведёт средний уровень трека
-    // к kAutoTargetMs в пределах от -12 до +18 дБ. Уровень - средний квадрат
-    // сигнала, в котором верх выше 1.5 кГц поднят на 4 дБ: так его слышит
-    // ухо (грубо кривая K из BS.1770). Первые 3 с трека уровень берётся за
-    // 0.2 с, и усиление идёт за ним сразу, начиная с первого звучащего
-    // блока: трек входит уже на своей громкости. Дальше уровень - за
-    // секунды, усиление растёт не быстрее 4 дБ/с и падает не быстрее
-    // 24 дБ/с. На тишине стоит. Пики выше шкалы после усиления - лимитеру:
-    // включать вместе с set_limiter(true). Ставится на границе трека.
+    // Авторегулировка: усиление шины ведёт средний квадрат (верх выше 1.5 кГц
+    // +4 дБ, грубо кривая K BS.1770) к kAutoTargetMs, от -12 до +18 дБ.
+    // Первые 3 с усиление сразу идёт за уровнем, дальше рост до 4 дБ/с, спад
+    // до 24 дБ/с; на тишине стоит. Пики выше шкалы - лимитеру: включать вместе
+    // с set_limiter(true). Ставится на границе трека.
     void set_auto_volume(bool on) { auto_volume_ = on; }
     // Усиление авторегулировки сейчас, 1/65536 октавы.
     int32_t auto_gain_log() const { return auto_log_; }
@@ -116,7 +122,10 @@ public:
     }
     // Затухание кончилось: выход трека - нули, и источников машины, если
     // выход погашен целиком (set_muted).
-    bool faded() const { return fade_pos_ == kFadeFrames && (machine_count_ == 0 || !muted_ || mute_pos_ == kFadeFrames); }
+    bool faded() const {
+        return fade_pos_ == kFadeFrames && (machine_count_ == 0 || !muted_ || mute_pos_ == kFadeFrames) &&
+               (live_count_ == 0 || !muted_ || live_mute_pos_ == kFadeFrames);
+    }
     // Трек доиграл: выход гаснет, и с концом затухания источники не
     // зовутся - до start_track(). Снятие паузы звук не возвращает.
     void finish() {
@@ -161,10 +170,8 @@ public:
     // пока пауза стоит, следующий уйдёт туда же.
     uint32_t silent_renders() const { return silent_renders_; }
     // Длина затухания - время, а не длина буфера вывода: буфер укорачивают
-    // ради задержки живого MIDI, а гашение от неё не зависит. 224 кадра -
-    // 5.1 мс при 44100, тот же доезд, что у громкости .mid. Число такое,
-    // потому что 224 = 2^5 * 7: куб делится на 2^15 нацело, и кривая
-    // остаётся точной целочисленной.
+    // ради задержки живого MIDI. 224 кадра - 5.1 мс при 44100; 224 = 2^5 * 7,
+    // куб делится на 2^15 нацело, кривая целочисленная.
     static constexpr uint32_t kFadeFrames = 224;
 
     // Сколько кадров трека упёрлись в шкалу хотя бы одним каналом (до
@@ -220,8 +227,17 @@ private:
     struct Highpass {
         int32_t x_l = 0, x_r = 0, y_l = 0, y_r = 0, e_l = 0, e_r = 0;
     };
-    void apply_highpass(Highpass& hp, uint32_t n_frames);
+    void apply_highpass(Highpass& hp, int32_t* l, int32_t* r, uint32_t n_frames);
     void apply_fade(int16_t* dst_interleaved, uint32_t n_frames, uint32_t& pos, int8_t& dir);
+    // Кривая затухания в кадре pos (Q15) и шаг кадра.
+    static int32_t fade_gain(uint32_t pos);
+    static void fade_step(uint32_t& pos, int8_t dir) {
+        if (dir > 0) {
+            if (pos < kFadeFrames) ++pos;
+        } else if (pos > 0) {
+            --pos;
+        }
+    }
     void add_machine(int16_t* dst_interleaved, uint32_t n_frames);
     int32_t soft_clip(int32_t x) const;
     // Итоговый проход: kRound - округлить Q24.8 здесь же (без лимитера),
@@ -277,6 +293,16 @@ private:
     int32_t hp_a_q30_ = 0;
     Highpass hp_;
     Highpass machine_hp_;
+    // Последняя ступень - свои строки сложения: render() в это время может
+    // держать свои. Пишет только задача ступени, set_muted() - флагом muted_.
+    SoundSource* live_[kMaxLiveSources] = {};
+    uint32_t live_count_                = 0;
+    bool live_muted_                    = false;
+    uint32_t live_mute_pos_             = kFadeOff;
+    int8_t live_mute_dir_               = +1;
+    Highpass live_hp_;
+    int32_t live_l_[SOUNDSINTH_AUDIO_BUFFER_FRAMES] = {};
+    int32_t live_r_[SOUNDSINTH_AUDIO_BUFFER_FRAMES] = {};
 };
 
-} // namespace soundsinth::mixbus
+} // namespace soundsinth::audio

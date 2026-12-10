@@ -24,7 +24,7 @@ struct SampleCacheEntry {
     // публикации: пишется последним (sample_cache_alloc_slot), читатель на
     // другом ядре - sample_cache_find.
     std::atomic<uint16_t> sample_index{kSampleCacheFreeSlot};
-    uint16_t first_page = 0; // первая страница цепочки в зоне сэмплов PsramStore
+    uint16_t first_page = 0; // первая страница цепочки сэмпла в PSRAM
     // Первая страница контрольных точек Dpcm8, в той же цепочке после данных; kPageChainEnd - точек нет.
     uint16_t checkpoint_first_page = kPageChainEnd;
 };

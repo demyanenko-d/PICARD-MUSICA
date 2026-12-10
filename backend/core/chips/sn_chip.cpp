@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/sn_chip.h"
 
+#include "platform/compiler.h"
+
 namespace soundsinth::chips {
 
 namespace {
 
-// Громкость в Q15 (1.0 = 32768): шаг 2 дБ, 15 - тишина. Как vol_table MAME.
+// Громкость в Q15 (1.0 = 32768): шаг 2 дБ, 15 - тишина, как у MAME.
 constexpr uint16_t kVolume[16] = {32768, 26029, 20675, 16423, 13045, 10362, 8231, 6538, 5193, 4125, 3277, 2603, 2068, 1642, 1305, 0};
 
 } // namespace
@@ -25,8 +27,9 @@ void SnChip::reset() {
     const bool sega = !v_.freq0_max;
     latch_          = sega ? 3 : 0;
     for (uint32_t i = 0; i < 8; i += 2) {
-        regs_[i]      = 0;
-        regs_[i + 1u] = sega ? 0x0f : 0;
+        regs_[i] = 0;
+        // Громкость - тишина до первой записи, как выход MAME и VGMPlay.
+        regs_[i + 1u] = 0x0f;
     }
     for (uint32_t c = 0; c < kChannels; ++c) {
         bit_[c]    = 0;
@@ -52,16 +55,14 @@ void SnChip::update_activity() {
     for (uint32_t c = 0; c < 3; ++c) {
         on_[c] = (regs_[2u * c + 1u] & 0x0fu) != 0x0fu && !avg_[c];
     }
-    // Белый шум чаще шага на отсчёт выхода - средним по отсчёту, без событий.
+    // Белый шум с шагом короче отсчёта выхода - средним по отсчёту, без событий.
     const bool heard = (regs_[7] & 0x0fu) != 0x0fu;
     flat_            = heard && (regs_[6] & 4u) != 0 && static_cast<uint64_t>(period_[3] ? period_[3] : 1u) * out_.mul() < out_.div();
     on_[3]           = heard && !flat_;
 }
 
-// Неслышные каналы событий не ставят. Перепады тона до текущего такта -
-// разом, итог чётностью: счётчик перезаряжается периодом, который был на
-// момент перепада, а писался он только записью - значит, до неё он один.
-// Шум проходит свои шаги по одному, но выхода не трогает.
+// Неслышные каналы догоняются здесь: тон - разом, чётностью перепадов (период
+// меняется только записью), шум - по шагам, без выхода.
 void SnChip::catch_up() {
     for (const uint32_t p = period_[3] ? period_[3] : 1u; !on_[3] && !flat_ && next_[3] <= now_; next_[3] += p) {
         noise_step();
@@ -125,7 +126,8 @@ void SnChip::emit(uint64_t t) {
     }
 }
 
-void SnChip::step_to(uint64_t t) {
+// Не встраивается: иначе run_to несёт вторую копию цикла.
+SOUNDSINTH_NOINLINE void SnChip::step_to(uint64_t t) {
     for (;;) {
         uint64_t e = kNever;
         for (uint32_t c = 0; c < kChannels; ++c) {

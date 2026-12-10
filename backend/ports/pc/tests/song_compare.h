@@ -2,7 +2,7 @@
 #pragma once
 
 // Побитная сверка двух Song, полученных загрузкой одного и того же файла
-// через разные formats::ByteSource: совпадение доказывает, что источники
+// через разные io::ByteSource: совпадение доказывает, что источники
 // взаимозаменяемы. Используется тестами FatFs и симулятора хоста для
 // всех форматов, не только MOD.
 
@@ -16,7 +16,7 @@
 #include "core/memory/sample_cache_catalog.h"
 #include "core/codec/pattern_reader.h"
 
-namespace song_compare {
+namespace pc::tests {
 
 // Байты сэмпла в PSRAM по каталогу: данные (длина * байт на отсчёт) и у
 // Dpcm8 - точки блоков по своей цепочке. Нерезидентный - пустой вектор.
@@ -37,8 +37,9 @@ inline std::vector<uint8_t> collect_sample_bytes(soundsinth::memory::PsramStore&
     };
     take(e->first_page, sd.length_samples * soundsinth::model::resident_bytes_per_sample(sd.resident_encoding));
     if (e->checkpoint_first_page != memory::kPageChainEnd) {
-        const uint32_t blocks = (sd.length_samples + dpcm8::kCheckpointIntervalSamples - 1) / dpcm8::kCheckpointIntervalSamples;
-        take(e->checkpoint_first_page, blocks * static_cast<uint32_t>(sizeof(dpcm8::Dpcm8Checkpoint)));
+        const uint32_t blocks =
+            (sd.length_samples + soundsinth::codec::dpcm8::kCheckpointIntervalSamples - 1) / soundsinth::codec::dpcm8::kCheckpointIntervalSamples;
+        take(e->checkpoint_first_page, blocks * static_cast<uint32_t>(sizeof(soundsinth::codec::dpcm8::Dpcm8Checkpoint)));
     }
     return out;
 }
@@ -158,8 +159,8 @@ inline void check_songs_equal(const soundsinth::model::Song& a, soundsinth::memo
             continue;
         }
 
-        patterns::PatternReader reader_a(memory::psram_pattern_ptr(psram_a, pa.psram_offset), pa.row_count, pa.channel_count);
-        patterns::PatternReader reader_b(memory::psram_pattern_ptr(psram_b, pb.psram_offset), pb.row_count, pb.channel_count);
+        codec::PatternReader reader_a(memory::psram_pattern_ptr(psram_a, pa.psram_offset), pa.row_count, pa.channel_count);
+        codec::PatternReader reader_b(memory::psram_pattern_ptr(psram_b, pb.psram_offset), pb.row_count, pb.channel_count);
         std::vector<soundsinth::model::PatternCell> cells_a(pa.channel_count);
         std::vector<soundsinth::model::PatternCell> cells_b(pb.channel_count);
         for (uint16_t row = 0; row < pa.row_count; ++row) {
@@ -178,4 +179,4 @@ inline void check_songs_equal(const soundsinth::model::Song& a, soundsinth::memo
     }
 }
 
-} // namespace song_compare
+} // namespace pc::tests

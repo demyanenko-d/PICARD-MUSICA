@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Воспроизведение между ядрами: поколение трека, конец и поток, флаги
+// останова и паузы, просьбы машины, рукопожатие загрузки с движком.
+
+#include <atomic>
+#include <cstdint>
+
+namespace soundsinth::audio {
+struct StreamTrack;
+}
+
+namespace player::state {
+
+// 0 - ничего не загружено. Увеличивает Core1 (загрузка и эмуляция GS)
+// после записи песни и памяти трека; Core0 (app_task) видит новое значение
+// и собирает TrackerEngine поверх готовых g_song/g_track_memory. Хвост
+// сэмплов может быть ещё не загружен - такие ноты молчат.
+extern std::atomic<uint32_t> g_song_generation;
+
+// Поколение, из песни которого движок собирать нельзя: её бросил сброс
+// хоста или переписывает загрузка. Пишет основной поток Core1 - on_reset
+// перед просьбой о сносе и track_load_begin после ожидания сноса; app_task
+// такое поколение пропускает. Без него поколение, поднятое перед сбросом
+// или отказом загрузки, собиралось бы на следующем обороте поверх
+// брошенной или недогруженной песни.
+extern std::atomic<uint32_t> g_stale_generation;
+
+// Кадр конца трека для затухания шины (0 - нет). Пишет Core1 до
+// g_song_generation (release), читает Core0 после неё.
+extern std::atomic<uint32_t> g_track_end_frame;
+
+// Длинное затухание перед кадром конца, в кадрах (0 - нет): трек из файла
+// не обрывается на полном звуке. Пишется и читается там же, где
+// g_track_end_frame.
+extern std::atomic<uint32_t> g_track_end_fade;
+
+// Трек этого поколения - поток (журнал VGM, MP3): объект в арене трека,
+// Core0 ставит его источником шины вместо движка. nullptr - играет g_song.
+// Пишется и читается там же, где g_track_end_frame.
+extern std::atomic<soundsinth::audio::StreamTrack*> g_stream;
+
+// Пишет Core0 (TrackerEngine::elapsed_frames()), читает Core1
+// (периодический set_position()).
+extern std::atomic<uint32_t> g_playback_frames;
+
+// Просьба снести движок. Ставит Core1: on_reset() на каждый 0x01 с шины
+// (ESC без нового трека тоже глушит звук) и загрузка, которой мешает
+// движок. Читает и сбрасывает app_task.
+extern std::atomic<bool> g_teardown_requested;
+
+// Пишет Core0 (app_task): true, когда TrackerEngine::song_ended() стал
+// true. Читает Core1: кадр позиции (kStPosition) с PlaybackState::Ended.
+// Сбрасывает track_load_begin, когда движок снят, иначе флаг прошлого
+// трека перенёсся бы на следующий.
+extern std::atomic<bool> g_song_ended;
+
+// Пишет Core1: true, когда трек доиграл - g_song_ended или отыграна
+// вычисленная длительность одного прохода. Читает Core0 (app_task) и
+// глушит выход.
+//
+// Движок на другом ядре, остановить его отсюда нельзя; достаточно заглушить
+// вывод.
+//
+// Сбрасывает track_load_begin, как g_song_ended.
+extern std::atomic<bool> g_playback_finished;
+inline void mark_playback_finished() {
+    g_playback_finished.store(true, std::memory_order_relaxed);
+}
+
+// Пауза по команде хоста: ставит Core1, исполняет app_task паузой микшера -
+// выход гаснет затуханием, источники не зовутся, позиция стоит.
+// Сбрасывается при смене трека.
+extern std::atomic<bool> g_playback_paused;
+inline void set_playback_paused(bool on) {
+    g_playback_paused.store(on, std::memory_order_relaxed);
+}
+
+// Громкость и AUTO VOLUME трека из Ugly Player - байт команды хоста
+// (protocol::kVolumeOp...): шаг 1..7 и авторегулировка; 0 - не задана,
+// полная громкость и AUTO_VOLUME из настроек. До выключения платы, в
+// настройки не пишется. Ставит Core1, исполняет цепочка звука.
+extern std::atomic<uint8_t> g_user_volume;
+// Авторегулировка на шине сейчас включена - хосту признаком позиции.
+extern std::atomic<bool> g_auto_volume_on;
+// Потоку трека (MP3) нечего играть: данные файла не приходят, часы стоят.
+// Ставит цепочка звука, хосту - признаком позиции.
+extern std::atomic<bool> g_stream_starved;
+
+// Позиция order, с которой движок начнёт песню при сборке; ставит
+// restart_song_endless, снимает publish_loaded_track.
+extern std::atomic<uint16_t> g_start_order;
+
+// Песня в памяти играет заново с позиции order, без паузы и без конца трека
+// (конец задаёт плеер GS): смена поколения, Core0 соберёт движок.
+inline void restart_song_endless(uint16_t order = 0) {
+    g_start_order.store(order, std::memory_order_relaxed);
+    g_playback_paused.store(false, std::memory_order_relaxed);
+    g_track_end_frame.store(0, std::memory_order_relaxed);
+    g_song_generation.fetch_add(1, std::memory_order_release);
+}
+
+// Трек, поднятый, но ещё не собранный, не собирать; Core0 (app_task) сносит
+// текущий движок. Зовёт Core1: сброс хоста, остановка музыки, сброс карты GS.
+inline void forget_built_track() {
+    g_stale_generation.store(g_song_generation.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_teardown_requested.store(true, std::memory_order_release);
+}
+
+// Меню NMI навигатора открыто: ставит Core1 по флагу навигатора, исполняет
+// Core0 паузой микшера - музыка и чипы смолкают затуханием, на выходе
+// играют дальше. Отдельно от g_playback_paused: ту ставит и снимает хост.
+extern std::atomic<bool> g_nmi_mute;
+inline void set_nmi_mute(bool on) {
+    g_nmi_mute.store(on, std::memory_order_relaxed);
+}
+
+// Перемотка вперёд: на сколько выходных отсчётов уехать, 0 - не просили.
+// Ставит Core1 (команда хоста), исполняет Core0. Сама прокрутка тиков долгая и
+// движок трогает, поэтому идёт только под паузой: пока выход погашен,
+// микшер источники не зовёт, и рендер движка не касается.
+extern std::atomic<uint32_t> g_seek_frames;
+// Копится: две просьбы - вдвое дальше.
+inline void seek_forward(uint32_t frames) {
+    g_seek_frames.fetch_add(frames, std::memory_order_relaxed);
+}
+
+// Жив ли движок: взводится до создания TrackerEngine, снимается после
+// его сноса. По нему загрузка ждёт сноса (track_load_begin): сброс с шины
+// приходит заранее, Core0 обрабатывает его не мгновенно, а у эмуляции GS
+// отдельного сброса нет вовсе. Без ожидания разбор переписывал бы Song и
+// память трека под играющим движком.
+extern std::atomic<bool> g_engine_alive;
+
+// Идёт загрузка трека, движок собирать нельзя. Взводит track_load_begin,
+// снимает track_load_end.
+//
+// Без запрета движок, собранный посреди загрузки, играл бы из ещё не
+// загруженной песни, а разбор переписывал бы Song и страницы PSRAM под
+// ним: голос уходит по мёртвому указателю (отказ шины в voice_render на
+// чтении страницы сэмпла).
+extern std::atomic<bool> g_load_in_progress;
+
+// Начать загрузку трека в память, которую читает движок: запретить сборку
+// нового и дождаться сноса текущего. service зовётся на каждом круге
+// ожидания - обслуживать шину, пока Core0 снимает движок (может быть
+// nullptr). Снять запрет - track_load_end(), и после отказа тоже; движок
+// соберётся по следующей смене поколения.
+//
+// Порядок как у двух флагов Деккера, всё seq_cst: здесь запись
+// g_load_in_progress, потом чтение g_engine_alive; в app_task запись
+// g_engine_alive, потом чтение g_load_in_progress. Либо Core0 увидит
+// запрет и не соберёт движок, либо здесь увидим живой движок и дождёмся
+// сноса.
+void track_load_begin(void (*service)(void*), void* user);
+void track_load_end();
+
+// Один шаг того же рукопожатия, без ожидания: запретить сборку и, если
+// движок жив, попросить Core0 снести его. true - движок снят и не
+// соберётся, пока запрет стоит. Для опроса из цикла (резерв GS);
+// track_load_begin зовёт его в своём цикле ожидания.
+bool try_stop_engine_for_load();
+
+// Сторона Core0 того же рукопожатия: объявить движок живым и проверить
+// запрет загрузки. false - загрузка идёт, движок снова не живой, собирать
+// нельзя.
+bool try_mark_engine_alive();
+
+// Трек в памяти готов играть: счётчик воспроизведения с нуля, конец трека
+// (0 - конец задаёт плеер GS), смена поколения - по ней Core0 соберёт
+// движок или, если дан stream, поставит источником его. Основной поток Core1,
+// после track_load_end; не из обработчиков.
+//
+// Счётчик обнуляется здесь: до сборки нового движка в нём значение прошлого
+// трека, и "доиграл" сработал бы сразу. До track_load_begin нельзя: Core0 до
+// сноса движка допишет старое значение.
+void publish_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream = nullptr, uint32_t end_fade = 0);
+// Модуль GS принят и разобран, но не играет до #31/#65: то же, что
+// publish_loaded_track, без смены поколения - движок не собирается.
+void stage_loaded_track();
+
+// Битовая карта "сэмпл держит живой голос сейчас", включая хвосты NNA.
+// Такие сэмплы вытеснять нельзя: Voice держит свои first_page/page, и
+// удаление записи из каталога голос не остановит - он пойдёт по
+// освобождённым и, возможно, переиспользованным страницам.
+//
+// Сэмплы с индексом >= kSamplesInUseBits в карту не попадают; читатель
+// обязан считать их всегда занятыми.
+inline constexpr uint16_t kSamplesInUseBits  = 512;
+inline constexpr uint16_t kSamplesInUseWords = kSamplesInUseBits / 32;
+extern std::atomic<uint32_t> g_samples_in_use[kSamplesInUseWords];
+
+// true, пока Core1 догружает сэмпл фоном под звук; пишет Core1, читает
+// Core0. Заминки вывода только в окне догрузки - конкуренция за PSRAM, а
+// не битые сэмплы.
+extern std::atomic<bool> g_background_loading;
+inline void set_background_loading(bool on) {
+    g_background_loading.store(on, std::memory_order_relaxed);
+}
+
+} // namespace player::state

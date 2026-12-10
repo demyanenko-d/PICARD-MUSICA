@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "core/codec/dpcm8.h"
-#include "core/engine/engine_defs.h" // kSampleRateHz
-#include "core/engine/voice.h"
+#include "core/voice/engine_defs.h" // kSampleRateHz
+#include "core/voice/voice.h"
 #include "core/model/instrument.h"
 #include "core/model/song.h" // FrequencyModel
 #include "core/memory/psram_store.h"
@@ -28,12 +28,12 @@ using soundsinth::model::FrequencyModel;
 using soundsinth::model::ResidentEncoding;
 
 // Кладёт сэмпл в PSRAM тем же путём, каким загрузчики форматов наполняют
-// кэш (sample_pack::SamplePacker, Mode::Dpcm8); Voice читает только уже
+// кэш (codec::SamplePacker, Mode::Dpcm8); Voice читает только уже
 // загруженный кэш.
 uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Dpcm8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(native, count));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK_EQ(result.total_samples, count);
     return result.first_page;
@@ -42,10 +42,10 @@ uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* nativ
 // То же, но возвращает и checkpoint_first_page - для тестов быстрого пути
 // voice_trigger через персистентные чекпоинты (а не отката на линейный
 // decode-and-discard).
-sample_pack::PackResult repack_into_psram_dpcm8_with_checkpoints(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Dpcm8);
+codec::PackResult repack_into_psram_dpcm8_with_checkpoints(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(native, count));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK_EQ(result.total_samples, count);
     CHECK(result.checkpoint_first_page != memory::kPageChainEnd);
@@ -56,11 +56,11 @@ sample_pack::PackResult repack_into_psram_dpcm8_with_checkpoints(memory::PsramSt
 std::vector<int16_t> dpcm8_decoded(const std::vector<int16_t>& native) {
     const uint32_t n = static_cast<uint32_t>(native.size());
     std::vector<int8_t> bytes(n);
-    std::vector<dpcm8::Dpcm8Checkpoint> cps(n / dpcm8::kCheckpointIntervalSamples + 2);
-    dpcm8::Dpcm8State st{};
-    dpcm8::encode_block(native.data(), n, 0, st, bytes.data(), cps.data(), static_cast<uint32_t>(cps.size()));
+    std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cps(n / soundsinth::codec::dpcm8::kCheckpointIntervalSamples + 2);
+    soundsinth::codec::dpcm8::Dpcm8State st{};
+    soundsinth::codec::dpcm8::encode_block(native.data(), n, 0, st, bytes.data(), cps.data(), static_cast<uint32_t>(cps.size()));
     std::vector<int16_t> out(n);
-    dpcm8::decode_block(bytes.data(), n, dpcm8::Dpcm8State{}, out.data());
+    soundsinth::codec::dpcm8::decode_block(bytes.data(), n, soundsinth::codec::dpcm8::Dpcm8State{}, out.data());
     return out;
 }
 
@@ -100,17 +100,17 @@ void test_voice_render_matches_independent_dpcm8_decode_1to1() {
     constexpr uint32_t kN    = 8;
     const int16_t native[kN] = {100, 200, 300, 400, 500, 600, 700, 800};
 
-    // Независимый оракул ожидаемых значений: те же dpcm8::encode_block и
+    // Независимый оракул ожидаемых значений: те же soundsinth::codec::dpcm8::encode_block и
     // decode_block, что проверены в test_dpcm8.cpp. Кодек с потерями, вручную
     // квантование точно не воспроизвести.
     int8_t dpcm_bytes[kN];
-    dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
     uint32_t oracle_checkpoint_count = 0;
-    dpcm8::Dpcm8State encode_state;
-    oracle_checkpoint_count = dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    oracle_checkpoint_count = soundsinth::codec::dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
 
     int16_t expected[kN];
-    dpcm8::decode_block(dpcm_bytes, kN, dpcm8::Dpcm8State{}, expected);
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes, kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected);
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
@@ -179,12 +179,12 @@ void test_voice_loop_repeats_via_checkpoint() {
     constexpr uint32_t kLoopLen   = kLoopEnd - kLoopStart;
 
     int8_t dpcm_bytes[kN];
-    dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
     uint32_t oracle_checkpoint_count = 0;
-    dpcm8::Dpcm8State encode_state;
-    oracle_checkpoint_count = dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    oracle_checkpoint_count = soundsinth::codec::dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
     int16_t expected[kN];
-    dpcm8::decode_block(dpcm_bytes, kN, dpcm8::Dpcm8State{}, expected);
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes, kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected);
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
@@ -231,15 +231,15 @@ void test_voice_sustain_release_plays_tail() {
     constexpr uint32_t kLoopLen   = kLoopEnd - kLoopStart;
 
     int8_t dpcm_bytes[kN];
-    dpcm8::Dpcm8Checkpoint cps[4];
-    dpcm8::Dpcm8State encode_state;
-    dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, cps, 4);
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint cps[4];
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    soundsinth::codec::dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, cps, 4);
     int16_t expected[kN];
-    dpcm8::decode_block(dpcm_bytes, kN, dpcm8::Dpcm8State{}, expected);
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes, kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected);
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const sample_pack::PackResult pack = repack_into_psram_dpcm8_with_checkpoints(psram, native, kN);
+    const codec::PackResult pack = repack_into_psram_dpcm8_with_checkpoints(psram, native, kN);
 
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -283,7 +283,7 @@ void test_voice_sustain_release_to_loop_behind() {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const sample_pack::PackResult pack = repack_into_psram_dpcm8_with_checkpoints(psram, native, kN);
+    const codec::PackResult pack = repack_into_psram_dpcm8_with_checkpoints(psram, native, kN);
 
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -436,7 +436,7 @@ void test_voice_linear_frequency_model_it_c5_reference_is_note_60() {
 // SampleOffset (Effect::SampleOffset): voice_trigger(..., start_offset)
 // декодирует и отбрасывает start_offset исходных сэмплов, прежде чем
 // отдавать звук. Сверка с тем же независимым оракулом
-// dpcm8::decode_block, что в тесте без смещения выше: первый выходной
+// soundsinth::codec::dpcm8::decode_block, что в тесте без смещения выше: первый выходной
 // кадр должен совпасть с expected[start_offset], а не expected[0].
 void test_voice_trigger_with_sample_offset_skips_native_samples() {
     std::printf("test_voice_trigger_with_sample_offset_skips_native_samples\n");
@@ -445,12 +445,12 @@ void test_voice_trigger_with_sample_offset_skips_native_samples() {
     const int16_t native[kN] = {100, 200, 300, 400, 500, 600, 700, 800};
 
     int8_t dpcm_bytes[kN];
-    dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
     uint32_t oracle_checkpoint_count = 0;
-    dpcm8::Dpcm8State encode_state;
-    oracle_checkpoint_count = dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    oracle_checkpoint_count = soundsinth::codec::dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
     int16_t expected[kN];
-    dpcm8::decode_block(dpcm_bytes, kN, dpcm8::Dpcm8State{}, expected);
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes, kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected);
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
@@ -481,10 +481,10 @@ void test_voice_trigger_with_sample_offset_skips_native_samples() {
 
 // SampleOffset через персистентные чекпоинты (voice_trigger(...,
 // checkpoint_first_page)). Быстрый путь
-// (dpcm8::locate_block, O(число страниц), без лишних
+// (soundsinth::codec::dpcm8::locate_block, O(число страниц), без лишних
 // decode_and_advance) должен дать тот же результат, что линейный
 // decode-and-discard (см. тест выше); сверка с тем же независимым
-// оракулом dpcm8::decode_block. Сэмпл больше одного блока
+// оракулом soundsinth::codec::dpcm8::decode_block. Сэмпл больше одного блока
 // (kN=600 > kCheckpointIntervalSamples*2), offset на границе второго блока
 // (256, кратно kCheckpointIntervalSamples, как гарантирует
 // effect_dispatch.cpp для реальных SampleOffset/HighOffset).
@@ -497,16 +497,16 @@ void test_voice_trigger_with_checkpoint_aligned_offset_matches_oracle() {
         native[i] = static_cast<int16_t>(((i * 4099) % 30000) - 15000);
 
     std::vector<int8_t> dpcm_bytes(kN);
-    dpcm8::Dpcm8Checkpoint oracle_checkpoints[8];
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint oracle_checkpoints[8];
     uint32_t oracle_checkpoint_count = 0;
-    dpcm8::Dpcm8State encode_state;
-    oracle_checkpoint_count = dpcm8::encode_block(native.data(), kN, 0, encode_state, dpcm_bytes.data(), oracle_checkpoints, 8);
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    oracle_checkpoint_count = soundsinth::codec::dpcm8::encode_block(native.data(), kN, 0, encode_state, dpcm_bytes.data(), oracle_checkpoints, 8);
     std::vector<int16_t> expected(kN);
-    dpcm8::decode_block(dpcm_bytes.data(), kN, dpcm8::Dpcm8State{}, expected.data());
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes.data(), kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected.data());
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const sample_pack::PackResult result = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
+    const codec::PackResult result = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
 
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -514,7 +514,7 @@ void test_voice_trigger_with_checkpoint_aligned_offset_matches_oracle() {
     sample.c5_speed          = engine::kSampleRateHz; // step==0x10000 (1:1)
 
     engine::Voice voice;
-    constexpr uint32_t kOffset = dpcm8::kCheckpointIntervalSamples; // граница второго блока
+    constexpr uint32_t kOffset = soundsinth::codec::dpcm8::kCheckpointIntervalSamples; // граница второго блока
     engine::voice_trigger(voice, psram, sample, result.first_page, /*note=*/48, FrequencyModel::Amiga, kOffset,
                           /*quirks=*/0, result.checkpoint_first_page);
     CHECK(voice.active);
@@ -544,7 +544,7 @@ void test_voice_trigger_checkpoint_offset_past_loop_start_still_loops_correctly(
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const sample_pack::PackResult result = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
+    const codec::PackResult result = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
 
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -556,7 +556,7 @@ void test_voice_trigger_checkpoint_offset_past_loop_start_still_loops_correctly(
     const uint32_t loop_len  = sample.loop_end - sample.loop_start;
 
     engine::Voice voice;
-    constexpr uint32_t kOffset = dpcm8::kCheckpointIntervalSamples; // 256 > loop_start(100)
+    constexpr uint32_t kOffset = soundsinth::codec::dpcm8::kCheckpointIntervalSamples; // 256 > loop_start(100)
     engine::voice_trigger(voice, psram, sample, result.first_page, /*note=*/48, FrequencyModel::Amiga, kOffset,
                           /*quirks=*/0, result.checkpoint_first_page);
     CHECK(voice.active);
@@ -586,11 +586,11 @@ void test_voice_trigger_decimated_sample_offset_is_halved() {
     const int16_t native[kN] = {100, 200, 300, 400, 500, 600, 700, 800};
 
     int8_t dpcm_bytes[kN];
-    dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
-    dpcm8::Dpcm8State encode_state;
-    dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
+    soundsinth::codec::dpcm8::Dpcm8Checkpoint oracle_checkpoints[4];
+    soundsinth::codec::dpcm8::Dpcm8State encode_state;
+    soundsinth::codec::dpcm8::encode_block(native, kN, 0, encode_state, dpcm_bytes, oracle_checkpoints, 4);
     int16_t expected[kN];
-    dpcm8::decode_block(dpcm_bytes, kN, dpcm8::Dpcm8State{}, expected);
+    soundsinth::codec::dpcm8::decode_block(dpcm_bytes, kN, soundsinth::codec::dpcm8::Dpcm8State{}, expected);
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
@@ -653,9 +653,9 @@ void test_voice_trigger_offset_past_loop_end_by_format() {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
     soundsinth::model::SampleDescriptor sample;
@@ -707,9 +707,9 @@ void test_voice_render_raw8_expands_to_full_scale_and_seeks_without_checkpoints(
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK(result.checkpoint_first_page == memory::kPageChainEnd); // Raw8 не пишет чекпоинты
 
@@ -754,9 +754,9 @@ void test_voice_render_raw8_high_step_multi_wrap_loop_matches_sequential_oracle(
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
     soundsinth::model::SampleDescriptor sample;
@@ -820,9 +820,9 @@ void test_voice_paula_steps_match_hold_oracle() {
     }
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult packed = packer.finish();
+    const codec::PackResult packed = packer.finish();
     CHECK(packed.ok);
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Raw8;
@@ -879,19 +879,19 @@ void test_voice_trigger_offset_at_loop_end_wraps_like_sequential() {
     for (const ResidentEncoding enc : {ResidentEncoding::Raw8, ResidentEncoding::Dpcm8}) {
         memory::PsramStore psram{};
         memory::psram_create(psram);
-        sample_pack::SamplePacker packer(psram, enc);
+        codec::SamplePacker packer(psram, enc);
         CHECK(packer.add_samples(enc == ResidentEncoding::Raw8 ? native8 : native16, kN));
-        const sample_pack::PackResult r = packer.finish();
+        const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         // Значения, как их отдаёт голос: Raw8 раскрыт до 16 бит, Dpcm8 - распакован.
         int16_t val[kN];
-        dpcm8::Dpcm8State st;
+        soundsinth::codec::dpcm8::Dpcm8State st;
         for (uint32_t i = 0; i < kN; ++i) {
             if (enc == ResidentEncoding::Raw8) {
                 val[i] = native16[i];
             } else {
                 const uint16_t page = memory::psram_page_advance(psram, r.first_page, i / memory::kPsramPageBytes);
-                val[i]              = dpcm8::decode_delta(memory::psram_page_ptr(psram, page)[i % memory::kPsramPageBytes], st);
+                val[i]              = soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(psram, page)[i % memory::kPsramPageBytes], st);
             }
         }
         soundsinth::model::SampleDescriptor sd;
@@ -949,9 +949,9 @@ void test_voice_render_raw8_jump_skips_loop_start_then_sequential_wrap_matches_o
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
     soundsinth::model::SampleDescriptor sample;
@@ -1028,9 +1028,9 @@ void check_direct_far_loop(ResidentEncoding enc, uint32_t step_q16) {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, enc);
+    codec::SamplePacker packer(psram, enc);
     CHECK(packer.add_samples(native.data(), kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
     soundsinth::model::SampleDescriptor sample;
@@ -1143,9 +1143,9 @@ void test_voice_hermite_passes_through_samples_with_one_sample_delay() {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
-    const sample_pack::PackResult result = packer.finish();
+    const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
     soundsinth::model::SampleDescriptor sample;
@@ -1187,9 +1187,9 @@ void test_voice_hermite_fast_paths_match_sequential_oracle() {
         }
         memory::PsramStore psram{};
         memory::psram_create(psram);
-        sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native8.data(), kN));
-        const sample_pack::PackResult result = packer.finish();
+        const codec::PackResult result = packer.finish();
         CHECK(result.ok);
         soundsinth::model::SampleDescriptor sample;
         sample.resident_encoding = ResidentEncoding::Raw8;
@@ -1227,11 +1227,11 @@ void test_voice_hermite_fast_paths_match_sequential_oracle() {
         const uint16_t first_page = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN).first_page;
         // Оракулу - то, что реально лежит в PSRAM: кодек с потерями.
         std::vector<int8_t> bytes(kN);
-        std::vector<dpcm8::Dpcm8Checkpoint> cps(kN / dpcm8::kCheckpointIntervalSamples + 2);
-        dpcm8::Dpcm8State st{};
-        dpcm8::encode_block(native.data(), kN, 0, st, bytes.data(), cps.data(), static_cast<uint32_t>(cps.size()));
+        std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cps(kN / soundsinth::codec::dpcm8::kCheckpointIntervalSamples + 2);
+        soundsinth::codec::dpcm8::Dpcm8State st{};
+        soundsinth::codec::dpcm8::encode_block(native.data(), kN, 0, st, bytes.data(), cps.data(), static_cast<uint32_t>(cps.size()));
         std::vector<int16_t> decoded(kN);
-        dpcm8::decode_block(bytes.data(), kN, dpcm8::Dpcm8State{}, decoded.data());
+        soundsinth::codec::dpcm8::decode_block(bytes.data(), kN, soundsinth::codec::dpcm8::Dpcm8State{}, decoded.data());
 
         soundsinth::model::SampleDescriptor sample;
         sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -1322,7 +1322,7 @@ void test_voice_dpcm8_loop_high_step_matches_oracle() {
     }
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const sample_pack::PackResult pr = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
+    const codec::PackResult pr = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
     sample.length_samples    = kN;
@@ -1365,9 +1365,9 @@ void test_voice_trigger_offset_quirks() {
         int16_t native[kN];
         for (uint32_t i = 0; i < kN; ++i)
             native[i] = static_cast<int16_t>(3 * i - 25);
-        sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native, kN));
-        const sample_pack::PackResult r = packer.finish();
+        const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         soundsinth::model::SampleDescriptor sd;
         sd.resident_encoding = ResidentEncoding::Raw8;
@@ -1403,9 +1403,9 @@ void test_voice_trigger_offset_quirks() {
         std::vector<int16_t> native(kN);
         for (uint32_t i = 0; i < kN; ++i)
             native[i] = static_cast<int16_t>((i * 7) % 90 - 45);
-        sample_pack::SamplePacker packer(psram, sample_pack::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native.data(), kN));
-        const sample_pack::PackResult r = packer.finish();
+        const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         soundsinth::model::SampleDescriptor sd;
         sd.resident_encoding       = ResidentEncoding::Raw8;
@@ -1436,9 +1436,9 @@ void test_voice_trigger_offset_quirks() {
             native[i]        = enc == ResidentEncoding::Raw8 ? static_cast<int16_t>(static_cast<int32_t>(h >> 24) - 128) : static_cast<int16_t>(h >> 16);
             value[i]         = enc == ResidentEncoding::Raw8 ? static_cast<int16_t>(native[i] * 256) : native[i];
         }
-        sample_pack::SamplePacker packer(psram, enc);
+        codec::SamplePacker packer(psram, enc);
         CHECK(packer.add_samples(native.data(), kN));
-        const sample_pack::PackResult r = packer.finish();
+        const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         soundsinth::model::SampleDescriptor sd;
         sd.resident_encoding = enc;
@@ -1479,9 +1479,9 @@ void test_voice_step_ceiling() {
         }
         memory::PsramStore psram{};
         memory::psram_create(psram);
-        sample_pack::SamplePacker packer(psram, enc);
+        codec::SamplePacker packer(psram, enc);
         CHECK(packer.add_samples(native.data(), kN));
-        const sample_pack::PackResult r = packer.finish();
+        const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         soundsinth::model::SampleDescriptor sd;
         sd.resident_encoding = enc;

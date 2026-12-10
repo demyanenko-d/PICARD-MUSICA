@@ -5,10 +5,12 @@
 // вращается сам: байт p дорожки начинается в момент n * kRev + p * kByte,
 // поэтому моменты DRQ, концов команд и импульсов индекса считаются
 // формулой от угла, а поиск сектора идёт по таблице заголовков дорожки.
-// Времена фаз сняты замером с Vg93w (модель кристалла по микрокоду).
+// Времена фаз - замер модели кристалла по микрокоду на дорожке TR-DOS.
 //
-// Разводка Пентагона: READY = HLD, дисковод выбран, пока HLD; HLT = 0
-// прижимает /IP (индекс горит всегда). Только MFM.
+// Дисковод выбран записью в #FF всегда, независимо от HLD (как у Proteus и
+// Unreal): шаги и TR00 идут и без загрузки головки, иначе RESTORE 03h после
+// /MR шагал бы вслепую 255 раз. READY - диск вставлен; HLD видна только
+// битом HEAD. HLT = 0 прижимает /IP (индекс горит всегда). Только MFM.
 //
 // Время - полупериоды CLK (0.5 мкс). Обращения Z80 и смены автомата идут
 // строго по времени: write/read в момент t не раньше прошлого и не позже
@@ -70,7 +72,7 @@ public:
 
     // reg 0..3 - регистры ВГ93, 4 - #FF.
     void write(unsigned reg, uint8_t v, uint64_t t);
-    // Чтение с последствием: статус снимает INTRQ, данные - DRQ.
+    // Чтение, снявшее флаг: статус снимает INTRQ, данные - DRQ.
     void read(unsigned reg, uint64_t t);
     uint64_t due() const;
     void step();
@@ -98,8 +100,9 @@ private:
 
     Drive& drv() { return drv_[cur_]; } // выбранный дисковод
     const Drive& drv() const { return drv_[cur_]; }
-    bool selected() const { return hld_ && !mr_; }
-    bool spins() const { return (sys_ & kSysHltBit) != 0 && selected() && drv().disk != nullptr; }
+    bool selected() const { return !mr_; }
+    bool ready() const { return selected() && drv().disk != nullptr; }
+    bool spins() const { return (sys_ & kSysHltBit) != 0 && ready(); }
     int side() const { return (sys_ & kSysSideBit) != 0 ? 0 : 1; }
     Track* track();
     void start(uint64_t t);
@@ -124,7 +127,7 @@ private:
     uint64_t due_   = kNever;
     uint64_t s_     = 0; // начало поиска
     uint64_t base_  = 0; // начало поля: первый A1 заголовка или индекс
-    uint32_t pos_   = 0; // первый байт переноса на дорожке
+    uint32_t pos_   = 0; // первый байт обмена с Z80 на дорожке
     uint32_t k_ = 0, n_ = 0;
     uint16_t crc_      = 0;
     const TrackId* id_ = nullptr;

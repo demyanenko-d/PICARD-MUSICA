@@ -23,10 +23,12 @@
 
 #include <cstdint>
 
-#include "devices/hal/media.h"
-#include "devices/sd/sd_owner.h"
+#include "devices/storage/sd_owner.h"
 
 namespace devices::sd {
+
+using storage::kSdOwnerCount;
+using storage::SdOwner;
 
 // Строка sd в лог: выбор, писатель, отказы записи, очередь тактов; по
 // zctrl и divmmc - команды с приростом, чтения, отказы носителя и записи,

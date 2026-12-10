@@ -9,14 +9,16 @@ namespace devices::hid {
 namespace {
 
 // Разряды 0..4 - клавиши, старшие три подняты, чтобы И по строкам их не
-// гасило.
+// гасило. s_rows - сумма: клавиатура USB (s_kbd) и клавиши от геймпадов.
 uint8_t s_rows[kKeyboardRows] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+uint8_t s_kbd[kKeyboardRows]  = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+// Клавиши от геймпадов по гнезду, единица - нажата.
+uint8_t s_pad[kKeyboardPadSources][kKeyboardRows] = {};
 
 // Нули значат "нажато всё", поэтому страницу заполняет keyboard_reset и
 // каждая смена состояния.
 alignas(256) SOUNDSINTH_BSS_SECTION("hid_kbd_page") uint8_t s_page[256];
 
-// Клавиатура подключена; порт занимается только под нажатой клавишей.
 bool s_present = false;
 bool s_held    = false;
 
@@ -38,9 +40,6 @@ void rebuild() {
     }
 }
 
-// Порт 0xFE занимается только пока нажата хоть одна клавиша: на машине
-// со своей клавиатурой его ведёт ULA, и занятый постоянно порт отдавал бы
-// нашу страницу вместо неё на каждом чтении.
 void hold_port(bool hold) {
     if (hold == s_held) return;
     s_held = hold;
@@ -51,43 +50,63 @@ void hold_port(bool hold) {
     }
 }
 
-bool any_pressed() {
-    for (uint8_t r = 0; r < kKeyboardRows; ++r) {
-        if ((s_rows[r] & 0x1fu) != 0x1fu) return true;
+bool any_pressed(const uint8_t (&rows)[kKeyboardRows]) {
+    for (const uint8_t r : rows) {
+        if ((r & 0x1fu) != 0x1fu) return true;
     }
     return false;
 }
 
-} // namespace
-
-void keyboard_reset() {
-    for (uint8_t& r : s_rows) {
-        r = 0xff;
-    }
-    rebuild();
-    hold_port(false);
-}
-
-void keyboard_set_key(uint8_t row, uint8_t key, bool pressed) {
-    if (row >= kKeyboardRows || key >= kKeyboardKeysPerRow) return;
-    const uint8_t mask = static_cast<uint8_t>(1u << key);
-    const uint8_t next = pressed ? static_cast<uint8_t>(s_rows[row] & ~mask) : static_cast<uint8_t>(s_rows[row] | mask);
-    if (next == s_rows[row]) return;
-    s_rows[row] = next;
-    rebuild();
-    hold_port(s_present && any_pressed());
-}
-
-void keyboard_set_rows(const uint8_t rows[kKeyboardRows]) {
-    bool changed = false;
+// Свести клавиатуру и геймпады. Геймпад держит порт и без клавиатуры USB: его
+// клавиши назначил пользователь.
+void publish() {
+    uint8_t pad_any = 0;
+    bool changed    = false;
     for (uint32_t r = 0; r < kKeyboardRows; ++r) {
-        const uint8_t next = static_cast<uint8_t>(rows[r] | kKeyboardIdleMask);
+        uint8_t pressed = 0;
+        for (const auto& slot : s_pad) {
+            pressed = static_cast<uint8_t>(pressed | slot[r]);
+        }
+        pad_any            = static_cast<uint8_t>(pad_any | pressed);
+        const uint8_t next = static_cast<uint8_t>(s_kbd[r] & ~pressed);
         if (next == s_rows[r]) continue;
         s_rows[r] = next;
         changed   = true;
     }
     if (changed) rebuild();
-    hold_port(s_present && any_pressed());
+    hold_port((s_present && any_pressed(s_kbd)) || (pad_any & 0x1fu) != 0);
+}
+
+} // namespace
+
+void keyboard_reset() {
+    for (uint8_t& r : s_kbd) {
+        r = 0xff;
+    }
+    publish();
+    rebuild(); // страница в .bss - нули, то есть "нажато всё"
+}
+
+void keyboard_set_key(uint8_t row, uint8_t key, bool pressed) {
+    if (row >= kKeyboardRows || key >= kKeyboardKeysPerRow) return;
+    const uint8_t mask = static_cast<uint8_t>(1u << key);
+    s_kbd[row]         = pressed ? static_cast<uint8_t>(s_kbd[row] & ~mask) : static_cast<uint8_t>(s_kbd[row] | mask);
+    publish();
+}
+
+void keyboard_set_rows(const uint8_t rows[kKeyboardRows]) {
+    for (uint32_t r = 0; r < kKeyboardRows; ++r) {
+        s_kbd[r] = static_cast<uint8_t>(rows[r] | kKeyboardIdleMask);
+    }
+    publish();
+}
+
+void keyboard_set_pad_rows(uint8_t slot, const uint8_t pressed[kKeyboardRows]) {
+    if (slot >= kKeyboardPadSources) return;
+    for (uint32_t r = 0; r < kKeyboardRows; ++r) {
+        s_pad[slot][r] = static_cast<uint8_t>(pressed[r] & 0x1fu);
+    }
+    publish();
 }
 
 const uint8_t* keyboard_page() {
@@ -101,7 +120,7 @@ void keyboard_attach() {
 
 void keyboard_detach() {
     s_present = false;
-    hold_port(false);
+    publish();
 }
 
 } // namespace devices::hid

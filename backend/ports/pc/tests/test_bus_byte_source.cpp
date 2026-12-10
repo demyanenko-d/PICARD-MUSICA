@@ -5,20 +5,20 @@
 #include <vector>
 
 #include "host_protocol_link.h"
-#include "player/load/bus_byte_source.h"
-#include "player/shared_state.h"
-#include "player/protocol/host_protocol.h"
+#include "machine/events.h"
+#include "machine/protocol/bus_byte_source.h"
+#include "machine/protocol/host_protocol.h"
 
 using namespace soundsinth;
-using player::protocol::HostProtocol;
+using machine::protocol::HostProtocol;
 
 namespace {
 
-// Настоящий player::load::BusByteSource поверх HostProtocol и стороны хоста
-// (testing_host::Link): крайние размеры файла и неровные шаги чтения, как у
+// Настоящий machine::protocol::BusByteSource поверх HostProtocol и стороны хоста
+// (pc::tests::Link): крайние размеры файла и неровные шаги чтения, как у
 // BinaryReader на полях переменного размера.
 struct Host {
-    testing_host::Link link;
+    pc::tests::Link link;
     const uint8_t* data                             = nullptr;
     uint32_t size                                   = 0;
     uint32_t windows                                = 0;
@@ -34,14 +34,14 @@ struct Host {
     static void pump(void* user) {
         auto* self = static_cast<Host*>(user);
         self->link.p->poll();
-        testing_host::host_step(self->link, self, &read_window, self->scratch);
+        pc::tests::host_step(self->link, self, &read_window, self->scratch);
     }
 };
 
 struct Rig {
     HostProtocol protocol;
     Host host;
-    player::load::BusByteSource bus;
+    machine::protocol::BusByteSource bus;
 
     Rig(const std::vector<uint8_t>& file) : bus(protocol, static_cast<uint32_t>(file.size()), &Host::pump, &host) {
         host.link.attach(protocol);
@@ -66,7 +66,7 @@ void check_size(uint32_t size) {
     const std::vector<uint8_t> file = make_file(size);
     {
         Rig r(file);
-        formats::ByteSource bs = r.bus.as_byte_source();
+        io::ByteSource bs = r.bus.as_byte_source();
         std::vector<uint8_t> got(size);
         uint32_t pos = 0, step = 1, short_reads = 0;
         while (pos < size) {
@@ -83,7 +83,7 @@ void check_size(uint32_t size) {
     }
     {
         Rig r(file);
-        formats::ByteSource bs = r.bus.as_byte_source();
+        io::ByteSource bs = r.bus.as_byte_source();
         std::vector<uint8_t> got(size);
         CHECK_EQ(bs.read(bs.self, got.data(), size), size);
         CHECK(got == file);
@@ -102,7 +102,7 @@ void test_seek_edges() {
     std::printf("test_bus_byte_source_seek_edges\n");
     const std::vector<uint8_t> file = make_file(6000);
     Rig r(file);
-    formats::ByteSource bs = r.bus.as_byte_source();
+    io::ByteSource bs = r.bus.as_byte_source();
     uint8_t buf[16];
     CHECK_EQ(bs.read(bs.self, buf, 16), 16u);
     const uint32_t windows = r.host.windows;
@@ -121,11 +121,11 @@ void test_seek_edges() {
 // короткое. Без этого цикл Core1 стоял бы до кадра RESET хоста, а программы
 // хоста после сброса нет.
 struct Silent {
-    player::load::BusByteSource* bus = nullptr;
-    uint32_t calls                   = 0;
+    machine::protocol::BusByteSource* bus = nullptr;
+    uint32_t calls                        = 0;
     static void pump(void* user) {
         auto* self = static_cast<Silent*>(user);
-        if (++self->calls == 100) shared::g_machine_resets.fetch_add(1);
+        if (++self->calls == 100) machine::note_machine_reset();
         if (self->calls == 100000) self->bus->on_reset(); // страховка теста
     }
 };
@@ -134,9 +134,9 @@ void test_machine_reset_ends_the_wait() {
     std::printf("test_bus_byte_source_machine_reset\n");
     HostProtocol protocol;
     Silent silent;
-    player::load::BusByteSource bus(protocol, 6000, &Silent::pump, &silent);
-    silent.bus             = &bus;
-    formats::ByteSource bs = bus.as_byte_source();
+    machine::protocol::BusByteSource bus(protocol, 6000, &Silent::pump, &silent);
+    silent.bus        = &bus;
+    io::ByteSource bs = bus.as_byte_source();
     uint8_t buf[16];
     const uint32_t got = bs.read(bs.self, buf, 16);
     std::printf("  silent host, machine reset: read %u bytes after %u waits, aborted %d\n", got, silent.calls, bus.aborted() ? 1 : 0);

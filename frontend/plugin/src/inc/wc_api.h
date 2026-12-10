@@ -72,7 +72,7 @@
 #define WC_TURBO_RESTORE    0xFF    /* восстановить оригинальный режим     */
 
 /* Коды ошибок файловых операций */
-#define WC_EOF              0x0F    /* конец файла / конец цепочки (LOAD512) - не ошибка! */
+#define WC_EOF              0x0F    /* конец файла / конец цепочки (LOAD512) - не ошибка */
 
 /* Флаги типа файла (wc_fentry, wc_mkfile, wc_delfl, wc_rename) */
 #define WC_FILE_FLAG        0x00    /* объект является файлом             */
@@ -90,7 +90,7 @@
 /* Константы прокрутки wc_scrlwow (flags) */
 #define WC_SCRL_DOWN        0x00    /* направление - вниз                 */
 #define WC_SCRL_UP          0x01    /* направление - вверх                */
-/* правка/влево (0x02, 0x03) зарезервированы, не работают                 */
+/* вправо/влево (0x02, 0x03) зарезервированы, не работают                 */
 #define WC_SCRL_WITH_ATTRS  0x80    /* прокручивать атрибуты вместе с символами */
 #define WC_SCRL_CLEAR_SRC   0x40    /* очищать исходную позицию после прокрутки */
 /* [5:2] = шаг: 0=1 символ, 0xF=16 символов (сдвинуть на N+1)           */
@@ -170,7 +170,7 @@
 #define WC_SYS_PGC          0x6003  /* [1] страница в окне #C000          */
 #define WC_SYS_ABT          0x6004  /* [1] ABT: флаг ESC (1=нажат)        */
 #define WC_SYS_ENT          0x6005  /* [1] ENT: флаг ENTER (1=нажат)      */
-#define WC_SYS_FUN          0x6006  /* [3] API entry point (JP instr)     */
+#define WC_SYS_FUN          0x6006  /* [3] вход API (команда JP)          */
 #define WC_SYS_TMN          0x6009  /* [2] таймер INT (uint16, ++/frame)  */
 #define WC_SYS_FEP          0x600B  /* [1] страница FAT engine в окне 0   */
 #define WC_SYS_XPP          0x600C  /* [1] сохранённая страница           */
@@ -178,12 +178,12 @@
 #define WC_SYS_HEI          0x600E  /* [1] высота экрана (25/30/36)       */
 #define WC_SYS_TXTMD        0x600F  /* [1] текстовый режим                */
 #define WC_SYS_INIFLG       0x6010  /* [1] INI загружен                   */
-#define WC_SYS_RSQBC        0x6011  /* [2] RSQ buffer counter             */
-#define WC_SYS_RSQB2        0x6013  /* [2] RSQ buffer 2                   */
-#define WC_SYS_SDBSF        0x6015  /* [1] SD1 driver state               */
-#define WC_SYS_SDBSF2       0x6016  /* [1] SD2 driver state               */
-#define WC_SYS_F3ENTFL      0x6017  /* [1] F3/ENTER execution flag        */
-#define WC_SYS_FEP2         0x6018  /* [2] FAT engine page extra          */
+#define WC_SYS_RSQBC        0x6011  /* [2] счётчик буфера RSQ             */
+#define WC_SYS_RSQB2        0x6013  /* [2] буфер RSQ 2                    */
+#define WC_SYS_SDBSF        0x6015  /* [1] состояние драйвера SD1         */
+#define WC_SYS_SDBSF2       0x6016  /* [1] состояние драйвера SD2         */
+#define WC_SYS_F3ENTFL      0x6017  /* [1] флаг запуска по F3/ENTER       */
+#define WC_SYS_FEP2         0x6018  /* [2] доп. страница FAT engine       */
 #define WC_SYS_PLRESAD      0x6020  /* [8] резидент перехода (JP page+HL) */
 #define WC_SYS_PLRESCALL    0x6028  /* [8] резидент вызова (CALL page+HL) */
 
@@ -251,16 +251,16 @@
  * АППАРАТНЫЕ ПОРТЫ TSConfig (для __sfr / inline asm)
  * -- */
 
-#define WC_PORT_PW0         0x10AF  /* Page Window 0                      */
-#define WC_PORT_PW1         0x11AF  /* Page Window 1                      */
-#define WC_PORT_PW2         0x12AF  /* Page Window 2                      */
-#define WC_PORT_PW3         0x13AF  /* Page Window 3                      */
-#define WC_PORT_VMOD        0x00AF  /* Video mode                         */
-#define WC_PORT_VPAG        0x01AF  /* Video page                         */
-#define WC_PORT_VPAL        0x07AF  /* Palette                            */
-#define WC_PORT_BORDER      0x0FAF  /* Border color                       */
-#define WC_PORT_SYSCONF     0x20AF  /* System config (turbo [1:0])        */
-#define WC_PORT_CACHECONF   0x2BAF  /* Cache config (per-window enable)   */
+#define WC_PORT_PW0         0x10AF  /* окно страниц 0                     */
+#define WC_PORT_PW1         0x11AF  /* окно страниц 1                     */
+#define WC_PORT_PW2         0x12AF  /* окно страниц 2                     */
+#define WC_PORT_PW3         0x13AF  /* окно страниц 3                     */
+#define WC_PORT_VMOD        0x00AF  /* видеорежим                         */
+#define WC_PORT_VPAG        0x01AF  /* видеостраница                      */
+#define WC_PORT_VPAL        0x07AF  /* палитра                            */
+#define WC_PORT_BORDER      0x0FAF  /* цвет бордюра                       */
+#define WC_PORT_SYSCONF     0x20AF  /* системная настройка (турбо [1:0])  */
+#define WC_PORT_CACHECONF   0x2BAF  /* настройка кэша (по окнам)          */
 /* Значения, которыми оперирует сама WC: */
 #define WC_CACHE_ON         0x02    /* CACHE  - то, что WC ставит после turbo */
 #define WC_CACHE_ON2        0x06    /* CACH2  - второй вариант из WC          */
@@ -271,18 +271,18 @@
  * турбо. */
 void wc_cache_set(u8 value);
 
-#define WC_PORT_FDDVIRT     0x29AF  /* FDD Virtualization (vDOS)          */
+#define WC_PORT_FDDVIRT     0x29AF  /* виртуализация FDD (vDOS)           */
 
 /* DMA порты */
-#define WC_PORT_DMA_SL      0x1AAF  /* DMA Source Low                     */
-#define WC_PORT_DMA_SH      0x1BAF  /* DMA Source High                    */
-#define WC_PORT_DMA_SX      0x1CAF  /* DMA Source Page                    */
-#define WC_PORT_DMA_DL      0x1DAF  /* DMA Dest Low                       */
-#define WC_PORT_DMA_DH      0x1EAF  /* DMA Dest High                      */
-#define WC_PORT_DMA_DX      0x1FAF  /* DMA Dest Page                      */
-#define WC_PORT_DMA_N       0x26AF  /* DMA burst size                     */
-#define WC_PORT_DMA_C       0x27AF  /* DMA command / status               */
-#define WC_PORT_DMA_T       0x28AF  /* DMA burst count                    */
+#define WC_PORT_DMA_SL      0x1AAF  /* DMA: источник, младший байт        */
+#define WC_PORT_DMA_SH      0x1BAF  /* DMA: источник, старший байт        */
+#define WC_PORT_DMA_SX      0x1CAF  /* DMA: страница источника            */
+#define WC_PORT_DMA_DL      0x1DAF  /* DMA: приёмник, младший байт        */
+#define WC_PORT_DMA_DH      0x1EAF  /* DMA: приёмник, старший байт        */
+#define WC_PORT_DMA_DX      0x1FAF  /* DMA: страница приёмника            */
+#define WC_PORT_DMA_N       0x26AF  /* DMA: размер пакета                 */
+#define WC_PORT_DMA_C       0x27AF  /* DMA: команда / состояние           */
+#define WC_PORT_DMA_T       0x28AF  /* DMA: число пакетов                 */
 
 /* --
  * FAT32 ENTRY (стандартная 32-байтная структура каталога)
@@ -373,7 +373,7 @@ typedef struct {
     uint32_t size;        /* +8:  размер файла                      */
     uint16_t date;        /* +12: дата (FAT формат)                 */
     uint16_t time;        /* +14: время (FAT формат)                */
-    uint8_t  flag;        /* +16: #10=файл, #00=каталог             */
+    uint8_t  flag;        /* +16: #10=каталог, #00=файл             */
     char     name[1];     /* +17: имя (переменная длина, ZS)        */
 } wc_cat_data_t;
 
@@ -382,9 +382,8 @@ typedef struct {
  * -- */
 
 #define WC_PLUGIN_ID        "WildCommanderMDL"
-/* Версия формата заголовка. WC берёт плагин, если байт +32 лежит в
- * PLGOV(#02)..PLGCV(#10); на живом железе 0x10 даёт "wrong version",
- * поэтому в заголовок пишется 0x0A. */
+/* Версия формата заголовка: на машине 0x10 даёт "wrong version", в
+ * заголовок пишется 0x0A. */
 #define WC_PLUGIN_VERSION   0x10    /* верх диапазона версий              */
 
 /* Типы вызова плагина (поле +197) */
@@ -441,8 +440,7 @@ typedef struct {
 #define WC_DMA_PAGE_PLUGIN  0x80    /* страница из блока плагина (0-5)    */
 /*      WC_DMA_PAGE_VIDEO   0x00       страница из видеобуферов (0-63)    */
 
-/* Адресное пространство плагина во время работы (справочник по страницам
- * TS-Config, vDOS и FAT engine WC - в документации проекта):
+/* Адресное пространство плагина во время работы:
  *   #0000-#3FFF  Окно 0: обычно FAT engine / буферы (page #05);
  *                #0000-#1FFF портит FindNext, #1000-#1447 - GEDPL
  *   #4000-#5FFF  Окно 1: FAT engine (page #05), код #6000-#7FFF
@@ -451,7 +449,7 @@ typedef struct {
  *   #C000-#FFFF  Окно 3: переключаемая (TXT/данные/видео)
  */
 
-/* SOW - Structure of Window (16 байт) */
+/* SOW - Structure of Window */
 typedef struct {
     uint8_t  type;        /* +0: стиль+флаги (WC_WIN_*)              */
     uint8_t  cur_mask;    /* +1: маска цвета курсора                 */
@@ -464,7 +462,7 @@ typedef struct {
     uint16_t buf_addr;    /* +8: адрес буфера фона (0xFFFF=нет)     */
     uint8_t  divider1;    /* +10: Y-смещение разделит. линии 1 от низа окна (0=нет) */
     uint8_t  divider2;    /* +11: Y-смещение разделит. линии 2 от низа окна (0=нет) */
-    uint8_t  _ext[12];    /* +12-15: расширение (заголовок/курсор)  */
+    uint8_t  _ext[12];    /* +12..+23: расширение (заголовок/курсор) */
 } wc_window_t;
 
 /* --
@@ -475,8 +473,8 @@ typedef struct {
  *   (border=1, x=5, y=5, w=30, h=10, color=bright white on black, no buf)
  */
 /* WC_WIN_INIT: инициализация структуры окна.
- * Поля +12..+15 (_ext) = 0 -> подходит для типов без курсора (SINGLE, DOUBLE).
- * Для типов 0/3/6 (с курсором) нужно вручную инициализировать _ext[0..3].
+ * _ext обнулено: годится для типов без курсора (1, 4, 7); у типов с курсором
+ * (0, 2, 3, 5, 6, 8) _ext[0..3] заполнить вручную.
  */
 #define WC_WIN_INIT(style, flags, _x, _y, _w, _h, _color, _buf) \
     { (uint8_t)((style) | (flags)), 0x07, (_x), (_y), (_w), (_h), \
@@ -490,9 +488,9 @@ typedef struct {
  * Переключить страницу плагина на адрес #C000.
  * @param page  номер страницы плагина:
  *              0x00-0x3F - страницы RAM плагина
- *              0xFF      - страница с шрифтом WC (не использовать #E000-#FFFF!)
+ *              0xFF      - страница с шрифтом WC (не использовать #E000-#FFFF)
  *              0xFE      - первый текстовый экран WC
- * Остальные страницы #8000 и #0000 при этом НЕ изменяются.
+ * Остальные страницы #8000 и #0000 при этом не изменяются.
  */
 void wc_mngc_pl(uint8_t page);
 
@@ -513,10 +511,10 @@ void wc_mng8_pl(uint8_t page);
  * любые функции вывода окон (wc_prwow и т.д.).
  *
  * Внимание: портит область #1000-#1447 на странице, отображённой
- *            на #0000! Сохранить данные в этом диапазоне до вызова!
+ *            на #0000. Сохранить данные в этом диапазоне до вызова.
  *
- * НЕ переключает страницу в окне #0000-#3FFF.
- * НЕ переключает страницу в окне #C000.
+ * Не переключает страницу в окне #0000-#3FFF.
+ * Не переключает страницу в окне #C000.
  */
 void wc_gedpl(void);
 
@@ -524,10 +522,10 @@ void wc_gedpl(void);
  * Нарисовать окно win на экране (сохранить фон в buf_addr).
  *
  * Включает основной текстовый экран на #C000 и оставляет его
- *    включённым после возврата. Вызывать при 3.5 МГц!
+ *    включённым после возврата.
  *
  * Структура win и строки заголовков должны находиться в #8000-#BFFF
- * или #0000-#3FFF (не в #C000-#FFFF!).
+ * или #0000-#3FFF (не в #C000-#FFFF).
  *
  * После первого вызова WC записывает реальный адрес буфера в win->buf_addr
  * (если был 0). При buf_addr=0xFFFF фон не сохраняется.
@@ -538,7 +536,7 @@ void wc_prwow(wc_window_t *win);
  * Удалить окно win с экрана (восстановить фон из buf_addr).
  *
  * Включает основной текстовый экран на #C000 и оставляет его
- *    включённым после возврата. Вызывать при 3.5 МГц!
+ *    включённым после возврата.
  */
 void wc_rresb(wc_window_t *win);
 
@@ -610,15 +608,15 @@ void wc_curser(wc_window_t *win);
  *   4. wc_yn(WC_YN_EXIT)       - закрыть меню (скрыть кнопки)
  *
  * После WC_YN_POLL:
- *   Z=1  -> нажато ОК / Да     (A = 0)
- *   Z=0  -> нажато Отмена / Нет (A != 0)
+ *   Z=1  -> нажато ОК / Да
+ *   Z=0  -> нажато Отмена / Нет
  *   Если клавиша ещё не нажата - никакого результата нет,
  *   нужно продолжать вызывать WC_YN_POLL в следующих кадрах.
  *
  * @param mode  WC_YN_OK_CANCEL (0x01), WC_YN_YES_NO (0x02),
  *              WC_YN_POLL (0x00), WC_YN_EXIT (0xFF)
- * @return  0 = ОК/Да нажато или ещё не нажато (Z=1),
- *          ненулевое = Отмена/Нет (Z=0)
+ * @return  1 - ОК/Да или клавиша ещё не нажата (Z=1 от WC),
+ *          0 - Отмена/Нет (Z=0)
  */
 uint8_t wc_yn(uint8_t mode);
 
@@ -673,7 +671,7 @@ void wc_nork(uint16_t addr, uint8_t val);
  * Напечатать форматированный текст str в окне win начиная с (y, x).
  *
  * Включает основной текстовый экран на #C000 и оставляет его
- *    включённым после возврата. Вызывать при 3.5 МГц!
+ *    включённым после возврата.
  *
  * Текст может содержать управляющие коды: #0D (перенос строки),
  * #0E (центрирование), #0B,XX (сдвиг вправо), #0C,YY (сдвиг вниз),
@@ -691,7 +689,7 @@ uint8_t wc_txtpr(wc_window_t *win, const char *str, uint8_t y, uint8_t x);
  * Напечатать n-е сообщение из блока текста str.
  *
  * Включает основной текстовый экран на #C000 и оставляет его
- *    включённым после возврата. Вызывать при 3.5 МГц!
+ *    включённым после возврата.
  *
  * Блок состоит из абзацев, разделённых двойным нулём (0x00 0x00).
  * msg_num задаёт, который по счёту абзац использовать (0-based).
@@ -708,7 +706,7 @@ uint8_t wc_mezz(wc_window_t *win, uint8_t msg_num, const char *str, uint8_t y, u
  * Прокрутить прямоугольную область внутри окна.
  *
  * Включает основной текстовый экран на #C000 и оставляет его
- *    включённым после возврата. Вызывать при 3.5 МГц!
+ *    включённым после возврата.
  *
  * Если step=0 и флаги [7:2] = 0 - автоматически используется DMA.
  *
@@ -787,7 +785,7 @@ uint8_t wc_key_ins(void);      /* Insert                               */
  * @param blocks  количество блоков (blocks * 512 = байт)
  * @return  A = 0      - ОК, продолжение
  *          A = WC_EOF (0x0F) - нормальный конец цепочки FAT
- *                              (на последней секторной загрузке!)
+ *                              (на последней секторной загрузке)
  *          A = другое - реальная ошибка чтения
  *
  * HL при возврате = новое значение dest (указывает на следующий байт
@@ -849,8 +847,7 @@ void wc_adir(uint8_t mode);
  *   WC_STREAM_WCDIR (0xFD) - каталог WC
  *   0x00 / 0x01            - номер потока 0 или 1
  *
- * Если BC = 0xFFFF --- только переключить поток без пересоздания.
- * Если BC != 0xFFFF --- создать или пересоздать поток.
+ * BC обёртка не задаёт: WC получает то, что в нём осталось.
  *
  * @param mode  один из WC_STREAM_* или 0/1
  */
@@ -860,7 +857,7 @@ void wc_stream(uint8_t mode);
  * Найти следующий файл/каталог в текущей директории.
  *
  * Внимание: портит область #0000-#1FFF на странице с драйвером.
- *    Не вызывать, если в этом диапазоне хранятся важные данные!
+ *    Не вызывать, если в этом диапазоне хранятся важные данные.
  *
  * @param entry_buf  адрес буфера для заголовка файла (32+ байт)
  * @param flags  фильтр:
@@ -943,7 +940,7 @@ void wc_mngcvpl(uint8_t vpage);
 
 /**
  * Установить видеорежим TSConfig.
- * @param mode  байт VConfig (TSCONF_VM_* | TSCONF_RRES_* | ...)
+ * @param mode  байт VConfig (WC_VMODE_* | WC_RRES_* | ...)
  */
 void wc_gvmod(uint8_t mode);
 
@@ -981,6 +978,9 @@ void wc_mng8vpl(uint8_t vpage);
  *
  * Подфункции DMA (передаются как subfunc):
  *
+ * Обёртка передаёт только subfunc: подфункции 0x00-0x0B с регистрами из C
+ * не вызвать.
+ *
  *  Конфигурация:
  *   0x00 - задать src+dst: B=src_page, HL=src_addr, C=dst_page, DE=dst_addr
  *   0x01 - задать только src
@@ -1006,7 +1006,6 @@ void wc_mng8vpl(uint8_t vpage);
  *   0xFF - ждать готовности DMA (busy-wait)
  *
  * Обычная последовательность:
- *   // Настройка src/dst выполняется перед вызовом через регистры SDCC
  *   wc_dmapl(0xFC);  // запустить и подождать
  */
 void wc_dmapl(uint8_t subfunc);
@@ -1024,7 +1023,7 @@ void wc_dmapl(uint8_t subfunc);
  * @param mode   WC_TURBO_CPU  (0x00) - выбрать частоту процессора:
  *                 param = 0: 3.5 МГц
  *                 param = 1: 7   МГц
- *                 param = 2: 14  МГц  ← для быстрых вычислений
+ *                 param = 2: 14  МГц, для быстрых вычислений
  *                 param = 3: 28  МГц
  *               WC_TURBO_AY   (0x01) - выбрать частоту AY:
  *                 param = 0: 1.750  МГц
@@ -1049,7 +1048,7 @@ uint8_t wc_prm_pl(uint8_t param_num);
  * Управление прерываниями WC.
  *
  * По выходу из плагина (возврат из main) WC автоматически
- *    восстанавливает все параметры INT, установленные этой функцией!
+ *    восстанавливает все параметры INT, установленные этой функцией.
  *
  * @param mode  WC_INT_DISABLE_ALL (0x00) - отключить все прерывания WC
  *              WC_INT_NO_TIME     (0x01) - отключить таймерное INT
@@ -1064,7 +1063,7 @@ void wc_int_pl(uint8_t mode);
  * Вызывать после wc_int_pl(WC_INT_PLUGIN).
  *
  * Обработчик должен заканчиваться на RET (не RETI).
- * Всё, что нужно сохранить - регистры; стек WC НЕ менять.
+ * Всё, что нужно сохранить - регистры; стек WC не менять.
  *
  * @param handler_addr  адрес ASM-обработчика в памяти плагина.
  */
@@ -1082,7 +1081,7 @@ void wc_int_pl_handler(uint16_t handler_addr);
  */
 #define WC_COLOR(bg, fg)    ((uint8_t)(((bg) << 4) | (fg)))
 
-/* 16 цветов (YGRB: Bright, Green, Red, Blue) */
+/* 16 цветов: бит 3 - яркость, 2 - зелёный, 1 - красный, 0 - синий */
 #define WC_BLACK            0
 #define WC_BLUE             1
 #define WC_RED              2
@@ -1222,14 +1221,14 @@ extern uint16_t  wc_file_count;
  *     A  = номер страницы плагина (от 0)
  *     HL = адрес вызова (#8000-#BFFF)
  *     Выполняет: переключение, CALL (HL), возврат обратно
- *     Сохраняет все регистры кроме A и HL!
+ *     Сохраняет все регистры кроме A и HL.
  *
  * Пример:
  *   // Вызвать функцию load_data на странице 2 плагина
  *   wc_resident_call(2, (uint16_t)&load_data);
  */
 
-/** Перейти (JP) в код на другой странице плагина (без возврата!) */
+/** Перейти (JP) в код на другой странице плагина (без возврата) */
 void wc_resident_jump(uint8_t page, uint16_t addr);
 
 /** Вызвать (CALL) код на другой странице плагина (с возвратом) */
@@ -1251,15 +1250,14 @@ uint8_t wc_load256(uint16_t dest, uint8_t blocks);
  *
  * MNG0VPL (Win 0, #0000-#3FFF):
  *   - WC API сохраняет/восстанавливает Win 0 при каждом CALL #6006
- *   - Но GEDPL затирает #1000-#1447!
+ *   - Но GEDPL затирает #1000-#1447.
  *   - Нельзя передавать через #0000-#3FFF параметры WC-функциям
- *     (SOW, строки, буферы), т.к. WC ремапит окно внутри вызова
+ *     (SOW, строки, буферы): WC переключает страницу окна внутри вызова
  *   - Безопасно для данных плагина между вызовами WC API
  *
  * MNGCVPL (Win 3, #C000-#FFFF):
- *   - WC API сбрасывает Win 3 на TXT-страницу (#00) при выходе
- *     из каждого вызова P8000 и не восстанавливает.
- *   - После любого CALL #6006 нужно заново вызвать mngc_pl()
+ *   - После каждого CALL #6006 в окне 3 стоит текстовая страница (#00):
+ *     нужную страницу ставить заново (wc_mngc_pl / wc_mngcvpl).
  *   - Удобно для загрузки: mngcvpl(N) -> load512(0xC000, 32)
  */
 

@@ -3,15 +3,15 @@
 // вывод журнала.
 //
 // Без них в тестовый двоичный не линкуется сеанс трека, а с ним и мост
-// General Sound (мост зовёт publish_file_info из сеанса). Тесты зовут мост
+// General Sound (мост зовёт protocol::publish_file_info). Тесты зовут мост
 // и сеанс напрямую; счётчики показывают, что вызов состоялся.
 
 #include "platform/log_rings.h"
-#include "player/hal/host_link.h"
+#include "machine/hal/host_link.h"
 
 #include <cstdio>
 
-namespace test_host {
+namespace pc::tests {
 
 uint32_t g_service      = 0;
 uint32_t g_service_wait = 0;
@@ -52,55 +52,55 @@ void reset() {
     g_lost_port_writes = 0;
 }
 
-} // namespace test_host
+} // namespace pc::tests
 
-namespace player::hal {
+namespace machine::hal {
 
 void host_service() {
-    ++test_host::g_service;
-    if (test_host::g_service_hook != nullptr && --test_host::g_service_hook_at == 0u) {
-        void (*const hook)()      = test_host::g_service_hook;
-        test_host::g_service_hook = nullptr;
+    ++pc::tests::g_service;
+    if (pc::tests::g_service_hook != nullptr && --pc::tests::g_service_hook_at == 0u) {
+        void (*const hook)()      = pc::tests::g_service_hook;
+        pc::tests::g_service_hook = nullptr;
         hook();
     }
 }
 
 void host_service_and_wait() {
-    ++test_host::g_service_wait;
+    ++pc::tests::g_service_wait;
 }
 
 void host_set_file_info(uint8_t minutes, uint8_t seconds, uint16_t samples, uint16_t patterns, uint16_t instruments) {
-    ++test_host::g_file_info;
-    test_host::g_minutes     = minutes;
-    test_host::g_seconds     = seconds;
-    test_host::g_samples     = samples;
-    test_host::g_patterns    = patterns;
-    test_host::g_instruments = instruments;
+    ++pc::tests::g_file_info;
+    pc::tests::g_minutes     = minutes;
+    pc::tests::g_seconds     = seconds;
+    pc::tests::g_samples     = samples;
+    pc::tests::g_patterns    = patterns;
+    pc::tests::g_instruments = instruments;
 }
 
 void host_release_reset() {
-    ++test_host::g_release;
+    ++pc::tests::g_release;
 }
 
 void host_hold_for_reboot() {
-    ++test_host::g_hold;
+    ++pc::tests::g_hold;
 }
 
 uint32_t host_last_seen_us() {
-    return test_host::g_last_seen_us;
+    return pc::tests::g_last_seen_us;
 }
 
 uint32_t bus_lost_port_writes() {
-    return test_host::g_lost_port_writes;
+    return pc::tests::g_lost_port_writes;
 }
 
 void idle_wait_init() {}
 
 void idle_wait(uint32_t) {
-    ++test_host::g_idle_wait;
+    ++pc::tests::g_idle_wait;
 }
 
-} // namespace player::hal
+} // namespace machine::hal
 
 // Журнал без буферизации: на плате им печатают отказ, когда кольцо уже не
 // обслуживается. В тесте разницы с обычным выводом нет.

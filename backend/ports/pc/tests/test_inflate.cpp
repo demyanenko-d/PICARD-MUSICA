@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: MIT
 // Распаковка gzip: блоки без сжатия, с постоянными и с динамическими кодами
 // (потоки сделаны zlib), отказы на обрезанном входе и на тесном выходе,
-// обслуживание на длинном потоке.
+// обслуживание на длинном потоке, распаковка по частям: вход кусками любой
+// длины даёт тот же выход, что и целиком.
 
 #include "testing.h"
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
-#include "core/util/inflate.h"
+#include "util/inflate.h"
 
 namespace {
 
-using soundsinth::util::gzip_parse;
-using soundsinth::util::inflate;
+using util::gzip_parse;
+using util::inflate;
 
-soundsinth::util::InflateWork g_work;
+util::InflateWork g_work;
 
 // clang-format off
 const uint8_t kStored[] = {
@@ -92,8 +95,57 @@ void test_inflate() {
     CHECK(!gzip_parse(reinterpret_cast<const uint8_t*>("Vgm               "), 18, at, out));
 }
 
+// Вход кусками длины step (0 - по байту, затем растущими): выход и число
+// байт - как целиком; More до последнего куска, Done на нём.
+std::vector<uint8_t> unpack_parts(const uint8_t* gz, size_t len, size_t step) {
+    size_t at    = 0;
+    uint32_t out = 0;
+    CHECK(gzip_parse(gz, len, at, out));
+    std::vector<uint8_t> dst(out);
+    util::Inflater z;
+    util::inflater_init(z, dst.data(), dst.size(), g_work);
+    const uint8_t* const src = gz + at;
+    const size_t n           = len - at - 8;
+    util::InflateStatus st   = util::InflateStatus::More;
+    for (size_t have = 0, k = 1; have < n && st == util::InflateStatus::More;) {
+        have = have + (step != 0 ? step : k++) < n ? have + (step != 0 ? step : k - 1) : n;
+        st   = util::inflate_run(z, src, have);
+        if (have < n && st == util::InflateStatus::Done) break;
+    }
+    CHECK(st == util::InflateStatus::Done);
+    CHECK_EQ(z.out, static_cast<size_t>(out));
+    return dst;
+}
+
+void test_inflate_parts() {
+    std::printf("test_inflate_parts\n");
+    for (const auto& [gz, len] : {std::pair<const uint8_t*, size_t>{kStored, sizeof(kStored)}, {kFixed, sizeof(kFixed)}, {kDynamic, sizeof(kDynamic)}}) {
+        const std::string whole = unpack(gz, len);
+        for (const size_t step : {size_t{0}, size_t{1}, size_t{3}, size_t{7}}) {
+            const std::vector<uint8_t> parts = unpack_parts(gz, len, step);
+            CHECK(std::string(parts.begin(), parts.end()) == whole);
+        }
+    }
+    // Файлы VGZ из стенда, если есть: кусками 1, 17 и 4093 байт.
+    for (const char* path : {"tmp/claude/ymo.vgz", "tmp/claude/perfume.vgz", "tmp/claude/ys2.vgz"}) {
+        std::ifstream in(path, std::ios::binary);
+        const std::vector<uint8_t> gz((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (gz.size() < 18) continue;
+        size_t at    = 0;
+        uint32_t out = 0;
+        CHECK(gzip_parse(gz.data(), gz.size(), at, out));
+        std::vector<uint8_t> whole(out);
+        CHECK_EQ(inflate(gz.data() + at, gz.size() - at - 8, whole.data(), whole.size(), g_work), static_cast<size_t>(out));
+        for (const size_t step : {size_t{1}, size_t{17}, size_t{4093}}) {
+            CHECK(unpack_parts(gz.data(), gz.size(), step) == whole);
+        }
+        std::printf("  %s: %u bytes\n", path, static_cast<unsigned>(out));
+    }
+}
+
 } // namespace
 
 void run_inflate_tests() {
     test_inflate();
+    test_inflate_parts();
 }

@@ -48,6 +48,38 @@ if (mapFile && fs.existsSync(mapFile)) {
         if (p.addr + p.size > c.addr)
             throw new Error(`overlap: ${p.name} ends at 0x${(p.addr + p.size).toString(16)}, ${c.name} starts at 0x${c.addr.toString(16)}`);
     }
+    // Приложение TR-DOS: ниже 0xC000 код и переменные кончаются до таблицы
+    // векторов 0xB600; области с 0xC000 - страница интерфейса. В файле она
+    // идёт сразу за загружаемым кодом, с s__DATA (переменные там ещё не
+    // заведены), до 0xC000, и crt0 (uifar.s) копирует её в страницу.
+    if (start === 0x6000) {
+        const kVectors = 0xB600, kWindow = 0xC000;
+        const zeroed = new Set(['_DATA', '_INITIALIZED', '_BSEG', '_BSS', '_HEAP']);
+        let low = 0, loaded = 0, bank = 0;
+        for (const a of sorted) {
+            const e = a.addr + a.size;
+            if (a.addr >= kWindow) bank = Math.max(bank, e);
+            else {
+                low = Math.max(low, e);
+                if (!zeroed.has(a.name)) loaded = Math.max(loaded, e);
+            }
+        }
+        if (low > kVectors) throw new Error(`code and data end at 0x${low.toString(16)}, above the IM 2 table 0x${kVectors.toString(16)}`);
+        if (bank !== 0) {
+            const data = areas.get('_DATA');
+            if (data && data.addr !== loaded) throw new Error(`_DATA starts at 0x${data.addr.toString(16)}, not right after the code 0x${loaded.toString(16)}`);
+            // Таблицу векторов, стек и прочее выше 0xB600 заводят после
+            // копирования. Хвост файла за 0xC000 ложится в страницу 0 и
+            // переносится через место ниже 0xC000: он не длиннее этого места.
+            const staged = loaded + (bank - kWindow);
+            if (staged - kWindow > kWindow - loaded) throw new Error(`UI page tail above 0xC000 is ${staged - kWindow} bytes, longer than the ${kWindow - loaded} bytes below it`);
+            const out = Buffer.concat([full.subarray(start, loaded), full.subarray(kWindow, bank)]);
+            fs.writeFileSync(outFile, out);
+            console.log(`${outFile}: 0x${start.toString(16)}..0x${loaded.toString(16)} + UI page 0x${kWindow.toString(16)}..0x${bank.toString(16)}, ` +
+                        `${out.length} bytes; variables up to 0x${low.toString(16)}`);
+            process.exit(0);
+        }
+    }
 }
 
 if (end === 0) {

@@ -66,8 +66,8 @@ inline constexpr uint32_t kDirEntriesMax = 2000;
 // Запись каталога с самым длинным именем: части длинного имени и короткое.
 inline constexpr uint32_t kEntryBytesMax = 32u * ((kNameMax + 12u) / 13u + 1u);
 
-// Память, которую отдаёт порт: таблица ячеек, отметки чтения, хэши имён
-// принимаемого листинга, кэш каталогов кольцом, кэш файлов кусками.
+// Память от порта: таблица ячеек, отметки чтения, хэши имён принимаемого
+// листинга, кэш каталогов кольцом, окно файла.
 inline constexpr uint32_t kSlotRecordBytes = 16;
 inline constexpr uint32_t kSlotTableBytes  = kSlots * kSlotRecordBytes;
 inline constexpr uint32_t kStampBytes      = kSlots * 4u;
@@ -79,7 +79,7 @@ inline constexpr uint32_t kDirCacheBytes   = 512u * 1024u;
 inline constexpr uint32_t kStreamBytes     = 64u * 1024u;
 inline constexpr uint32_t kStreamBackBytes = 16u * 1024u;
 static_assert((kStreamBytes & (kStreamBytes - 1u)) == 0u, "stream window is addressed by mask");
-// Записи кэшей каталогов и файлов - в хвосте того же блока.
+// Записи кэша каталогов и окна файла - в хвосте того же блока.
 inline constexpr uint32_t kTableBytes  = 656;
 inline constexpr uint32_t kMemoryBytes = kSlotTableBytes + kStampBytes + kNameHashBytes + kDirCacheBytes + kStreamBytes + kTableBytes;
 static_assert((kDirCacheBytes & (kDirCacheBytes - 1u)) == 0u, "directory ring is addressed by mask");
@@ -136,8 +136,8 @@ bool vdisk_init(uint8_t* mem, uint32_t bytes, platform::WriteAliasFn to_write);
 // Сектор тома. Pending - данных ещё нет, повторить позже.
 //
 // placeholder: сектор каталога, который ещё не пришёл, отдаётся сразу:
-// пришедшие записи (в начале - "." и "..") и запись LOADING. Без этого
-// машина, которая не ждёт долго, не входит в каталог. Отказ листинга -
+// пришедшие записи и запись LOADING. Без этого машина, которая не ждёт
+// долго, не входит в каталог. Отказ листинга -
 // каталог с записью ERROR.
 ReadResult vdisk_read(uint32_t lba, uint8_t* out, bool placeholder = false);
 

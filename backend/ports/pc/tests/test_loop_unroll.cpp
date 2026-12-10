@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "core/codec/dpcm8.h"
-#include "core/engine/voice.h"
+#include "core/voice/voice.h"
 #include "core/codec/loop_unroll.h"
 #include "core/memory/psram_store.h"
 #include "core/codec/sample_pack.h"
@@ -35,7 +35,7 @@ std::vector<int16_t> unrolled(const std::vector<int16_t>& s, uint32_t ls, uint32
 // Весь резидентный поток сэмпла в int16, как его читает голос.
 std::vector<int16_t> read_stream(memory::PsramStore& psram, uint16_t first_page, ResidentEncoding e, uint32_t n) {
     std::vector<int16_t> out(n);
-    dpcm8::Dpcm8State st;
+    soundsinth::codec::dpcm8::Dpcm8State st;
     uint16_t page      = first_page;
     uint32_t pos       = 0;
     const uint32_t bps = soundsinth::model::resident_bytes_per_sample(e);
@@ -50,7 +50,7 @@ std::vector<int16_t> read_stream(memory::PsramStore& psram, uint16_t first_page,
         } else if (e == ResidentEncoding::Raw16) {
             out[i] = static_cast<int16_t>(static_cast<uint16_t>(p[0] | (p[1] << 8)));
         } else {
-            out[i] = dpcm8::decode_delta(p[0], st);
+            out[i] = soundsinth::codec::dpcm8::decode_delta(p[0], st);
         }
         pos += bps;
     }
@@ -74,21 +74,21 @@ void check_unroll(ResidentEncoding e, LoopUnroll mode, uint32_t n, uint32_t ls, 
     memory::PsramStore psram;
     memory::psram_create(psram);
 
-    sample_pack::SamplePacker packer(psram, e);
+    codec::SamplePacker packer(psram, e);
     packer.set_loop_unroll(mode, ls, le);
     for (uint32_t pos = 0; pos < n;) {
         const uint32_t k = (n - pos) < cut ? (n - pos) : cut;
         CHECK(packer.add_samples(s.data() + pos, k));
         pos += k;
     }
-    const sample_pack::PackResult r = packer.finish();
+    const codec::PackResult r = packer.finish();
     CHECK(r.ok);
     CHECK_EQ(r.total_samples, static_cast<uint32_t>(want.size()));
     CHECK_EQ(r.total_samples, n + soundsinth::model::loop_unroll_extra(mode, le - ls));
 
-    sample_pack::SamplePacker ref(psram, e);
+    codec::SamplePacker ref(psram, e);
     CHECK(ref.add_samples(want.data(), static_cast<uint32_t>(want.size())));
-    const sample_pack::PackResult rr = ref.finish();
+    const codec::PackResult rr = ref.finish();
     CHECK(rr.ok);
 
     const std::vector<int16_t> got = read_stream(psram, r.first_page, e, r.total_samples);
@@ -168,10 +168,10 @@ void test_unroll_skips_tiny_loop() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     std::vector<int16_t> s(100, 5);
-    sample_pack::SamplePacker packer(psram, ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, ResidentEncoding::Raw8);
     packer.set_loop_unroll(LoopUnroll::Xm, 40, 42);
     CHECK(packer.add_samples(s.data(), 100));
-    const sample_pack::PackResult r = packer.finish();
+    const codec::PackResult r = packer.finish();
     CHECK(r.ok);
     CHECK_EQ(r.total_samples, 100u);
     memory::psram_destroy(psram);
@@ -183,7 +183,7 @@ void test_unroll_short_stream_fails() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     std::vector<int16_t> s(100, 5);
-    sample_pack::SamplePacker packer(psram, ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, ResidentEncoding::Raw8);
     packer.set_loop_unroll(LoopUnroll::It, 10, 150);
     CHECK(packer.add_samples(s.data(), 100));
     CHECK(!packer.finish().ok);
@@ -220,7 +220,7 @@ void test_unroll_pingpong_loops_budget() {
 
     // Без разворота: 8 + 4 + 2 + 1 + 1 = 16 страниц. Сверху 3: влезают петли
     // в 1024 и 2048 (1 + 2), в 8192 (8) - нет.
-    const uint16_t done = soundsinth::model::unroll_pingpong_loops(song, 16 + 3, LoopUnroll::Xm);
+    const uint16_t done = soundsinth::codec::unroll_pingpong_loops(song, 16 + 3, LoopUnroll::Xm);
     CHECK_EQ(done, 2u);
     CHECK(samples[0].loop_unroll == LoopUnroll::None);
     CHECK(samples[1].loop_unroll == LoopUnroll::Xm);
@@ -236,7 +236,7 @@ void test_unroll_pingpong_loops_budget() {
     soundsinth::model::Song song_it;
     song_it.samples      = &it;
     song_it.sample_count = 1;
-    CHECK_EQ(soundsinth::model::unroll_pingpong_loops(song_it, 100, LoopUnroll::It), 1u);
+    CHECK_EQ(soundsinth::codec::unroll_pingpong_loops(song_it, 100, LoopUnroll::It), 1u);
     CHECK_EQ(it.loop_end, 100u + 2u * 500u - 1u);
     CHECK_EQ(it.length_samples, 1000u + 499u);
     CHECK_EQ(soundsinth::model::loop_end_before_unroll(it), 600u);
@@ -246,7 +246,7 @@ void test_unroll_pingpong_loops_budget() {
     soundsinth::model::Song song_big;
     song_big.samples      = &big;
     song_big.sample_count = 1;
-    CHECK_EQ(soundsinth::model::unroll_pingpong_loops(song_big, 4, LoopUnroll::Xm), 0u);
+    CHECK_EQ(soundsinth::codec::unroll_pingpong_loops(song_big, 4, LoopUnroll::Xm), 0u);
     CHECK(big.loop_unroll == LoopUnroll::None);
 
     // Вид None - ничего не разворачивается и дескрипторы не тронуты (без ветки
@@ -255,7 +255,7 @@ void test_unroll_pingpong_loops_budget() {
     soundsinth::model::Song song_none;
     song_none.samples      = &none;
     song_none.sample_count = 1;
-    CHECK_EQ(soundsinth::model::unroll_pingpong_loops(song_none, 100, LoopUnroll::None), 0u);
+    CHECK_EQ(soundsinth::codec::unroll_pingpong_loops(song_none, 100, LoopUnroll::None), 0u);
     CHECK(none.loop_unroll == LoopUnroll::None);
     CHECK_EQ(none.loop_end, 600u);
     CHECK_EQ(none.length_samples, 1000u);
@@ -270,10 +270,10 @@ void test_voice_offset_uses_loop_end_before_unroll() {
     std::vector<int16_t> s(2000);
     for (uint32_t i = 0; i < s.size(); ++i)
         s[i] = static_cast<int16_t>(i % 100);
-    sample_pack::SamplePacker packer(psram, ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, ResidentEncoding::Raw8);
     packer.set_loop_unroll(LoopUnroll::Xm, 500, 1500);
     CHECK(packer.add_samples(s.data(), 2000));
-    const sample_pack::PackResult r = packer.finish();
+    const codec::PackResult r = packer.finish();
     CHECK(r.ok);
 
     soundsinth::model::SampleDescriptor sd = pingpong(2000 + 1000, 500, 2500);
@@ -313,7 +313,7 @@ void test_resident_pages_matches_packer() {
                     memory::psram_reset_track(psram);
                     (void)memory::psram_freeze_pattern_zone(psram);
                     const uint32_t free0 = memory::psram_free_page_count(psram);
-                    sample_pack::SamplePacker p(psram, e, dec != 0);
+                    codec::SamplePacker p(psram, e, dec != 0);
                     uint32_t expect_len = stored;
                     if (unroll) {
                         const uint32_t ls = stored / 4, le = stored / 2;
@@ -325,10 +325,10 @@ void test_resident_pages_matches_packer() {
                         CHECK(p.add_samples(src.data() + done, k));
                         done += k;
                     }
-                    const sample_pack::PackResult r = p.finish();
+                    const codec::PackResult r = p.finish();
                     CHECK(r.ok);
                     const uint32_t used = free0 - memory::psram_free_page_count(psram);
-                    const uint32_t want = soundsinth::model::resident_pages(e, expect_len);
+                    const uint32_t want = soundsinth::codec::resident_pages(e, expect_len);
                     ++cases;
                     if (r.total_samples != expect_len || used != want) {
                         if (++bad <= 5) {

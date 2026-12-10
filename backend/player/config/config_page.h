@@ -4,37 +4,28 @@
 // Поля настроек глазами конфигуратора.
 //
 // Поле - номер в общем ряду: ключи таблицы файла настроек, затем привязки
-// клавиш джойстика, затем строки. Меню платы (config_ui) правит настройки
-// через этот ряд, поэтому новый ключ таблицы становится полем сам.
+// клавиш джойстика, затем строки. Меню платы правит настройки через этот
+// ряд, поэтому новый ключ таблицы становится полем сам.
 //
 // Страница конфигуратора - 8 КБ ОЗУ DivMMC: машина видит её на 0x2000,
-// плата - как свой массив. В ней экран-терминал (config_term) и экран
-// инструмента (config_tools).
+// плата - как свой массив. В ней экран-терминал и экран инструмента.
 
 #include <cstdint>
 
-#include "core/config/config.h"
-#include "core/config/config_fields.h"
+#include "player/config/config.h"
+#include "player/config/config_fields.h"
 
-namespace soundsinth::config {
+namespace player::config {
 
 inline constexpr uint32_t kConfigPageBytes = 8192;
 
 // Как поле правится: число - стрелками в окне, перечисление - выбором из
-// списка, клавиша - нажатием на USB, текст - вводом строки, файл - выбором
-// из файлов карты, флаг - переключением.
-enum class PageKind : uint8_t { Number = 0, Choice = 1, Key = 2, Text = 3, File = 4, Flag = 5 };
+// списка, клавиша - нажатием на USB, текст - вводом строки, флаг -
+// переключением. Числа читает ПЗУ из страницы; 4 - снятый выбор файла,
+// номера не сдвигаются.
+enum class PageKind : uint8_t { Number = 0, Choice = 1, Key = 2, Text = 3, Flag = 5 };
 
 inline constexpr uint8_t kNoField = 0xff;
-
-// Файлы ПЗУ в корне карты: их собирает порт при входе в конфигуратор, меню
-// предлагает их для полей вида File.
-inline constexpr uint32_t kRomFilesMax = 16;
-struct ConfigPageFiles {
-    uint8_t count;
-    uint8_t pad;
-    char name[kRomFilesMax][kRomFileMax + 1];
-};
 
 // Маска доступных полей: бит на поле, единица - поле правится. Недоступное
 // меню показывает, но не даёт выбрать.
@@ -57,7 +48,10 @@ char* config_field_text(Settings& s, uint32_t i);
 const char* config_field_text(const Settings& s, uint32_t i);
 // Номер поля по имени ключа, kNoField - нет такого.
 uint8_t config_field_by_name(const char* name);
-// Имя значения n вида kind; у ПЗУ вместо SLOT1..3 - имя файла области.
+// Имя значения n вида kind; у ПЗУ вместо SLOT1 и SLOT2 - имя файла области.
 const char* config_choice_name(const Settings& s, Kind kind, uint32_t n);
+// Значение можно выбрать: DISKSYS=DIVMMC - только с записанным или
+// выбранным к записи ПЗУ DivMMC.
+bool config_choice_allowed(Kind kind, uint8_t value);
 
-} // namespace soundsinth::config
+} // namespace player::config

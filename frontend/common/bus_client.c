@@ -1,6 +1,6 @@
 #include "bus_client.h"
 
-/* Порты статуса и данных. __naked, sdcccall(1): указатель в HL, байт в A. */
+/* Порты статуса и данных. */
 
 /* Статус платы. 0x00 и 0xFF значат одно и то же: команды нет. */
 static u8 bus_status(void) __naked
@@ -86,15 +86,12 @@ static void bus_write_fast(const u8 *buf) __naked
     __endasm;
 }
 
-/*
- * Отдать count байт из buf в порт данных, без дополнения до 4096.
- * count приходит в DE (sdcccall(1), второй аргумент).
- */
+/* Отдать count байт из buf в порт данных, без дополнения до 4096. */
 static void bus_write_slow(const u8 *buf, u16 count) __naked
 {
     buf; count;
     __asm
-    ; HL = buf (первый указатель, sdcccall(1)), DE = count (второй u16)
+    ; HL = buf, DE = count
     ld   c, e
     ld   b, d
 00002$:
@@ -126,7 +123,7 @@ u16 bus_samples, bus_patterns, bus_instruments;
 bool_t bus_file_info_valid;
 
 u8  bus_pos_min, bus_pos_sec, bus_state;
-bool_t bus_paused, bus_seek_ok;
+bool_t bus_paused, bus_seek_ok, bus_auto_volume, bus_starved;
 bool_t bus_session_started;
 
 u16 bus_psram_total, bus_psram_queued, bus_psram_loaded;
@@ -243,7 +240,7 @@ static BusArgs s_args;
 /*
  * Команда плате: код и семь байт аргументов, всегда восемь байт.
  *
- * Раскладка та же, что у BusArgs, и проверяется так же.
+ * Раскладка - как SDCC кладёт структуру; проверка размерами ниже.
  */
 typedef struct {
     u8 code;
@@ -286,10 +283,9 @@ static void cmd_send(u8 code, u8 nargs)
     u8 i;
     s_cmd.code = code;
     for (i = nargs; i < 7; ++i) s_cmd.arg.raw[i] = 0;
-    /* DONE - без паузы: за ним хост только читает статус, а статус плата
-       прячет на первом байте команды. Пауза держит очередь команд платы
-       (два места), когда команды идут подряд; после DONE так не бывает.
-       Пауза - 1.1 мс на каждое окно и каждый кадр телеметрии. */
+    /* DONE - без паузы 1.1 мс: за ним только чтение статуса, а статус плата
+       прячет уже на первом байте команды. Пауза нужна командам подряд: очередь
+       платы - два места. */
     if (code == HC_DONE) bus_write_cmd_now((const u8 *)&s_cmd);
     else bus_write_cmd((const u8 *)&s_cmd);
 }
@@ -322,14 +318,18 @@ static bool_t wait_reset_done(void)
 /*
  * Сброс: команда и обязательное чтение ответа с подтверждением.
  *
- * Одной команды мало: в ответ на сброс плата вооружает кадр со своим именем
- * и до подтверждения не вооружает больше ничего. Сброс без чтения ответа
+ * Одной команды мало: в ответ на сброс плата выставляет кадр со своим именем
+ * и до подтверждения больше ничего не выставляет. Сброс без чтения ответа
  * вешает следующую сессию.
  *
  * Имя остаётся в s_args.board - вызывающий заберёт, если оно ему нужно.
  */
 bool_t bus_reset(void)
 {
+    /* Сброс кончает сессию: экран больше не показывает её трек и паузу. */
+    bus_session_started = FALSE;
+    bus_paused = FALSE;
+    bus_starved = FALSE;
     cmd_bare(HC_RESET);
     if (!wait_reset_done()) return FALSE;
 
@@ -391,13 +391,15 @@ void bus_start(u32 file_length, u8 load_order)
 
     cmd_send(HC_START, sizeof(s_cmd.arg.start));
 
-    /* Плата с этого момента грузит, и позицию засевает состоянием
-       "загрузка" - но телеметрия придёт не сразу, а до неё bus_state
-       держал бы состояние прошлого трека. Приложению, которое смотрит на
-       BUS_STATE_ENDED, этого хватило бы, чтобы решить, что новый трек уже
-       доиграл. */
+    /* Телеметрия придёт не сразу: ENDED прошлого трека иначе читался бы
+       как конец нового. */
     bus_state = BUS_STATE_LOADING;
     bus_session_started = 1;
+    /* Сведения прошлого трека: до первого 0x15 нового часы и полоса
+       показывали бы его длительность и прогресс. */
+    bus_file_info_valid = 0;
+    bus_dur_valid = 0;
+    bus_psram_valid = 0;
 }
 
 void bus_nak(void)
@@ -449,7 +451,7 @@ static u8 bus_handle(u8 status)
     u8 i, v;
 #endif
 
-    /* Неизвестный код: подтверждать нечего, но и висеть нельзя. */
+    /* Неизвестный код или неверная сумма: NAK, иначе плата ждёт ответа. */
     if ((u8)(status - ST_RESET_DONE) >= sizeof(s_arg_len) || !args_get(s_arg_len[status - ST_RESET_DONE])) {
         cmd_bare(HC_NAK);
         return BUS_EV_NONE;
@@ -475,8 +477,7 @@ static u8 bus_handle(u8 status)
         return BUS_EV_READ;
 
     case ST_FILE_INFO:
-        /* 0xFF - длительность ещё не известна: крупный .mid дочитывается
-           фоном, плата пришлёт кадр заново. */
+        /* 0xFF - плата длительность не посчитала; кадр не повторяется. */
         bus_dur_valid = (bool_t)(s_args.file.dur_min != 0xFFu);
         bus_dur_min = bus_dur_valid ? bcd_to_u8(s_args.file.dur_min) : 0;
         bus_dur_sec = bus_dur_valid ? bcd_to_u8(s_args.file.dur_sec) : 0;
@@ -494,6 +495,8 @@ static u8 bus_handle(u8 status)
         bus_state = (u8)(s_args.pos.state & 0x03u);
         bus_paused = (bool_t)((s_args.pos.state & 0x04u) != 0);
         bus_seek_ok = (bool_t)((s_args.pos.state & 0x08u) != 0);
+        bus_auto_volume = (bool_t)((s_args.pos.state & 0x10u) != 0);
+        bus_starved = (bool_t)((s_args.pos.state & 0x20u) != 0);
         break;
 
     case ST_PSRAM:

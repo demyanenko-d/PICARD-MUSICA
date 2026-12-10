@@ -4,14 +4,13 @@
 // Beta Disk платы (DISKSYS=TRDOS): четыре дисковода, образы TRD и SCL с карты
 // или флешки; вставляет их навигатор по NMI.
 //
-// Подъём в два шага. bdi_reserve - при загрузке: блоки PSRAM дисководов и
-// навигатора. bdi_start - на Core1, после подъёма портов и после
-// копирования кода BDI в банки: ядро ВГ93, порты при DOS, поток. Цилиндры
-// читает с носителя bdi_poll из цикла Core1, запись идёт на те же места
-// файла.
+// Подъём в два шага. bdi_reserve - при загрузке: блоки PSRAM дисководов.
+// bdi_start - на Core1, после подъёма портов и после копирования кода BDI
+// в банки: ядро ВГ93, порты при DOS, поток. Цилиндры читает с носителя
+// bdi_poll из цикла Core1, запись идёт на те же места файла.
 //
 // Beta Disk на шине без /WAIT: ответы на чтение лежат готовыми в ячейках,
-// их ведёт поток по автомату ВГ93 (Vg93).
+// их ведёт поток по автомату ВГ93.
 //
 // Обработчики шины: запись в порт - событие в кольцо (запись #1F снимает
 // в ячейках INTRQ, #7F - DRQ); чтение статуса при INTRQ и чтение DATA при
@@ -50,7 +49,7 @@ public:
     // now - время шины при включении; clock - часы шины (nullptr - время
     // захода в service).
     void init(uint64_t now, hal::ClockFn clock = nullptr);
-    // Машина стоит (навигатор): диск стоит вместе с ней. nullptr - не бывает.
+    // Машина стоит (навигатор): диск стоит вместе с ней. nullptr - диск не встаёт.
     void use_pause(bool (*paused)()) { paused_ = paused; }
 
     // Ячейка ответа порта из kBdiPorts.
@@ -88,12 +87,30 @@ public:
         if (t > st_.busy_max) st_.busy_max = static_cast<uint32_t>(t);
     }
     void note_outside() { st_.outside++; }
-    // След концов команд типов II/III: команда, статус, TRK, SEC, чтения #7F.
+    // След концов команд (кроме D0): команда, статус, TRK, SEC, чтения #7F,
+    // #FF на момент конца.
     struct Trace {
         uint8_t cmd, st, trk, sec;
         uint16_t reads;
+        uint8_t sys;
     };
     static constexpr uint32_t kTrace = 256;
+    // Чтения, на которые ответила плата, по slot; опросы статуса: всего, с
+    // индексом, с NOT READY. Пишет обработчик чтения.
+    struct Reads {
+        uint32_t port[5];
+        uint32_t polls, index, not_ready;
+    };
+    const Reads& reads() const { return rd_; }
+    // Опросы статуса после записи последней команды.
+    Reads reads_since_command() const {
+        Reads r      = rd_;
+        r.polls     -= rd_cmd_.polls;
+        r.index     -= rd_cmd_.index;
+        r.not_ready -= rd_cmd_.not_ready;
+        return r;
+    }
+    uint8_t sys_written() const { return sys_w_; }
     uint32_t trace_count() const { return trace_n_; }
     const Trace& trace(uint32_t i) const { return trace_[i % kTrace]; }
     const Vg93& vg93() const { return vg93_; }
@@ -133,8 +150,11 @@ private:
     Disk* pending_[kDrives] = {};
     std::atomic<uint32_t> inserted_{0};
     Stats st_            = {};
-    bool busy_           = false; // команда II/III идёт: для следа
+    bool busy_           = false; // команда идёт: для следа
     uint16_t reads_      = 0;
+    uint8_t sys_w_       = 0; // последняя запись в #FF
+    Reads rd_            = {};
+    Reads rd_cmd_        = {}; // rd_ на момент записи команды
     Trace trace_[kTrace] = {};
     uint32_t trace_n_    = 0;
 };
@@ -155,19 +175,32 @@ extern BdiHost* g_bdi_host;
 using PsramTakeFn = uint8_t* (*)(uint32_t bytes);
 bool bdi_reserve(PsramTakeFn take);
 
+// TRDOS EXT BDI - рядом Beta Disk машины: эмулятор стартует выключенным,
+// порты молчат. До bdi_start.
+void bdi_set_ext(bool on);
+bool bdi_ext();
+// Эмулятор включён: порты отвечают, записи идут в ВГ93. Вне EXT BDI - всегда.
+bool bdi_emulator_on();
+// Включить эмулятор - сразу; выключить - заказ, его исполняет сброс машины
+// (bdi_machine_reset). Только в EXT BDI.
+void bdi_emulator_request(bool on);
+// Заказ ждёт сброса машины.
+bool bdi_emulator_waiting();
+
 // mem - свободная память банков под BdiHost. false - не поднялся.
 bool bdi_start(uint8_t* mem, size_t bytes);
 
-// Цикл Core1 с носителем: записи в файлы, заказанные цилиндры и новый
-// запрос навигатора со страницы обмена. Без поднятого Beta Disk - ничего.
+// Цикл Core1 с носителем: записи в файлы и заказанные цилиндры. Без
+// поднятого Beta Disk - ничего.
 void bdi_poll();
 
 // Строка line журнала "bdi: ..."; false - строки нет или Beta Disk не поднят.
 // Во флеше: зовёт её цикл журнала, когда банков BDI может и не быть.
 bool bdi_log_line(int line, char* out, size_t cap);
 
-// Машину сбросили: Beta Disk в исходное, как линией RESET. Без поднятого
-// Beta Disk - ничего.
+// Машину сбросили: Beta Disk в исходное, как линией RESET; заказанное
+// включение или выключение эмулятора - сейчас. Без поднятого Beta Disk -
+// ничего.
 void bdi_machine_reset();
 
 // Win+F3: образы A и B местами, если вставлены оба.
@@ -184,6 +217,8 @@ bool bdi_mount(int drive, uint8_t vol, const char* full, bool read_only);
 bool bdi_eject(int drive);
 // Имя образа в дисководе; пустая строка - пусто.
 const char* bdi_drive_name(int drive);
+// Образ в дисководе вставлен для записи.
+bool bdi_drive_writable(int drive);
 
 // Диск TR-DOS из файлов тома vol: begin, add на каждый файл в порядке
 // каталога, end (where - откуда, для журнала).

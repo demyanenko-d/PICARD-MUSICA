@@ -1,64 +1,47 @@
-# Сеанс трека: приём файла от хоста, загрузка по фазам, телеметрия,
-# транспорт и общее состояние между загрузкой и звуком. Платформонезависимо.
-#
-# Отдельно от ядра синтезатора: звуку про сеанс знать нечего, а сеансу про
-# устройства ZX - нечего сверх контракта.
+# Плеер: загрузка трека по фазам в память трека, звуковая цепочка (движок,
+# рендер, микшер, вывод), банки .mid, живой MIDI, настройки и общее
+# состояние между ядрами. Платформонезависимо и без машины на шине: её
+# сеанс, устройства и звук - библиотека machine поверх плеера.
 add_library(soundsinth_player STATIC
-    nav/nav.cpp
-    nav/nav_board.cpp
+    config/config.cpp
+    config/config_store.cpp
+    config/config_ini.cpp
     config/config_page.cpp
-    config/config_term.cpp
-    config/config_ui.cpp
-    config/config_tools.cpp
-    config/tool_wifi.cpp
     config/config_service.cpp
-    config/config_term_service.cpp
-    config/config_apply.cpp
-    config/tools_service.cpp
-    config/tools_view.cpp
-    bank_sd.cpp
-    gs/bridge.cpp
-    gs/fx_player.cpp
-    gs/midi_sched.cpp
-    gs/rx_layout.cpp
+    config/rom_areas.cpp
     audio/buffer_pool.cpp
-    protocol/host_protocol.cpp
-    protocol/track_meta.cpp
-    load/bus_byte_source.cpp
     load/session_loader.cpp
     load/sample_prefetch.cpp
     load/progressive_loader.cpp
-    live/session.cpp
-    live/live_tap.cpp
-    live/ay_live.cpp
-    live/live_clock.cpp
-    live/saa_live.cpp
-    live/dac_live.cpp
     audio/render_task.cpp
+    audio/test_tone.cpp
     audio/sequencer_task.cpp
-    shared_state.cpp
-    audio/chain.cpp
-    banks.cpp
-    session.cpp
-    fm_tables.cpp
-    vgm/vgm.cpp
-    vgm/vgm_track.cpp
+    state/shared_state.cpp
+    audio/audio_chain.cpp
 )
 
-# Корень включений - родительский каталог, как у ядра и устройств: пути вида
-# "player/shared_state.h" разрешаются от backend/.
+# Настройки - при загрузке, записи и в конфигураторе: по размеру, не по
+# скорости.
+set_source_files_properties(config/config.cpp config/config_store.cpp config/config_ini.cpp config/config_page.cpp config/config_service.cpp
+                            config/rom_areas.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
+# Корень включений - родительский каталог: пути вида
+# "player/state/shared_state.h" разрешаются от backend/.
 target_include_directories(soundsinth_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-# Устройства - напрямую: арбитр носителя сеанс зовёт сам, контракта под
-# него не надо.
-target_link_libraries(soundsinth_player PUBLIC platform soundsinth_core soundsinth_devices)
+# Носители - напрямую: банк с карты и настройки читают тома сами.
+target_link_libraries(soundsinth_player PUBLIC platform soundsinth_core soundsinth_media)
 # FatFs - банку с карты: файл .ssb открывается через файловую систему.
 target_link_libraries(soundsinth_player PRIVATE fatfs)
 target_compile_features(soundsinth_player PUBLIC cxx_std_17)
 
-# FM-часть живого TurboSound FM.
-target_link_libraries(soundsinth_player PRIVATE ymfm)
+# Без MIDI: живого режима и банков нет - заглушки *_off.cpp.
+if(SOUNDSINTH_WITH_MIDI)
+    target_sources(soundsinth_player PRIVATE live/live_session.cpp bank/banks.cpp bank/bank_sd.cpp)
+else()
+    target_sources(soundsinth_player PRIVATE live/live_session_off.cpp bank/banks_off.cpp)
+endif()
 
-# Как у ядра: исключений и RTTI в этом коде нет, а на МК они стоят
+# Исключений и RTTI в этом коде нет, а на МК они стоят
 # unwind-таблиц и type_info.
 target_compile_options(soundsinth_player PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/GR->

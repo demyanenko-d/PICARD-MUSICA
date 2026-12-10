@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Диск Beta Disk: дорожка MFM и образ на носителе. На плате выполняется из
-// банков BDI. Дорожки строит и разбирает цикл Core1 (MediaDisk::service);
-// автомат ВГ93 читает и пишет их на месте (cylinder, written).
+// Диск Beta Disk: дорожка MFM и образ на носителе.
 #include "devices/bdi/disk.h"
 
 #include <cstdio>
@@ -216,8 +214,7 @@ bool MediaDisk::run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes
     return true;
 }
 
-// Запись каталога в памяти: 14 байт и место файла - сразу за предыдущим.
-// Имя и тип (9 байт) уже есть в каталоге диска.
+// Имя и тип (9 байт) уже есть в каталоге.
 bool MediaDisk::name_taken(const uint8_t* e) {
     for (uint32_t i = 0; i < files_; i++) {
         if (std::memcmp(slot(i / kFilesPerDirSec, false) + (i % kFilesPerDirSec) * kDirEntryBytes, e, 9) == 0) return true;
@@ -225,9 +222,10 @@ bool MediaDisk::name_taken(const uint8_t* e) {
     return false;
 }
 
-// TR-DOS открывает файл по имени и типу, первый совпавший: длинные имена,
-// обрезанные до 8 знаков, сливаются. Повтор получает счётчик в хвосте
-// имени: Karbofos, Karbofo1, Karbofo2, ... Karbof10.
+// Запись каталога: 14 байт, место файла - сразу за предыдущим. TR-DOS
+// открывает первый файл с тем же именем и типом: длинные имена, обрезанные
+// до 8 знаков, сливаются. Повтор получает счётчик в хвосте имени:
+// Karbofos, Karbofo1, Karbofo2, ... Karbof10.
 void MediaDisk::entry(const uint8_t* src) {
     uint8_t e[kEntryBytes];
     std::memcpy(e, src, kEntryBytes);
@@ -350,9 +348,8 @@ bool MediaDisk::file_bytes(const Run& r, uint32_t off, uint8_t* buf, uint32_t le
     return true;
 }
 
-// Сектор v из файла; чего в файлах нет и что не прочиталось - нули.
-// Сектор целиком внутри файла образа: запись за конец короткого TRD файл
-// не дописывает: машина получает ошибку записи.
+// Сектор целиком внутри файла: за конец короткого TRD запись не идёт,
+// машина получает ошибку записи.
 bool MediaDisk::stores(int cyl, int side, uint8_t r) const {
     if (r == 0 || r > kSecPerTrack) return true;
     const uint32_t v   = disk_sector(cyl, side, r);
@@ -360,8 +357,8 @@ bool MediaDisk::stores(int cyl, int side, uint8_t r) const {
     return u != nullptr && (v - u->first + 1u) * kSecBytes <= u->bytes;
 }
 
-// false - носитель не отдал сектор: машина получит его с ошибкой CRC, а не
-// нули под видом данных.
+// Сектор v из файла, чего в файлах нет - нули. false - носитель не отдал
+// сектор: машина получит его с ошибкой CRC, а не нули под видом данных.
 bool MediaDisk::read_sector(uint32_t v, uint8_t* dst) {
     std::memset(dst, 0, kSecBytes);
     const Run* const r = run_of(v);
@@ -499,7 +496,7 @@ void MediaDisk::build(int cyl, uint32_t bad) {
             continue;
         }
         SectorSpec spec[kSecPerTrack];
-        // Без развёртки: смещения в Bufs постоянны, и GCC разворачивал цикл в 1 КБ.
+        // Без развёртки: смещения в Bufs постоянны, и GCC разворачивает цикл в 1 КБ.
 #pragma GCC unroll 1
         for (unsigned i = 0; i < kSecPerTrack; i++) {
             const uint8_t r   = kTrdosOrder[i];

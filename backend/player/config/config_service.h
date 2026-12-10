@@ -7,11 +7,13 @@
 //
 //   1. читаются оба блока флеша, берётся годный со свежим счётчиком;
 //      годных нет - остаются умолчания;
-//   2. на карте ищется set_config.txt длиннее десяти байт: он читается,
-//      применяется поверх и переименовывается в set_config.done;
-//   3. если настройки изменились или во флеше не было годного блока,
+//   2. образы ПЗУ, выбранные в конфигураторе, пишутся из PSRAM во флеш;
+//   3. на карте ищется set_config.txt не короче десяти байт: он читается,
+//      применяется поверх и переименовывается в set_config.done; по
+//      запросу конфигуратора снимается open.gui;
+//   4. если настройки изменились или во флеше не было годного блока,
 //      новый блок пишется в соседний слот;
-//   4. если на карте лежит get_config.txt, в него сохраняются текущие
+//   5. если на карте лежит get_config.txt, в него сохраняются текущие
 //      настройки, и он переименовывается в get_config.done.
 //
 // Зовётся один раз, до подъёма шины и второго ядра: запись во флеш на
@@ -19,8 +21,9 @@
 
 #include <cstdint>
 
-#include "core/config/config.h"
 #include "core/memory/track_memory.h"
+
+#include "player/config/config.h"
 
 #include "player/config/config_page.h"
 
@@ -54,20 +57,23 @@ struct BootReport {
 };
 
 // Текущие настройки. До config_boot() - умолчания.
-const soundsinth::config::Settings& settings();
+const Settings& settings();
 
 // Поставить настройки на ходу. Зовёт конфигуратор: правка с экрана должна
 // быть видна тем, кто спрашивает настройки, ещё до перезагрузки. Во флеш
 // отсюда ничего не пишется - это делает следующая загрузка по запросу.
-void settings_set(const soundsinth::config::Settings& s);
+void settings_set(const Settings& s);
+
+// Геймпады для записи блока: правленая конфигуратором копия
+// (kPadStoreBytes), без неё - из нынешнего блока флеша; bytes - длина.
+const uint8_t* pads_to_save(uint32_t* bytes);
+void pads_edit_set(const uint8_t* pads);
+// Геймпады из флеша, nullptr - нет; bytes - длина записи: kPadStoreBytes,
+// kPadSystemBytes или kPadEntriesBytes.
+const uint8_t* pads_stored(uint32_t* bytes = nullptr);
 
 // Поднять настройки. Возвращает то, что случилось, - для одной строки в
 // журнал; сама ничего не печатает.
 BootReport config_boot(soundsinth::memory::TrackScratch& scratch);
-
-// Файлы своих ПЗУ в корне карты для конфигуратора: ровно 64 КБ, имя не
-// длиннее kRomFileMax. Зовётся при входе в конфигуратор, до второго ядра.
-// Возвращает число найденных; больше kRomFilesMax не берётся.
-uint32_t rom_files_scan(soundsinth::memory::TrackScratch& scratch, soundsinth::config::ConfigPageFiles& out);
 
 } // namespace player::config

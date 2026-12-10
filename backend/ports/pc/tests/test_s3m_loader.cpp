@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "core/model/song.h"
-#include "core/formats/s3m.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/s3m.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -165,14 +165,14 @@ void test_synthetic_exact() {
     std::printf("test_s3m_loader_synthetic_exact\n");
 
     const std::vector<uint8_t> file = build_synthetic_s3m();
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
 
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::s3m::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::s3m::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
     if (!ok) {
@@ -196,8 +196,8 @@ void test_synthetic_exact() {
     CHECK_EQ(sd.c5_speed, 8363u);
     CHECK_EQ(sd.default_volume, static_cast<uint8_t>(64));
 
-    patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                   song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
 
     reader.read_row(0, cells);
@@ -242,13 +242,13 @@ void test_real_small_file_smoke() {
     std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(file.size() > 0x60);
 
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::s3m::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::s3m::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
     if (ok) {
@@ -274,17 +274,17 @@ void test_muted_channel() {
         std::vector<uint8_t> file = build_synthetic_s3m();
         file[0x40]                = 0x80; // канал 0 выключен
         if (!st3) file[0x29] = 0x32;      // cwtv 0x3220
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
 
         Song song;
         const char* error = nullptr;
-        const bool ok     = formats::s3m::load(mbs.as_byte_source(), mem, song, &error);
+        const bool ok     = tracker::s3m::load(mbs.as_byte_source(), mem, song, &error);
         CHECK(ok);
         if (ok) {
-            patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                           song.patterns[0].channel_count);
+            codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                        song.patterns[0].channel_count);
             soundsinth::model::PatternCell cells[2];
             reader.read_row(0, cells);
             if (st3) {
@@ -315,14 +315,14 @@ void test_s8x_panning() {
     if (it == file.end()) return;
     it[2] = 19; // 'S'
     it[3] = 0x8C;
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
     const char* error = nullptr;
-    CHECK(formats::s3m::load(mbs.as_byte_source(), mem, song, &error));
-    patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                   song.patterns[0].channel_count);
+    CHECK(tracker::s3m::load(mbs.as_byte_source(), mem, song, &error));
+    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
     reader.read_row(0, cells);
     CHECK(cells[0].effect.type == Effect::SetPanning4Bit);
@@ -343,9 +343,9 @@ struct S3mLoaded {
     bool ok = false;
     explicit S3mLoaded(const std::vector<uint8_t>& f) {
         memory::track_memory_create(mem);
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         const char* err = nullptr;
-        ok              = formats::s3m::load(src.as_byte_source(), mem, song, &err);
+        ok              = tracker::s3m::load(src.as_byte_source(), mem, song, &err);
     }
     ~S3mLoaded() { memory::track_memory_destroy(mem); }
 };
@@ -398,7 +398,7 @@ void test_header_fields() {
         S3mLoaded a(f);
         CHECK(a.ok);
         const soundsinth::model::Pattern& pat = a.song.patterns[0];
-        patterns::PatternReader reader(memory::psram_pattern_ptr(a.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_pattern_ptr(a.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         soundsinth::model::PatternCell cells[32];
         reader.read_row(0, cells);
         CHECK_EQ(cells[0].note, soundsinth::model::kNoteOff);
@@ -477,7 +477,7 @@ void test_effect_letters() {
     CHECK(m.ok);
     if (!m.ok) return;
     const soundsinth::model::Pattern& pat = m.song.patterns[0];
-    patterns::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+    codec::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
     uint32_t bad = 0;
     for (size_t row = 0; row < kRows; ++row) {
         soundsinth::model::PatternCell cells[32];
@@ -637,7 +637,7 @@ void test_c5_limits_and_reserved_notes() {
     S3mLoaded m(f);
     CHECK(m.ok);
     const soundsinth::model::Pattern& pat = m.song.patterns[0];
-    patterns::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+    codec::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
     soundsinth::model::PatternCell cells[32];
     reader.read_row(0, cells);
     CHECK_EQ(cells[0].note, soundsinth::model::kNoteNone);
@@ -657,9 +657,9 @@ void test_adpcm_sample_reason() {
     if (!m.ok) return;
     CHECK(m.song.samples[0].encoding == soundsinth::model::SampleEncoding::S3mAdpcm4);
     CHECK(memory::sample_cache_find(m.mem.sample_cache, 0) == nullptr);
-    formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+    io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     const char* reason = nullptr;
-    CHECK(!formats::s3m::load_sample_pcm(src.as_byte_source(), m.mem, m.song, 0, &reason));
+    CHECK(!tracker::s3m::load_sample_pcm(src.as_byte_source(), m.mem, m.song, 0, &reason));
     CHECK(reason != nullptr && std::strcmp(reason, "S3M ADPCM is not supported") == 0);
 }
 

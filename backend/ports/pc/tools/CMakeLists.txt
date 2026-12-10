@@ -10,7 +10,7 @@ target_compile_features(mass_load_scan PRIVATE cxx_std_17)
 
 # Образец файла настроек тем же кодом, каким его пишет плата.
 add_executable(config_example config_example.cpp)
-target_link_libraries(config_example PRIVATE soundsinth_core platform_pc)
+target_link_libraries(config_example PRIVATE soundsinth_player platform_pc)
 target_compile_features(config_example PRIVATE cxx_std_17)
 
 add_executable(sf2bake sf2bake.cpp)
@@ -42,6 +42,9 @@ if(EXISTS ${ZPLAYER_TOOLS}/zp_gs_run.cpp AND EXISTS ${ZPLAYER_TOOLS}/z80core/z80
     add_executable(zp_gs_run
         ${ZPLAYER_TOOLS}/zp_gs_run.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../devices/gs/gs_device.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../devices/gs/gs_blob.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../devices/gs/gs_fx.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../devices/gs/gs_firmware.cpp
         ${ZPLAYER_TOOLS}/z80core/z80_cpu.cpp
         ${ZPLAYER_TOOLS}/z80core/tables.cpp
         ${ZPLAYER_TOOLS}/z80core/op_noprefix.cpp

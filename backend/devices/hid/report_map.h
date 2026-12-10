@@ -4,10 +4,8 @@
 // Что нашлось в дескрипторе отчётов устройства: где лежат оси, шляпка и
 // кнопки.
 //
-// Разбор идёт один раз, при подключении, разборщиком LUFA. Его таблица
-// предметов занимает пару килобайт и нужна только на это время; отсюда
-// уносится выжимка - десятки байт, по которым отчёт разбирается дальше
-// без всякого разборщика.
+// Разбор - один раз, при подключении, разборщиком LUFA; дальше отчёт
+// читается по выжимке в десятки байт.
 //
 // Поле ищется по назначению (usage), а не по смещению в байтах, поэтому
 // работает и незнакомый геймпад.
@@ -32,6 +30,13 @@ struct Field {
     int32_t logical_max = 0;
 
     bool present() const { return bit_size != 0; }
+    // Границы наоборот (у поля из дескриптора так не бывает, ставит их
+    // таблица раскладок). У оси - ось перевёрнута: у Switch вверх растёт.
+    // У шляпки - четыре разряда крестовины вместо восьми положений, как у
+    // DualShock 3; logical_min - порядок разрядов, по два бита на разряд
+    // от младшего: направление 0 вверх, 1 вправо, 2 вниз, 3 влево.
+    bool reversed() const { return logical_max < logical_min; }
+    bool dpad_bits() const { return reversed(); }
 };
 
 // Кнопка: у неё всегда один разряд и границы 0..1, хранить остальное незачем.
@@ -59,16 +64,33 @@ struct KeyboardMap {
     bool present() const { return slot_count != 0; }
 };
 
+inline constexpr uint8_t kMaxAxisRepeats = 3;
+
+// Повторы назначения X или Y в том же отчёте с той же шириной и границами:
+// дескриптор DragonRise объявляет X четырежды, настоящая ось - последняя.
+// Повторы читаются вместе с первым вхождением; стоящие у края в первом
+// отчёте покоя отбрасывает pad_gamepad_settle.
+struct AxisRepeats {
+    uint16_t bit_offset[kMaxAxisRepeats] = {};
+    uint8_t count                        = 0;
+};
+
 struct ReportMap {
     KeyboardMap keyboard;
 
     Field axis[kAxisCount];
+    AxisRepeats repeat[2]; // X, Y
+    bool repeats_unsettled = false;
     Field hat;
     ButtonBit button[kMaxButtons];
     uint8_t button_count = 0;
     bool uses_report_ids = false;
+    // Разряд оси X (0) и Y (1): поле - положение (флаг Absolute предмета),
+    // а не приращение. Так шлют планшеты, мыши виртуальных машин и KVM.
+    uint8_t absolute = 0;
 
     bool has_axes() const;
+    bool is_absolute(Axis a) const { return a <= Axis::Y && ((absolute >> static_cast<uint8_t>(a)) & 1u) != 0; }
 
     constexpr Field& field(Axis a) { return axis[static_cast<uint8_t>(a)]; }
     constexpr const Field& field(Axis a) const { return axis[static_cast<uint8_t>(a)]; }
@@ -98,12 +120,11 @@ constexpr ReportMap boot_mouse_map() {
 inline constexpr ReportMap kBootMouseMap = boot_mouse_map();
 
 // Разобрать дескриптор. false - пригодных полей не нашлось или разборщик
-// отказал. Не из прерывания: проход по дескриптору это микросекунды, но
-// таблица предметов большая.
+// отказал. Не из прерывания: таблица разборщика 432 Б на стеке.
 bool report_map_build(const uint8_t* desc, uint16_t len, ReportMap& out);
 
-// Код отказа разборщика от последнего report_map_build (HID_PARSE_* из
-// lib/hidparser). Ноль - разобрано; отказ по потолку предметов или номеров
+// Код отказа разборщика от последнего report_map_build (HID_PARSE_*).
+// Ноль - разобрано; отказ по потолку предметов или номеров
 // отчёта лечится иначе, чем незнакомая страница назначений.
 uint8_t report_map_last_error();
 
@@ -129,6 +150,16 @@ inline bool report_id_matches(uint8_t report_id, const uint8_t* report, uint16_t
 // джойстик (1, 4), геймпад (1, 5), клавиатура (1, 6). false - коллекции
 // нет или дескриптор оборван.
 bool report_top_usage(const uint8_t* desc, uint16_t len, uint16_t& page, uint16_t& usage);
+
+// Роль интерфейса HID на шине машины.
+enum class HidRole : uint8_t { None, Keyboard, Mouse, Gamepad };
+
+// Роль по протоколу интерфейса (1 - клавиатура, 2 - мышь); без него - по
+// верхней коллекции (report_top_usage, top - она прочиталась): приёмник
+// мыши с подклассом 0 иначе стал бы геймпадом. Коллекция не прочиталась -
+// геймпад: у геймпадов дескрипторы бывают странные. None - чужая страница
+// (мультимедиа, вендор), интерфейс не берётся.
+HidRole hid_role_of(uint8_t itf_protocol, bool top, uint16_t top_page, uint16_t top_usage);
 
 // Достать поле из сырого отчёта. false - отчёт не того номера, короче
 // нужного или поля нет. Знак расширяется по ширине поля.

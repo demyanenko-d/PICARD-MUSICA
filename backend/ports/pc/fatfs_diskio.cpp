@@ -24,12 +24,12 @@
 #include "pc/fatfs_disk.h"
 
 namespace {
-constexpr long kSectorSize         = 512;
-std::FILE* g_image_file            = nullptr;
-platform_pc::SectorReader g_reader = nullptr;
+constexpr long kSectorSize = 512;
+std::FILE* g_image_file    = nullptr;
+pc::SectorReader g_reader  = nullptr;
 } // namespace
 
-namespace platform_pc {
+namespace pc {
 
 bool mount_disk_image(const char* path) {
     if (g_image_file) {
@@ -44,7 +44,7 @@ void mount_sector_reader(SectorReader reader) {
     g_reader = reader;
 }
 
-} // namespace platform_pc
+} // namespace pc
 
 extern "C" {
 

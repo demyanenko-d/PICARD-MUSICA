@@ -10,16 +10,16 @@
 #include <vector>
 
 #include "core/memory/track_memory.h"
-#include "player/live/live_clock.h"
-#include "player/live/live_tap.h"
-#include "player/live/saa_live.h"
-#include "player/shared_state.h"
+#include "machine/live/live_clock.h"
+#include "machine/live/live_tap.h"
+#include "machine/live/saa_live.h"
+#include "player/state/track.h"
 
 extern char g_test_log[8192];
 
 namespace {
 
-using player::live::TapPort;
+using machine::live::TapPort;
 
 uint64_t g_bus_clock = 0;
 uint64_t test_clock() {
@@ -55,14 +55,14 @@ void tone(std::vector<Ev>& v, uint64_t bus, bool freq = true) {
 // Рендер по 256 отсчётов с часов start; записи кладутся в кольцо, когда их
 // время настало. Итог - левая сторона, right - правая.
 std::vector<int32_t> run(const std::vector<Ev>& ev, uint64_t start, uint32_t frames, std::vector<int32_t>* right = nullptr) {
-    soundsinth::mixbus::SoundSource* src = player::live::saa_live_source();
+    soundsinth::audio::SoundSource* src = machine::live::saa_live_source();
     std::vector<int32_t> l(frames, 0), r(frames, 0);
     size_t e = 0;
     for (uint32_t done = 0; done < frames; done += 256u) {
         const uint64_t now = start + static_cast<uint64_t>(done) * kBusHz / kRate;
         g_bus_clock        = now;
         while (e < ev.size() && ev[e].bus <= now) {
-            player::live::tap_push(static_cast<uint32_t>(ev[e].bus), ev[e].port, ev[e].data);
+            machine::live::tap_push(static_cast<uint32_t>(ev[e].bus), ev[e].port, ev[e].data);
             ++e;
         }
         const uint32_t n = frames - done < 256u ? frames - done : 256u;
@@ -93,14 +93,14 @@ bool silent(const std::vector<int32_t>& v) {
 
 bool stats_say(const char* want) {
     g_test_log[0] = 0;
-    player::live::saa_live_log_stats();
+    machine::live::saa_live_log_stats();
     return std::string(g_test_log).find(want) != std::string::npos;
 }
 
 // Регистры записаны, такта нет - тишина; #F7 в #FFFD даёт такт, и тон
 // звучит своей высотой с обеих сторон; #FF снимает такт.
 void saa_waits_for_the_clock() {
-    player::live::saa_live_configure(true);
+    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
     constexpr uint64_t kBase = 1000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -126,14 +126,14 @@ void saa_waits_for_the_clock() {
 // Сброс машины снимает такт и обнуляет регистры: чип молчит и после #F7,
 // пока программа не запишет регистры заново.
 void saa_machine_reset_stops_the_clock() {
-    player::live::saa_live_configure(true);
+    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
     constexpr uint64_t kBase = 20000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
     ev.push_back({kBase + 2000, TapPort::AySelect, 0xf6});
     CHECK(!silent(run(ev, kBase, kRate / 2u)));
 
-    player::live::saa_live_machine_reset();
+    machine::live::saa_live_machine_reset();
     constexpr uint64_t kAfter = kBase + 2u * kBusHz;
     CHECK(silent(run({}, kAfter, kRate / 2u)));
     CHECK(stats_say("resets 1"));
@@ -153,14 +153,14 @@ void saa_machine_reset_stops_the_clock() {
 // из неё не доходит, тон после сброса - с частотой 0. Два запроса сброса
 // до рендера - один сброс.
 void saa_machine_reset_drops_waiting_writes() {
-    player::live::saa_live_configure(true);
+    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
     constexpr uint64_t kBase = 30000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
     ev.push_back({kBase + 2000, TapPort::AySelect, 0xf6});
     CHECK(!silent(run(ev, kBase, kRate / 2u)));
     g_test_log[0] = 0;
-    player::live::saa_live_log_stats();
+    machine::live::saa_live_log_stats();
     const std::string before = g_test_log;
     const size_t at          = before.find("resets ");
     CHECK(at != std::string::npos);
@@ -168,10 +168,10 @@ void saa_machine_reset_drops_waiting_writes() {
 
     // Частота 255 (регистр 0x08) - в кольце, её такт ещё не настал.
     constexpr uint64_t kNow = kBase + kBusHz / 2u;
-    player::live::tap_push(static_cast<uint32_t>(kNow), TapPort::SaaAddr, 0x08);
-    player::live::tap_push(static_cast<uint32_t>(kNow + 24u), TapPort::SaaData, 255);
-    player::live::saa_live_machine_reset();
-    player::live::saa_live_machine_reset();
+    machine::live::tap_push(static_cast<uint32_t>(kNow), TapPort::SaaAddr, 0x08);
+    machine::live::tap_push(static_cast<uint32_t>(kNow + 24u), TapPort::SaaData, 255);
+    machine::live::saa_live_machine_reset();
+    machine::live::saa_live_machine_reset();
     constexpr uint64_t kAgain = kBase + 2u * kBusHz;
     std::vector<Ev> again;
     tone(again, kAgain + 1000, false);
@@ -185,7 +185,7 @@ void saa_machine_reset_drops_waiting_writes() {
 
 // SAA1099=0: источник молчит и записей не разбирает.
 void saa_off_stays_silent() {
-    player::live::saa_live_configure(false);
+    machine::live::saa_live_configure(false, player::state::g_track_memory.resident);
     constexpr uint64_t kBase = 40000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -199,12 +199,12 @@ void run_saa_live_tests() {
     std::printf("player: live SAA1099 from the bus\n");
     // Чип берёт память в начале арены трека: арена обязана быть, и без
     // метаданных трека.
-    if (shared::g_track_memory.resident.base == nullptr) soundsinth::memory::track_memory_create(shared::g_track_memory);
-    soundsinth::memory::track_memory_reset_for_new_track(shared::g_track_memory);
-    player::live::live_clock_set(&test_clock);
+    if (player::state::g_track_memory.resident.base == nullptr) soundsinth::memory::track_memory_create(player::state::g_track_memory);
+    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    machine::live::live_clock_set(&test_clock);
     saa_waits_for_the_clock();
     saa_machine_reset_stops_the_clock();
     saa_machine_reset_drops_waiting_writes();
     saa_off_stays_silent();
-    player::live::live_clock_set(nullptr);
+    machine::live::live_clock_set(nullptr);
 }

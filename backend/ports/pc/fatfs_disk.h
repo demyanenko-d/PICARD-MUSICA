@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-namespace platform_pc {
+namespace pc {
 
 // Открывает файл-образ (например build/sd.img от scripts/build_sd.bat) и
 // делает его физическим диском для FatFs (pdrv=0, единственный том -
@@ -14,4 +14,4 @@ bool mount_disk_image(const char* path);
 using SectorReader = bool (*)(unsigned long lba, unsigned char* out);
 void mount_sector_reader(SectorReader reader);
 
-} // namespace platform_pc
+} // namespace pc

@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-#include "ff.h"
+#include "devices/storage/fatfs.h"
 
 #include "devices/hal/media.h"
 
@@ -22,6 +22,8 @@ static_assert(kVolumeCount <= FF_VOLUMES, "a FatFs volume per medium");
 // Том drive: уже есть - true сразу; иначе зарегистрировать с fs и
 // смонтировать. false - на носителе нет FAT, регистрация снята.
 bool volume_attach(uint8_t drive, FATFS* fs);
+// Том уже смонтирован - освежить его, иначе false.
+bool volume_refresh(uint8_t drive);
 void volume_detach(uint8_t drive);
 // Том смонтирован кем-то: снимать его может только тот, кто монтировал.
 bool volume_mounted(uint8_t drive);
@@ -32,10 +34,19 @@ inline const char* volume_prefix(uint8_t drive) {
 }
 
 // Правило "том 0 - карта, том 1 - флешка" живёт здесь: потребители не
-// переводят номер сами. volume_medium_ptr - тот же носитель по адресу, для
-// MediaIo::user.
+// переводят номер сами.
 hal::Medium volume_medium(uint8_t drive);
-const hal::Medium* volume_medium_ptr(uint8_t drive);
+
+// Карта кластеров FatFs: слово и сколько слов на max участков.
+using FileMapWord = DWORD;
+constexpr uint32_t file_map_words(int max) {
+    return 2u + 2u * static_cast<uint32_t>(max);
+}
+// Участки файла path тома drive (том подключён) в out: их число; 0 - файл
+// не открылся, -1 - участков больше max. map - file_map_words(max) слов под
+// карту кластеров. size - длина файла; head - первые head_bytes байт
+// (nullptr - не нужны).
+int file_extents(uint8_t drive, const char* path, hal::MediaExtent* out, int max, FileMapWord* map, uint32_t& size, uint8_t* head, uint32_t head_bytes);
 // Носитель тома вставлен (у карты - по арбитру).
 bool volume_present(uint8_t drive);
 // Носитель тома запомнить (монтирование, disk_initialize) и сверить:

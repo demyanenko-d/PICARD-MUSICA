@@ -8,21 +8,25 @@
 
 #include "platform/compiler.h"
 
-#include "core/bank/bank_reader.h"
-#include "core/engine/song_duration.h"
-#include "core/formats/it.h"
-#include "core/formats/midi.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
+#include "core/midi/bank_reader.h"
+#include "core/sequencer/song_duration.h"
+#if SOUNDSINTH_WITH_MIDI
+#include "core/midi/midi.h"
+#endif
+#if SOUNDSINTH_WITH_TRACKER
+#include "core/tracker/it.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#endif
 #include "player/load/sample_prefetch.h"
 
 namespace player::load {
 
 namespace {
 
-using LoadFn       = bool (*)(soundsinth::formats::ByteSource, soundsinth::memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
-using LoadSampleFn = bool (*)(soundsinth::formats::ByteSource, soundsinth::memory::TrackMemory&, const soundsinth::model::Song&, uint16_t, const char**);
+using LoadFn       = bool (*)(soundsinth::io::ByteSource, soundsinth::memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
+using LoadSampleFn = bool (*)(soundsinth::io::ByteSource, soundsinth::memory::TrackMemory&, const soundsinth::model::Song&, uint16_t, const char**);
 
 struct Loader {
     TrackFormat format;
@@ -31,24 +35,21 @@ struct Loader {
     LoadSampleFn load_sample;
 };
 
-// Банк для .mid, ставится раз при старте (на плате с карты или из флеша,
-// на ПК ключом --bank). Указатель: Bank - вид на блоб, который живёт
-// снаружи.
-const soundsinth::bank::Bank* s_bank = nullptr;
+// Указатель: Bank - вид на блоб, который живёт снаружи; на ПК банк ставит
+// ключ --bank.
+const soundsinth::midi::bank::Bank* s_bank = nullptr;
 
-// Обслуживание шины и карты во время долгих проходов разбора: ставит
-// оркестратор, у ПК пусто.
 soundsinth::engine::ServiceFn s_service = nullptr;
 void* s_service_user                    = nullptr;
 
+#if SOUNDSINTH_WITH_MIDI
 // Переходник под общую сигнатуру таблицы. У MIDI своё: размер файла
 // (берётся из источника) и банк.
-bool midi_load(soundsinth::formats::ByteSource src, soundsinth::memory::TrackMemory& mem, soundsinth::model::Song& out, const char** error_out,
-               bool metadata_only) {
+bool midi_load(soundsinth::io::ByteSource src, soundsinth::memory::TrackMemory& mem, soundsinth::model::Song& out, const char** error_out, bool metadata_only) {
     // Сигнатура проверяется до банка: иначе на плате без банка каждый
     // .it и .mod получал бы первой строкой отказа "instrument bank not flashed".
     uint8_t head[4] = {};
-    if (!src.seek(src.self, 0) || src.read(src.self, head, sizeof(head)) != sizeof(head) || !soundsinth::formats::midi::sniff(head, sizeof(head))) {
+    if (!src.seek(src.self, 0) || src.read(src.self, head, sizeof(head)) != sizeof(head) || !soundsinth::midi::sniff(head, sizeof(head))) {
         if (error_out) *error_out = "no MThd signature";
         return false;
     }
@@ -57,30 +58,53 @@ bool midi_load(soundsinth::formats::ByteSource src, soundsinth::memory::TrackMem
         return false;
     }
     const uint32_t len = src.size ? src.size(src.self) : 0;
-    return soundsinth::formats::midi::load(src, len, mem, *s_bank, out, error_out, metadata_only);
+    return soundsinth::midi::load(src, len, mem, *s_bank, out, error_out, metadata_only);
 }
 
-// Догрузка сэмпла .mid из банка, soundsinth::formats::ByteSource не нужен, хост не
+// Догрузка сэмпла .mid из банка, ByteSource не нужен, хост не
 // участвует.
 //
 // Плата грузит трек в две фазы, метаданные отдельно от PCM, и сэмплы .mid
 // попадают в PSRAM только через этот вызов.
-bool midi_load_sample(soundsinth::formats::ByteSource, soundsinth::memory::TrackMemory& mem, const soundsinth::model::Song& song, uint16_t index,
+bool midi_load_sample(soundsinth::io::ByteSource, soundsinth::memory::TrackMemory& mem, const soundsinth::model::Song& song, uint16_t index,
                       const char** error_out) {
     if (s_bank == nullptr || !s_bank->valid()) {
         if (error_out) *error_out = "instrument bank not flashed";
         return false;
     }
-    return soundsinth::formats::midi::load_sample_from_bank(mem, *s_bank, song, index, error_out);
+    return soundsinth::midi::load_sample_from_bank(mem, *s_bank, song, index, error_out);
 }
+#endif
+
+#if !SOUNDSINTH_WITH_MIDI || !SOUNDSINTH_WITH_TRACKER
+// Формат не входит в сборку (SOUNDSINTH_WITH_*): строка таблицы на месте,
+// номера форматов не сдвигаются.
+bool not_built(soundsinth::io::ByteSource, soundsinth::memory::TrackMemory&, soundsinth::model::Song&, const char** error_out, bool) {
+    if (error_out) *error_out = "format not in this build";
+    return false;
+}
+bool not_built_sample(soundsinth::io::ByteSource, soundsinth::memory::TrackMemory&, const soundsinth::model::Song&, uint16_t, const char** error_out) {
+    if (error_out) *error_out = "format not in this build";
+    return false;
+}
+#endif
 
 // Порядок - от самой специфичной сигнатуры к самой широкой (MOD в конце).
 constexpr Loader kLoaders[] = {
+#if SOUNDSINTH_WITH_MIDI
     {TrackFormat::Midi, "MIDI", &midi_load, &midi_load_sample},
-    {TrackFormat::It, "IT", &soundsinth::formats::it::load, &soundsinth::formats::it::load_sample_pcm},
-    {TrackFormat::Xm, "XM", &soundsinth::formats::xm::load, &soundsinth::formats::xm::load_sample_pcm},
-    {TrackFormat::S3m, "S3M", &soundsinth::formats::s3m::load, &soundsinth::formats::s3m::load_sample_pcm},
-    {TrackFormat::Mod, "MOD", &soundsinth::formats::mod::load, &soundsinth::formats::mod::load_sample_pcm},
+#else
+    {TrackFormat::Midi, "MIDI", &not_built, &not_built_sample},
+#endif
+#if SOUNDSINTH_WITH_TRACKER
+    {TrackFormat::It, "IT", &soundsinth::tracker::it::load, &soundsinth::tracker::it::load_sample_pcm},
+    {TrackFormat::Xm, "XM", &soundsinth::tracker::xm::load, &soundsinth::tracker::xm::load_sample_pcm},
+    {TrackFormat::S3m, "S3M", &soundsinth::tracker::s3m::load, &soundsinth::tracker::s3m::load_sample_pcm},
+    {TrackFormat::Mod, "MOD", &soundsinth::tracker::mod::load, &soundsinth::tracker::mod::load_sample_pcm},
+#else
+    {TrackFormat::It, "IT", &not_built, &not_built_sample},     {TrackFormat::Xm, "XM", &not_built, &not_built_sample},
+    {TrackFormat::S3m, "S3M", &not_built, &not_built_sample},   {TrackFormat::Mod, "MOD", &not_built, &not_built_sample},
+#endif
 };
 static_assert(std::size(kLoaders) == kLoaderCount, "kLoaderCount is the number of loaders in kLoaders");
 
@@ -159,7 +183,7 @@ const char* session_loader_name(uint8_t i) {
     return i < kLoaderCount ? kLoaders[i].name : "?";
 }
 
-void session_loader_set_bank(const soundsinth::bank::Bank* bank) {
+void session_loader_set_bank(const soundsinth::midi::bank::Bank* bank) {
     s_bank = bank;
 }
 
@@ -168,7 +192,7 @@ void session_loader_set_service(soundsinth::engine::ServiceFn fn, void* user) {
     s_service_user = user;
 }
 
-bool run_session_load(soundsinth::formats::ByteSource src, soundsinth::memory::TrackMemory& mem, soundsinth::model::Song& out_song, SessionLoadResult& result,
+bool run_session_load(soundsinth::io::ByteSource src, soundsinth::memory::TrackMemory& mem, soundsinth::model::Song& out_song, SessionLoadResult& result,
                       bool metadata_only, const PlanArrays& plan, UseMap* use_map_out) {
     result = SessionLoadResult{};
     if (use_map_out != nullptr) *use_map_out = UseMap{};
@@ -179,8 +203,7 @@ bool run_session_load(soundsinth::formats::ByteSource src, soundsinth::memory::T
         soundsinth::memory::track_memory_reset_for_new_track(mem);
         // Song заново: на плате один g_song на все треки, загрузчик пишет
         // только свои поля (иначе XM после IT наследует ChnPan, ChnVol,
-        // сведение ModPlug). На месте: копия Song (256 байт) на стеке Core1 не
-        // нужна; прежний объект не разрушается - деструктор тривиален.
+        // сведение ModPlug). На месте, без копии 312 байт на стеке Core1.
         static_assert(std::is_trivially_destructible_v<soundsinth::model::Song>, "Song is constructed over the previous one");
         new (&out_song) soundsinth::model::Song();
         if (!src.seek(src.self, 0)) {
@@ -203,7 +226,7 @@ bool run_session_load(soundsinth::formats::ByteSource src, soundsinth::memory::T
 // в 6 МБ это десятки секунд на каждый прыжок, и догрузка встаёт при живом
 // звуке. Повтор после вытеснения (фоновая догрузка) дешёв: место
 // проверяется до чтения, не влезающий сэмпл отказывает, не читая.
-bool load_track_sample(TrackFormat format, soundsinth::formats::ByteSource src, soundsinth::memory::TrackMemory& mem, const soundsinth::model::Song& song,
+bool load_track_sample(TrackFormat format, soundsinth::io::ByteSource src, soundsinth::memory::TrackMemory& mem, const soundsinth::model::Song& song,
                        uint16_t sample_index, const char** reason_out) {
     const uint8_t f = static_cast<uint8_t>(format);
     if (f == 0 || f > kLoaderCount) {

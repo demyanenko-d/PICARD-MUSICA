@@ -1,4 +1,4 @@
-;; nav_io.s - окно ОЗУ навигатора, 7FFD и время.
+;; nav_io.s - окно ОЗУ навигатора, 7FFD, время и запуск программы.
 ;;
 ;; Пока в окне N1, стек и данные навигатора (они в N0) не видны: копирование
 ;; экрана идёт без call и push.
@@ -8,12 +8,17 @@
         .globl  _nav_screen_restore
         .globl  _nav_out_7ffd
         .globl  _nav_wait_ms
+        .globl  _nav_copy
+        .globl  _nav_run
+        .globl  nav_exit
+        .globl  nav_exit_ei
 
         .include "obj/nav_page.inc"
 
 PAGE    .equ    0x2000
 SCREEN  .equ    0x4000
 SCR_LEN .equ    6912
+REGS    .equ    PAGE + NP_RUN_REGS
 
         .area   _CODE
 
@@ -62,6 +67,74 @@ n0_wait:
         or      a
         jr      nz, n0_wait
         ret
+
+;; void nav_copy(u16 dest, u16 len): len (больше нуля) байт данных Run из N1
+;; по адресу dest.
+_nav_copy::
+        ld      b, d
+        ld      c, e
+        ex      de, hl
+        ld      a, #1
+        out     (NP_BANK_PORT), a
+copy_wait:
+        ld      a, (PAGE + NP_BANK)
+        dec     a
+        jr      nz, copy_wait
+        ld      hl, #PAGE + NP_RUN_DATA
+        ldir
+        jr      to_n0
+
+;; void nav_run(void): регистры программы из страницы (NP_RUN_REGS) и выход
+;; в неё RETN навигатора: адрес запуска лежит на её стеке. Не возвращается.
+;; Регистры снимаются со страницы как со стека; IY - последним, до него он
+;; держит путь выхода: с EI или с DI.
+_nav_run::
+        ld      a, (REGS + 26)
+        out     (0xFE), a
+        ld      a, (REGS + 27)
+        ld      bc, #0x7FFD
+        out     (c), a
+        ld      a, (REGS + 22)
+        ld      i, a
+        ld      a, (REGS + 24)
+        im      0
+        or      a
+        jr      z, run_im
+        im      1
+        dec     a
+        jr      z, run_im
+        im      2
+run_im:
+        ld      iy, #run_di
+        ld      a, (REGS + 25)
+        or      a
+        jr      z, run_iff
+        ld      iy, #run_ei
+run_iff:
+        ld      a, (REGS + 23)
+        ld      r, a
+        ld      sp, #REGS
+        pop     af
+        ex      af, af'
+        pop     bc
+        pop     de
+        pop     hl
+        exx
+        pop     ix
+        pop     bc
+        pop     de
+        pop     hl
+        pop     af
+        jp      (iy)
+run_ei:
+        pop     iy
+        ld      sp, (REGS + 20)
+        jp      nav_exit_ei
+run_di:
+        pop     iy
+        ld      sp, (REGS + 20)
+        di
+        jp      nav_exit
 
 ;; void nav_out_7ffd(u8 v)
 _nav_out_7ffd::

@@ -1,9 +1,10 @@
 # hostlink - связь платы с хостом ZX Spectrum
 
 Модуль отвечает хосту по шине Z80, принимает от него файл частями и
-отдаёт телеметрию. Ядро связи (bus, hostlink) о музыке и
-PSRAM не знает: потребитель получает байты и решает сам. Эмуляция GS
-живёт в плеере и зовёт загрузчик трека, divmmc - эмулятор SD.
+отдаёт телеметрию. Ядро связи (bus, hostlink) PSRAM не трогает:
+потребитель получает байты и решает сам; записи в порты AY, SAA и ЦАП
+bus_wr_isr отводит в machine/live. Эмуляция GS живёт в machine/gs и зовёт
+загрузчик трека, divmmc - эмулятор SD.
 
 ## Файлы
 
@@ -23,6 +24,7 @@ hostlink/
   rom_images/
     rom_image_divmmc.h  прошивка DivMMC, сгенерированный массив
     rom_image_config.h  ПЗУ конфигуратора, сгенерированный массив
+    rom_image_nav.h     ПЗУ навигатора, сгенерированный массив
 ```
 
 Пути включений прописаны в CMakeLists, подкаталог в `#include` писать не
@@ -33,18 +35,18 @@ hostlink/
 ```cpp
 #include "hostlink.h"
 
-player::protocol::HostProtocol g_protocol;
+machine::protocol::HostProtocol g_protocol;
 
 void on_session(void* user, uint32_t sector, uint32_t length, uint8_t flags, uint8_t load_order) { /* ... */ }
 void on_reset(void* user) { /* ... */ }
 
 // На том ядре, которое дальше будет обслуживать шину:
-hostlink::Callbacks cb{&my_state, &on_session, &on_reset};
-hostlink::init(g_protocol, cb);
-bus::release_host_reset(); // когда шина поднята
+rp2350::hostlink::Callbacks cb{&my_state, &on_session, &on_reset};
+rp2350::hostlink::init(g_protocol, cb);
+rp2350::hostlink::release_host_reset(); // когда шина поднята
 
 for (;;) {
-    hostlink::service();          // разобрать команду хоста, напечатать здоровье связи
+    rp2350::hostlink::service();          // разобрать команду хоста, напечатать здоровье связи
     // ... своя работа ...
 }
 ```
@@ -55,21 +57,25 @@ for (;;) {
 ```cpp
 g_protocol.request_file_chunk(offset, 4096);
 uint16_t len = 0;
-while (!g_protocol.take_received(len)) hostlink::service_and_wait();   // service() + wfi
+while (!g_protocol.take_received(len)) rp2350::hostlink::service_and_wait();   // service() + wfi
 const uint8_t* window = g_protocol.data_buffer();          // len байт, 0 - запрос сдан
 ```
 
 Телеметрия и сессия - сеттерами самого `HostProtocol` (`set_position`,
 `set_psram_stats`, `set_engine_load`, `mark_session_ready`, `end_session`);
-`hostlink::set_file_info` - общая точка для загрузки и эмуляции GS.
+`rp2350::hostlink::set_file_info` - общая точка для загрузки и эмуляции GS.
 
 ## Перенос в другой проект
 
 Скопировать этот каталог (divmmc нужен bus.cpp и тянет эмулятор SD из
-`backend/devices/sd`) плюс:
+`backend/devices/sd`, `util/crc32` и `platform/config_flash`) плюс:
 
 - `backend/ports/rp2350/hw_config.h` - карта ресурсов PIO, DMA, IRQ
-- `backend/player/protocol/host_protocol.{h,cpp}` и `host_frame.h`
+- `backend/machine/protocol/host_protocol.{h,cpp}` и `host_frame.h`
+- `backend/machine/live` (ay_port, live_tap, dac_live, saa_live) и
+  `backend/machine/nav/nav_page.h` - их зовёт bus.cpp
+- `backend/devices/bdi` и `backend/machine/core1_diag.h` - их зовёт
+  hostlink.cpp
 - `backend/ports/rp2350/firmware_config.h` - порты протокола и ключи `SOUNDSINTH_*`
 - `backend/platform/log.h` - или свою функцию `debug_log(const char*)`
 

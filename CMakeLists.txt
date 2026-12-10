@@ -39,10 +39,6 @@ include(pico_sdk_import.cmake)
 # .elf из имени проекта.
 project(soundsinth_firmware C CXX ASM)
 
-# Эмулятор Z-Controller: 1 включён (умолчание), 0 - вторая прошивка релиза.
-# Эмулятор Z-Controller решается настройкой ZCONTROLLER на карте, а не
-# сборкой: образ один на все машины.
-
 # Пула будильников нет: он единственный путь, которым ожидание уходит в
 # spin_lock_blocking с запретом прерываний, а на Core1 в это время идёт шина.
 # sleep_ms тогда крутит busy_wait - его зовёт только старт Core0 на выдержку
@@ -51,12 +47,9 @@ project(soundsinth_firmware C CXX ASM)
 # в саму прошивку, а два разных её перевода компоновщик не сводит.
 add_compile_definitions(PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1)
 
-# Плавающей точки в строках журнала нет: ни одного %f, %e или %g. Перевод
-# числа в десятичную запись (_ftoa 1172 Б, _etoa 1410 Б) всё равно
-# линковался, и это не только флеш. Обе функции вызывают друг друга, кадры
-# 92 и 124 байта, а добирается до них худший путь КАЖДОЙ задачи: configASSERT
-# идёт через snprintf. Определение общее на сборку по той же причине, что и
-# выше: pico_printf попадает и в библиотеку платформы, и в прошивку.
+# Плавающей точки в журнале нет, а _ftoa и _etoa (кадры 92 и 124 Б) лежат на
+# худшем пути каждой задачи: configASSERT идёт через snprintf. Общее на
+# сборку: pico_printf и в платформе, и в прошивке.
 add_compile_definitions(PICO_PRINTF_SUPPORT_FLOAT=0 PICO_PRINTF_SUPPORT_EXPONENTIAL=0)
 
 # Замер сборки кадра I2S: 1 - вместо музыки знакопеременный узор, одинаковый
@@ -69,23 +62,16 @@ add_compile_definitions(SOUNDSINTH_RP2350_I2S_PHASE_TEST=${SOUNDSINTH_I2S_PHASE_
 
 # Слой ОС для TinyUSB. Умолчание сборки SDK - OPT_OS_PICO, а там очередь
 # событий хоста заперта critical_section_t, то есть
-# save_and_disable_interrupts(): PRIMASK гасит ВСЕ прерывания ядра, включая
+# save_and_disable_interrupts(): PRIMASK гасит все прерывания ядра, включая
 # шинные. Они подняты выше порога BASEPRI планировщика намеренно, и PRIMASK
 # этот замысел обходит. OPT_OS_NONE запирает очередь только запретом
 # прерывания USB. Переменную читает hw/bsp/rp2040/family.cmake, поэтому
 # ставится до pico_sdk_init().
 set(TINYUSB_OPT_OS OPT_OS_NONE)
 
-# TinyUSB 0.21.0 - своя копия в backend/lib/tinyusb, а не из SDK. В 0.18.0,
-# которую несёт pico-sdk 2.3.0, массовые обмены хоста идут через
-# "interrupt"-точки с опросом раз в кадр: 64 байта за миллисекунду, то есть
-# сектор флешки за 10 мс при возможных полутора. В 0.20.0 драйвер RP2
-# переписан: массовые точки переведены на epx с двойной буферизацией.
-#
-# Копия, а не выкачивание: драйвер хоста RP2 правлен (секция без PRIMASK,
-# обмены на EPX при выдёргивании устройств, номер прерывающего слота), и
-# правки - обычный дифф в истории. Сборку ведёт SDK, путь ставится до
-# pico_sdk_init(): его читает src/rp2_common/tinyusb/CMakeLists.txt.
+# Своя копия TinyUSB master, правленая (секция без PRIMASK, счётчики журнала):
+# в 0.18.0 из SDK массовые обмены хоста идут 64 байта за кадр, здесь - через
+# epx. Путь читает SDK, поэтому он ставится до pico_sdk_init().
 set(PICO_TINYUSB_PATH ${CMAKE_CURRENT_LIST_DIR}/backend/lib/tinyusb)
 
 # Initialise the Raspberry Pi Pico SDK
@@ -114,6 +100,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(freertos_kernel)
 
+# Функция и объект - каждый в своей секции: --gc-sections тогда снимает
+# невызываемые функции и внестрочные копии встроенных методов, а не только
+# целые объекты. Действует на всё, что заведено ниже.
+add_compile_options(-ffunction-sections -fdata-sections)
+
 # Ядру нужен таргет platform. fatfs - прошивке: банк с карты читается через
 # FatFs тем же арбитром и кэшем секторов, что у DivMMC и Z-Controller.
 add_subdirectory(backend/platform)
@@ -121,33 +112,41 @@ add_subdirectory(backend/lib/fatfs)
 # Разборщик дескрипторов HID (LUFA): нужен слою устройств для клавиатуры,
 # мыши и геймпадов. Кучи не трогает.
 add_subdirectory(backend/lib/hidparser)
-# FM-чипы Yamaha: пара YM2203 живого TurboSound FM.
+# FM-чипы Yamaha: плеер VGM и живой TurboSound FM.
 add_subdirectory(backend/lib/ymfm)
+# Декодер MP3: файлы .mp3 плеера.
+add_subdirectory(backend/lib/minimp3)
+add_subdirectory(backend/util)
 add_subdirectory(backend/core)
 add_subdirectory(backend/devices)
 add_subdirectory(backend/net)
 add_subdirectory(backend/player)
+add_subdirectory(backend/machine)
+add_subdirectory(backend/setup)
 
 # Горячий путь синтезатора, читающий PSRAM, - в SRAM: код идёт из флеша, а
 # Flash-XIP и PSRAM-QMI делят одну шину. Только для прошивки, ПК-сборка
 # ключа не получает.
-target_compile_definitions(soundsinth_core PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
+target_compile_definitions(soundsinth_core_common PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
 target_compile_definitions(soundsinth_devices PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
+target_compile_definitions(soundsinth_media PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
 target_compile_definitions(soundsinth_player PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
+target_compile_definitions(soundsinth_machine PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
+target_compile_definitions(soundsinth_setup PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
 # Ради platform/mono_time.h: часы на плате встроены и читают регистр таймера.
 target_link_libraries(soundsinth_devices PUBLIC pico_platform hardware_timer)
+target_link_libraries(soundsinth_media PUBLIC pico_platform hardware_timer)
 # pico/platform.h нужен ради __not_in_flash_func: движок сам по себе
 # платформонезависим и про таргеты pico-sdk не знает.
 # hardware_timer (time_us_32()) - platform/clock.h, замеры занятости ядра в
 # движке и задаче рендера.
-target_link_libraries(soundsinth_core PUBLIC pico_platform hardware_timer)
+target_link_libraries(soundsinth_core_common PUBLIC pico_platform hardware_timer)
 
 # platform_rp2350 - реализация HAL (platform/os.h, platform/memory.h) +
-# PSRAM/I2S-драйверы + Z80-шина. Симметрично
-# platform_pc (backend/ports/pc/CMakeLists.txt).
+# PSRAM/I2S-драйверы + Z80-шина.
 add_library(platform_rp2350 STATIC
     backend/platform/os_freertos.cpp
-    backend/platform/log_rings.cpp
+    backend/ports/rp2350/log_rings.cpp
     backend/ports/rp2350/hal/memory_pool.cpp
     backend/ports/rp2350/psram/psram_driver.cpp
     backend/ports/rp2350/audio/i2s_sink.cpp
@@ -160,16 +159,21 @@ add_library(platform_rp2350 STATIC
     backend/ports/rp2350/hal/bus_worker.cpp
 )
 target_link_libraries(platform_rp2350
-    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player freertos_kernel freertos_config
+    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player soundsinth_machine soundsinth_setup freertos_kernel freertos_config
     PRIVATE fatfs hardware_pio hardware_dma hardware_irq hardware_clocks hardware_xip_cache hardware_uart hardware_spi hardware_pwm pico_multicore pico_sync
 )
 # Реализации контрактов platform/ и devices/hal лежат здесь, а зовут их ядро
 # и библиотека устройств: цикл между статическими библиотеками. Объявлен
 # явно - компоновщик разбирает архивы слева направо по разу, и без этого
 # определения не находятся.
-target_link_libraries(soundsinth_core PRIVATE platform_rp2350)
+foreach(t ${SOUNDSINTH_CORE_TARGETS})
+    target_link_libraries(${t} PRIVATE platform_rp2350)
+endforeach()
 target_link_libraries(soundsinth_devices PRIVATE platform_rp2350)
+target_link_libraries(soundsinth_media PRIVATE platform_rp2350)
 target_link_libraries(soundsinth_player PRIVATE platform_rp2350)
+target_link_libraries(soundsinth_machine PRIVATE platform_rp2350)
+target_link_libraries(soundsinth_setup PRIVATE platform_rp2350)
 target_link_libraries(soundsinth_net PRIVATE platform_rp2350)
 
 # gpio_put/gpio_get через регистры SIO, без сопроцессора GPIO: один и тот же
@@ -188,46 +192,52 @@ target_include_directories(platform_rp2350 PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/backend/ports/rp2350/hostlink/rom_images
 )
 
-# -Wformat из -Wall ловит
-# спецификатор без аргумента в snprintf.
+# -Wformat из -Wall ловит спецификатор без аргумента в snprintf.
 target_compile_options(platform_rp2350 PRIVATE -Wall -Wextra)
-# Как у ядра: исключений и RTTI в коде платы нет. С -fexceptions каждый .cpp
-# ссылается на __aeabi_unwind_cpp_pr0 и тянет раскрутчик libgcc, а его
-# скрипт компоновки SDK кладёт в SRAM. -ffunction-sections/-fdata-sections
-# сюда не брать: адресация обработчиков шины без общего якоря секции длиннее.
+# Исключений и RTTI в коде платы нет. С -fexceptions каждый .cpp ссылается
+# на __aeabi_unwind_cpp_pr0 и тянет раскрутчик libgcc, а его скрипт
+# компоновки SDK кладёт в SRAM.
 target_compile_options(platform_rp2350 PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>)
-target_compile_options(soundsinth_core PRIVATE -Wall -Wextra)
+target_compile_options(soundsinth_util PRIVATE -Wall -Wextra)
+foreach(t ${SOUNDSINTH_CORE_TARGETS})
+    target_compile_options(${t} PRIVATE -Wall -Wextra)
+endforeach()
 target_compile_options(soundsinth_devices PRIVATE -Wall -Wextra)
+target_compile_options(soundsinth_media PRIVATE -Wall -Wextra)
 target_compile_options(soundsinth_bdi PRIVATE -Wall -Wextra)
 target_compile_options(soundsinth_net PRIVATE -Wall -Wextra)
 target_compile_options(soundsinth_player PRIVATE -Wall -Wextra)
-# Плеер вычищен от предупреждений: держит это сборка, а не привычка.
+# Плеер без предупреждений: -Werror.
 target_compile_options(soundsinth_player PRIVATE -Werror)
+target_compile_options(soundsinth_machine PRIVATE -Wall -Wextra -Werror)
+target_compile_options(soundsinth_setup PRIVATE -Wall -Wextra -Werror)
 # Загрузка трека идёт на Core1 со стеком 4 КБ, MSPLIM там нет: кадр больше
 # 1400 байт - предупреждение сборки, а не порча стека на плате. Самые большие
 # кадры загрузчиков - около 1.3 КБ (IT).
-target_compile_options(soundsinth_core PRIVATE -Wframe-larger-than=1400)
-# Сторож стоял только на ядре, а самые глубокие кадры оказались вне его.
-# Замер при пороге 500: 728 байт у config_boot, 712 у сборки плана
-# догрузки, 688 у строки состояния сеанса; дальше 468 у печати здоровья
-# карты и ниже. Все они на Core1 со стеком 4 КБ, запас есть.
-#
-# Порог 750 - чуть выше нынешнего максимума: сторож обязан ловить РОСТ, а
-# не кричать на то, что уже измерено и принято. Опустится максимум -
-# опустить и порог.
+foreach(t ${SOUNDSINTH_CORE_TARGETS})
+    target_compile_options(${t} PRIVATE -Wframe-larger-than=1400)
+endforeach()
+target_compile_options(soundsinth_util PRIVATE -Wframe-larger-than=1400)
+# Порог 750 - чуть выше наибольшего кадра вне ядра (728 Б, config_boot на
+# стеке Core0 до планировщика, 4 КБ): ловит рост. Опустится максимум -
+# опустить порог.
 target_compile_options(soundsinth_devices PRIVATE -Wframe-larger-than=750)
+target_compile_options(soundsinth_media PRIVATE -Wframe-larger-than=750)
 target_compile_options(soundsinth_bdi PRIVATE -Wframe-larger-than=750)
 target_compile_options(soundsinth_net PRIVATE -Wframe-larger-than=750)
 target_compile_options(soundsinth_player PRIVATE -Wframe-larger-than=750)
+target_compile_options(soundsinth_machine PRIVATE -Wframe-larger-than=750)
+target_compile_options(soundsinth_setup PRIVATE -Wframe-larger-than=750)
 target_compile_options(platform_rp2350 PRIVATE -Wframe-larger-than=750)
-# Пул ОС по счёту платы: 8 семафоров и 2 очереди (ПК берёт больше).
-target_compile_definitions(platform_rp2350 PRIVATE SOUNDSINTH_OS_SEM_SLOTS=8u SOUNDSINTH_OS_QUEUE_SLOTS=2u)
+# Пул ОС по счёту платы: 9 семафоров (3 RenderTask, 5 SequencerTask, 1
+# BufferPool) и 3 очереди (BufferPool: свободные, готовые, слот у вывода).
+# ПК берёт больше.
+target_compile_definitions(platform_rp2350 PRIVATE SOUNDSINTH_OS_SEM_SLOTS=9u SOUNDSINTH_OS_QUEUE_SLOTS=3u)
 
-# PIO-программы (Z80-шина + I2S) - сгенерированные .pio.h нужны только
-# platform_rp2350 (единственная библиотека, которая их #include'ит).
-# Шинных файлов ровно два, и делятся они по границе СИГНАЛА: у Z80 цикл
-# порта отмечен IORQ, цикл памяти - MREQ, и они взаимно исключены.
+# PIO-программы шины и I2S: заголовки .pio.h включает только platform_rp2350.
+# Циклы порта (IORQ) и памяти (MREQ) взаимно исключены - отдельные программы
+# ports.pio и memory.pio.
 pico_generate_pio_header(platform_rp2350
     ${CMAKE_CURRENT_LIST_DIR}/backend/ports/rp2350/hostlink/ports.pio
 )
@@ -294,23 +304,15 @@ target_compile_definitions(soundsinth_firmware PRIVATE PICO_XOSC_STARTUP_DELAY_M
 # замок stdout не нужен, а его код pico_sync лёг бы в SRAM.
 target_compile_definitions(soundsinth_firmware PRIVATE PICO_STDOUT_MUTEX=0)
 
-# Кучи нет: malloc в образе не слинкован, а секция .heap по умолчанию
-# держала 2 КБ за .bss впустую.
+# Кучи нет, malloc не слинкован: иначе секция .heap держит 2 КБ за .bss
+# впустую.
 target_compile_definitions(soundsinth_firmware PRIVATE PICO_HEAP_SIZE=0)
 
-# Без LTO: -flto только на своих таргетах без pico-sdk даёт при компоновке
-# "dangerous relocation: unsupported relocation" (частичный LTO на Thumb).
 pico_set_program_name(soundsinth_firmware "SoundSinth")
 pico_set_program_version(soundsinth_firmware "${SOUNDSINTH_VERSION}")
 
-# copy_to_ram выключен: весь бинарник вместе со статикой в SRAM не
-# помещается (ошибка линковки "region RAM overflowed"). Код выполняется из
-# Flash-XIP; риск конкуренции Flash-XIP и PSRAM-QMI за общую шину закрыт
-# точечно: __not_in_flash_func на горячих путях (ключ SOUNDSINTH_RP2350_HOT_PATH
-# выше), а не копированием всего бинарника.
-# psram/psram_driver.cpp держит свои __not_in_flash_func независимо от
-# этого - та часть не про конкуренцию, а про физическую невозможность
-# читать флеш во время QMI direct-mode PSRAM-инициализации.
+# copy_to_ram выключен: образ со статикой в SRAM не помещается; горячие пути -
+# __not_in_flash_func.
 
 # Лог - физический UART (GPIO32/33), пины задаёт main.cpp: умолчания платы
 # могут не совпадать. USB CDC выключен.
@@ -324,7 +326,7 @@ target_link_libraries(soundsinth_firmware
     # hardware_pio - ради заголовка: hw_config.h держит номера блоков типом
     # PIO.
     hardware_pio
-    hardware_spi   # spi_pins.cpp: реализация devices/hal/spi.h
+    hardware_spi   # hal/spi.cpp: реализация devices/hal/spi.h
     hardware_flash # hal/config_flash.cpp: два блока настроек
     # Архив zxart.ee: транспорт - wifi/esp_link.cpp.
     soundsinth_net
@@ -338,8 +340,11 @@ target_link_libraries(soundsinth_firmware
 # раздаёт свои .c через INTERFACE-цель, и собираться они должны там же, где
 # лежит tusb_config.h.
 target_sources(soundsinth_firmware PRIVATE
+    backend/ports/rp2350/usb/usb_hid.cpp
     backend/ports/rp2350/usb/usb_host.cpp
     backend/ports/rp2350/usb/usb_msc.cpp
+    backend/ports/rp2350/usb/usb_pad.cpp
+    backend/ports/rp2350/usb/xbox_host.cpp
 )
 target_include_directories(soundsinth_firmware PRIVATE backend/ports/rp2350/usb)
 
@@ -357,17 +362,16 @@ set_source_files_properties(
     backend/ports/rp2350/hal/config_flash.cpp
     backend/ports/rp2350/hal/boot_mode.cpp
     backend/ports/rp2350/hal/cxx_runtime.cpp
+    backend/ports/rp2350/usb/usb_hid.cpp
     backend/ports/rp2350/usb/usb_host.cpp
     backend/ports/rp2350/usb/usb_msc.cpp
+    backend/ports/rp2350/usb/usb_pad.cpp
+    backend/ports/rp2350/usb/xbox_host.cpp
     backend/ports/rp2350/wifi/esp_link.cpp
     backend/ports/rp2350/wifi/esp_tools.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wframe-larger-than=750")
 
-# pico-sdk называет векторы исключений isr_svcall/isr_pendsv/isr_systick,
-# FreeRTOS-порт (GCC/ARM_CM33_NTZ) - SVC_Handler/PendSV_Handler/
-# SysTick_Handler (CMSIS-имена) - алиасим линкером
-# (configCHECK_HANDLER_INSTALLATION=0 в FreeRTOSConfig.h
-# отключает попытку FreeRTOS проверить это самостоятельно).
+# Имена векторов pico-sdk (isr_*) - на обработчики порта FreeRTOS (CMSIS-имена).
 target_link_options(soundsinth_firmware PRIVATE
     -Wl,--defsym=isr_svcall=SVC_Handler
     -Wl,--defsym=isr_pendsv=PendSV_Handler

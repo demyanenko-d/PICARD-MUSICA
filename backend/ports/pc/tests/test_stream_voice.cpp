@@ -6,7 +6,7 @@
 
 #include <cstdio>
 
-#include "core/engine/voice_mixer.h"
+#include "core/voice/voice_mixer.h"
 #include "core/memory/psram_store.h"
 
 namespace {

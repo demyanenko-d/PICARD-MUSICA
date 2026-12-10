@@ -4,7 +4,7 @@ WC_ENTRY = 0x6006
         .globl _wc_fentry
 _wc_fentry::
         push    ix
-        ; HL = name (sdcccall(1); WC нужен HL - уже на месте!)
+        ; HL = name (sdcccall(1); WC нужен HL - уже на месте)
         ld      a, #0x3B
         call    WC_ENTRY
         ld      a, #0

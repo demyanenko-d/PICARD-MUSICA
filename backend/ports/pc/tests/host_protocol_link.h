@@ -11,20 +11,20 @@
 
 #include <cstdint>
 
-#include "player/protocol/host_frame.h"
-#include "player/protocol/host_protocol.h"
+#include "machine/protocol/host_frame.h"
+#include "machine/protocol/host_protocol.h"
 
-namespace testing_host {
+namespace pc::tests {
 
 struct Link {
-    player::protocol::HostProtocol* p = nullptr;
+    machine::protocol::HostProtocol* p = nullptr;
 
-    uint8_t status                                       = player::protocol::HostProtocol::kStNone; // слово порта статуса
-    uint8_t dat                                          = 0;                                       // слово порта данных
-    uint32_t words[player::protocol::host_frame::kWords] = {};
-    uint8_t pos                                          = 0;
-    uint8_t args_len                                     = 0;
-    int arms                                             = 0;
+    uint8_t status                                        = machine::protocol::HostProtocol::kStNone; // слово порта статуса
+    uint8_t dat                                           = 0;                                        // слово порта данных
+    uint32_t words[machine::protocol::host_frame::kWords] = {};
+    uint8_t pos                                           = 0;
+    uint8_t args_len                                      = 0;
+    int arms                                              = 0;
 
     // Приёмник кадра: слово ответа - сам байт.
     struct Sink {
@@ -40,32 +40,32 @@ struct Link {
     uint32_t unaligned = 0;
     uint32_t slow      = 0;
 
-    void attach(player::protocol::HostProtocol& proto) {
+    void attach(machine::protocol::HostProtocol& proto) {
         p = &proto;
         proto.set_arm(&arm_cb, this, &hide_cb);
     }
 
     static void hide_cb(void* user) {
         Sink sink{static_cast<Link*>(user)};
-        player::protocol::host_frame::hide(sink);
+        machine::protocol::host_frame::hide(sink);
     }
 
     static void arm_cb(void* user, uint8_t code, const uint8_t* a, uint8_t n) {
         Link* h = static_cast<Link*>(user);
         Sink sink{h};
-        player::protocol::host_frame::arm(sink, h->words, h->pos, code, a, n);
+        machine::protocol::host_frame::arm(sink, h->words, h->pos, code, a, n);
         h->args_len = n;
         ++h->arms;
     }
 
     // 0xFF обрабатывается как 0x00: шина без платы читается как 0xFF.
-    uint8_t poll() const { return (status == player::protocol::HostProtocol::kStNoneAlt) ? player::protocol::HostProtocol::kStNone : status; }
+    uint8_t poll() const { return (status == machine::protocol::HostProtocol::kStNoneAlt) ? machine::protocol::HostProtocol::kStNone : status; }
 
     // Чтение порта данных: байт на шине, после чтения плата готовит следующий.
     uint8_t read_arg() {
         const uint8_t v = dat;
         Sink sink{this};
-        player::protocol::host_frame::read_done(sink, words, pos);
+        machine::protocol::host_frame::read_done(sink, words, pos);
         return v;
     }
 
@@ -84,7 +84,7 @@ struct Link {
         const uint8_t bytes[8] = {code, b1, b2, b3, b4, b5, b6, 0};
         Sink sink{this};
         for (uint8_t b : bytes)
-            player::protocol::host_frame::command_byte(sink, p, b);
+            machine::protocol::host_frame::command_byte(sink, p, b);
         p->poll();
     }
 
@@ -105,12 +105,12 @@ struct Link {
     }
 
     void done(uint16_t written, uint16_t sum) {
-        command(player::protocol::HostProtocol::kHcDone, static_cast<uint8_t>(written), static_cast<uint8_t>(written >> 8), static_cast<uint8_t>(sum),
+        command(machine::protocol::HostProtocol::kHcDone, static_cast<uint8_t>(written), static_cast<uint8_t>(written >> 8), static_cast<uint8_t>(sum),
                 static_cast<uint8_t>(sum >> 8));
     }
 
-    void done_no_data() { command(player::protocol::HostProtocol::kHcDone); }
-    void nak() { command(player::protocol::HostProtocol::kHcNak); }
+    void done_no_data() { command(machine::protocol::HostProtocol::kHcDone); }
+    void nak() { command(machine::protocol::HostProtocol::kHcNak); }
 };
 
 // Один шаг стороны хоста: опросить статус и исполнить команду, если она
@@ -125,7 +125,7 @@ struct Link {
 // scratch - буфер вызывающего, не меньше kDataBufferBytes.
 // Возвращает true, если команда была и мы её исполнили.
 inline bool host_step(Link& link, void* user, void (*read_window)(void*, uint32_t, uint16_t, uint8_t*), uint8_t* scratch) {
-    using HP = player::protocol::HostProtocol;
+    using HP = machine::protocol::HostProtocol;
 
     const uint8_t st = link.poll();
     if (st == HP::kStNone) return false;
@@ -168,4 +168,4 @@ inline bool host_step(Link& link, void* user, void (*read_window)(void*, uint32_
     return true;
 }
 
-} // namespace testing_host
+} // namespace pc::tests

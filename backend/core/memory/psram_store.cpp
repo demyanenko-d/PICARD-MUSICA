@@ -15,7 +15,7 @@ namespace {
 void take_track_block(PsramStore& store) {
     const uint16_t pages = static_cast<uint16_t>(store.track_bytes / kPsramPageBytes);
     // Отмеченные блоки остаются на своих страницах и при смене трека, и при
-    // ужатии хранилища под таблицы банка: кэш носителей взят при подъёме и
+    // ужатии хранилища под таблицы банка: кэш носителей взят при старте и
     // лежит с краю, трек его не касается.
     psram_alloc_release_track(store.alloc, pages);
     store.track               = psram_alloc(store.alloc, psram_alloc_largest_run(store.alloc));
@@ -34,8 +34,8 @@ void psram_create(PsramStore& store) {
 }
 
 void psram_set_track_bytes(PsramStore& store, uint32_t bytes) {
-    // Потолок - весь чип: база отображена на весь чип с самого начала.
-    store.track_bytes = bytes > kPsramChipBytes ? kPsramChipBytes : bytes;
+    // Потолок - хранилище: за ним образы ПЗУ и история журнала.
+    store.track_bytes = bytes > kPsramStoreBytes ? kPsramStoreBytes : bytes;
     take_track_block(store);
 }
 
@@ -166,10 +166,8 @@ uint32_t psram_temp_alloc(PsramStore& store, uint32_t size) {
 uint16_t psram_alloc_page(PsramStore& store) {
     PsramBlock page = psram_alloc(store.alloc, 1);
     if (!page.valid() && store.temp_floor == store.track.bytes()) {
-        // Свободных страниц нет, потому что блок трека ещё не усечён.
-        // Временного в нём не осталось, значит усечь можно прямо сейчас -
-        // это ровно то, что делает заморозка. Загрузчику она по-прежнему
-        // нужна явно: у него временное живо до самого конца разбора.
+        // Блок трека не усечён, а временного в нём нет: заморозить сейчас.
+        // Загрузчик морозит сам - его временное живо до конца разбора.
         (void)psram_freeze_pattern_zone(store);
         page = psram_alloc(store.alloc, 1);
     }

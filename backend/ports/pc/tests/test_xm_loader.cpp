@@ -6,12 +6,12 @@
 #include <fstream>
 #include <vector>
 
-#include "core/formats/load_stats.h"
+#include "core/tracker/load_stats.h"
 #include "core/model/song.h"
-#include "core/formats/it.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/it.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -199,14 +199,14 @@ void test_synthetic_exact() {
     std::printf("test_xm_loader_synthetic_exact\n");
 
     const std::vector<uint8_t> file = build_synthetic_xm();
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
 
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::xm::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::xm::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
     if (!ok) {
@@ -262,8 +262,8 @@ void test_synthetic_exact() {
     CHECK_EQ(song.samples[1].loop_start, 1u);
     CHECK_EQ(song.samples[1].loop_end, 3u);
 
-    patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                   song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+                                song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
 
     reader.read_row(0, cells);
@@ -325,8 +325,8 @@ void test_pcm_delta_wraps() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-        CHECK(formats::xm::load(src.as_byte_source(), mem, song, nullptr));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        CHECK(tracker::xm::load(src.as_byte_source(), mem, song, nullptr));
         const memory::SampleCacheEntry* e = memory::sample_cache_find(mem.sample_cache, 0);
         CHECK(e != nullptr);
         if (e && wide) {
@@ -356,13 +356,13 @@ void test_real_small_file_smoke() {
     std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(file.size() > 80);
 
-    formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
     Song song;
     const char* error = nullptr;
-    const bool ok     = formats::xm::load(mbs.as_byte_source(), mem, song, &error);
+    const bool ok     = tracker::xm::load(mbs.as_byte_source(), mem, song, &error);
     if (!ok) std::printf("  load() failed: %s\n", error ? error : "(no message)");
     CHECK(ok);
     if (ok) {
@@ -397,8 +397,8 @@ void test_stereo_sample_left_channel() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-        CHECK(formats::xm::load(src.as_byte_source(), mem, song, nullptr));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        CHECK(tracker::xm::load(src.as_byte_source(), mem, song, nullptr));
         const soundsinth::model::SampleDescriptor& sd = song.samples[0];
         CHECK_EQ(sd.channels, static_cast<uint8_t>(1));
         CHECK_EQ(sd.length_samples, 3u);
@@ -432,8 +432,8 @@ void test_envelope_empty_and_loop_clamp() {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-    CHECK(formats::xm::load(src.as_byte_source(), mem, song, nullptr));
+    io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+    CHECK(tracker::xm::load(src.as_byte_source(), mem, song, nullptr));
     CHECK(song.instruments[0].volume_envelope == nullptr);
     const soundsinth::model::Envelope* pan = song.instruments[0].panning_envelope;
     CHECK(pan != nullptr);
@@ -463,8 +463,8 @@ void test_finetune_precision() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-        CHECK(formats::xm::load(src.as_byte_source(), mem, song, nullptr));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        CHECK(tracker::xm::load(src.as_byte_source(), mem, song, nullptr));
         CHECK_EQ(song.samples[0].finetune, c.want0);
         CHECK_EQ(song.samples[1].finetune, c.want1);
         memory::track_memory_destroy(mem);
@@ -480,8 +480,8 @@ void test_header_rules() {
     std::printf("test_xm_header_rules\n");
     auto load = [](std::vector<uint8_t>& f, memory::TrackMemory& mem, Song& song) {
         memory::track_memory_create(mem);
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-        return formats::xm::load(src.as_byte_source(), mem, song, nullptr);
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        return tracker::xm::load(src.as_byte_source(), mem, song, nullptr);
     };
     {
         struct Case {
@@ -564,14 +564,14 @@ void test_header_rules() {
     }
 }
 
-using LoadFn = bool (*)(formats::ByteSource, memory::TrackMemory&, Song&, const char**, bool);
+using LoadFn = bool (*)(io::ByteSource, memory::TrackMemory&, Song&, const char**, bool);
 
 // Опубликованных сэмплов после полной загрузки первых size байт файла.
 uint32_t published_samples(LoadFn load, const std::vector<uint8_t>& file, uint32_t size) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(file.data(), size);
+    io::MemoryByteSource src(file.data(), size);
     uint32_t n = 0;
     if (load(src.as_byte_source(), mem, song, nullptr, false)) {
         for (uint16_t i = 0; i < song.sample_count; ++i) {
@@ -593,9 +593,9 @@ void test_truncated_file_keeps_samples() {
         uint32_t lost;
     };
     const Case cases[] = {
-        {"SD/test_music/xm/001.xm", formats::xm::load, 1},
-        {"SD/test_music/it/00009.it", formats::it::load, 0},
-        {"SD/test_music/s3m/2nd_pm.s3m", formats::s3m::load, 1},
+        {"SD/test_music/xm/001.xm", tracker::xm::load, 1},
+        {"SD/test_music/it/00009.it", tracker::it::load, 0},
+        {"SD/test_music/s3m/2nd_pm.s3m", tracker::s3m::load, 1},
     };
     for (const Case& c : cases) {
         std::ifstream in(c.path, std::ios::binary);
@@ -723,13 +723,13 @@ void test_effect_letters() {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-    const bool ok = formats::xm::load(src.as_byte_source(), mem, song, nullptr);
+    io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+    const bool ok = tracker::xm::load(src.as_byte_source(), mem, song, nullptr);
     CHECK(ok);
     if (ok) {
         const soundsinth::model::Pattern& pat = song.patterns[0];
         CHECK_EQ(pat.row_count, static_cast<uint16_t>(256));
-        patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         uint32_t bad = 0;
         for (size_t row = 0; row < 256; ++row) {
             soundsinth::model::PatternCell cells[2];
@@ -768,8 +768,8 @@ void test_empty_pattern_and_order_skip() {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
-    formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-    const bool ok = formats::xm::load(src.as_byte_source(), mem, song, nullptr);
+    io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+    const bool ok = tracker::xm::load(src.as_byte_source(), mem, song, nullptr);
     CHECK(ok);
     if (ok) {
         CHECK_EQ(song.order_count, static_cast<uint16_t>(2));
@@ -777,7 +777,7 @@ void test_empty_pattern_and_order_skip() {
         CHECK_EQ(song.order[1], soundsinth::model::kOrderSkip);
         const soundsinth::model::Pattern& pat = song.patterns[0];
         CHECK_EQ(pat.row_count, static_cast<uint16_t>(16));
-        patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         bool empty = true;
         for (uint16_t row = 0; row < 16; ++row) {
             soundsinth::model::PatternCell cells[2];
@@ -810,10 +810,10 @@ void test_autovibrato_counted() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
-        formats::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
-        CHECK(formats::xm::load(src.as_byte_source(), mem, song, nullptr));
-        CHECK_EQ(soundsinth::model::g_tracker_load_stats.autovibrato, static_cast<uint16_t>(depth ? 1 : 0));
-        CHECK_EQ(soundsinth::model::g_tracker_load_stats.samples_failed, static_cast<uint16_t>(0));
+        io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        CHECK(tracker::xm::load(src.as_byte_source(), mem, song, nullptr));
+        CHECK_EQ(soundsinth::tracker::g_tracker_load_stats.autovibrato, static_cast<uint16_t>(depth ? 1 : 0));
+        CHECK_EQ(soundsinth::tracker::g_tracker_load_stats.samples_failed, static_cast<uint16_t>(0));
         if (song.sample_count > 0) {
             CHECK_EQ(song.samples[0].vib_depth, depth);
             CHECK_EQ(song.samples[0].vib_rate, static_cast<uint8_t>(7));

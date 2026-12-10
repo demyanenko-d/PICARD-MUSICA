@@ -4,7 +4,7 @@ WC_ENTRY = 0x6006
         .globl _wc_mezz
 _wc_mezz::
         push    ix
-        push    hl                      ; save win (HL = 1st arg)
+        push    hl                      ; сохранить win (HL = 1-й аргумент)
         ld      ix, #0
         add     ix, sp
         ld      a, 6(ix)                ; A = msg_num
@@ -21,11 +21,11 @@ _wc_mezz::
         exx                             ; HL=str, D=y, E=x
         ld      a, #0x0C
         call    WC_ENTRY
-        ld      a, d                    ; return: next row
-        pop     hl                      ; remove saved win
+        ld      a, d                    ; возврат: следующая строка
+        pop     hl                      ; снять сохранённый win
         pop     ix
-        ; callee cleans 5 bytes
-        pop     hl                      ; HL = return address
+        ; 5 байт со стека снимает функция
+        pop     hl                      ; HL = адрес возврата
         inc     sp
         inc     sp
         inc     sp

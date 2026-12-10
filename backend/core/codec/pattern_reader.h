@@ -8,11 +8,11 @@
 
 #include "core/model/song.h"
 
-namespace soundsinth::patterns {
+namespace soundsinth::codec {
 
 class PatternReader {
 public:
-    // data - начало сжатого блока паттерна в PSRAM (PatternPacker::finish).
+    // data - начало сжатого блока паттерна в PSRAM.
     // Блок описывает себя сам (таблица смещений строк и смещение словаря в
     // начале), общий размер читателю не нужен.
     PatternReader(const uint8_t* data, uint16_t row_count, uint8_t channel_count) : data_(data), row_count_(row_count), channel_count_(channel_count) {}
@@ -27,4 +27,4 @@ private:
     uint8_t channel_count_;
 };
 
-} // namespace soundsinth::patterns
+} // namespace soundsinth::codec

@@ -7,11 +7,11 @@
 #include <vector>
 
 #include "core/model/song.h"
-#include "core/formats/it.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/it.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "player/load/session_loader.h"
 #include "core/memory/psram_store.h"
 #include "core/memory/track_memory.h"
@@ -76,16 +76,16 @@ constexpr CorpusEntry kCorpus[] = {
     {"SD/test_music/s3m/2nd_reality.s3m", Format::S3m},
 };
 
-bool load_by_format(formats::ByteSource src, memory::TrackMemory& mem, soundsinth::model::Song& song, Format fmt, const char** error_out) {
+bool load_by_format(io::ByteSource src, memory::TrackMemory& mem, soundsinth::model::Song& song, Format fmt, const char** error_out) {
     switch (fmt) {
         case Format::Mod:
-            return formats::mod::load(src, mem, song, error_out);
+            return tracker::mod::load(src, mem, song, error_out);
         case Format::S3m:
-            return formats::s3m::load(src, mem, song, error_out);
+            return tracker::s3m::load(src, mem, song, error_out);
         case Format::Xm:
-            return formats::xm::load(src, mem, song, error_out);
+            return tracker::xm::load(src, mem, song, error_out);
         case Format::It:
-            return formats::it::load(src, mem, song, error_out);
+            return tracker::it::load(src, mem, song, error_out);
     }
     return false;
 }
@@ -117,7 +117,7 @@ void test_sequential_loads_with_poison_fill() {
             memory::track_memory_reset_for_new_track(mem);
         }
 
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         soundsinth::model::Song song;
         const char* error = nullptr;
         const bool ok     = load_by_format(mbs.as_byte_source(), mem, song, entry.format, &error);
@@ -134,12 +134,12 @@ void test_sequential_loads_with_poison_fill() {
         if (ok && repeat) {
             static memory::TrackMemory fresh;
             memory::track_memory_create(fresh);
-            formats::MemoryByteSource fresh_src(file.data(), static_cast<uint32_t>(file.size()));
+            io::MemoryByteSource fresh_src(file.data(), static_cast<uint32_t>(file.size()));
             soundsinth::model::Song fresh_song;
             const bool fresh_ok = load_by_format(fresh_src.as_byte_source(), fresh, fresh_song, entry.format, nullptr);
             CHECK(fresh_ok);
             if (fresh_ok) {
-                song_compare::check_songs_equal(song, mem.psram, fresh_song, fresh.psram, &mem.sample_cache, &fresh.sample_cache);
+                pc::tests::check_songs_equal(song, mem.psram, fresh_song, fresh.psram, &mem.sample_cache, &fresh.sample_cache);
                 ++repeats_checked;
             }
             memory::track_memory_destroy(fresh);
@@ -165,7 +165,7 @@ void test_sequential_loads_with_poison_fill() {
 // Путь платы: run_session_load по метаданным, затем сэмплы по одному
 // (load_track_sample), как префетч и фоновая догрузка. Сэмпл, который не
 // лёг, - не провал трека, как на плате.
-bool board_load(formats::ByteSource src, memory::TrackMemory& mem, soundsinth::model::Song& song, player::load::SessionLoadResult& result) {
+bool board_load(io::ByteSource src, memory::TrackMemory& mem, soundsinth::model::Song& song, player::load::SessionLoadResult& result) {
     if (!player::load::run_session_load(src, mem, song, result, /*metadata_only=*/true)) return false;
     for (uint16_t i = 0; i < song.sample_count; ++i) {
         player::load::load_track_sample(result.format, src, mem, song, i);
@@ -203,7 +203,7 @@ void test_board_path_loads_with_reserve_flip() {
             ++flips;
         }
 
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         soundsinth::model::Song song;
         player::load::SessionLoadResult result;
         const bool ok = board_load(mbs.as_byte_source(), mem, song, result);
@@ -221,7 +221,7 @@ void test_board_path_loads_with_reserve_flip() {
         if (!repeat) continue;
         static memory::TrackMemory fresh;
         memory::track_memory_create(fresh);
-        formats::MemoryByteSource fresh_src(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource fresh_src(file.data(), static_cast<uint32_t>(file.size()));
         soundsinth::model::Song fresh_song;
         player::load::SessionLoadResult fresh_result;
         const bool fresh_ok = board_load(fresh_src.as_byte_source(), fresh, fresh_song, fresh_result);
@@ -229,7 +229,7 @@ void test_board_path_loads_with_reserve_flip() {
         if (fresh_ok) {
             CHECK(result.format == fresh_result.format);
             CHECK_EQ(result.total_frames, fresh_result.total_frames);
-            song_compare::check_songs_equal(song, mem.psram, fresh_song, fresh.psram, &mem.sample_cache, &fresh.sample_cache);
+            pc::tests::check_songs_equal(song, mem.psram, fresh_song, fresh.psram, &mem.sample_cache, &fresh.sample_cache);
             ++repeats_checked;
         }
         memory::track_memory_destroy(fresh);

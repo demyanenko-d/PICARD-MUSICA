@@ -14,9 +14,11 @@ constexpr uint16_t kPageKeyboard = 0x07;
 constexpr uint16_t kPageButton   = 0x09;
 
 // Назначения Generic Desktop.
-constexpr uint16_t kUsageX     = 0x30;
-constexpr uint16_t kUsageWheel = 0x38; // колесо мыши - последняя ось
-constexpr uint16_t kUsageHat   = 0x39;
+constexpr uint16_t kUsageMouse    = 0x02;
+constexpr uint16_t kUsageKeyboard = 0x06;
+constexpr uint16_t kUsageX        = 0x30;
+constexpr uint16_t kUsageWheel    = 0x38; // колесо мыши - последняя ось
+constexpr uint16_t kUsageHat      = 0x39;
 
 // Индекс оси - назначение минус kUsageX: перечисление Axis повторяет
 // порядок назначений 0x30..0x38.
@@ -29,9 +31,12 @@ constexpr Axis axis_of_usage(uint16_t usage) {
 // Карта, которую наполняет отбор. Живёт только на время одного
 // report_map_build; разбор идёт из цикла Core1, вторым его не начать.
 ReportMap* s_out = nullptr;
+// У дескриптора есть верхняя коллекция Mouse: оси и кнопки берутся только
+// из неё. Тачпад, планшет или геймпад впереди иначе отдали бы свои поля.
+bool s_mouse_only = false;
 
-// Код отказа разборщика LUFA от последнего разбора: по одному false потолок
-// номеров отчёта (8) не отличить от незнакомой страницы назначений.
+// Код отказа разборщика от последнего разбора: по одному false потолок
+// номеров отчёта не отличить от незнакомой страницы.
 uint8_t s_last_error = 0;
 
 // Знак значения поля - по его ширине: в отчёте поле лежит своими разрядами.
@@ -55,9 +60,9 @@ void fill(Field& f, const HID_ReportItem_t& it) {
 // Разряды поля из отчёта, младшим вперёд, без расширения знака. Длину
 // отчёта проверяет вызывающий: байты поля лежат в нём целиком.
 //
-// Байтами, а не по разряду: отчёт мыши приходит до тысячи раз в секунду,
-// а поле до 32 разрядов с произвольного смещения лежит не более чем в
-// пяти байтах.
+// Байтами, а не по разряду: отчёт мыши приходит до 8000 раз в секунду, а
+// поле до 32 разрядов с произвольного смещения лежит не более чем в пяти
+// байтах.
 uint32_t raw_bits(const uint8_t* report, uint16_t bit_offset, uint8_t bit_size) {
     if (bit_size == 0 || bit_size > 32) return 0;
     const uint8_t* const first = report + (bit_offset >> 3);
@@ -82,6 +87,67 @@ bool locate(uint8_t report_id, const uint8_t*& report, uint16_t& len) {
     return true;
 }
 
+// Верхняя коллекция предмета - Desktop Mouse.
+bool under_mouse(const HID_ReportItem_t& it) {
+    const HID_CollectionPath_t* c = it.CollectionPath;
+    while (c != nullptr && c->Parent != nullptr) {
+        c = c->Parent;
+    }
+    return c != nullptr && c->Usage.Page == kPageDesktop && c->Usage.Usage == kUsageMouse;
+}
+
+// Верхние коллекции дескриптора: первая с назначением и есть ли среди
+// них мышь. Короткие предметы; длинный (0xFE) в дескрипторах мышей и
+// геймпадов не встречается - на нём обход кончается.
+struct TopCollections {
+    bool found           = false;
+    bool has_mouse       = false;
+    uint16_t first_page  = 0;
+    uint16_t first_usage = 0;
+};
+TopCollections top_collections(const uint8_t* desc, uint16_t len) {
+    constexpr uint8_t kLongItem         = 0xfe;
+    constexpr uint8_t kTagUsagePage     = 0x04; // тип Global
+    constexpr uint8_t kTagUsage         = 0x08; // тип Local
+    constexpr uint8_t kTagCollection    = 0xa0; // тип Main
+    constexpr uint8_t kTagEndCollection = 0xc0;
+    constexpr uint8_t kTypeMask         = 0x0c;
+    TopCollections c;
+    uint16_t page  = 0;
+    uint16_t usage = 0;
+    uint16_t depth = 0;
+    for (uint16_t i = 0; desc != nullptr && i < len;) {
+        const uint8_t head = desc[i];
+        if (head == kLongItem) break;
+        const uint8_t size = static_cast<uint8_t>((head & 3u) == 3u ? 4u : (head & 3u));
+        if (i + 1u + size > len) break;
+        uint32_t v = 0;
+        for (uint8_t k = 0; k < size; ++k) {
+            v |= static_cast<uint32_t>(desc[i + 1u + k]) << (8u * k);
+        }
+        const uint8_t tag = static_cast<uint8_t>(head & 0xfcu);
+        if (tag == kTagUsagePage) page = static_cast<uint16_t>(v);
+        if (tag == kTagUsage) {
+            // Назначение в четыре байта несёт страницу в старшей половине.
+            if (size == 4) page = static_cast<uint16_t>(v >> 16);
+            usage = static_cast<uint16_t>(v);
+        }
+        if (tag == kTagCollection && depth++ == 0 && (page != 0 || usage != 0)) {
+            if (!c.found) {
+                c.found       = true;
+                c.first_page  = page;
+                c.first_usage = usage;
+            }
+            if (page == kPageDesktop && usage == kUsageMouse) c.has_mouse = true;
+        }
+        if (tag == kTagEndCollection && depth > 0) --depth;
+        // Локальные предметы живут до ближайшего главного.
+        if ((head & kTypeMask) == 0) usage = 0;
+        i = static_cast<uint16_t>(i + 1u + size);
+    }
+    return c;
+}
+
 // Один предмет дескриптора в карту. Зовётся из отбора разборщика, по
 // предмету за раз. Берутся оси, шляпка, кнопки и клавиши, всё прочее
 // выбрасывается; номер отчёта отмечается только у взятых.
@@ -92,6 +158,7 @@ void consider_item(ReportMap& out, const HID_ReportItem_t& it) {
     const uint16_t usage = it.Attributes.Usage.Usage;
     const bool desktop   = page == kPageDesktop && ((usage >= kUsageX && usage <= kUsageWheel) || usage == kUsageHat);
     if (page != kPageButton && page != kPageKeyboard && !desktop) return;
+    if (s_mouse_only && page != kPageKeyboard && !under_mouse(it)) return;
     if (it.ReportID != 0) out.uses_report_ids = true;
 
     if (page == kPageButton) {
@@ -131,10 +198,25 @@ void consider_item(ReportMap& out, const HID_ReportItem_t& it) {
         if (!out.hat.present()) fill(out.hat, it);
         return;
     }
-    Field& f = out.field(axis_of_usage(usage));
-    // Первое вхождение и выигрывает: у геймпадов ту же ось иногда
-    // объявляют второй раз в другом отчёте.
-    if (!f.present()) fill(f, it);
+    const uint16_t a = static_cast<uint16_t>(usage - kUsageX);
+    Field& f         = out.axis[a];
+    if (!f.present()) {
+        fill(f, it);
+        if (a <= static_cast<uint16_t>(Axis::Y) && (it.ItemFlags & HID_IOF_RELATIVE) == 0) out.absolute |= static_cast<uint8_t>(1u << a);
+        return;
+    }
+    // Повтор в другом отчёте не берётся: у геймпадов ту же ось иногда
+    // объявляют второй раз в отчёте другого назначения.
+    Field same;
+    fill(same, it);
+    if (a > static_cast<uint16_t>(Axis::Y) || same.report_id != f.report_id || same.bit_size != f.bit_size || same.logical_min != f.logical_min ||
+        same.logical_max != f.logical_max) {
+        return;
+    }
+    AxisRepeats& r = out.repeat[a];
+    if (r.count >= kMaxAxisRepeats) return;
+    r.bit_offset[r.count++] = it.BitOffset;
+    out.repeats_unsettled   = true;
 }
 
 } // namespace
@@ -146,17 +228,35 @@ bool ReportMap::has_axes() const {
     return hat.present();
 }
 
+namespace {
+
+// Конец последнего целого короткого предмета. Размер данных - как у
+// разборщика: 0, 1, 2 или 4 байта по младшим битам заголовка.
+uint16_t whole_items_len(const uint8_t* desc, uint16_t len) {
+    uint16_t i = 0;
+    while (i < len) {
+        const uint8_t size = static_cast<uint8_t>((desc[i] & 3u) == 3u ? 4u : (desc[i] & 3u));
+        if (i + 1u + size > len) break;
+        i = static_cast<uint16_t>(i + 1u + size);
+    }
+    return i;
+}
+
+} // namespace
+
 bool report_map_build(const uint8_t* desc, uint16_t len, ReportMap& out) {
     out = ReportMap{};
-    if (desc == nullptr || len == 0) return false;
-    s_out = &out;
-    // Таблица предметов разборщика - на стеке: нужна только здесь. Места в
-    // ней на один предмет: отбор разбирает предмет на лету и в таблицу не
-    // кладёт, потолок таблицы не достигается при любом числе кнопок.
+    if (desc == nullptr) return false;
+    // Дескриптор короче заявленного (устройство ответило не всем): предмет,
+    // оборванный посередине, увёл бы счётчик разборщика через ноль, и он
+    // читал бы до 64 КБ за буфером. Разбирается только целое.
+    len = whole_items_len(desc, len);
+    if (len == 0) return false;
+    s_out        = &out;
+    s_mouse_only = top_collections(desc, len).has_mouse;
+    // Таблица разборщика на стеке, место в ней на один предмет: отбор
+    // забирает предметы в карту, и NoUnfilteredReportItems - тоже успех.
     HID_ReportInfo_t parsed;
-    // Отбор всегда отвечает "не класть", поэтому принятых предметов ноль и
-    // разборщик честно сообщает об этом отдельным кодом. Дескриптор при
-    // этом разобран целиком; годность решается своей проверкой ниже.
     const uint8_t rc = USB_ProcessHIDReport(desc, len, &parsed);
     s_out            = nullptr;
     s_last_error     = rc;
@@ -190,36 +290,15 @@ uint16_t report_map_bytes(const ReportMap& map) {
     return static_cast<uint16_t>((bits + 7u) / 8u + (map.uses_report_ids ? 1u : 0u));
 }
 
-// Короткие предметы до первой коллекции: страница и назначение у неё и
-// есть верхнее назначение устройства. Длинные предметы (0xFE) в
-// дескрипторах мышей и пультов не встречаются - на них разбор кончается.
 bool report_top_usage(const uint8_t* desc, uint16_t len, uint16_t& page, uint16_t& usage) {
-    constexpr uint8_t kLongItem      = 0xfe;
-    constexpr uint8_t kTagUsagePage  = 0x04; // тип Global
-    constexpr uint8_t kTagUsage      = 0x08; // тип Local
-    constexpr uint8_t kTagCollection = 0xa0; // тип Main
-    page                             = 0;
-    usage                            = 0;
-    for (uint16_t i = 0; desc != nullptr && i < len;) {
-        const uint8_t head = desc[i];
-        if (head == kLongItem) return false;
-        const uint8_t size = static_cast<uint8_t>((head & 3u) == 3u ? 4u : (head & 3u));
-        if (i + 1u + size > len) return false;
-        uint32_t v = 0;
-        for (uint8_t k = 0; k < size; ++k) {
-            v |= static_cast<uint32_t>(desc[i + 1u + k]) << (8u * k);
-        }
-        const uint8_t tag = static_cast<uint8_t>(head & 0xfcu);
-        if (tag == kTagCollection) return page != 0 || usage != 0;
-        if (tag == kTagUsagePage) page = static_cast<uint16_t>(v);
-        if (tag == kTagUsage) {
-            // Назначение в четыре байта несёт страницу в старшей половине.
-            if (size == 4) page = static_cast<uint16_t>(v >> 16);
-            usage = static_cast<uint16_t>(v);
-        }
-        i = static_cast<uint16_t>(i + 1u + size);
-    }
-    return false;
+    const TopCollections c = top_collections(desc, len);
+    // Мышь не первой коллекцией (Consumer или System перед ней) - всё равно
+    // мышь. Клавиатура первой остаётся клавиатурой: мышь при ней плата
+    // читает тем же интерфейсом.
+    const bool mouse = c.has_mouse && !(c.first_page == kPageDesktop && c.first_usage == kUsageKeyboard);
+    page             = mouse ? kPageDesktop : c.first_page;
+    usage            = mouse ? kUsageMouse : c.first_usage;
+    return c.found;
 }
 
 bool report_field_read(const Field& f, const uint8_t* report, uint16_t len, int32_t& out) {
@@ -250,16 +329,31 @@ bool report_button_read(const ButtonBit& b, const uint8_t* report, uint16_t len)
     return ((report[byte] >> (b.bit_offset & 7)) & 1u) != 0;
 }
 
+HidRole hid_role_of(uint8_t itf_protocol, bool top, uint16_t top_page, uint16_t top_usage) {
+    constexpr uint8_t kProtoKeyboard = 1;
+    constexpr uint8_t kProtoMouse    = 2;
+    constexpr uint16_t kPageDesktop  = 0x01;
+    if (itf_protocol == kProtoKeyboard) return HidRole::Keyboard;
+    if (itf_protocol == kProtoMouse) return HidRole::Mouse;
+    if (itf_protocol != 0 || !top) return HidRole::Gamepad;
+    if (top_page != kPageDesktop) return HidRole::None;
+    switch (top_usage) {
+        case 2:
+            return HidRole::Mouse;
+        case 4:
+        case 5:
+            return HidRole::Gamepad;
+        case 6:
+            return HidRole::Keyboard;
+        default:
+            return HidRole::None;
+    }
+}
+
 } // namespace devices::hid
 
-// Отбор предметов для разборщика LUFA: он спрашивает про каждое поле,
-// класть ли его в таблицу. Постоянные поля (добивку) разборщик отбрасывает
-// сам, до этого вызова.
-//
-// Поле разбирается прямо здесь и кладётся в карту, а в таблицу разборщика
-// не кладётся никогда - ответ всегда "не класть". Предмет к этому моменту
-// заполнен целиком, включая смещение в отчёте и номер отчёта, так что
-// промежуточное хранилище не нужно.
+// Отбор разборщика LUFA: предмет уходит в карту, в таблицу - никогда.
+// Добивку разборщик отбрасывает до вызова.
 extern "C" bool CALLBACK_HIDParser_FilterHIDReportItem(HID_ReportItem_t* const item) {
     if (devices::hid::s_out != nullptr) devices::hid::consider_item(*devices::hid::s_out, *item);
     return false;

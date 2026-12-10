@@ -7,7 +7,7 @@
 
 #include "core/codec/dpcm8.h"
 
-using namespace soundsinth::dpcm8;
+using namespace soundsinth::codec::dpcm8;
 
 namespace {
 
@@ -178,18 +178,18 @@ void test_encoder_fingerprint() {
         src[i] = static_cast<int16_t>((i % 3000 < 1500 ? int32_t(x >> 20) - 2048 : int32_t(x >> 16) - 32768));
     }
     std::vector<int8_t> out(kN);
-    std::vector<soundsinth::dpcm8::Dpcm8Checkpoint> cp(kN / soundsinth::dpcm8::kCheckpointIntervalSamples + 1);
-    soundsinth::dpcm8::Dpcm8State st{};
-    soundsinth::dpcm8::encode_block(src.data(), kN, 0, st, out.data(), cp.data(), static_cast<uint32_t>(cp.size()));
+    std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cp(kN / soundsinth::codec::dpcm8::kCheckpointIntervalSamples + 1);
+    soundsinth::codec::dpcm8::Dpcm8State st{};
+    soundsinth::codec::dpcm8::encode_block(src.data(), kN, 0, st, out.data(), cp.data(), static_cast<uint32_t>(cp.size()));
     uint32_t h = 2166136261u;
     for (int8_t b : out)
         h = fnv1a(h, static_cast<uint8_t>(b));
     for (const int16_t pred : {int16_t(0), int16_t(30000), int16_t(-30000)}) {
-        soundsinth::dpcm8::Dpcm8State s{pred};
+        soundsinth::codec::dpcm8::Dpcm8State s{pred};
         for (int32_t r = -65535; r <= 65535; ++r) {
             const int32_t target = int32_t(pred) + r;
             if (target < -32768 || target > 32767) continue;
-            h = fnv1a(h, soundsinth::dpcm8::quantize_sample(static_cast<int16_t>(target), s));
+            h = fnv1a(h, soundsinth::codec::dpcm8::quantize_sample(static_cast<int16_t>(target), s));
         }
     }
     std::printf("  hash 0x%08X\n", h);

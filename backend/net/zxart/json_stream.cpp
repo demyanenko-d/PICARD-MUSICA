@@ -60,8 +60,8 @@ void JsonStream::put_code(uint32_t code) {
         put(static_cast<char>(code));
         return;
     }
-    // Управляющие знаки и вне BMP - '_'; прочее - UTF-8, целым знаком или
-    // никак, если не влезает.
+    // Управляющие знаки, суррогаты и вне BMP - '_'; прочее - UTF-8, целым
+    // знаком или никак, если не влезает.
     if (code < 0x80u || code > 0xffffu || (code >= 0xd800u && code <= 0xdfffu)) {
         put('_');
         return;

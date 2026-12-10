@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: MIT
 // Прошивка платы. Раскладка по ядрам:
 //
-//   Core1 - шина Z80 без ОС: PIO+DMA+IRQ (hostlink), HostProtocol,
-//   session_orchestrator_run() (загрузка трека, телеметрия). Запускается
-//   из main() одной лямбдой и не возвращается.
+//   Core1 - шина Z80 без ОС: PIO+DMA+IRQ, HostProtocol, цикл сеанса
+//   (загрузка трека, телеметрия). Запускается из main() одной лямбдой и
+//   не возвращается.
 //
 //   Core0 - main() делает раннюю инициализацию (GPIO, PSRAM, такты),
 //   запускает Core1 и становится ядром FreeRTOS с задачами app_task
 //   (звуковая цепочка плеера) и log_task. Саму цепочку порт не строит: он
 //   даёт ей вывод и заводит задачу.
 //
-// Загрузка и разбор файла целиком на Core1: из ISR записи порта
-// (bus_wr_isr) идут только байты команд и данных, сессию и сброс зовёт
-// poll() основного потока, окно BusByteSource ждёт, обслуживая шину
-// и карту. Кросс-ядерной блокирующей синхронизации нет: Core0 узнаёт о готовом
-// треке по shared::g_song_generation и строит TrackerEngine поверх
-// shared::g_song/g_track_memory.
+// Загрузка и разбор файла целиком на Core1: из ISR записи порта идут
+// только байты команд и данных, сессию и сброс зовёт основной поток, окно
+// BusByteSource ждёт, обслуживая шину и карту. Кросс-ядерной блокирующей
+// синхронизации нет: Core0 узнаёт о готовом треке по номеру поколения песни
+// и строит TrackerEngine поверх песни и арены трека.
 //
 // HostProtocol не потокобезопасен: весь доступ к нему (обработчики шины и
-// session_orchestrator_run) на Core1.
+// цикл сеанса) на Core1.
 
 #include <cinttypes>
 #include <cstdio>
@@ -47,6 +46,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "platform/board_info.h"
 #include "platform/boot_mode.h"
 #include "platform/compiler.h"
 #include "platform/config_flash.h"
@@ -55,9 +55,10 @@
 #include "platform/log_rings.h"
 #include "platform/memory.h"
 #include "platform/mono_time.h"
+#include "platform/psram_tune.h"
 #include "platform/usb_host.h"
+#include "util/log_history.h"
 
-#include "core/config/config_store.h"
 #include "core/memory/track_memory.h"
 
 #include "devices/storage/storage.h"
@@ -66,18 +67,26 @@
 #include "devices/bdi/bdi.h"
 
 #include "player/config/config_page.h"
-#include "player/config/config_apply.h"
 #include "player/config/config_service.h"
-#include "player/config/config_term_service.h"
-#include "player/nav/nav.h"
-#include "player/audio/chain.h"
-#include "player/banks.h"
-#include "player/config.h"
-#include "player/gs/bridge.h"
-#include "player/hal/host_link.h"
-#include "player/protocol/host_protocol.h"
-#include "player/session.h"
-#include "player/shared_state.h"
+#include "player/config/config_store.h"
+#include "player/config/rom_areas.h"
+#include "player/audio/audio_chain.h"
+#include "player/bank/banks.h"
+#include "player/base/config.h"
+#include "player/state/playback.h"
+#include "player/state/track.h"
+
+#include "machine/config/config_apply.h"
+#include "machine/gs/gs_bridge.h"
+#include "machine/hal/host_link.h"
+#include "machine/live/ay_midi_tap.h"
+#include "machine/live/machine_sound.h"
+#include "machine/nav/nav.h"
+#include "machine/protocol/host_protocol.h"
+#include "machine/session/session.h"
+
+#include "setup/config_mode.h"
+#include "setup/config_term_service.h"
 
 #include "wifi/esp_link.h"
 #include "audio/i2s_sink.h"
@@ -114,45 +123,44 @@ constexpr uint32_t kSysClockSettleMs = 20;
 // На 300 МГц UART модуля Wi-Fi не работает.
 constexpr uint32_t kPeriClockDiv = 2;
 
-player::protocol::HostProtocol s_protocol;
+machine::protocol::HostProtocol s_protocol;
 
 // Глобальный объект, а не static внутри main(): локальный static с
 // нетривиальным конструктором даёт guard-код на атомиках и WFE, и вместе с
 // работающим FreeRTOS вешает загрузку молча. Порядок инициализации в одной
 // единице трансляции задан порядком объявления: s_protocol раньше s_orch.
-player::SessionOrchestrator s_orch(s_protocol);
+machine::SessionOrchestrator s_orch(s_protocol);
 
 // Раскладка PSRAM в ядре (ядро собирается и на ПК) рассчитана на
 // чип платы.
-static_assert(psram::kSizeBytes == soundsinth::memory::kPsramChipBytes, "The board PSRAM (PICO_PSRAM_SIZE_BYTES) disagrees with kPsramChipBytes");
+static_assert(rp2350::psram::kSizeBytes == soundsinth::memory::kPsramChipBytes, "The board PSRAM (PICO_PSRAM_SIZE_BYTES) disagrees with kPsramChipBytes");
 
 bool s_boot_held = false; // машина удержана в сбросе с начала загрузки
 bool s_bdi       = false; // Beta Disk платы: решает загрузка, поднимает Core1
 
-// Файлы ПЗУ с карты для конфигуратора: собираются до второго ядра, в
-// страницу ложатся им.
-// Файлы ПЗУ для диалога setup - блок PSRAM, только при загрузке в setup.
-soundsinth::config::ConfigPageFiles* s_rom_files = nullptr;
+// Настройки из блока флеша, без карты: до их разбора, на самой загрузке.
+player::config::Settings flash_settings() {
+    player::config::Settings s;
+    const uint8_t* const page0 = platform::config_flash_view(0);
+    const uint8_t* const page1 = platform::config_flash_view(1);
+    const int cur              = player::config::store_pick(page0, page1);
+    if (cur >= 0) player::config::page_read(cur == 0 ? page0 : page1, s);
+    player::config::settings_clamp(s);
+    return s;
+}
 
-// Держать ли машину в сбросе на загрузке платы. Решается до разбора
-// настроек: вывод сброса настраивается первым делом. При RESET_SIGNAL=0
-// сброс не выдаётся вовсе, и перезапуск по Ctrl+Alt+Del перезапускает
-// только плату. Конфигуратор - исключение: войти в него без сброса машины
-// нельзя. Порядок источников - как у загрузки: запрос прошлой загрузки,
-// перемычка, блок во флеше, умолчания. Настройки с карты разбираются позже
-// и на это решение не влияют: запись их во флеш делает загрузка.
+// Держать ли машину в сбросе на загрузке. Решается до разбора настроек, по
+// запросу прошлой загрузки, перемычке и блоку флеша: настройки с карты не
+// влияют. RESET_SIGNAL=0 - не держать, кроме входа в конфигуратор.
 bool boot_holds_host() {
-    using soundsinth::config::Settings;
     platform::BootRequest req;
     if (platform::boot_request_peek(req) && req.configurator) return true;
     if (platform::boot_jumper_closed()) return true;
-    Settings s;
-    const uint8_t* const page0 = platform::config_flash_view(0);
-    const uint8_t* const page1 = platform::config_flash_view(1);
-    const int cur              = soundsinth::config::store_pick(page0, page1);
-    if (cur >= 0) soundsinth::config::page_read(cur == 0 ? page0 : page1, s);
-    soundsinth::config::settings_clamp(s);
-    return s.reset_signal != 0;
+    return flash_settings().reset_signal != 0;
+}
+
+platform::PsramTiming psram_timing_of(const player::config::Settings& s) {
+    return {player::config::psram_clkdiv_of(s), player::config::psram_rxdelay_of(s, clock_get_hz(clk_sys))};
 }
 
 void reserved_pins_safe_init() {
@@ -160,7 +168,7 @@ void reserved_pins_safe_init() {
     // на промежуточном напряжении и тянуть ток. Обход от Raspberry Pi - входной
     // буфер (IE) выключен и включается только перед чтением. Эти пины не
     // читаются вовсе.
-    for (uint pin : bus::RESERVED_PINS) {
+    for (uint pin : rp2350::hostlink::RESERVED_PINS) {
         gpio_init(pin);
         gpio_set_dir(pin, GPIO_IN);
         gpio_disable_pulls(pin);
@@ -173,45 +181,45 @@ void reserved_pins_safe_init() {
 
     // Значение первым: gpio_init обнуляет выходной регистр, и обратный порядок
     // выдал бы ноль, то есть погасил ПЗУ работающей машины.
-    gpio_init(bus::PIN_ROM_BLK_N);
-    bus::release_host_rom();
-    gpio_set_dir(bus::PIN_ROM_BLK_N, GPIO_OUT);
+    gpio_init(rp2350::hostlink::PIN_ROM_BLK_N);
+    rp2350::hostlink::release_host_rom();
+    gpio_set_dir(rp2350::hostlink::PIN_ROM_BLK_N, GPIO_OUT);
 
-    // Признак ПЗУ TR-DOS - тем же порядком и по той же причине: за ним вход
-    // машины, плавающим его оставлять нельзя.
-    gpio_init(bus::PIN_DOS_N);
-    bus::release_host_trdos();
-    gpio_set_dir(bus::PIN_DOS_N, GPIO_OUT);
+    // Признак ПЗУ TR-DOS - вход с подтяжкой: выходом его делает только
+    // автомат DOS режима TRDOS (setup_dos_drive). У машины со своим Beta Disk
+    // линию ведёт её триггер, и выход платы спорил бы с ним.
+    gpio_init(rp2350::hostlink::PIN_DOS_N);
+    gpio_pull_up(rp2350::hostlink::PIN_DOS_N);
 
     // Хост держится в сбросе всю загрузку МК: RP2350 стартует дольше хоста, и
-    // хост начал бы обращаться к шине до её готовности. bus::release_host_reset()
+    // хост начал бы обращаться к шине до её готовности. rp2350::hostlink::release_host_reset()
     // зовёт session_orchestrator_run(), когда PIO/DMA/IRQ шины настроены.
     // Значение до направления, как у ROM_BLK_N: иначе после gpio_init пин
     // несколько тактов выдавал бы 0, то есть отпускал сброс.
     // При RESET_SIGNAL=0 машина не держится: работает, пока плата грузится.
-    gpio_init(bus::PIN_RESET_N);
+    gpio_init(rp2350::hostlink::PIN_RESET_N);
     s_boot_held = boot_holds_host();
     if (s_boot_held) {
-        bus::assert_host_reset();
+        rp2350::hostlink::assert_host_reset();
     } else {
-        bus::release_host_reset();
+        rp2350::hostlink::release_host_reset();
     }
-    gpio_set_dir(bus::PIN_RESET_N, GPIO_OUT);
+    gpio_set_dir(rp2350::hostlink::PIN_RESET_N, GPIO_OUT);
 
     // NMI - вход, линию ведёт машина. Выход в единице работает встречно: в
     // режиме эмуляции ПЗУ 30-40 тысяч входов в 0x0066 в секунду. Входной
     // буфер погашен (Errata E9).
-    gpio_init(bus::PIN_NMI_N);
-    gpio_set_dir(bus::PIN_NMI_N, GPIO_IN);
-    gpio_disable_pulls(bus::PIN_NMI_N);
-    gpio_set_input_enabled(bus::PIN_NMI_N, false);
+    gpio_init(rp2350::hostlink::PIN_NMI_N);
+    gpio_set_dir(rp2350::hostlink::PIN_NMI_N, GPIO_IN);
+    gpio_disable_pulls(rp2350::hostlink::PIN_NMI_N);
+    gpio_set_input_enabled(rp2350::hostlink::PIN_NMI_N, false);
 }
 
 } // namespace
 
 // Обязательный хук FreeRTOS (configCHECK_FOR_STACK_OVERFLOW=2): без него
 // ссылка не разрешается при линковке. Обработка минимальная:
-// configASSERT -> строка -> bkpt. Крючка отказа выделения нет - нет и кучи.
+// configASSERT -> строка -> bkpt. Хука отказа выделения нет: нет кучи.
 extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char*) {
     configASSERT(0);
 }
@@ -252,6 +260,9 @@ extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return) {
     const uint32_t mmfar              = (cfsr & kCfsrMmarValid) ? scb_hw->mmfar : 0u;
 
     platform::log_go_direct();
+    // Отказ шины в окне PSRAM: запись истории в печати ниже дала бы вложенный
+    // отказ.
+    if ((bfar >> 28) == 1u) util::log_history_attach(nullptr, 0);
 
     char msg[192];
     // Кадр исключения ARM Cortex-M.
@@ -284,10 +295,8 @@ extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return) {
 // это свободная SRAM.
 extern "C" char __end__;
 extern "C" char __HeapLimit;
-// Конец образа во флеше (линкер-скрипт SDK). Нужен сторожу раскладки флеша:
-// доросший образ стёр бы блоки настроек, и первая же запись настроек убила
-// бы гранулу собственного кода - при этом вернув "записано", потому что
-// сверка читает ровно то, что просили записать.
+// Конец образа во флеше: образ, доросший до областей ПЗУ, стёр бы свой код
+// первой же записью ПЗУ, а сверка записи этого не заметит.
 extern "C" char __flash_binary_end;
 
 // Стеки вне задач FreeRTOS, их никто не стережёт: Core1 (SCRATCH_X) и MSP
@@ -352,10 +361,9 @@ void log_boot_reason() {
            static_cast<unsigned>(m33_hw->dhcsr & M33_DHCSR_C_DEBUGEN_BITS));
 }
 
-// Настройки: откуда взяты и что сделано с картой. Строка одна - смотреть
-// её будут при каждом непонятном поведении платы.
+// Настройки: откуда взяты, что сделано с картой, итоговые значения.
 void log_config_boot(const player::config::BootReport& r) {
-    const soundsinth::config::Settings& s = player::config::settings();
+    const player::config::Settings& s = player::config::settings();
     printf("boot: settings %s", r.flash_valid ? "from flash" : "DEFAULTS (no valid block in flash)");
     if (r.file_applied) {
         printf(", set_config.txt: applied %u, unknown %u, invalid %u", static_cast<unsigned>(r.applied), static_cast<unsigned>(r.unknown),
@@ -377,14 +385,12 @@ void log_config_boot(const player::config::BootReport& r) {
            " unmount %u\n",
            static_cast<unsigned>(r.mount_ms), static_cast<unsigned>(r.set_ms), static_cast<unsigned>(r.flash_ms), static_cast<unsigned>(r.save_write_ms),
            static_cast<unsigned>(r.save_rename_ms), static_cast<unsigned>(r.unmount_ms));
-    static const char* const kDiskSys[] = {"none", "divmmc", "trdos"};
-    static_assert(std::size(kDiskSys) == static_cast<size_t>(soundsinth::config::DiskSys::TrDos) + 1u, "a name for every disk system");
-    static const char* const kLiveMidi[] = {"none", "hook", "wire"};
-    static const char* const kMedia[]    = {"sd", "usb", "none"};
-    static_assert(std::size(kMedia) == static_cast<size_t>(soundsinth::config::Media::None) + 1u, "a name for every medium");
-    printf("boot: disk %s, divmmc cards %s %s, z-controller %s, gs %u, live midi %s, reset %u, wifi %u\n", kDiskSys[s.disksys], kMedia[s.divmmc_card1],
-           kMedia[s.divmmc_card2], kMedia[s.zcontroller], static_cast<unsigned>(s.gs), kLiveMidi[s.live_midi], static_cast<unsigned>(s.reset_signal),
-           static_cast<unsigned>(s.wifi));
+    static const char* const kDiskSys[] = {"none", "divmmc", "trdos", "trdos ext bdi"};
+    static_assert(std::size(kDiskSys) == static_cast<size_t>(player::config::DiskSys::TrDosExt) + 1u, "a name for every disk system");
+    static const char* const kMedia[] = {"sd", "usb", "none"};
+    static_assert(std::size(kMedia) == static_cast<size_t>(player::config::Media::None) + 1u, "a name for every medium");
+    printf("boot: disk %s, divmmc cards %s %s, z-controller %s, gs %u, reset %u, wifi %u\n", kDiskSys[s.disksys], kMedia[s.divmmc_card1],
+           kMedia[s.divmmc_card2], kMedia[s.zcontroller], static_cast<unsigned>(s.gs), static_cast<unsigned>(s.reset_signal), static_cast<unsigned>(s.wifi));
     printf("boot: keyboard %u, mouse %u (speed %u), gamepad %u\n", static_cast<unsigned>(s.keyboard_layout), static_cast<unsigned>(s.usb_mouse),
            static_cast<unsigned>(s.mouse_speed), static_cast<unsigned>(s.usb_gamepad));
 }
@@ -411,30 +417,23 @@ void log_boot_clocks() {
            f(QMI_M1_TIMING_SELECT_HOLD_BITS, QMI_M1_TIMING_SELECT_HOLD_LSB));
 }
 
-} // namespace
+// Этапы загрузки. Каждый зовётся из main() один раз и строго по порядку:
+// порядок задан железом (буфер шины, частота, PSRAM, карта, настройки,
+// режим шины, второе ядро).
 
-int main() {
-    // Первым действием: сторож мог включить boot ROM, загрузчик или
-    // отладочная сессия; сами мы watchdog_enable() не вызываем. Снимается
-    // безусловно.
-    watchdog_disable();
-    // Память шины вне .bss, crt0 её не обнуляет; нулевая запись таблицы
-    // портов значит "порт не наш".
-    std::memset(__busmem_start__, 0, static_cast<size_t>(__busmem_end__ - __busmem_start__));
-    // Узор на стек Core0 ниже main - запас в строках "boot: main stack free" и "stack free:".
-    rp2350::stack_paint_below_sp(&__StackBottom);
-    s_boot_start_us = time_us_32();
-    systick_hw->csr = 0; // FreeRTOS перепрограммирует его на Core0 сама
-    // Снять унаследованные от бутрома PendSV и SysTick pending, если есть.
-    scb_hw->icsr = M33_ICSR_PENDSVCLR_BITS | M33_ICSR_PENDSTCLR_BITS;
+// Конфигуратор: решается после настроек, дальше по нему выбираются
+// постоянные блоки, режим шины и задачи Core0.
+bool s_want_config = false;
 
+// Пины в безопасное состояние, напряжение ядра, частоты и UART отладки.
+void clocks_init() {
     gpio_set_dir_in_masked64((1ull << NUM_BANK0_GPIOS) - 1u); // все GPIO во вход
 
     // Буфер шины выключен (OE_N = 1). Значение до направления: после gpio_init
     // выходной регистр ноль, и обратный порядок на миг включил бы буфер.
-    gpio_init(bus::PIN_BUFF_OE_N);
-    gpio_put(bus::PIN_BUFF_OE_N, 1);
-    gpio_set_dir(bus::PIN_BUFF_OE_N, GPIO_OUT);
+    gpio_init(rp2350::hostlink::PIN_BUFF_OE_N);
+    gpio_put(rp2350::hostlink::PIN_BUFF_OE_N, 1);
+    gpio_set_dir(rp2350::hostlink::PIN_BUFF_OE_N, GPIO_OUT);
 
     // Сброс хоста, NMI, блокировка ПЗУ, неиспользуемые пины.
     reserved_pins_safe_init();
@@ -453,6 +452,7 @@ int main() {
     clock_configure_int_divider(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, clock_get_hz(clk_sys), kPeriClockDiv);
 
     stdio_uart_init_full(uart0, kDebugUartBaudRate, kDebugUartTxPin, kDebugUartRxPin);
+    rp2350::log_stdio_to_history();
     // stdio_uart_init_full() включает RX-прерывание UART0_IRQ на этом ядре
     // (Core0). UART только на вывод, прерывание гасится: лишний источник
     // прерываний не нужен.
@@ -462,57 +462,73 @@ int main() {
     // debug_log().
     printf("boot: stdio_init_all + UART(GPIO32/33 @ 115200) done t=%" PRIu32 "ms\n", boot_ms());
     printf("boot: gpio failsafe done t=%" PRIu32 "ms\n", boot_ms());
+}
+
+// PSRAM с таймингом из блока флеша, сторож раскладки флеша, проверка
+// PSRAM и история журнала в её хвосте.
+void psram_init_and_log() {
     // До любых программ в блоке звука: позже база не ставится, а блок с
     // загрузки делит шина.
     rp2350::audio::i2s_sink_set_block_base();
     log_boot_reason();
 #if SOUNDSINTH_DIVMMC_TRACE
     // 128 строк на 115200 - 440 мс, и печать до планировщика блокирующая.
-    bus::divmmc_trace_report();
+    rp2350::hostlink::divmmc_trace_report();
 #endif
 
     // До запуска Core1: Core1 (session_orchestrator_run) должен увидеть
     // готовую PSRAM.
-    psram::psram_init();
-    printf("boot: psram_init done t=%" PRIu32 "ms\n", boot_ms());
+    platform::board_flash_id_read();
+    {
+        const platform::PsramTiming t = psram_timing_of(flash_settings());
+        rp2350::psram::psram_init(t.clkdiv, t.rxdelay);
+    }
+    printf("boot: psram_init done t=%" PRIu32 "ms, flash id %06" PRIX32 "\n", boot_ms(), platform::board_info().flash_id);
 
     log_boot_clocks();
     // Хвост SRAM за .bss, кучи нет.
     printf("boot: SRAM past .bss %u B\n", static_cast<unsigned>(&__HeapLimit - &__end__));
 
-    // Образ обязан кончаться ниже областей своих ПЗУ (за ними настройки);
-    // запас - в журнал.
+    // Образ обязан кончаться ниже областей ПЗУ (за ними настройки); запас -
+    // в журнал.
     {
-        const char* end   = &__flash_binary_end;
-        const char* slots = reinterpret_cast<const char*>(XIP_BASE + SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET);
-        if (end >= slots) panic("the image grew into the ROM slots: writing a ROM would erase its own code");
-        printf("boot: flash before ROM slots %u B\n", static_cast<unsigned>(slots - end));
+        const char* end  = &__flash_binary_end;
+        const char* roms = reinterpret_cast<const char*>(XIP_BASE + SOUNDSINTH_ROM_INDEX_FLASH_OFFSET);
+        if (end > roms) panic("the image grew into the ROM areas: writing a ROM would erase its own code");
+        printf("boot: flash before the ROM areas %u B\n", static_cast<unsigned>(roms - end));
     }
 
     // 256 байт подряд, не весь чип: вопрос один - держит ли PSRAM данные на
-    // текущей частоте (SCK 150 МГц против паспортных 109). Разводку он не
-    // проверяет и не должен: загрузка платы и без того долгая.
-    const uint32_t psram_errors = psram::psram_selftest();
+    // текущей частоте (по умолчанию SCK 100 МГц, по настройке 150 при
+    // паспортных 109). Разводку он не проверяет и не должен: загрузка платы
+    // и без того долгая.
+    const uint32_t psram_errors = rp2350::psram::psram_selftest();
     printf("boot: psram_selftest %s (errors=%" PRIu32 "/%" PRIu32 " words) t=%" PRIu32 "ms\n", psram_errors == 0 ? "PASS" : "FAIL", psram_errors,
-           psram::kSelftestWords, boot_ms());
-
-    // shared::g_track_memory: резидентная арена из статического пула
-    // (platform::resident_storage_acquire) и PSRAM. До всех, кто берёт
-    // буфер сценарием: без неё у сценариев нет арены, и scratch_take
-    // отдаёт nullptr. До multicore_launch_core1: Core1 пользуется ею с
-    // первой загрузки. Дальше только track_memory_reset_for_new_track,
-    // без выделений.
-    soundsinth::memory::track_memory_create(shared::g_track_memory);
-    printf("boot: track_memory_create done t=%" PRIu32 "ms\n", boot_ms());
-
-    // Блочный кэш носителей - в PSRAM: обращений к нему на порядки меньше,
-    // чем к сэмплам, а SRAM дороже. Берётся до первого трека, чтобы лечь с
-    // краю чипа и не разрезать середину.
-    {
-        uint8_t* const blocks = soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, devices::storage::kBlockCacheBytes);
-        devices::storage::storage_attach_block_cache(blocks, devices::storage::kBlockCacheBytes, &platform::psram_write_alias);
-        printf("boot: block cache %" PRIu32 " KB in PSRAM: %s\n", devices::storage::kBlockCacheBytes / 1024u, blocks != nullptr ? "yes" : "NO ROOM");
+           rp2350::psram::kSelftestWords, boot_ms());
+    // LOG=0 - журнал только в историю в памяти, UART молчит.
+    rp2350::log_uart_enable(flash_settings().log != 0);
+    // История журнала - хвост PSRAM мимо кэша: переживает перезагрузку платы
+    // (вход в конфигуратор, отказ), её сохраняет TOOLS.
+    if (psram_errors == 0) {
+        // Зона образов ПЗУ - тоже мимо кэша: конфигуратор пишет, загрузка
+        // после перезагрузки читает.
+        player::config::rom_stage_attach(reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)) +
+                                         soundsinth::memory::kRomStageOffset);
+        const bool kept              = util::log_history_attach(reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)) +
+                                                                    soundsinth::memory::kLogHistoryOffset,
+                                                                soundsinth::memory::kLogHistoryBytes);
+        const util::LogHistoryInfo h = util::log_history_info();
+        debug_logf("boot: ==== board start; log history %s: %" PRIu32 " KB of text in %" PRIu32 " blocks, next block %" PRIu32 ", lost %" PRIu32 " B\n",
+                   kept ? "kept" : "new", h.text / 1024u, h.blocks, h.seq, h.lost);
     }
+}
+
+// Арена трека и первое обращение к носителю.
+void memory_and_storage_init() {
+    // Арена трека - до запуска Core1 и до всех, кто берёт временный буфер:
+    // без неё буфер не выдаётся (nullptr).
+    soundsinth::memory::track_memory_create(player::state::g_track_memory);
+    printf("boot: track_memory_create done t=%" PRIu32 "ms\n", boot_ms());
 
     // Носитель нужен и Z-Controller, и DivMMC. На Core0 до
     // multicore_launch_core1: единственное обращение Core0 к носителю.
@@ -522,250 +538,334 @@ int main() {
     // Буфер сектора не на стеке: стек Core0 до планировщика 4 КБ
     // (PICO_STACK_SIZE). Буфер упаковки паттернов трека до первой загрузки
     // свободен, а арена пуста - место на сектор есть заведомо.
-    {
-        uint8_t* const sector =
-            soundsinth::memory::scratch_take(shared::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector, devices::storage::kSectorBytes);
-        static_assert(devices::storage::kSectorBytes <= soundsinth::memory::kBootSectorBytes);
-        devices::storage::storage_boot_check(sector);
-        soundsinth::memory::scratch_leave(shared::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector);
-    }
+    uint8_t* const sector =
+        soundsinth::memory::scratch_take(player::state::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector, devices::storage::kSectorBytes);
+    static_assert(devices::storage::kSectorBytes <= soundsinth::memory::kBootSectorBytes);
+    devices::storage::storage_boot_check(sector);
+    soundsinth::memory::scratch_leave(player::state::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector);
     printf(" t=%" PRIu32 "ms\n", boot_ms());
+}
 
-    // Настройки: два блока флеша плюс файлы на карте. До банка, потому что
-    // банк монтирует том для себя и держит его открытым, а записи на карту
-    // настройкам нужны свои. До подъёма шины и второго ядра: запись во
-    // флеш на время стирания отнимает XIP.
-    const player::config::BootReport boot = player::config::config_boot(shared::g_track_memory.scratch);
+// Настройки: два блока флеша плюс файлы на карте. До банка, потому что
+// банк монтирует том для себя и держит его открытым, а записи на карту
+// настройкам нужны свои. До подъёма шины и второго ядра: запись во
+// флеш на время стирания отнимает XIP.
+player::config::BootReport settings_boot() {
+    const player::config::BootReport boot = player::config::config_boot(player::state::g_track_memory.scratch);
     log_config_boot(boot);
+    // Настройки с карты могли сменить тайминг PSRAM: второе ядро ещё не
+    // поднято, читать её некому.
+    if (const platform::PsramTiming t = psram_timing_of(player::config::settings()); !(t == platform::psram_timing())) {
+        platform::psram_timing_set(t);
+        printf("boot: PSRAM timing from the card settings: clkdiv %u, rxdelay %u\n", static_cast<unsigned>(t.clkdiv), static_cast<unsigned>(t.rxdelay));
+    }
+    return boot;
+}
+
+// Постоянные блоки. В конфигураторе - начало арены: треков в нём нет, и
+// меню работает при неисправной PSRAM.
+uint8_t* boot_take(uint32_t bytes) {
+    if (!s_want_config) return soundsinth::memory::psram_take_permanent(player::state::g_track_memory.psram, bytes);
+    return static_cast<uint8_t*>(soundsinth::memory::arena_keep(player::state::g_track_memory.resident, bytes, soundsinth::memory::kArenaBaseAlign));
+}
+
+// Блоки PSRAM рабочего режима: кэш носителей и кольцо приёма Wi-Fi.
+void work_blocks_reserve() {
+    // Блочный кэш носителей - в PSRAM: обращений к нему на порядки
+    // меньше, чем к сэмплам, а SRAM дороже. Берётся до первого трека,
+    // чтобы лечь с краю чипа и не разрезать середину. Конфигуратору
+    // скорость не нужна, и запись на карту не идёт через PSRAM.
+    uint8_t* const blocks = soundsinth::memory::psram_take_permanent(player::state::g_track_memory.psram, devices::storage::kBlockCacheBytes);
+    devices::storage::storage_attach_block_cache(blocks, devices::storage::kBlockCacheBytes, &platform::psram_write_alias);
+    printf("boot: block cache %" PRIu32 " KB in PSRAM: %s\n", devices::storage::kBlockCacheBytes / 1024u, blocks != nullptr ? "yes" : "NO ROOM");
 
     // Кольцо приёма Wi-Fi: модуль шлёт ответ без ожидания.
     if (player::config::settings().wifi != 0) {
-        uint8_t* const ring = soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, rp2350::wifi::kLinkBlockBytes);
-        rp2350::wifi::esp_link_attach(ring);
+        uint8_t* const ring = soundsinth::memory::psram_take_permanent(player::state::g_track_memory.psram, rp2350::wifi::kLinkBlockBytes);
+        rp2350::wifi::esp_link_attach(ring, rp2350::wifi::kBodyRingBytes);
         printf("boot: wifi receive ring %" PRIu32 " KB in PSRAM: %s\n", rp2350::wifi::kBodyRingBytes / 1024u, ring != nullptr ? "yes" : "no");
     }
-    printf("boot: settings parsed t=%" PRIu32 "ms\n", boot_ms());
-    player::config::config_apply(player::config::settings());
+}
+
+// Конфигуратор: память меню, утилит и терминала AT, машина в сброс.
+void configurator_reserve(const player::config::BootReport& boot, bool jumper) {
+    debug_logf("boot: configurator (%s)\n", boot.configurator ? "key" : (jumper ? "jumper" : "open.gui"));
+    // Выбранное в прошлом заходе без сохранения не прошивается.
+    player::config::rom_stage_drop();
+    // Меню конфигуратора на плате - тоже только здесь.
+    setup::config_term_reserve(boot_take(setup::config_term_mem_bytes()));
+    // Утилита USB HID TEST: копии дескрипторов и отчётов - только здесь.
+    rp2350::usb::hid_diag_attach(boot_take(rp2350::usb::hid_diag_bytes()));
+    // Терминал AT держит своё в кольце приёма: к сети модуль в этом
+    // режиме не ходит.
+    rp2350::wifi::esp_link_attach(boot_take(rp2350::wifi::kToolsBlockBytes), rp2350::wifi::kToolsRingBytes);
+    // Сброс машины - и при RESET_SIGNAL=0: без него в конфигуратор не войти.
+    // Приглашение с карты известно только здесь - машину держим с этого места.
+    rp2350::hal::host_signals_allow_reset(true);
+    rp2350::hostlink::assert_host_reset();
+}
+
+// Настройки - устройствам; режим конфигуратора или сброс машины под DivMMC.
+void settings_apply(const player::config::BootReport& boot, bool jumper) {
+    // Признак конфигуратора - до применения настроек: config_apply по нему
+    // берёт геймпад и мышь при любых USB_GAMEPAD и USB_MOUSE.
+    if (s_want_config) rp2350::hostlink::config_rom_set_enabled(true);
+    machine::config::config_apply(player::config::settings());
     // /WAIT через SIO - только при Wi-Fi; в TR-DOS вывод берёт автомат
     // port_join_hold.
-    if (player::config::settings().wifi != 0) bus::wait_line_init();
+    if (player::config::settings().wifi != 0) rp2350::hostlink::wait_line_init();
     // Сброс по F12 и Ctrl+Alt+Del - только при RESET_SIGNAL != 0.
     rp2350::hal::host_signals_allow_reset(player::config::settings().reset_signal != 0);
-    // Конфигуратор настроек - режим загрузки, и решается он здесь, до
-    // выбора режима шины. Входа три: запрос от клавиш Win+F12, перемычка на
-    // плате и файл-приглашение на карте.
-    const bool jumper      = platform::boot_jumper_closed();
-    const bool want_config = boot.configurator || jumper || boot.gui_invite;
-    if (want_config) {
-        debug_logf("boot: configurator (%s)\n", boot.configurator ? "key" : (jumper ? "jumper" : "open.gui"));
-        // Ключ дисковой системы не спрашивается: подстановка нужна любой
-        // машине, в том числе той, у которой своя (DISKSYS=NONE).
-        bus::config_rom_set_enabled(true);
-        // Файлы ПЗУ для диалога выбора - сейчас: дальше карта у второго ядра.
-        void* const files = soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, sizeof(soundsinth::config::ConfigPageFiles));
-        if (files != nullptr) {
-            s_rom_files = new (files) soundsinth::config::ConfigPageFiles{};
-            player::config::rom_files_scan(shared::g_track_memory.scratch, *s_rom_files);
-        }
-        debug_logf("boot: configurator ROM files %u\n", s_rom_files != nullptr ? static_cast<unsigned>(s_rom_files->count) : 0u);
-        // Меню конфигуратора на плате - тоже PSRAM и тоже только здесь.
-        player::config::config_term_reserve(soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, player::config::config_term_mem_bytes()));
-        // Утилита USB HID TEST: копии дескрипторов и отчётов - только здесь.
-        rp2350::usb::hid_diag_attach(soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, rp2350::usb::hid_diag_bytes()));
-        // Инструменты модуля Wi-Fi держат своё в кольце приёма: без сети оно
-        // свободно, а при выключенном Wi-Fi его ещё нет.
-        if (player::config::settings().wifi == 0) {
-            rp2350::wifi::esp_link_attach(soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, rp2350::wifi::kLinkBlockBytes));
-        }
-        // Сброс машины обязателен даже при RESET_SIGNAL=0: иначе войти
-        // можно было бы только снятием питания, а это явное действие
-        // пользователя, а не самоуправство платы. Приглашение с карты
-        // известно только здесь - машину держим с этого места.
-        rp2350::hal::host_signals_allow_reset(true);
-        bus::assert_host_reset();
-    } else if (!s_boot_held && soundsinth::config::divmmc_selected(player::config::settings())) {
+    if (s_want_config) {
+        configurator_reserve(boot, jumper);
+    } else if (!s_boot_held && player::config::divmmc_selected(player::config::settings())) {
         // DivMMC выбран файлом с карты, а по блоку флеша машину не держали:
         // без сброса она уже стоит в своём ПЗУ, и эмуляция встала бы под
         // работающую машину. RESET_SIGNAL при DivMMC всегда 1.
         debug_log("boot: settings from the card need a machine reset (DISKSYS=DIVMMC), holding it\n");
-        bus::assert_host_reset();
+        rp2350::hostlink::assert_host_reset();
     }
 
-    // Карты HID - в PSRAM и только когда хост будет поднят (условие host_init).
-    if (want_config || soundsinth::config::usb_host_used(player::config::settings())) {
-        rp2350::usb::maps_attach(soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, rp2350::usb::maps_bytes()));
+    // Карты HID - только когда хост будет поднят.
+    if (s_want_config || player::config::usb_host_used(player::config::settings())) {
+        rp2350::usb::maps_attach(boot_take(rp2350::usb::maps_bytes()));
     }
+}
 
-    // Режим шины - до подъёма Core1: он решает, кто захватывает автоматы PIO.
+// Режим шины - до подъёма Core1: он решает, кто захватывает автоматы PIO.
+void bus_mode_select() {
     const uint8_t disksys = player::config::settings().disksys;
-    const bool trdos      = disksys == static_cast<uint8_t>(soundsinth::config::DiskSys::TrDos);
-    bus::rom_emu_set_enabled(want_config || disksys == static_cast<uint8_t>(soundsinth::config::DiskSys::DivMmc));
+    const bool trdos      = player::config::trdos_selected(player::config::settings());
+    // EXT BDI: DOS_N ведёт триггер Beta Disk машины, вывод платы - вход.
+    const bool ext = disksys == static_cast<uint8_t>(player::config::DiskSys::TrDosExt);
+    // DivMMC - только с прошитым ПЗУ: встроенного нет, без него машина идёт
+    // своим ПЗУ.
+    const bool divmmc     = disksys == static_cast<uint8_t>(player::config::DiskSys::DivMmc);
+    const bool divmmc_rom = divmmc && player::config::rom_image(platform::RomArea::Divmmc) != nullptr;
+    if (divmmc && !divmmc_rom) printf("boot: DISKSYS=DIVMMC, but no DivMMC ROM is flashed (configurator, ROM IMAGES) - DivMMC off\n");
+    // Конфигуратору эмуляция ПЗУ нужна при любом DISKSYS.
+    rp2350::hostlink::rom_emu_set_enabled(s_want_config || divmmc_rom);
     // Своё ПЗУ - из области флеша, пустая область оставляет ПЗУ машины.
     // DOS у него свой, триггер TR-DOS не нужен.
     bool pentagon = false;
-    if (const uint32_t slot = soundsinth::config::custom_rom_slot(player::config::settings()); slot != 0u && !bus::rom_emu_enabled()) {
-        static_assert(bus::kPentagonRomBytes == platform::kRomSlotBytes, "a custom ROM is one flash slot");
-        const uint8_t* image = platform::rom_slot_view(slot - 1u);
-        pentagon             = bus::pentagon_rom_load(image);
+    if (const uint32_t slot = player::config::custom_rom_slot(player::config::settings()); slot != 0u && !rp2350::hostlink::rom_emu_enabled()) {
+        static_assert(rp2350::hostlink::kPentagonRomBytes == platform::kRomSlotBytes, "a custom ROM is one flash slot");
+        const uint8_t* image = player::config::rom_image(static_cast<platform::RomArea>(static_cast<uint32_t>(platform::RomArea::Slot1) + slot - 1u));
+        pentagon             = image != nullptr && rp2350::hostlink::pentagon_rom_load(image);
         printf("boot: ROM slot %u: %s\n", static_cast<unsigned>(slot), pentagon ? "loaded" : "empty, the machine ROM stays");
     }
     // Beta Disk платы: в конфигураторе не поднимается; со своим ПЗУ пока
-    // тоже - удержание /WAIT есть только у склейщика режима TR-DOS. PSRAM
+    // тоже - /WAIT держит только автомат портов режима TR-DOS. PSRAM
     // дисководов и навигатора - до треков.
-    const bool bdi_wanted = !want_config && trdos;
+    const bool bdi_wanted = !s_want_config && trdos;
     if (bdi_wanted && pentagon) printf("boot: beta disk needs ROM=BOARD for now, off\n");
-    const auto psram = [](uint32_t bytes) { return soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, bytes); };
-    s_bdi            = bdi_wanted && !pentagon && devices::bdi::bdi_reserve(psram) && player::nav::nav_reserve(psram);
+    const auto psram = [](uint32_t bytes) { return soundsinth::memory::psram_take_permanent(player::state::g_track_memory.psram, bytes); };
+    s_bdi            = bdi_wanted && !pentagon && devices::bdi::bdi_reserve(psram) && machine::nav::nav_reserve(psram);
     if (bdi_wanted && !pentagon && !s_bdi) printf("boot: bdi - no PSRAM for the drives\n");
-    bus::pentagon_rom_set_enabled(pentagon, trdos);
+    rp2350::hostlink::pentagon_rom_set_enabled(pentagon, trdos && !ext);
     // Beta Disk платы берёт DOS от того же триггера: он же включает ПЗУ TR-DOS
     // машины, когда своего ПЗУ нет.
-    bus::trdos_set_enabled(!want_config && trdos && !pentagon);
-    bus::nav_set_enabled(s_bdi);
-    // Сброс машины по тишине на M1 - всегда, какой бы ни была настройка
-    // сброса: и кнопку машины, и свой сброс плата должна видеть одинаково.
-    // С DivMMC, своим ПЗУ и TR-DOS места нет: pio0 занят; своё ПЗУ и TR-DOS
-    // считают M1 на PWM.
-    bus::reset_watch_set_enabled(!bus::rom_emu_enabled() && !pentagon && !bus::trdos_enabled());
+    rp2350::hostlink::trdos_set_enabled(!s_want_config && trdos && !pentagon, ext);
+    devices::bdi::bdi_set_ext(ext);
+    rp2350::hostlink::nav_set_enabled(s_bdi);
+    // Сторож сброса по тишине на M1 - при любой настройке сброса, только в
+    // режиме одних портов: с DivMMC pio0 занят, своё ПЗУ и TR-DOS считают M1
+    // на PWM сами.
+    rp2350::hostlink::reset_watch_set_enabled(!rp2350::hostlink::rom_emu_enabled() && !pentagon && !rp2350::hostlink::trdos_enabled());
+}
 
+// На кольца лога - до запуска Core1: иначе до старта планировщика оба ядра
+// печатали бы напрямую и строки перемешивались. Строки копятся в кольце до
+// появления потребителя.
+void log_rings_start() {
     printf("boot: main stack free %" PRIu32 " of %u B\n", rp2350::stack_unpainted_bytes(&__StackBottom, &__StackTop),
            static_cast<unsigned>((&__StackTop - &__StackBottom) * sizeof(uint32_t)));
 
-    // На кольца лога - до запуска Core1: иначе до старта планировщика оба ядра
-    // печатали бы напрямую и строки перемешивались. Строки копятся в кольце до
-    // появления потребителя.
-    // Кольца - в PSRAM: 16 КБ SRAM рабочей прошивке нужнее.
-    platform::log_rings_attach(soundsinth::memory::psram_take_permanent(shared::g_track_memory.psram, 2u * debug_ring::kRingBytes), debug_ring::kRingBytes);
+    // Кольца - в PSRAM: 16 КБ SRAM рабочей прошивке нужнее. В конфигураторе - в арене.
+    platform::log_rings_attach(boot_take(2u * platform::debug_ring::kRingBytes), platform::debug_ring::kRingBytes);
     platform::log_use_rings();
+    if (s_want_config) {
+        debug_logf("boot: configurator memory %u B at the arena start, PSRAM unused\n", static_cast<unsigned>(player::state::g_track_memory.resident.keep));
+    }
+}
 
-    // Core1 - шина целиком: irq_set_exclusive_handler()/irq_set_enabled()
-    // регистрируют прерывания PIO на вызывающем ядре, поэтому шина
-    // поднимается отсюда, и не раньше psram_init(): в прямом режиме QMI флеш
-    // XIP недоступен, а с ним код обработчиков во флеше. Не возвращается.
-    rp2350::hal::boot_save_init();
-    multicore_launch_core1([]() {
-        rp2350::stack_paint_below_sp(&__StackOneBottom);
-        // Эмуляция ПЗУ поднимается первой: она захватывает автоматы PIO по явным
-        // номерам, шина плагина берёт свои следом.
-        if (bus::rom_emu_enabled()) {
-            bus::rom_emu_init();
-            debug_log("core1: DivMMC on, ROM emulated\n");
-        }
-        // Страница настроек заполняется до того, как машина выйдет из
-        // сброса: ПЗУ стартует раньше, чем плата успела бы ответить на
-        // команду, и отдельной команды "прочитать" поэтому нет.
-        if (bus::config_rom_enabled() && player::config::config_term_begin(bus::config_rom_page(), s_rom_files)) {
-            debug_log("config: terminal page, the menu runs on the board\n");
-        } else if (bus::config_rom_enabled()) {
-            // Без памяти меню ПЗУ не дождётся страницы и скажет, что плата молчит.
-            debug_log("config: no PSRAM for the menu\n");
-        }
+// Core1: страница конфигуратора до выхода машины из сброса.
+void core1_config_page() {
+    // Страница настроек заполняется до того, как машина выйдет из
+    // сброса: ПЗУ стартует раньше, чем плата успела бы ответить на
+    // команду, и отдельной команды "прочитать" поэтому нет.
+    if (rp2350::hostlink::config_rom_enabled() && setup::config_term_begin(rp2350::hostlink::config_rom_page())) {
+        debug_log("config: terminal page, the menu runs on the board\n");
+    } else if (rp2350::hostlink::config_rom_enabled()) {
+        // Без памяти меню ПЗУ не дождётся страницы и скажет, что плата молчит.
+        debug_log("config: no memory for the menu\n");
+    }
+}
 
-        hostlink::init(s_protocol, player::session_orchestrator_callbacks(s_orch));
-        // Автомат карты свой у каждой стороны, общий только носитель.
-        //
-        // Выключенные настройками карты DivMMC и Z-Controller портов не
-        // занимают: на машине со своим интерфейсом карты два устройства на
-        // одном чтении дали бы столкновение на шине. При DISKSYS=DIVMMC
-        // одна из карт включена всегда (settings_clamp).
-        const soundsinth::config::Settings& cfg = player::config::settings();
-        const bool card1                        = soundsinth::config::device_on(cfg.divmmc_card1);
-        const bool card2                        = soundsinth::config::device_on(cfg.divmmc_card2);
-        if (card1 || card2) {
-            devices::divmmc_card::divmmc_card_init(card1, card2);
-            debug_logf("core1: divmmc cards %u %u on 0xE7/0xEB\n", static_cast<unsigned>(card1), static_cast<unsigned>(card2));
-        }
-        if (soundsinth::config::device_on(cfg.zcontroller)) {
-            devices::zcontroller::zcontroller_init();
-            debug_log("core1: z-controller on 0x57/0x77\n");
-        } else {
-            debug_log("core1: z-controller disabled by settings\n");
-        }
-        // Beta Disk: код автомата ВГ93 и обработчиков - из флеша в банки 8-15
-        // ОЗУ DivMMC (без DivMMC свободны), за ним BdiHost.
-        if (s_bdi) {
-            const auto code = static_cast<size_t>(__bdi_code_end__ - __bdi_code_start__);
-            std::memcpy(__bdi_code_start__, __bdi_code_source__, code);
-            // Код записан данными: выборка команд - только после записи.
-            __dsb();
-            __isb();
-            uint8_t* const free_at = __bdi_code_end__;
-            const bool ok          = devices::bdi::bdi_start(free_at, static_cast<size_t>(&bus_divmmc_ram[0][0] + sizeof(bus_divmmc_ram) - free_at));
-            debug_logf("core1: beta disk %s, code %u B in banks\n", ok ? "on" : "FAILED", static_cast<unsigned>(code));
-        }
-        // Эмуляция General Sound на родных портах 0xBB/0xB3 (наш протокол на
-        // 0x63/0x67). Регистрация портов после инициализации шины, как у
-        // остальных; выключенная настройками, она портов не занимает, и
-        // машина её не видит.
-        // Живой AY/YM: включается до первой записи в порт, на шину не
-        // отвечает - только слушает.
-        player::live_chips_configure(true);
-        if (player::config::settings().gs != 0) {
-            player::gs::bridge_init();
-        } else {
-            debug_log("gs: disabled by settings\n");
-        }
-        // USB-хост - последним: прерывание регистрируется на вызывающем
-        // ядре, и приоритет ему ставится ниже всех шинных. Виток крутит
-        // цикл сеанса.
-        //
-        // В конфигураторе - всегда: управление с клавиатуры USB, даже если
-        // она выключена в настройках. В обычном режиме - только когда USB
-        // кому-то нужен: виток стека занимает цикл Core1. Без стека вход в конфигуратор - перемычкой или
-        // файлом-приглашением на карте.
-        if (platform::config_rom_active() || soundsinth::config::usb_host_used(player::config::settings())) {
-            rp2350::usb::host_init();
-        } else {
-            debug_log("usb: host not started - no USB consumer in settings\n");
-        }
-
-        // Банк .mid: файл на карте (до 113 МБ), иначе регион флеша (15 МБ, по
-        // XIP). Где он лежит, знает только раскладка прошивки.
-        //
-        // Здесь, а не на Core0 до запуска этого ядра: чтение таблиц с карты -
-        // сотни миллисекунд, и ждать их незачем. USB к этому месту поднят, а
-        // перечисление двигается витком стека между кусками чтения. Трека
-        // нет, и распределитель PSRAM видит одно ядро. При RESET_SIGNAL=0
-        // машина уже работает.
-        debug_logf("core1: opening banks t=%" PRIu32 " ms\n", platform::mono_ms());
-        player::banks_open(reinterpret_cast<const uint8_t*>(XIP_BASE + SOUNDSINTH_BANK_FLASH_OFFSET), PICO_FLASH_SIZE_BYTES - SOUNDSINTH_BANK_FLASH_OFFSET);
-        debug_logf("core1: banks opened t=%" PRIu32 " ms\n", platform::mono_ms());
-        // Будильник холостого витка - до сеанса: его захват гасит
-        // прерывания, а дальше шина уже живая.
-        player::hal::idle_wait_init();
-        debug_log("core1: bus PIO/DMA/IRQ ready, entering session_orchestrator_run\n");
-        player::session_orchestrator_run(s_orch);
-    });
-
-    // Core0 с этой точки - ядро FreeRTOS синтезатора.
-    // log_task - единственный, кто трогает UART после старта планировщика.
-    // Приоритет как у app_task, ниже рендера
-    // (SOUNDSINTH_RENDER_TASK_PRIORITY = IDLE+2): лог не отбирает время у
-    // звука.
-    // Место обеих задач статическое: кучи у ядра нет, нехватка SRAM должна
-    // быть ошибкой компоновки, а не отказом выделения на старте.
+// Core1: устройства машины на портах шины - карты, Beta Disk, живые чипы, GS.
+void core1_devices_init() {
+    // Автомат карты свой у каждой стороны, общий только носитель.
     //
-    // Цикл звука - 1024 слова, 4 КБ: трогает до 1696 Б. Журнал - 768 слов,
-    // 3 КБ: худший путь печати около 1210 Б (session_log_stats), путь отказа
-    // (configASSERT под debug_log) около 1390 - запас больше двух раз.
-    // Проверять строкой "stack free:".
+    // Выключенные настройками карты DivMMC и Z-Controller портов не
+    // занимают: на машине со своим интерфейсом карты два устройства на
+    // одном чтении дали бы столкновение на шине. При DISKSYS=DIVMMC
+    // одна из карт включена всегда.
+    const player::config::Settings& cfg = player::config::settings();
+    const bool card1                    = player::config::device_on(cfg.divmmc_card1);
+    const bool card2                    = player::config::device_on(cfg.divmmc_card2);
+    if (card1 || card2) {
+        devices::divmmc_card::divmmc_card_init(card1, card2);
+        debug_logf("core1: divmmc cards %u %u on 0xE7/0xEB\n", static_cast<unsigned>(card1), static_cast<unsigned>(card2));
+    }
+    if (player::config::device_on(cfg.zcontroller)) {
+        devices::zcontroller::zcontroller_init();
+        debug_log("core1: z-controller on 0x57/0x77\n");
+    } else {
+        debug_log("core1: z-controller disabled by settings\n");
+    }
+    // Beta Disk: код автомата ВГ93 и обработчиков - из флеша в банки 8-15
+    // ОЗУ DivMMC (без DivMMC свободны), за ним BdiHost.
+    if (s_bdi) {
+        const auto code = static_cast<size_t>(__bdi_code_end__ - __bdi_code_start__);
+        std::memcpy(__bdi_code_start__, __bdi_code_source__, code);
+        // Код записан данными: выборка команд - только после записи.
+        __dsb();
+        __isb();
+        uint8_t* const free_at = __bdi_code_end__;
+        const bool ok          = devices::bdi::bdi_start(free_at, static_cast<size_t>(&bus_divmmc_ram[0][0] + sizeof(bus_divmmc_ram) - free_at));
+        debug_logf("core1: beta disk %s, code %u B in banks\n", ok ? "on" : "FAILED", static_cast<unsigned>(code));
+    }
+    // Живой AY/YM: включается до первой записи в порт, на шину не
+    // отвечает - только слушает.
+    machine::live::live_chips_configure(true);
+    // General Sound на портах 0xBB/0xB3; выключенный настройкой портов не
+    // занимает. В конфигураторе не нужен: машина в нашем ПЗУ.
+    if (platform::config_rom_active()) {
+        debug_log("gs: not in the configurator\n");
+    } else if (player::config::settings().gs != 0) {
+        machine::gs::bridge_init(&machine::serve_without_wait);
+    } else {
+        debug_log("gs: disabled by settings\n");
+    }
+}
+
+// Core1: USB-хост и банк .mid.
+void core1_usb_and_banks() {
+    // USB-хост - после шины: прерывание ставится на этом ядре ниже шинных. В
+    // конфигураторе - всегда (управление клавиатурой USB), иначе - только когда
+    // USB нужен настройкам: виток стека занимает цикл Core1.
+    if (platform::config_rom_active() || player::config::usb_host_used(player::config::settings())) {
+        rp2350::usb::host_init();
+    } else {
+        debug_log("usb: host not started - no USB consumer in settings\n");
+    }
+
+    // Банк .mid: файл на карте (до 113 МБ), иначе область флеша (15 МБ, XIP).
+    // Здесь, а не на Core0: чтение таблиц с карты - сотни мс, перечисление USB
+    // идёт между кусками чтения. В конфигураторе треков нет.
+    if (!platform::config_rom_active()) {
+        debug_logf("core1: opening banks t=%" PRIu32 " ms\n", platform::mono_ms());
+        // Долгое чтение банка с карты: Z-Controller не ждёт.
+        player::bank::banks_set_service(&devices::zcontroller::zcontroller_tick);
+        player::bank::banks_open(reinterpret_cast<const uint8_t*>(XIP_BASE + SOUNDSINTH_BANK_FLASH_OFFSET),
+                                 PICO_FLASH_SIZE_BYTES - SOUNDSINTH_BANK_FLASH_OFFSET);
+        debug_logf("core1: banks opened t=%" PRIu32 " ms\n", platform::mono_ms());
+    }
+}
+
+// Core1 - шина целиком. Не возвращается.
+void core1_main() {
+    rp2350::stack_paint_below_sp(&__StackOneBottom);
+    // Эмуляция ПЗУ поднимается первой: она захватывает автоматы PIO по явным
+    // номерам, шина плагина берёт свои следом.
+    if (rp2350::hostlink::rom_emu_enabled()) {
+        rp2350::hostlink::rom_emu_init();
+        debug_log("core1: DivMMC on, ROM emulated\n");
+    }
+    core1_config_page();
+    rp2350::hostlink::init(s_protocol, machine::session_orchestrator_callbacks(s_orch));
+    core1_devices_init();
+    core1_usb_and_banks();
+    // Будильник холостого витка - до сеанса: его захват гасит
+    // прерывания, а дальше шина уже живая.
+    machine::hal::idle_wait_init();
+    debug_log("core1: bus PIO/DMA/IRQ ready, entering session_orchestrator_run\n");
+    machine::session_set_config_mode(&setup::config_mode_serve);
+    machine::session_orchestrator_run(s_orch);
+}
+
+// Core0 с этой точки - ядро FreeRTOS синтезатора. Не возвращается.
+void core0_scheduler_run() {
+    // log_task - единственный писатель UART после старта планировщика,
+    // приоритет ниже рендера. Стеки статические: кучи у ядра нет. Цикл звука
+    // трогает до 1696 Б из 4 КБ, журнал - до 1390 Б из 3 КБ (путь configASSERT).
     static StackType_t s_log_stack[768];
     static StaticTask_t s_log_tcb;
     static StackType_t s_app_stack[1024];
     static StaticTask_t s_app_tcb;
     xTaskCreateStatic(rp2350::log_task, "log_task", std::size(s_log_stack), nullptr, tskIDLE_PRIORITY + 1, s_log_stack, &s_log_tcb);
-    TaskHandle_t app = xTaskCreateStatic(player::audio_chain_task, "app_task", std::size(s_app_stack), nullptr, tskIDLE_PRIORITY + 1, s_app_stack, &s_app_tcb);
+    // Звук машины на шине - рядом с треком: эффекты GS и живые чипы.
+    player::audio::audio_chain_set_machine(machine::live::bus_machine_sound());
+#if SOUNDSINTH_WITH_MIDI
+    // Живой MIDI - с порта A AY, отводом записей шины.
+    player::live::set_input(machine::live::ay_tap_input());
+#endif
+    TaskHandle_t app =
+        xTaskCreateStatic(player::audio::audio_chain_task, "app_task", std::size(s_app_stack), nullptr, tskIDLE_PRIORITY + 1, s_app_stack, &s_app_tcb);
     rp2350::log_task_set_app_handle(app);
     // Wi-Fi: приём UART1 и задача связи, тоже на Core0.
     // В конфигураторе задача модуля ведёт его инструменты и к сети не
     // подключается.
-    if (want_config) {
+    if (s_want_config) {
         rp2350::wifi::esp_link_start_tools();
     } else if (player::config::settings().wifi != 0) {
         rp2350::wifi::esp_link_start(player::config::settings());
     }
     debug_log("boot: app_task created, entering FreeRTOS scheduler (Core0)\n");
     vTaskStartScheduler(); // никогда не возвращается
+}
+
+} // namespace
+
+int main() {
+    // Первым действием: сторож мог включить boot ROM, загрузчик или
+    // отладочная сессия; сами мы watchdog_enable() не вызываем. Снимается
+    // безусловно.
+    watchdog_disable();
+    // Память шины вне .bss, crt0 её не обнуляет; нулевая запись таблицы
+    // портов значит "порт не наш".
+    std::memset(__busmem_start__, 0, static_cast<size_t>(__busmem_end__ - __busmem_start__));
+    // Узор на стек Core0 ниже main - запас в строках "boot: main stack free" и "stack free:".
+    rp2350::stack_paint_below_sp(&__StackBottom);
+    s_boot_start_us = time_us_32();
+    systick_hw->csr = 0; // FreeRTOS перепрограммирует его на Core0 сама
+    // Снять унаследованные от бутрома PendSV и SysTick pending, если есть.
+    scb_hw->icsr = M33_ICSR_PENDSVCLR_BITS | M33_ICSR_PENDSTCLR_BITS;
+
+    clocks_init();
+    psram_init_and_log();
+    memory_and_storage_init();
+    const player::config::BootReport boot = settings_boot();
+
+    // Конфигуратор настроек - режим загрузки, и решается он здесь, до
+    // выбора режима шины. Входа три: запрос от клавиш Win+F12, перемычка на
+    // плате и файл-приглашение на карте.
+    const bool jumper = platform::boot_jumper_closed();
+    s_want_config     = boot.configurator || jumper || boot.gui_invite;
+    if (!s_want_config) work_blocks_reserve();
+    printf("boot: settings parsed t=%" PRIu32 "ms\n", boot_ms());
+
+    settings_apply(boot, jumper);
+    bus_mode_select();
+    log_rings_start();
+
+    // Core1 - шина целиком: irq_set_exclusive_handler()/irq_set_enabled()
+    // регистрируют прерывания PIO на вызывающем ядре, поэтому шина
+    // поднимается отсюда, и не раньше psram_init(): в прямом режиме QMI флеш
+    // XIP недоступен, а с ним код обработчиков во флеше.
+    rp2350::hal::boot_save_init();
+    multicore_launch_core1(&core1_main);
+    core0_scheduler_run();
 
     for (;;) {
     } // недостижимо

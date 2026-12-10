@@ -5,10 +5,11 @@
 #include <cstring>
 #include <vector>
 
-#include "player/protocol/host_frame.h"
-#include "player/protocol/host_protocol.h"
+#include "machine/protocol/host_frame.h"
+#include "machine/protocol/host_protocol.h"
+#include "machine/protocol/track_meta.h"
 
-using namespace player::protocol;
+using namespace machine::protocol;
 
 namespace {
 
@@ -1318,6 +1319,20 @@ void test_transport_request_is_taken_once() {
     CHECK(p.take_transport_request() == TransportOp::SeekForward);
     h.command(HostProtocol::kHcTransport, static_cast<uint8_t>(TransportOp::SeekBackward));
     CHECK(p.take_transport_request() == TransportOp::SeekBackward);
+
+    // Громкость - своя ячейка: пауза следом её не затирает. Шаг 0 и чужие
+    // разряды - мимо.
+    using machine::protocol::kVolumeAutoBit;
+    using machine::protocol::kVolumeOp;
+    h.command(HostProtocol::kHcTransport, kVolumeOp | kVolumeAutoBit | 4);
+    h.command(HostProtocol::kHcTransport, static_cast<uint8_t>(TransportOp::PauseToggle));
+    CHECK_EQ(p.take_volume_request(), kVolumeOp | kVolumeAutoBit | 4);
+    CHECK_EQ(p.take_volume_request(), 0);
+    CHECK(p.take_transport_request() == TransportOp::PauseToggle);
+    h.command(HostProtocol::kHcTransport, kVolumeOp);
+    h.command(HostProtocol::kHcTransport, kVolumeOp | 0x10 | 3);
+    CHECK_EQ(p.take_volume_request(), 0);
+    CHECK(p.take_transport_request() == TransportOp::None);
 }
 
 // Конфигуратор: чем кончить работу.
@@ -1483,7 +1498,44 @@ void test_track_meta_drops_rest() {
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStNone));
 }
 
+// Метаданные: у MP3 числа - битрейт, частота, каналы; у модуля чипа
+// внутри файла - строка 0x18: где он и чем упакован.
+void test_track_meta_audio_and_found() {
+    using namespace machine::protocol;
+    uint8_t out[HostProtocol::kTrackMetaBytes];
+    TrackMeta mp3;
+    std::memcpy(mp3.format, "MP3", 3);
+    mp3.klass    = kClassAudio;
+    mp3.audio[0] = 128;
+    mp3.audio[1] = 44100;
+    mp3.audio[2] = 2;
+    CHECK(track_meta_frame(&mp3, 0, out));
+    CHECK_EQ(out[0], kMetaFormat);
+    CHECK(track_meta_frame(&mp3, 1, out));
+    CHECK_EQ(out[0], static_cast<uint8_t>(kMetaParams | HostProtocol::kTrackMetaLast));
+    CHECK_EQ(out[1], 0xFB);
+    const uint8_t numbers[12] = {0x28, 0x01, 0, 0, 0x00, 0x41, 0x04, 0, 0x02, 0, 0, 0};
+    CHECK(std::memcmp(out + 2, numbers, sizeof(numbers)) == 0);
+    CHECK(!track_meta_frame(&mp3, 2, out));
+
+    TrackMeta chip;
+    std::memcpy(chip.format, "PT3", 3);
+    chip.klass = kClassChip;
+    std::snprintf(chip.found, sizeof(chip.found), "AT #1A2B, PACKED BY Hrust 1");
+    CHECK(track_meta_frame(&chip, 2, out)); // формат, чип MUSICA, место
+    CHECK_EQ(out[0], kMetaFound);
+    CHECK_EQ(out[1], 0x0F);
+    CHECK(std::memcmp(out + 2, "AT #1A2B, PACKED", 16) == 0);
+    CHECK(track_meta_frame(&chip, 3, out));
+    CHECK_EQ(out[0], static_cast<uint8_t>(kMetaFound | HostProtocol::kTrackMetaLast));
+    CHECK_EQ(out[1], 0xFA);
+    CHECK(std::memcmp(out + 2, " BY Hrust 1", 11) == 0);
+    chip.found[0] = 0; // модуль - весь файл: строки нет
+    CHECK(!track_meta_frame(&chip, 2, out));
+}
+
 void run_host_protocol_tests() {
+    test_track_meta_audio_and_found();
     test_track_meta_order();
     test_track_meta_after_file_info();
     test_track_meta_drops_rest();

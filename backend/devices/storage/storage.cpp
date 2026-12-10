@@ -10,10 +10,9 @@
 #include "platform/hot_path.h"
 #include "platform/log.h"
 
-#include "core/util/le_bytes.h"
+#include "util/le_bytes.h"
 
 #include "devices/hal/media.h"
-#include "devices/sd/card_protocol.h" // sd::sd_card_log_handshake
 #include "devices/storage/fat_layout.h"
 #include "devices/storage/storage_host.h"
 
@@ -26,7 +25,7 @@ namespace {
 // ассоциативный: при одном писателе и быстром носителе выигрыш меньше
 // цены лишнего состояния, промах стоит чтения сектора с носителя.
 //
-// Кэш общий для обоих клиентов, поэтому он здесь, а не в эмуляторе. Но
+// Кэш общий для всех клиентов, поэтому он здесь, а не в эмуляторе. Но
 // носитель у строки свой: когда хосту досталась флешка, а плате карта,
 // один и тот же номер сектора значит на них разное.
 
@@ -46,13 +45,11 @@ CacheLine& line_for(uint32_t lba) {
 }
 
 // Попадания и промахи по сторонам: нулевая - плата, дальше хозяева
-// эмуляторов. Кэш один на всех и строк в нём мало, а носители у
-// сторон разные: без раздельного счёта не видно, толкают ли они друг
-// друга и стоит ли заводить каждой свой.
+// эмуляторов.
 inline constexpr uint8_t kStatBoard = 0;
 inline constexpr uint8_t kStatSides = kEmulatorCount + 1u;
 
-inline uint8_t stat_side_of(sd::SdOwner owner) {
+inline uint8_t stat_side_of(SdOwner owner) {
     return static_cast<uint8_t>(static_cast<uint8_t>(owner) + 1u);
 }
 uint32_t s_hits[kStatSides]   = {};
@@ -68,14 +65,14 @@ hal::Medium s_emulator_medium[kEmulatorCount] = {hal::Medium::Card, hal::Medium:
 
 inline constexpr uint32_t kMediumCount = 2;
 static_assert(static_cast<uint32_t>(hal::Medium::Usb) < kMediumCount, "writer lock is indexed by medium");
-std::atomic<uint8_t> s_writer[kMediumCount] = {{static_cast<uint8_t>(sd::SdOwner::None)}, {static_cast<uint8_t>(sd::SdOwner::None)}};
+std::atomic<uint8_t> s_writer[kMediumCount] = {{static_cast<uint8_t>(SdOwner::None)}, {static_cast<uint8_t>(SdOwner::None)}};
 std::atomic<uint32_t> s_writes_denied{0};
+// Записи, которые могли переложить файлы. Пишет только цикл Core1.
+uint32_t s_changes[kMediumCount] = {};
 
-// Чужой номер (None) получает носитель DivMMC, а не отказ. Здесь это
-// безопасно: номер приходит от автомата эмулятора, а не с шины, и ответ -
-// только носитель, не чужой обмен. У эмулятора карты подмена отдала бы
-// обмен соседней стороне, и там чужой номер - отказ.
-hal::Medium medium_of(sd::SdOwner owner) {
+// Чужой номер (None) - носитель DivMMC, а не отказ: номер приходит от
+// автомата эмулятора, не с шины, и отдаётся только носитель.
+hal::Medium medium_of(SdOwner owner) {
     const uint8_t i = static_cast<uint8_t>(owner);
     return s_emulator_medium[i < kEmulatorCount ? i : 0u];
 }
@@ -84,13 +81,12 @@ hal::Medium medium_of(sd::SdOwner owner) {
 // хозяина.
 constexpr hal::Medium kBoardMedium = hal::Medium::Card;
 
-// Пропуск хоста вперёд (storage_set_host_yield). s_yielding - повторно не
-// входить: хост читает обычным путём, но обслуживание шины могло бы позвать
-// фоновое.
 SectorWrittenFn s_sector_written = nullptr;
-hal::WaitServiceFn s_host_yield  = nullptr;
-void* s_host_yield_user          = nullptr;
-bool s_yielding                  = false;
+// Пропуск хоста вперёд. s_yielding - не входить повторно: обслуживание
+// шины из пропуска могло бы позвать фоновое чтение.
+hal::WaitServiceFn s_host_yield = nullptr;
+void* s_host_yield_user         = nullptr;
+bool s_yielding                 = false;
 
 // Единица арбитража - сектор: перед каждым обращением фонового клиента к
 // носителю. Раза на страницу распаковщика мало: между ними f_lseek читает
@@ -149,14 +145,13 @@ struct Block {
 Block s_blocks[kBlockMediumCount][kBlocksPerMedium];
 uint32_t s_block_clock = 0;
 
-// Буфер снаружи. Нет буфера - нет и блочного кэша. Алиас записи у платы -
-// psram_write_alias: адрес мимо кэша XIP, строки кэша при этом
-// сбрасываются. Читать его только через writable.
+// Буфер снаружи; нет буфера - нет блочного кэша. Писать в него только
+// через writable: у платы запись в PSRAM идёт мимо кэша XIP.
 uint8_t* s_block_buf                       = nullptr;
 platform::WriteAliasFn s_block_write_alias = nullptr;
 
 // Заказ предвыборки по носителю: блок, который стоит подтянуть, пока хост
-// жуёт нынешний. База ноль значит "заказа нет" - блок с базой ноль
+// забирает нынешний. База ноль значит "заказа нет" - блок с базой ноль
 // заказывать незачем, его читают при подъёме.
 constexpr uint32_t kNoPrefetch              = 0;
 uint32_t s_prefetch_base[kBlockMediumCount] = {};
@@ -285,7 +280,7 @@ bool storage_init() {
     blocks_drop_all();
     // Замок писателя живёт до перезагрузки, а это и есть её начало.
     for (std::atomic<uint8_t>& w : s_writer) {
-        w.store(static_cast<uint8_t>(sd::SdOwner::None), std::memory_order_relaxed);
+        w.store(static_cast<uint8_t>(SdOwner::None), std::memory_order_relaxed);
     }
     const bool ok    = hal::media_init();
     s_media_gen_seen = hal::media_state_generation();
@@ -301,13 +296,11 @@ uint32_t storage_sector_count() {
 }
 
 namespace {
-// side - сторона счётчиков: kStatBoard или stat_side_of(хозяин). Одна
-// копия на всех вызывающих: встроенная, она стояла в SRAM дважды.
+// side - сторона счётчиков: kStatBoard или stat_side_of(хозяин). Не встраивается:
+// одна копия в SRAM на всех вызывающих.
 SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t lba, uint8_t* dst, bool background, uint8_t side) {
-    // Признак - из снимка в SRAM, а не у драйвера: проверка стоит ДО
-    // поиска в кэше, то есть даже попадание платило бы дорогой во флеш
-    // через протокол карты или стек USB. За заказом хоста в это время
-    // стоит Z80.
+    // Наличие носителя - из снимка в SRAM: проверка идёт до кэша, и запрос
+    // к драйверу во флеше замедлял бы и попадание, а заказа хоста ждёт Z80.
     follow_media_generation();
     const hal::MediaState& st = hal::media_state(m);
     if (dst == nullptr || !st.present || lba >= st.sectors) return false;
@@ -341,7 +334,7 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
         s_blocks[mi][bi].used = ++s_block_clock;
         std::memcpy(dst, block_data(mi, bi) + (lba - base) * kSectorBytes, kSectorBytes);
         // Дошли до второй половины блока - заказать следующий. Читают
-        // подряд, и пока машина жуёт остаток этого, следующий успеет
+        // подряд, и пока машина забирает остаток этого, следующий успеет
         // приехать: 8 КБ через IN это около двадцати пяти миллисекунд, а
         // блок с флешки - семь.
         if (lba - base >= size / 2u && base + 2u * size <= st.sectors && block_find(mi, base + size) == kBlocksPerMedium) {
@@ -361,12 +354,9 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
 
     if (background) yield_to_host();
     if (!hal::media_read(m, lba, dst)) return false;
-    // Фоновое чтение в кэш не кладётся. Банк читается подряд длинными
-    // кусками: каждые kLines секторов вымывали бы весь кэш, и таблица FAT
-    // с каталогом, ради которых он и заведён, во время игры .mid с банком
-    // с карты лежали бы вымытыми. Попаданий сам фоновый клиент не теряет -
-    // при чтении подряд их у него нет по построению (замер платы: 5
-    // попаданий на 880 промахов).
+    // Фоновое чтение в кэш не кладётся: банк читается подряд и вымывал бы
+    // FAT и каталог. У самого фонового попаданий нет (замер платы: 5 на 880
+    // промахов).
     if (!background) cache_put(lba, m, dst);
     return true;
 }
@@ -376,19 +366,19 @@ bool SOUNDSINTH_HOT_PATH(storage_read_background)(uint32_t lba, uint8_t* dst) {
     return read_from(kBoardMedium, lba, dst, true, kStatBoard);
 }
 
-void storage_set_emulator_medium(sd::SdOwner owner, hal::Medium m) {
+void storage_set_emulator_medium(SdOwner owner, hal::Medium m) {
     const uint8_t i = static_cast<uint8_t>(owner);
     if (i < kEmulatorCount) s_emulator_medium[i] = m;
 }
 
-hal::Medium storage_emulator_medium(sd::SdOwner owner) {
+hal::Medium storage_emulator_medium(SdOwner owner) {
     return medium_of(owner);
 }
 
-// Из снимка: его читают опрос Z-Controller и сверка на каждом витке цикла
+// Из снимка: его читают опрос Z-Controller и сверка на каждом проходе цикла
 // Core1, а числа меняются считанные разы за работу.
 SOUNDSINTH_HOT_PATH_ATTR("storage_emulator_state")
-const hal::MediaState& storage_emulator_state(sd::SdOwner owner) {
+const hal::MediaState& storage_emulator_state(SdOwner owner) {
     return hal::media_state(medium_of(owner));
 }
 
@@ -416,7 +406,7 @@ SOUNDSINTH_NOINLINE bool prefetch_medium(uint32_t mi) {
 void storage_prefetch_step() {
     if (s_block_buf == nullptr) return;
     follow_media_generation();
-    // По одному заказу за виток и по кругу носителей: оба читают подряд, и
+    // По одному заказу за проход и по кругу носителей: оба читают подряд, и
     // отдавать предпочтение одному не за что.
     for (uint32_t mi = 0; mi < kBlockMediumCount; ++mi) {
         if (prefetch_medium(mi)) return;
@@ -429,7 +419,7 @@ void storage_prefetch_step_board() {
     prefetch_medium(medium_index(kBoardMedium));
 }
 
-bool SOUNDSINTH_HOT_PATH(storage_emulator_read)(sd::SdOwner owner, uint32_t lba, uint8_t* dst) {
+bool SOUNDSINTH_HOT_PATH(storage_emulator_read)(SdOwner owner, uint32_t lba, uint8_t* dst) {
     return read_from(medium_of(owner), lba, dst, false, stat_side_of(owner));
 }
 
@@ -480,19 +470,44 @@ bool storage_tool_read(hal::Medium m, uint32_t lba, uint8_t* dst) {
 }
 
 bool storage_tool_write(hal::Medium m, uint32_t lba, const uint8_t* src) {
+    ++s_changes[static_cast<uint8_t>(m)];
     return write_to(m, lba, src);
 }
 
-bool storage_write(sd::SdOwner owner, uint32_t lba, const uint8_t* src) {
-    // Носитель тот же, что у чтения этого хозяина: иначе машина
-    // пишет на одну сторону, а перечитывает с другой.
-    return write_to(medium_of(owner), lba, src);
+bool storage_image_write(hal::Medium m, uint32_t lba, const uint8_t* src) {
+    return write_to(m, lba, src);
 }
 
-bool SOUNDSINTH_HOT_PATH(storage_claim_writer)(sd::SdOwner owner) {
+uint32_t storage_changes(hal::Medium m) {
+    return s_changes[static_cast<uint8_t>(m)];
+}
+
+namespace {
+constexpr hal::Medium kToolMedium[kMediumCount] = {hal::Medium::Card, hal::Medium::Usb};
+bool tool_rd(void* user, uint32_t lba, uint8_t* dst) {
+    return storage_tool_read(*static_cast<const hal::Medium*>(user), lba, dst);
+}
+bool tool_wr(void* user, uint32_t lba, const uint8_t* src) {
+    return storage_tool_write(*static_cast<const hal::Medium*>(user), lba, src);
+}
+} // namespace
+
+hal::SectorIo storage_tool_io(hal::Medium m) {
+    return hal::SectorIo{&tool_rd, &tool_wr, const_cast<hal::Medium*>(&kToolMedium[static_cast<uint8_t>(m)])};
+}
+
+bool storage_write(SdOwner owner, uint32_t lba, const uint8_t* src) {
+    // Носитель тот же, что у чтения этого хозяина: иначе машина
+    // пишет на одну сторону, а перечитывает с другой.
+    const hal::Medium m = medium_of(owner);
+    ++s_changes[static_cast<uint8_t>(m)];
+    return write_to(m, lba, src);
+}
+
+bool SOUNDSINTH_HOT_PATH(storage_claim_writer)(SdOwner owner) {
     std::atomic<uint8_t>& w = s_writer[static_cast<uint8_t>(medium_of(owner))];
     const auto who          = static_cast<uint8_t>(owner);
-    auto expected           = static_cast<uint8_t>(sd::SdOwner::None);
+    auto expected           = static_cast<uint8_t>(SdOwner::None);
     if (w.compare_exchange_strong(expected, who, std::memory_order_relaxed)) return true;
     if (expected == who) return true;
     s_writes_denied.fetch_add(1, std::memory_order_relaxed);
@@ -501,12 +516,12 @@ bool SOUNDSINTH_HOT_PATH(storage_claim_writer)(sd::SdOwner owner) {
 
 void storage_release_writers() {
     for (std::atomic<uint8_t>& w : s_writer) {
-        w.store(static_cast<uint8_t>(sd::SdOwner::None), std::memory_order_relaxed);
+        w.store(static_cast<uint8_t>(SdOwner::None), std::memory_order_relaxed);
     }
 }
 
-sd::SdOwner storage_writer(hal::Medium m) {
-    return static_cast<sd::SdOwner>(s_writer[static_cast<uint8_t>(m)].load(std::memory_order_relaxed));
+SdOwner storage_writer(hal::Medium m) {
+    return static_cast<SdOwner>(s_writer[static_cast<uint8_t>(m)].load(std::memory_order_relaxed));
 }
 
 uint32_t storage_writes_denied() {
@@ -548,7 +563,7 @@ void log_partitions(const uint8_t* sector) {
         if (type == 0) continue;
         any = true;
         debug_logf(" [%u] type 0x%02X, from sector %" PRIu32 ", %" PRIu32 " MB;", static_cast<unsigned>(i), static_cast<unsigned>(type),
-                   soundsinth::util::le32(e + kMbrEntryFirstSector), soundsinth::util::le32(e + kMbrEntrySectorCount) / kSectorsPerMb);
+                   util::le32(e + kMbrEntryFirstSector), util::le32(e + kMbrEntrySectorCount) / kSectorsPerMb);
     }
     if (any) return;
     debug_log(" TABLE EMPTY -- card is not partitioned");
@@ -561,8 +576,6 @@ void log_partitions(const uint8_t* sector) {
 
 bool storage_boot_check(uint8_t* sector) {
     const bool ok = storage_init();
-    // Рукопожатие само не печатает: его зовёт и переинициализация.
-    sd::sd_card_log_handshake();
     debug_logf("boot: storage_init %s", ok ? "PASS" : "FAIL");
     if (!ok) return false;
     const bool rd = sector != nullptr && read_from(kBoardMedium, 0, sector, false, kStatBoard);

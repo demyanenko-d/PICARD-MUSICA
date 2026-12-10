@@ -16,7 +16,6 @@
 
 #include "core/model/song.h"
 #include "core/memory/psram_store.h"
-#include "player/config.h"
 
 namespace player::load {
 

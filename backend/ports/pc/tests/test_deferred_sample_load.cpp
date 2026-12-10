@@ -22,12 +22,12 @@
 #include <vector>
 
 #include "core/codec/loop_unroll.h"
-#include "core/codec/pack_file_pcm.h"
-#include "core/formats/it.h"
-#include "core/formats/mod.h"
-#include "core/formats/s3m.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/tracker/pack_file_pcm.h"
+#include "core/tracker/it.h"
+#include "core/tracker/mod.h"
+#include "core/tracker/s3m.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "player/load/progressive_loader.h"
 #include "player/load/sample_prefetch.h"
 #include "player/load/session_loader.h"
@@ -43,19 +43,19 @@ std::vector<uint8_t> read_whole_file(const char* path) {
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-using song_compare::collect_sample_bytes;
+using pc::tests::collect_sample_bytes;
 
 // Загрузчики - четыре независимые пары функций с одинаковой сигнатурой,
 // поэтому тест параметризуется указателями, а не шаблоном.
 struct FormatOps {
-    bool (*load)(formats::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
-    bool (*load_sample_pcm)(formats::ByteSource, memory::TrackMemory&, const soundsinth::model::Song&, uint16_t, const char**);
+    bool (*load)(io::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
+    bool (*load_sample_pcm)(io::ByteSource, memory::TrackMemory&, const soundsinth::model::Song&, uint16_t, const char**);
 };
 
-const FormatOps kIt{&formats::it::load, &formats::it::load_sample_pcm};
-const FormatOps kS3m{&formats::s3m::load, &formats::s3m::load_sample_pcm};
-const FormatOps kXm{&formats::xm::load, &formats::xm::load_sample_pcm};
-const FormatOps kMod{&formats::mod::load, &formats::mod::load_sample_pcm};
+const FormatOps kIt{&tracker::it::load, &tracker::it::load_sample_pcm};
+const FormatOps kS3m{&tracker::s3m::load, &tracker::s3m::load_sample_pcm};
+const FormatOps kXm{&tracker::xm::load, &tracker::xm::load_sample_pcm};
+const FormatOps kMod{&tracker::mod::load, &tracker::mod::load_sample_pcm};
 
 void check_reverse_order_matches_eager(const FormatOps& ops, const char* path) {
     const std::vector<uint8_t> bytes = read_whole_file(path);
@@ -70,7 +70,7 @@ void check_reverse_order_matches_eager(const FormatOps& ops, const char* path) {
     memory::track_memory_create(mem_ref);
     soundsinth::model::Song song_ref;
     {
-        formats::MemoryByteSource src(bytes.data(), size);
+        io::MemoryByteSource src(bytes.data(), size);
         const char* err = nullptr;
         const bool ok   = ops.load(src.as_byte_source(), mem_ref, song_ref, &err, false);
         CHECK(ok);
@@ -87,7 +87,7 @@ void check_reverse_order_matches_eager(const FormatOps& ops, const char* path) {
     memory::TrackMemory mem_rev;
     memory::track_memory_create(mem_rev);
     soundsinth::model::Song song_rev;
-    formats::MemoryByteSource src_rev(bytes.data(), size);
+    io::MemoryByteSource src_rev(bytes.data(), size);
     {
         const char* err = nullptr;
         CHECK(ops.load(src_rev.as_byte_source(), mem_rev, song_rev, &err, false));
@@ -164,7 +164,7 @@ void check_metadata_only_then_planned_order(const char* path) {
     memory::track_memory_create(mem_ref);
     soundsinth::model::Song song_ref;
     {
-        formats::MemoryByteSource src(bytes.data(), size);
+        io::MemoryByteSource src(bytes.data(), size);
         player::load::SessionLoadResult load;
         CHECK(player::load::run_session_load(src.as_byte_source(), mem_ref, song_ref, load));
     }
@@ -172,7 +172,7 @@ void check_metadata_only_then_planned_order(const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), size);
+    io::MemoryByteSource src(bytes.data(), size);
     player::load::SessionLoadResult load;
     CHECK(player::load::run_session_load(src.as_byte_source(), mem, song, load, /*metadata_only=*/true));
     const player::load::TrackFormat format = load.format;
@@ -251,7 +251,7 @@ void check_all_samples_load(const FormatOps& ops, const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), size);
+    io::MemoryByteSource src(bytes.data(), size);
     {
         const char* err = nullptr;
         const bool ok   = ops.load(src.as_byte_source(), mem, song, &err, /*metadata_only=*/true);
@@ -302,7 +302,7 @@ void test_every_sample_loads_standalone() {
 }
 } // namespace
 
-// Song между загрузками переиспользуется (на плате - shared::g_song):
+// Song между загрузками переиспользуется (на плате - player::state::g_song):
 // поля прошлого трека, которые новый загрузчик не пишет, обязаны
 // сброситься, иначе MOD после .mid играл бы с лимитером, а после IT - с
 // ChnVol, выключенными каналами и сведением ModPlug.
@@ -323,7 +323,7 @@ void test_session_load_resets_song() {
     song.channel_pan[1]      = 3;
     song.channel_muted       = ~uint64_t(0);
     song.channel_surround    = ~uint64_t(0);
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     player::load::SessionLoadResult load;
     CHECK(player::load::run_session_load(src.as_byte_source(), mem, song, load));
     CHECK(!song.limiter_enabled);
@@ -353,7 +353,7 @@ void test_session_load_resets_song() {
     for (soundsinth::model::Song* s : {&clean, &dirty}) {
         memory::TrackMemory m;
         memory::track_memory_create(m);
-        formats::MemoryByteSource ss(s3m.data(), static_cast<uint32_t>(s3m.size()));
+        io::MemoryByteSource ss(s3m.data(), static_cast<uint32_t>(s3m.size()));
         player::load::SessionLoadResult r;
         CHECK(player::load::run_session_load(ss.as_byte_source(), m, *s, r));
         memory::track_memory_destroy(m);
@@ -369,7 +369,7 @@ void test_session_load_resets_song() {
 // Источник, считающий прочитанные байты: отказ по месту обязан обойтись
 // без чтения сэмпла (у WC чтение и повтор - перемотка файла).
 struct CountingSource {
-    formats::ByteSource inner;
+    io::ByteSource inner;
     uint32_t read_bytes = 0;
     static uint32_t read(void* self, void* dst, uint32_t n) {
         auto* c             = static_cast<CountingSource*>(self);
@@ -385,7 +385,7 @@ struct CountingSource {
         auto* c = static_cast<CountingSource*>(self);
         return c->inner.size(c->inner.self);
     }
-    formats::ByteSource as_byte_source() { return {this, &read, &seek, &size}; }
+    io::ByteSource as_byte_source() { return {this, &read, &seek, &size}; }
 };
 
 // Оценка места до чтения (resident_pages) равна взятым страницам у каждого
@@ -399,7 +399,7 @@ void check_pages_estimate(const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource msrc(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource msrc(bytes.data(), static_cast<uint32_t>(bytes.size()));
     CountingSource src{msrc.as_byte_source()};
     player::load::SessionLoadResult load;
     CHECK(player::load::run_session_load(src.as_byte_source(), mem, song, load, /*metadata_only=*/true));
@@ -411,7 +411,7 @@ void check_pages_estimate(const char* path) {
         const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         if (!player::load::load_track_sample(load.format, src.as_byte_source(), mem, song, i)) continue;
         const uint32_t taken = free_before - memory::psram_free_page_count(mem.psram);
-        CHECK_EQ(taken, soundsinth::model::resident_pages(sd.resident_encoding, sd.length_samples));
+        CHECK_EQ(taken, soundsinth::codec::resident_pages(sd.resident_encoding, sd.length_samples));
         ++checked;
         if (big < 0 || sd.length_samples > song.samples[big].length_samples) big = i;
     }
@@ -420,7 +420,7 @@ void check_pages_estimate(const char* path) {
         const soundsinth::model::SampleDescriptor& sd = song.samples[big];
         memory::SampleCacheEntry* e                   = memory::sample_cache_find(mem.sample_cache, static_cast<uint16_t>(big));
         if (e != nullptr) memory::sample_cache_evict(mem.sample_cache, mem.psram, e);
-        const uint32_t need = soundsinth::model::resident_pages(sd.resident_encoding, sd.length_samples);
+        const uint32_t need = soundsinth::codec::resident_pages(sd.resident_encoding, sd.length_samples);
         while (memory::psram_free_page_count(mem.psram) > need - 1u) {
             if (memory::psram_alloc_page(mem.psram) == memory::kPageChainEnd) break;
         }
@@ -428,7 +428,7 @@ void check_pages_estimate(const char* path) {
         const uint32_t read_before = src.read_bytes;
         const char* why            = nullptr;
         CHECK(!player::load::load_track_sample(load.format, src.as_byte_source(), mem, song, static_cast<uint16_t>(big), &why));
-        CHECK(why != nullptr && std::strcmp(why, soundsinth::model::kPsramFull) == 0);
+        CHECK(why != nullptr && std::strcmp(why, soundsinth::tracker::kPsramFull) == 0);
         CHECK_EQ(src.read_bytes, read_before);
         CHECK_EQ(memory::psram_free_page_count(mem.psram), free_before);
     }
@@ -464,7 +464,7 @@ void check_plan_from_duration_pass(const char* path) {
     std::vector<uint16_t> ref_first(player::load::kProgressiveMaxSamples);
     uint16_t ref_count = 0;
     {
-        formats::MemoryByteSource src(bytes.data(), size);
+        io::MemoryByteSource src(bytes.data(), size);
         player::load::SessionLoadResult load;
         CHECK(player::load::run_session_load(src.as_byte_source(), mem_ref, song_ref, load, true));
         const player::load::PlaybackPlan p =
@@ -480,7 +480,7 @@ void check_plan_from_duration_pass(const char* path) {
     static soundsinth::model::Song song;
     std::vector<uint16_t> got(3u * player::load::kProgressiveMaxSamples);
     {
-        formats::MemoryByteSource src(bytes.data(), size);
+        io::MemoryByteSource src(bytes.data(), size);
         player::load::SessionLoadResult load;
         player::load::UseMap map;
         CHECK(player::load::run_session_load(src.as_byte_source(), mem, song, load, true, player::load::plan_arrays_in(got.data()), &map));
@@ -513,7 +513,7 @@ void check_plan_from_duration_pass(const char* path) {
             // те же.
             const std::vector<uint32_t> before(map.words, map.words + player::load::use_map_bytes(map) / 4u);
             for (uint16_t s = 0; s < song.sample_count; ++s) {
-                formats::MemoryByteSource ss(bytes.data(), size);
+                io::MemoryByteSource ss(bytes.data(), size);
                 (void)player::load::load_track_sample(load.format, ss.as_byte_source(), mem, song, s);
             }
             CHECK(std::equal(before.begin(), before.end(), map.words));

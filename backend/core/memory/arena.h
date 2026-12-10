@@ -2,8 +2,7 @@
 #pragma once
 
 // Линейный распределитель без освобождения отдельных объектов,
-// сбрасывается целиком. Память под него даёт платформа
-// (platform::resident_storage_acquire).
+// сбрасывается целиком. Память под него даёт платформа.
 
 #include <cstddef>
 #include <cstdint>
@@ -24,23 +23,21 @@ struct Arena {
     uint8_t* base   = nullptr;
     size_t capacity = 0;
     size_t offset   = 0;
-    // Сверху того же пула вниз растут временные сценарии трека
-    // (TrackScratch): буфер упаковщика паттернов, перепаковка PCM, линии
-    // ревербератора. Арена не заходит за эту границу, сценарий - за
-    // offset; встретились - отказ, а не молчаливая порча.
-    //
-    // capacity - пока сценария нет.
+    // Сверху того же пула вниз растут временные буферы трека (TrackScratch).
+    // Встреча с ареной - отказ, а не порча. capacity - пока буфера нет.
     size_t floor = 0;
-    // Пик занятого пула за трек: метаданные плюс сценарий, который стоял в
-    // тот момент. Отвечает на вопрос "сколько на самом деле нужно": сумма
-    // максимумов по отдельности завышена, они не всегда совпадают по времени.
+    // Пик занятого пула за трек (метаданные плюс временный буфер в тот
+    // момент): сумма максимумов завышена.
     size_t peak = 0;
     // Начало пула, которое сброс не трогает: память того, что живёт дольше
     // трека (живые чипы). Берётся через arena_keep.
     size_t keep = 0;
+    // Верх пула, отданный на время трека окну сменного кода
+    // (arena_hold_top): capacity на это время меньше, сброс возвращает.
+    size_t held = 0;
 };
 
-// Отметить занятое: зовут после каждой выдачи, и арены, и сценария.
+// Отметить занятое: зовут после каждой выдачи, и арены, и временного буфера.
 inline void arena_note_peak(Arena& arena) {
     const size_t busy = arena.offset + (arena.capacity - arena.floor);
     if (busy > arena.peak) arena.peak = busy;
@@ -54,15 +51,26 @@ void* arena_alloc(Arena& arena, size_t size, size_t align);
 // новый трек. Только пока в арене нет метаданных трека; nullptr - они уже
 // есть или места нет.
 void* arena_keep(Arena& arena, size_t size, size_t align);
-// Сброс на новый трек: и метаданные, и граница сценария. К этому моменту
-// движок прошлого трека снесён, значит и его сценарий мёртв - иначе
-// граница осталась бы заниженной навсегда, и арена не выросла бы обратно.
+// Сброс на новый трек: метаданные выше keep, граница временного буфера и
+// окно сменного кода. Движок прошлого трека к этому моменту снесён.
 inline void arena_reset(Arena& arena) {
-    arena.offset = arena.keep;
-    arena.floor  = arena.capacity;
-    arena.peak   = 0;
+    arena.capacity += arena.held;
+    arena.held      = 0;
+    arena.offset    = arena.keep;
+    arena.floor     = arena.capacity;
+    arena.peak      = 0;
 }
-// Сколько осталось между ареной и занятым сценарием.
+// Отдать верх пула до сброса на новый трек. false - там уже лежат метаданные
+// или временный буфер.
+inline bool arena_hold_top(Arena& arena, size_t bytes) {
+    if (arena.held != 0) return true;
+    if (arena.floor != arena.capacity || arena.offset + bytes > arena.capacity) return false;
+    arena.capacity -= bytes;
+    arena.floor     = arena.capacity;
+    arena.held      = bytes;
+    return true;
+}
+// Сколько осталось между ареной и занятым временным буфером.
 inline size_t arena_free(const Arena& arena) {
     return arena.floor > arena.offset ? arena.floor - arena.offset : 0;
 }

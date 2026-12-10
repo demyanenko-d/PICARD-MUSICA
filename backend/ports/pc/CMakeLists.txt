@@ -54,12 +54,16 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../platform    ${CMAKE_BINARY_DI
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../lib/fatfs   ${CMAKE_BINARY_DIR}/lib_fatfs)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../lib/hidparser ${CMAKE_BINARY_DIR}/lib_hidparser)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ymfm    ${CMAKE_BINARY_DIR}/lib_ymfm)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../lib/minimp3 ${CMAKE_BINARY_DIR}/lib_minimp3)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../util       ${CMAKE_BINARY_DIR}/util)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core       ${CMAKE_BINARY_DIR}/core)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../devices     ${CMAKE_BINARY_DIR}/devices)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../net         ${CMAKE_BINARY_DIR}/net)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../player      ${CMAKE_BINARY_DIR}/player)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../machine     ${CMAKE_BINARY_DIR}/machine)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../setup       ${CMAKE_BINARY_DIR}/setup)
 # Счётчики цены для тестов (обходы цепочки страниц); в прошивке их нет.
-target_compile_definitions(soundsinth_core PUBLIC SOUNDSINTH_TEST_COUNTERS=1)
+target_compile_definitions(soundsinth_core_common PUBLIC SOUNDSINTH_TEST_COUNTERS=1)
 
 include(FetchContent)
 
@@ -112,7 +116,7 @@ target_link_libraries(platform_pc
     # PUBLIC: backend/ports/pc/app сам создаёт свою верхнюю FreeRTOS-задачу и
     # вызывает vTaskStartScheduler() (см. main.cpp), поэтому ему тоже
     # нужны заголовки FreeRTOS напрямую.
-    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player fatfs freertos_kernel freertos_config
+    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player soundsinth_machine soundsinth_setup fatfs freertos_kernel freertos_config
     PRIVATE SDL2::SDL2-static
 )
 

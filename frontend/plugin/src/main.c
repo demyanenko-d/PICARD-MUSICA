@@ -1,4 +1,4 @@
-// SoundSinth Player - плагин Wild Commander: окно с телеметрией платы и
+// Ugly Media Player - плагин Wild Commander: окно с телеметрией платы и
 // выдача ей файла по запросу.
 
 #include "inc/wc_api.h"
@@ -49,7 +49,7 @@ static wc_window_t s_wnd;
 // txtlib-буфер: s_buf[0]=ёмкость, s_buf[1]=длина, [2..]=текст.
 // print_line дополняет строку пробелами до ширины содержимого, границ
 // буфера не проверяя, - отсюда проверки ниже.
-// Вторая - на случай win.width == 0, когда txtlib берёт дефолтные 96.
+// Вторая - на случай win.width == 0, когда txtlib берёт ширину 96.
 static char s_buf[96];
 typedef char s_buf_fits_window[(sizeof(s_buf) >= (2 + WND_W - 4)) ? 1 : -1];
 typedef char s_buf_fits_default[(sizeof(s_buf) >= (2 + 96 - 4)) ? 1 : -1];
@@ -173,7 +173,7 @@ static void ui_init(void)
     wc_key_wait_release();
     wc_gedpl();
 
-    // Центрируем сами: автоцентр по 255 на этой прошивке WC ненадёжен.
+    // Центрируем сами: автоцентр WC по 255 ненадёжен.
     // buf_addr = 0 - "окно не выведено, подставь адрес"; по нему wc_rresb
     // потом восстанавливает экран.
     wc_strset((char *)&s_wnd, sizeof(s_wnd), 0);
@@ -201,11 +201,16 @@ static void ui_init(void)
 
 /**
  * Закрыть окно и вернуть турбо из настроек WC. Обязателен на любом выходе
- * и в этом порядке: wc_rresb рисует. error != 0 - показать причину.
+ * и в этом порядке: wc_rresb рисует. error != 0 - показать причину: она
+ * стоит 3 секунды или до клавиши, иначе wc_rresb стёр бы её тем же кадром.
  */
 static void ui_done(const char *error)
 {
-    if (error) draw_line(ROW_TIME, error, 0, WC_COLOR(WC_BLACK, WC_BRIGHT_RED));
+    if (error) {
+        uint16_t t0 = wc_get_timer();
+        draw_line(ROW_TIME, error, 0, WC_COLOR(WC_BLACK, WC_BRIGHT_RED));
+        while ((uint16_t)(wc_get_timer() - t0) < 150u && !wc_key_any()) EIHALT
+    }
     wc_rresb(&s_wnd);
     wc_turbopl(WC_TURBO_RESTORE, 0);
 }
@@ -385,7 +390,7 @@ void main(void)
                     return;
                 }
             } else {
-                // Маркер до halt: не выйдя из него, "после" не напечатать.
+                // След - до halt: если halt не вернётся, после него ничего не напечатать.
                 if ((s_laps & 0x00FFu) == 0u) ON_BUS(bus_trace(TRACE_HALT, s_laps, 0));
                 EIHALT
             }

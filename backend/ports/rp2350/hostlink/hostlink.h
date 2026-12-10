@@ -2,25 +2,26 @@
 #pragma once
 
 // Связь платы с хостом ZX Spectrum по шине Z80: ответ хосту, приём файла, телеметрия.
-// О музыке и PSRAM не знает; эмуляция GS живёт в плеере, divmmc - эмулятор SD.
+// PSRAM не трогает; записи в порты AY, SAA и ЦАП bus_wr_isr отводит в
+// кольца живого звука. divmmc - подстановка ПЗУ и ОЗУ DivMMC.
 //
-// Вся связь на Core1: ISR, протокол, фасад. HostProtocol не потокобезопасен,
-// log_task на Core0 читает только счётчики. Фасад в пути байта не участвует;
-// горячие функции - в SRAM.
+// Вся связь на Core1: ISR, протокол, фасад; HostProtocol не потокобезопасен.
+// log_task на Core0 опрашивает очереди шины и сброс машины (bus_queues_poll).
+// Фасад в пути байта не участвует; горячие функции - в SRAM.
 
 #include <cstdint>
 
-#include "player/protocol/host_protocol.h"
+#include "machine/protocol/host_protocol.h"
 
-namespace hostlink {
+namespace rp2350::hostlink {
 
-// Кому отдавать пришедшее с хоста - колбэки протокола (host_protocol.h).
-using Callbacks = player::protocol::HostProtocol::Callbacks;
+// Кому отдавать пришедшее с хоста - колбэки протокола.
+using Callbacks = machine::protocol::HostProtocol::Callbacks;
 
 // Поднять шину. Вызывается один раз с ядра, которое будет её обслуживать:
 // irq_set_exclusive_handler регистрирует обработчик на вызывающем ядре,
 // вызов с другого ядра ломает связь целиком.
-void init(player::protocol::HostProtocol& protocol, const Callbacks& callbacks);
+void init(machine::protocol::HostProtocol& protocol, const Callbacks& callbacks);
 
 // Обслужить связь: разобрать команду хоста и выставить следующую (на
 // каждом вызове), напечатать здоровье связи и события протокола (не чаще
@@ -35,4 +36,4 @@ void service_and_wait();
 // зовёт и эмуляция GS, у которой протокола нет.
 void set_file_info(uint8_t minutes, uint8_t seconds, uint16_t num_samples, uint16_t num_patterns, uint16_t num_instruments);
 
-} // namespace hostlink
+} // namespace rp2350::hostlink

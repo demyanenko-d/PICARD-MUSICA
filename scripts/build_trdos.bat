@@ -8,8 +8,9 @@ REM Everything loads at 0x6000, where TR-DOS puts it. Output is a Hobeta
 REM file ready to be written to a TRD image.
 REM
 REM Memory map:
-REM   0x6000 code, data, font     0xB600 IM2 table
+REM   0x6000 code, data           0xB600 IM2 table
 REM   0xBF00 stack                0xC000 paging window
+REM   page 1 at 0xC000: UI - font, ui.c, ui6.s, dots.s, ui_res (uifar.s)
 
 setlocal
 cd /d "%~dp0..\frontend\trdos"
@@ -23,7 +24,6 @@ REM Board trace over UART is off: the screen is right there.
 set CFLAGS=%CFLAGS% -DBUS_TRACE=0
 REM Level, spectrum and track metadata for the player screen.
 set CFLAGS=%CFLAGS% -DBUS_SCOPE=1
-REM Board port numbers live in common/bus_client.h, not here.
 set ASFLAGS=-plosgff
 
 echo [1/5] Assembling the framework...
@@ -41,32 +41,34 @@ node "%~dp0tools\mkui.js" res obj\ui_res.s
 if errorlevel 1 ( echo FAIL mkui && exit /b 1 )
 sdasz80 %ASFLAGS% obj\ui_res.rel obj\ui_res.s >nul
 if errorlevel 1 ( echo FAIL ui_res.s && exit /b 1 )
-for %%F in (crt0 fw_glue ui6 dots dirsort) do (
+for %%F in (crt0 fw_glue img ui6 dots dirsort uifar) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %%F.s >nul
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
 
 echo [3/5] Compiling C...
-for %%F in (main ui) do (
-    sdcc %CFLAGS% -c %%F.c -o obj\%%F.rel
-    if errorlevel 1 ( echo FAIL %%F.c && exit /b 1 )
-)
+sdcc %CFLAGS% -c main.c -o obj\main.rel
+if errorlevel 1 ( echo FAIL main.c && exit /b 1 )
+REM ui.c runs from page 1: code and constants go to area _UIBANK.
+sdcc %CFLAGS% --codeseg UIBANK --constseg UIBANK -c ui.c -o obj\ui.rel
+if errorlevel 1 ( echo FAIL ui.c && exit /b 1 )
 sdcc %CFLAGS% -c %BUS%\bus_client.c -o obj\bus_client.rel
 if errorlevel 1 ( echo FAIL bus_client.c && exit /b 1 )
 
 echo [4/5] Linking...
-REM The font is stored by rows, a 256-byte page per glyph row, so it must
-REM start on a page boundary: 7 pages at 0xAF00..0xB5FF, right below the
-REM IM 2 table and still inside the loaded body. Code and data must end
-REM below 0xAF00; cutbin.js fails the build if areas overlap.
-sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x6000 --data-loc 0 -Wl-b_FONT=0xAF00 ^
+REM Page 1 (UI): the font is stored by rows, a 256-byte page per glyph
+REM row, so it starts on a page boundary - 7 pages at 0xC000..0xC6FF, then
+REM area _UIBANK. In the file the page follows the code (cutbin.js) and
+REM crt0 copies it to page 1. Code and data must end below 0xB600;
+REM cutbin.js fails the build if they do not or areas overlap.
+sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x6000 --data-loc 0 -Wl-b_FONT=0xC000 -Wl-b_UIBANK=0xC700 ^
     obj\crt0.rel ^
     obj\main.rel ^
     obj\ui.rel ^
     obj\bus_client.rel ^
-    obj\fw_glue.rel ^
+    obj\fw_glue.rel obj\img.rel ^
     obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel ^
-    obj\kbd.rel obj\irq.rel obj\ui6.rel obj\dots.rel obj\dirsort.rel obj\ui_res.rel ^
+    obj\kbd.rel obj\irq.rel obj\ui6.rel obj\dots.rel obj\dirsort.rel obj\ui_res.rel obj\uifar.rel ^
     -o obj\player.ihx
 if errorlevel 1 ( echo FAIL link && exit /b 1 )
 

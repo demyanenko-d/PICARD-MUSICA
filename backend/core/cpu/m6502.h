@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Процессор NMOS 6502 для проигрывателей с кодом 6502: SAP Atari XL/XE, в
+// планах SID C64 (6510 - тот же набор команд, порт $00/$01 - забота машины).
+// Документированные команды и устойчивые недокументированные (LAX, SAX,
+// DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, SBX, NOP), нестабильные SHA,
+// SHX, SHY, TAS, десятичный режим
+// NMOS, такты с добавкой за переход страницы и за переход по условию.
+// Память - плоские 64 КБ; страницы [io_first, io_first + io_pages) идут
+// через bus (регистры чипов, таймеры); машина может менять окно на ходу
+// (банки C64). О машине ядро не знает ничего.
+
+#include <cstdint>
+
+namespace soundsinth::cpu {
+
+class M6502 {
+public:
+    struct Bus {
+        void* self                                   = nullptr;
+        uint8_t (*read)(void*, uint16_t addr)        = nullptr;
+        void (*write)(void*, uint16_t addr, uint8_t) = nullptr;
+    };
+    static constexpr uint8_t kC = 0x01, kZ = 0x02, kI = 0x04, kD = 0x08, kB = 0x10, kU = 0x20, kV = 0x40, kN = 0x80;
+
+    // Сброс регистров: I = 1, S = 0xFF; PC не трогает.
+    void reset();
+    // Исполнение до такта until (счёт t). На stop_pc процессор стоит до
+    // конца run; KIL (x2, кроме 82, A2, C2, E2) - тоже, до reset.
+    void run(uint32_t until);
+    // Вызов подпрограммы: на стек - адрес возврата на stop_pc, PC = addr.
+    void call(uint16_t addr);
+    // Прерывания: регистры на стек, переход по вектору FFFA (NMI) или FFFE.
+    void nmi();
+    void irq();
+
+    Bus bus;
+    uint8_t* mem     = nullptr; // 64 КБ
+    uint8_t io_first = 0;
+    uint8_t io_pages = 0;
+    uint32_t stop_pc = 0x10000; // 0x10000 - нет
+
+    uint32_t t  = 0;
+    uint16_t pc = 0;
+    uint8_t a = 0, x = 0, y = 0, s = 0xFF, p = kI | kU;
+    bool jammed = false;
+
+private:
+    bool io(uint16_t addr) const { return static_cast<uint8_t>((addr >> 8) - io_first) < io_pages; }
+    uint8_t rb(uint16_t addr) { return io(addr) ? bus.read(bus.self, addr) : mem[addr]; }
+    void wb(uint16_t addr, uint8_t v);
+    uint8_t fetch() { return mem[pc++]; }
+    uint16_t fetch16();
+    void push(uint8_t v) { mem[0x100u | s--] = v; }
+    uint8_t pull() { return mem[0x100u | ++s]; }
+    void nz(uint8_t v) { p = static_cast<uint8_t>((p & ~(kN | kZ)) | (v & kN) | (v == 0 ? kZ : 0)); }
+    void interrupt(uint16_t vector, bool brk);
+    void step();
+    void adc(uint8_t v);
+    void sbc(uint8_t v);
+    void cmp(uint8_t r, uint8_t v);
+    uint8_t asl(uint8_t v);
+    uint8_t lsr(uint8_t v);
+    uint8_t rol(uint8_t v);
+    uint8_t ror(uint8_t v);
+    void branch(bool take);
+};
+
+} // namespace soundsinth::cpu

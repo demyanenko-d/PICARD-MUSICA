@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Эмулятор SD-карты в SPI. Только логика карты: носитель и
-// кэш секторов - за арбитром. Своё здесь - два буфера сектора:
-// следующий сектор читается, пока хост забирает текущий.
+// Эмулятор SD-карты в SPI. Носитель и кэш секторов - за арбитром; своё - на
+// сторону два буфера чтения (следующий сектор читается, пока хост забирает
+// текущий) и буфер записи.
 
 #include "devices/sd/spi_emu.h"
 
@@ -15,6 +15,8 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
+#include "devices/hal/media.h"
+#include "devices/sd/card_protocol.h"
 #include "devices/sd/sd_protocol.h"
 #include "devices/storage/storage.h"
 #include "devices/storage/storage_host.h"
@@ -98,9 +100,12 @@ struct Slot {
 };
 
 // Носитель стороны: у хозяев он может быть разным, и ёмкость тоже. CSD
-// поэтому свой, CID один на обоих - он константа.
+// поэтому свой, CID один на всех - он константа.
 struct Media {
-    bool present                    = false;
+    bool present = false;
+    // Носителя нет, но он встаёт (MediaState::pending): карта отвечает как
+    // в покое, ACMD41 - "ещё не готова".
+    bool pending                    = false;
     uint32_t sectors                = 0;
     uint32_t serial                 = 0; // какой носитель: другая карта той же ёмкости
     uint8_t csd[sd::kRegisterBytes] = {};
@@ -160,23 +165,14 @@ struct Card {
     uint32_t cur_arg = 0;
     bool cur_acmd    = false;
 
-    // Чей это автомат: нужно следу и счётчикам по сторонам. Ставит
-    // sd_spi_emu_init; умолчание нулевое, как у всех полей, - иначе массив
-    // автоматов ушёл бы из .bss.
+    // Чей это автомат: для следа и счётчиков. Ставит sd_spi_emu_init.
     SdOwner who{};
 
-    // Повторный вход в один автомат. Обработчик чтения порта (0x60)
-    // вытесняется записью (0x40) посреди такта, и оба такта идут по
-    // одному автомату: без очереди второй съедает фазу первого.
-    //
-    // Маскировать нельзя - прерывания на пути шины не маскируем.
-    // Вытеснивший кладёт свой такт сюда и уходит; разбирает очередь тот,
-    // кто такт начал. Проверка и взвод признака в одном контексте, а
-    // вытесняет его только более приоритетный, который сам очередью и
-    // пользуется, - рукопожатие замкнуто.
-    //
-    // Четыре записи: глубже одного вытеснения вложения не бывает, две на
-    // запас. Переполнение считается и видно в строке sd:.
+    // Повторный вход: запись порта (0x40) вытесняет чтение (0x60) того же
+    // автомата посреди такта. Вытеснивший кладёт такт в очередь, разбирает
+    // её начавший, иначе второй съедает фазу первого; прерывания на пути
+    // шины не маскируются. В очереди три рабочих места из четырёх, вложение
+    // не глубже одного; переполнение видно в строке sd:.
     volatile bool step_busy    = false;
     uint16_t pend[kPendLen]    = {};
     volatile uint8_t pend_head = 0;
@@ -189,30 +185,93 @@ struct Card {
     // дописало бы сектор упреждения поверх блока хоста. Свой у каждой
     // стороны: общий значил бы, что запись одной ждёт другую.
     uint8_t wblock[storage::kSectorBytes] = {};
+
+    // Замер циклов для журнала, мкс.
+    uint32_t t_mark   = 0; // начало блока: ответ на команду или конец прошлого блока
+    uint32_t t_step   = 0; // токен записи от хоста, затем конец данных
+    uint32_t t_end    = 0; // конец прошлой операции с сектором; 0 - не было
+    uint32_t polls    = 0; // тактов ожидания: 0xFF до токена чтения, 0x00 занятости
+    uint8_t prev_cmd  = 0; // прошлая команда данных - для повторов
+    uint32_t prev_arg = 0;
 };
 
-// Своя секция: в общей .bss модуля 2.4 КБ автоматов вставали между
-// базой и малыми переменными, и обработчик доставал их длинными
-// командами (step_one +176 байт).
+// Своя секция: в общей .bss модуля автоматы встали бы между базой и
+// малыми переменными, и обработчик доставал бы их длинными командами.
 SOUNDSINTH_BSS_SECTION("sd_cards") Card s_cards[kCardCount];
 
 // Накопительные счётчики обмена по владельцу.
 //
-// Строка "owner=..." - снимок раз в 16 секунд, короткий обмен она не
-// видит: между печатями карта может быть выбрана и отпущена сотню раз.
-// Счётчики отвечают, разговаривает ли сторона с картой вообще: приложение
-// жалуется на ошибку чтения, а cmd его стороны не растёт - команды до нас
-// не доходят, искать на шине.
+// Строка "sd: selected ..." - снимок в момент печати, короткий обмен она не
+// видит. Счётчики показывают, доходят ли команды стороны: приложение
+// жалуется на чтение, а cmd не растёт - искать на шине.
 uint32_t s_cmds[kCardCount]  = {}; // команд принято, по SdOwner
 uint32_t s_reads[kCardCount] = {}; // из них чтений сектора
 // Носитель не отдал заказанный сектор. Ветка отказа молча снимает фазу, и
 // хост упирается в таймаут: без счётчика "esxDOS встал" не отличить от
-// "карта сыплется" (там растут счётчики строки "sd: носитель:").
+// "карта сыплется" (там растут счётчики строки "sd: media:").
 uint32_t s_media_fail[kCardCount] = {};
 // Носитель не принял сектор записи. Хост узнаёт это только через CMD13,
 // которую esxDOS не спрашивает.
 uint32_t s_write_fail[kCardCount] = {};
 uint8_t s_last_cmd[kCardCount]    = {}; // последняя команда каждой стороны
+
+// Замер обмена по стороне за период журнала: команды по видам, повторы
+// команд данных с тем же сектором, ответы с ошибкой, времена циклов. Пишет
+// обработчик, печатает и обнуляет логгер; обнуление может съесть пару
+// событий, пришедших между копией и нулём, - для замера это не важно.
+struct Timing {
+    uint32_t n, sum, max;
+};
+SOUNDSINTH_ALWAYS_INLINE void timing_add(Timing& t, uint32_t v) {
+    ++t.n;
+    t.sum += v;
+    if (v > t.max) t.max = v;
+}
+// Виды команд в строке журнала: 17, 18, 24, 25, 12, 13, подъём карты
+// (0, 8, 9, 10, 16, 55, 58, 59, ACMD41), прочие.
+constexpr uint32_t kCmdKinds = 8;
+SOUNDSINTH_ALWAYS_INLINE uint32_t cmd_kind(uint8_t cmd, bool app) {
+    if (app) return 6;
+    switch (cmd) {
+        case sd::kCmd17:
+            return 0;
+        case sd::kCmd18:
+            return 1;
+        case sd::kCmd24:
+            return 2;
+        case sd::kCmd25:
+            return 3;
+        case sd::kCmd12:
+            return 4;
+        case sd::kCmd13:
+            return 5;
+        case sd::kCmd0:
+        case sd::kCmd8:
+        case sd::kCmd9:
+        case sd::kCmd10:
+        case sd::kCmd16:
+        case sd::kCmd55:
+        case sd::kCmd58:
+        case sd::kCmd59:
+            return 6;
+        default:
+            return 7;
+    }
+}
+struct CardTimes {
+    uint32_t cmd[kCmdKinds];
+    uint32_t repeats, errors, ready_at_once;
+    // Чтение: ответ на команду (или конец прошлого блока) -> токен 0xFE,
+    // тактов 0xFF до него, весь блок до конца CRC.
+    Timing rd_wait, rd_polls, rd_cycle;
+    // Запись: ответ -> токен хоста, токен -> конец CRC (скорость хоста),
+    // конец CRC -> конец занятости (носитель), тактов занятости, весь блок.
+    Timing wr_host, wr_data, wr_busy, wr_polls, wr_cycle;
+    // Конец прошлой операции с сектором -> команда следующей (до 1 с).
+    Timing gap;
+};
+CardTimes s_times[kCardCount];
+constexpr uint32_t kGapMaxUs = 1000000u;
 
 // --- След команд карты ---
 //
@@ -262,7 +321,7 @@ void trace_push(const Card& c, uint8_t cmd, uint32_t arg, uint8_t resp, bool acm
 // раз. Заводится в sd_spi_emu_init тем, что было на момент подъёма карт.
 uint32_t s_media_gen_seen = 0;
 // Сторона приняла смену носителя: отложенная из-за неё вторая смена
-// перепроверяется на следующем витке. Ставит обработчик, гасит сверка.
+// перепроверяется на следующем проходе. Ставит обработчик, гасит сверка.
 volatile bool s_media_recheck = false;
 
 SOUNDSINTH_ALWAYS_INLINE bool write_pending(const Card& c) {
@@ -307,13 +366,15 @@ void SOUNDSINTH_HOT_PATH(respond)(Card& c, const uint8_t* bytes, uint8_t n) {
 
 void SOUNDSINTH_HOT_PATH(respond1)(Card& c, uint8_t r1) {
     trace_push(c, c.cur_cmd, c.cur_arg, r1, c.cur_acmd);
+    if (r1 != sd::kR1Ready && r1 != sd::kR1Idle && static_cast<uint32_t>(c.who) < kCardCount) ++s_times[static_cast<uint32_t>(c.who)].errors;
     respond(c, &r1, 1);
 }
 
 // --- Регистры CSD и CID ---
 
 // Копии свойств носителя в SRAM: с опросом арбитра во флеше на каждом
-// байте обработчик чтения доходит до 4.87 мкс при IN каждые ~4.6 мкс.
+// байте обработчик чтения доходит до 4.87 мкс при INI каждые ~4.6 мкс (16 тактов на
+// 3.5 МГц).
 // CID общий, CSD зависит от ёмкости и лежит в Card; собираются с CRC при
 // подъёме и при смене носителя, обработчику CMD9/CMD10 остаётся выбрать
 // готовый блок.
@@ -367,6 +428,7 @@ void build_cid(uint8_t* out) {
 // Свойства носителя из снимка; CSD с CRC считаются здесь, в потоке.
 void fill_media(Media& m, const hal::MediaState& st) {
     m.present = st.present;
+    m.pending = st.pending;
     m.sectors = st.sectors;
     m.serial  = st.serial;
     build_csd(m.csd, st.sectors);
@@ -443,20 +505,32 @@ void SOUNDSINTH_HOT_PATH(process_cmd)(Card& c) {
     c.cur_arg      = arg;
     c.cur_acmd     = app;
 
-    // Счёт до разбора: важно, что команда пришла, а не принята ли.
+    // Счёт до разбора: считается пришедшая команда, а не принятая.
     {
         const uint32_t oi = static_cast<uint32_t>(c.who);
         if (oi < kCardCount) {
             ++s_cmds[oi];
             s_last_cmd[oi] = cmd;
             if (cmd == sd::kCmd17 || cmd == sd::kCmd18) ++s_reads[oi];
+            CardTimes& tm = s_times[oi];
+            ++tm.cmd[cmd_kind(cmd, app)];
+            if (!app && (cmd == sd::kCmd17 || cmd == sd::kCmd18 || cmd == sd::kCmd24 || cmd == sd::kCmd25)) {
+                const uint32_t now = platform::mono_us();
+                if (cmd == c.prev_cmd && arg == c.prev_arg) ++tm.repeats;
+                c.prev_cmd = cmd;
+                c.prev_arg = arg;
+                if (c.t_end != 0 && now - c.t_end < kGapMaxUs) timing_add(tm.gap, now - c.t_end);
+                c.t_mark = now;
+                c.polls  = 0;
+            }
         }
     }
 
     if (app && cmd == sd::kAcmd41) {
-        // Инициализация сразу: карта уже поднята драйвером.
-        c.card_ready = true;
-        respond1(c, sd::kR1Ready);
+        // Инициализация сразу: карта уже поднята драйвером. Встающая -
+        // "ещё в покое", хост повторяет ACMD41, как с настоящей.
+        c.card_ready = c.media.present;
+        respond1(c, c.card_ready ? sd::kR1Ready : sd::kR1Idle);
         return;
     }
 
@@ -475,12 +549,17 @@ void SOUNDSINTH_HOT_PATH(process_cmd)(Card& c) {
         }
 
         case sd::kCmd9:
-            arm_register(c, c.media.csd, c.media.csd_crc);
-            respond1(c, sd::kR1Ready);
-            return;
-
         case sd::kCmd10:
-            arm_register(c, s_cid, s_cid_crc);
+            // Встающая карта регистров не отдаёт: CSD носителя ещё нет.
+            if (!c.media.present) {
+                respond1(c, kR1NotReady);
+                return;
+            }
+            if (cmd == sd::kCmd9) {
+                arm_register(c, c.media.csd, c.media.csd_crc);
+            } else {
+                arm_register(c, s_cid, s_cid_crc);
+            }
             respond1(c, sd::kR1Ready);
             return;
 
@@ -538,8 +617,7 @@ void SOUNDSINTH_HOT_PATH(process_cmd)(Card& c) {
 
         case sd::kCmd58: {
             // OCR: CCS=1 (адресация секторами); "питание поднято" и R1 готов - только
-            // после ACMD41, до неё idle, как у настоящей карты ("CMD58 0x01, window
-            // 40FF8000").
+            // после ACMD41, до неё idle, как у настоящей карты.
             const uint8_t r3[5] = {c.card_ready ? sd::kR1Ready : sd::kR1Idle, static_cast<uint8_t>((c.card_ready ? sd::kOcrPowerUpBit : 0u) | sd::kOcrCcsBit),
                                    0xff, 0x80, 0x00};
             respond(c, r3, 5);
@@ -589,7 +667,7 @@ const char* owner_name(SdOwner o) {
 // следующей фазы. Для zcontroller это один такт: там защёлка держит
 // результат уже случившегося обмена.
 uint8_t SOUNDSINTH_HOT_PATH(card_out)(const Card& c) {
-    if (!c.selected || !c.media.present) return sd::kIdleByte;
+    if (!c.selected || !(c.media.present || c.media.pending)) return sd::kIdleByte;
 
     switch (c.phase) {
         case Phase::Resp:
@@ -616,7 +694,7 @@ uint8_t SOUNDSINTH_HOT_PATH(card_out)(const Card& c) {
 }
 
 void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
-    if (!c.selected || !c.media.present) return;
+    if (!c.selected || !(c.media.present || c.media.pending)) return;
 
     // --- Команда посреди многоблочного чтения ---
     //
@@ -666,7 +744,15 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
                 c.phase = Phase::Idle;
                 break;
             }
-            if (cur_ready(c)) {
+            if (!cur_ready(c)) {
+                ++c.polls;
+            } else {
+                if (static_cast<uint32_t>(c.who) < kCardCount) {
+                    CardTimes& tm = s_times[static_cast<uint32_t>(c.who)];
+                    timing_add(tm.rd_wait, platform::mono_us() - c.t_mark);
+                    timing_add(tm.rd_polls, c.polls);
+                    if (c.polls == 0) ++tm.ready_at_once;
+                }
                 // Следующий сектор заказывается в начале блока: пока хост забирает эти
                 // 512 байт, цикл успевает его прочитать. И при одиночном чтении -
                 // esxDOS ходит по файлу подряд командами CMD17, следующий почти всегда
@@ -675,7 +761,7 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
                     request_sector(c, c.lba + 1u, static_cast<uint8_t>(1u - c.cur));
                 }
                 // CRC посчитан в цикле при чтении сектора: в обработчике это
-                // около 15 мкс, а Z80 выдаёт INI каждые 4.5 мкс.
+                // около 15 мкс, а Z80 выдаёт INI каждые ~4.6 мкс.
                 c.byte_idx = 0;
                 c.phase    = Phase::ReadData;
             }
@@ -690,9 +776,23 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
 
         case Phase::ReadCrc:
             if (++c.crc_idx >= 2) {
+                if (static_cast<uint32_t>(c.who) < kCardCount) {
+                    const uint32_t now = platform::mono_us();
+                    timing_add(s_times[static_cast<uint32_t>(c.who)].rd_cycle, now - c.t_mark);
+                    c.t_mark = now;
+                    c.t_end  = now;
+                    c.polls  = 0;
+                }
                 if (c.multi) {
                     // На второй буфер - тот, что читался, пока хост забирал этот.
                     ++c.lba;
+                    // За 28 разрядами заказа сектор не придёт: операция снимается,
+                    // как при отказе носителя.
+                    if (c.lba > kReqLbaMask) {
+                        c.multi = false;
+                        c.phase = Phase::Idle;
+                        break;
+                    }
                     c.cur = static_cast<uint8_t>(1u - c.cur);
                     if (!cur_ready(c)) request_sector(c, c.lba, c.cur);
                     c.phase = Phase::ReadToken;
@@ -706,6 +806,8 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
             // Токен блока у CMD24 - 0xfe, у CMD25 - 0xfc. Для CMD25 0xfe тоже
             // берётся: в этой фазе он данными быть не может.
             if (mosi == sd::kTokenStartBlock || (c.multi && mosi == sd::kTokenStartMulti)) {
+                c.t_step = platform::mono_us();
+                if (static_cast<uint32_t>(c.who) < kCardCount) timing_add(s_times[static_cast<uint32_t>(c.who)].wr_host, c.t_step - c.t_mark);
                 c.byte_idx = 0;
                 c.phase    = Phase::WriteData;
             } else if (mosi == sd::kTokenStopTran) {
@@ -727,13 +829,21 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
             // CRC хоста принимается без проверки: в SPI он не обязателен, отказ из-за
             // него ломал бы рабочие драйверы.
             if (++c.crc_idx >= 2) {
-                // CMD25 дошёл до конца носителя: блок не пишется, ответ на
-                // данные - ошибка записи, CMD13 отдаёт её во втором байте.
-                c.write_reject = c.lba >= c.media.sectors;
+                // CMD25 дошёл до конца носителя или до 28 разрядов заказа (128
+                // ГБ): блок не пишется, ответ на данные - ошибка записи, CMD13
+                // отдаёт её во втором байте. Без второго условия номер сектора
+                // в заказе обрезался бы маской и запись ушла бы в начало носителя.
+                c.write_reject = c.lba >= c.media.sectors || c.lba > kReqLbaMask;
                 if (c.write_reject) {
                     c.write_failed = true;
                 } else {
                     c.write_req.store(kReqValidBit | c.lba, std::memory_order_release);
+                }
+                if (static_cast<uint32_t>(c.who) < kCardCount) {
+                    const uint32_t now = platform::mono_us();
+                    timing_add(s_times[static_cast<uint32_t>(c.who)].wr_data, now - c.t_step);
+                    c.t_step = now;
+                    c.polls  = 0;
                 }
                 c.phase = Phase::WriteResp;
             }
@@ -744,8 +854,19 @@ void SOUNDSINTH_HOT_PATH(card_in)(Card& c, uint8_t mosi) {
             break;
 
         case Phase::WriteBusy:
-            // Ноль - "занята". Отпускается, когда task записал сектор.
-            if (!write_pending(c)) {
+            // Ноль - "занята". Отпускается, когда цикл Core1 записал сектор.
+            if (write_pending(c)) {
+                ++c.polls;
+            } else {
+                if (static_cast<uint32_t>(c.who) < kCardCount) {
+                    CardTimes& tm      = s_times[static_cast<uint32_t>(c.who)];
+                    const uint32_t now = platform::mono_us();
+                    timing_add(tm.wr_busy, now - c.t_step);
+                    timing_add(tm.wr_polls, c.polls);
+                    timing_add(tm.wr_cycle, now - c.t_mark);
+                    c.t_mark = now;
+                    c.t_end  = now;
+                }
                 if (c.multi) {
                     ++c.lba;
                     c.phase = Phase::WriteToken;
@@ -812,6 +933,8 @@ void SOUNDSINTH_HOT_PATH(select_step)(Card& c, bool select) {
 // 32 байт: счёт CSD и CRC остаётся в потоке, во флеш за ними обработчик
 // не ходит.
 void SOUNDSINTH_HOT_PATH(take_media)(Card& c) {
+    // Пара к барьеру в refresh: next читается после флага, а не раньше.
+    std::atomic_signal_fence(std::memory_order_acquire);
     c.media = c.next;
     c.reg   = c.media.csd;
     // Носитель сменился - карта как только что вставленная: хост обязан
@@ -874,7 +997,7 @@ SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(run_or_queue)(Card& c, uint16_t e) 
 SOUNDSINTH_NOINLINE void refresh_media_changed(uint32_t gen) {
     // Сторона, чья прошлая смена ещё не принята обработчиком, пропускается
     // ниже; её новое состояние сверка возьмёт после приёма прошлой смены
-    // (s_media_recheck), а не на каждом витке.
+    // (s_media_recheck), а не на каждом проходе.
     s_media_recheck  = false;
     s_media_gen_seen = gen;
     for (uint32_t i = 0; i < kCardCount; ++i) {
@@ -886,7 +1009,7 @@ SOUNDSINTH_NOINLINE void refresh_media_changed(uint32_t gen) {
         // снимок совпал с прежним - без этого вторая смена потерялась бы.
         const bool dirty  = c.media_dirty;
         const Media& next = dirty ? c.next : c.media;
-        if (st.present == next.present && st.sectors == next.sectors && st.serial == next.serial) continue;
+        if (st.present == next.present && st.pending == next.pending && st.sectors == next.sectors && st.serial == next.serial) continue;
         if (dirty) continue; // прошлая смена ещё не принята
 
         // Поток только готовит смену, а применяет её обработчик на своём
@@ -894,14 +1017,17 @@ SOUNDSINTH_NOINLINE void refresh_media_changed(uint32_t gen) {
         // проверкой и записью хост опускает CS и шлёт CMD9, и ему уходит
         // половина старого блока с несходящимся CRC.
         fill_media(c.next, st);
+        // Поток и обработчик на одном ядре: барьер только компилятору -
+        // next записан до флага.
+        std::atomic_signal_fence(std::memory_order_release);
         c.media_dirty = true;
     }
 }
 
 // Сектор переписан на носителе m: упреждённые копии этого сектора у сторон
-// на том же носителе больше не годны. Занята только писавшая сторона, вторая
-// вправе ждать токен на тот же сектор - ей заказ переставляется заново, иначе
-// она ждала бы готовности, которой никто не даст. Носитель у сторон бывает
+// на том же носителе больше не годны. Занята только писавшая сторона, другие
+// вправе ждать токен на тот же сектор - им заказ переставляется заново, иначе
+// они ждали бы готовности, которой никто не даст. Носитель у сторон бывает
 // разный: гасится слот только там, где он тот же.
 void drop_written_sector(hal::Medium m, uint32_t lba) {
     for (uint32_t i = 0; i < kCardCount; ++i) {
@@ -931,7 +1057,7 @@ void sd_spi_emu_init() {
     build_cid(s_cid);
     s_cid_crc = sd::crc16(s_cid, sd::kRegisterBytes);
     // Автоматы поднимаются все: у каждой стороны своя карта, и после
-    // загрузки обе обязаны быть в состоянии "только что включили".
+    // загрузки все обязаны быть в состоянии "только что включили".
     for (uint32_t i = 0; i < kCardCount; ++i) {
         Card& c = s_cards[i];
         c.who   = static_cast<SdOwner>(i);
@@ -986,7 +1112,7 @@ void sd_spi_log_stats() {
     const uint32_t d_dm                     = s_cmds[dm] - s_last_cmds[dm];
     s_last_cmds[zc]                         = s_cmds[zc];
     s_last_cmds[dm]                         = s_cmds[dm];
-    // 320: строка выбора в худшем случае 288 байт, в буфер debug_logf на 192
+    // 320: строка выбора в худшем случае 297 байт, в буфер debug_logf на 192
     // не влезает.
     char sm[320];
     std::snprintf(sm, sizeof(sm),
@@ -1005,6 +1131,36 @@ void sd_spi_log_stats() {
                    s_cards[d2].selected ? 1u : 0u, s_cmds[d2], s_cmds[d2] - s_last_cmds[d2], s_reads[d2], s_media_fail[d2], s_write_fail[d2], s_last_cmd[d2]);
     }
     s_last_cmds[d2] = s_cmds[d2];
+
+    // Замер обмена за период: только стороны, у которых были команды.
+    const auto avg = [](const Timing& t) { return t.n != 0 ? t.sum / t.n : 0u; };
+    for (uint32_t o = 0; o < kCardCount; ++o) {
+        CardTimes t = s_times[o];
+        std::memset(&s_times[o], 0, sizeof(s_times[o]));
+        uint32_t cmds = 0;
+        for (const uint32_t n : t.cmd) {
+            cmds += n;
+        }
+        if (cmds == 0) continue;
+        const char* name = owner_name(static_cast<SdOwner>(o));
+        debug_logf("sdt: %s cmds 17:%" PRIu32 " 18:%" PRIu32 " 24:%" PRIu32 " 25:%" PRIu32 " 12:%" PRIu32 " 13:%" PRIu32 " init:%" PRIu32 " other:%" PRIu32
+                   " | repeats %" PRIu32 " errors %" PRIu32 "\n",
+                   name, t.cmd[0], t.cmd[1], t.cmd[2], t.cmd[3], t.cmd[4], t.cmd[5], t.cmd[6], t.cmd[7], t.repeats, t.errors);
+        if (t.rd_wait.n != 0) {
+            debug_logf("sdt: %s read %" PRIu32 ": wait avg %" PRIu32 " max %" PRIu32 " us, polls avg %" PRIu32 " max %" PRIu32 ", ready at once %" PRIu32
+                       " | cycle avg %" PRIu32 " max %" PRIu32 " us\n",
+                       name, t.rd_wait.n, avg(t.rd_wait), t.rd_wait.max, avg(t.rd_polls), t.rd_polls.max, t.ready_at_once, avg(t.rd_cycle), t.rd_cycle.max);
+        }
+        if (t.wr_host.n != 0) {
+            debug_logf("sdt: %s write %" PRIu32 ": host %" PRIu32 "/%" PRIu32 " us, data %" PRIu32 "/%" PRIu32 " us, busy %" PRIu32 "/%" PRIu32
+                       " us, polls %" PRIu32 "/%" PRIu32 " | cycle %" PRIu32 "/%" PRIu32 " us (avg/max)\n",
+                       name, t.wr_host.n, avg(t.wr_host), t.wr_host.max, avg(t.wr_data), t.wr_data.max, avg(t.wr_busy), t.wr_busy.max, avg(t.wr_polls),
+                       t.wr_polls.max, avg(t.wr_cycle), t.wr_cycle.max);
+        }
+        if (t.gap.n != 0) {
+            debug_logf("sdt: %s gap before a sector command %" PRIu32 ": avg %" PRIu32 " max %" PRIu32 " us\n", name, t.gap.n, avg(t.gap), t.gap.max);
+        }
+    }
 }
 
 void sd_spi_log_trace_if_new() {
@@ -1029,8 +1185,8 @@ void sd_spi_log_trace_if_new() {
 }
 
 void SOUNDSINTH_HOT_PATH(sd_spi_select)(SdOwner who, bool select) {
-    // Арбитра шины нет: у каждой стороны свой автомат. Держит одна
-    // выбранной сколько угодно - второй это не мешает ничем.
+    // Арбитра шины нет: у каждой стороны свой автомат, и выбранная карта
+    // одной стороны другим не мешает.
     Card* const pc = card_of(who);
     if (pc == nullptr) return;
     run_or_queue(*pc, static_cast<uint16_t>(kPendSelect | (select ? kPendOn : 0u)));
@@ -1096,7 +1252,7 @@ uint8_t SOUNDSINTH_HOT_PATH(sd_spi_byte)(SdOwner who, uint8_t mosi) {
     return c.miso;
 }
 
-// Зовут с каждого витка цикла Core1, а носитель меняется считанные разы за
+// Зовут с каждого прохода цикла Core1, а носитель меняется считанные разы за
 // работу: одно слово поколения из SRAM, и почти всегда возврат.
 void SOUNDSINTH_HOT_PATH(sd_spi_emu_refresh_media)() {
     const uint32_t gen = hal::media_state_generation();
@@ -1118,7 +1274,7 @@ void SOUNDSINTH_HOT_PATH(sd_spi_task)() {
     for (uint32_t w = 0; w < kCardCount; ++w) {
         Card& wc          = s_cards[w];
         const uint32_t wr = wc.write_req.load(std::memory_order_acquire);
-        // Носитель занят обменом, из ожидания которого пришёл этот виток:
+        // Носитель занят обменом, из ожидания которого пришёл этот проход:
         // запись ждёт освобождения, а не получает отказ.
         if (wr == 0u || hal::media_busy(storage::storage_emulator_medium(static_cast<SdOwner>(w)))) continue;
         const uint32_t lba = req_lba(wr);
@@ -1131,7 +1287,7 @@ void SOUNDSINTH_HOT_PATH(sd_spi_task)() {
 
     // Заказы - по кругу всех сторон, пока есть: за чтение сектора обработчик
     // успевает заказать следующий. Заказ забирается обменом слова на ноль.
-    // Носитель стороны занят - идёт его обмен (виток пришёл из ожидания)
+    // Носитель стороны занят - идёт его обмен (проход пришёл из ожидания)
     // или брошенный ещё может дописать в слот: заказ остаётся, хост ждёт
     // токен, а не получает ошибку исправного носителя.
     for (bool any = true; any;) {
@@ -1170,11 +1326,11 @@ void SOUNDSINTH_HOT_PATH(sd_spi_task)() {
     }
 
     // Свободное время: заказов больше нет, и можно подтянуть следующий
-    // блок. Здесь, а не из цикла, потому что защита от повторного входа
-    // выше не даёт начать обмен с носителем, пока идёт этот. Начни
-    // предвыборку снаружи - вложенное чтение получило бы отказ занятости
-    // и хост увидел бы ошибку сектора.
+    // блок. Упреждение - здесь, под защитой от повторного входа: снаружи
+    // вложенное чтение получило бы отказ занятости, и хост увидел бы
+    // ошибку сектора.
     storage::storage_prefetch_step();
+    sd_card_detect_step();
     s_task_entered = false;
 }
 

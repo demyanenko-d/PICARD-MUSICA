@@ -22,3 +22,9 @@ MEMORY
 }
 
 bus_divmmc_ram = ORIGIN(BUSMEM) + LENGTH(BUSMEM) - 0x20000;
+
+/* Образ кончается ниже оглавления областей ПЗУ, 868 КБ флеша
+   (SOUNDSINTH_ROM_INDEX_FLASH_OFFSET в firmware_config.h): иначе запись ПЗУ
+   сотрёт свой код. Та же проверка в main при загрузке - здесь она не даёт
+   такому образу собраться. */
+ASSERT(__flash_binary_end <= 0x10000000 + 868K, "the image grew into the ROM areas (868K of flash)")

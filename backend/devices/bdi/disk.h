@@ -25,9 +25,8 @@
 // дорожки в каталоге TR-DOS - байт, 256 дорожек по 16 секторов - 1 МБ.
 //
 // Дорожки строит и разбирает цикл Core1 (service); автомат ВГ93 -
-// прерывание на том же ядре - читает и пишет их на месте (cylinder,
-// written, их код в банках BDI). У каждого общего слова один писатель:
-// объект в PSRAM, CAS там не завершается.
+// прерывание на том же ядре - читает и пишет их на месте. У каждого общего
+// слова один писатель: объект в PSRAM, CAS там не завершается.
 
 #include <atomic>
 #include <cstddef>
@@ -121,8 +120,8 @@ inline uint32_t sector_len(uint8_t n) {
 // --- Диск в дисководе ---
 
 // Диск в дисководе: дорожки цилиндра лежат у него, контроллер читает и
-// пишет их на месте. На плате - образ на носителе (MediaDisk), на ПК в
-// тестах - образы ПК (tests/vg93_ref).
+// пишет их на месте. На плате - образ на носителе (MediaDisk), на ПК -
+// образы тестов.
 class Disk {
 public:
     // Две дорожки цилиндра (стороны 0 и 1) или nullptr - ещё не готовы:
@@ -144,8 +143,8 @@ protected:
 
 // --- Образ на носителе ---
 
-// Форматы образов. На плате открываются TRD и SCL; остальные разбирает
-// модель на ПК (tests/vg93_ref/disk_image).
+// Форматы образов. На плате открываются TRD и SCL; остальные - только в
+// тестах на ПК.
 enum class ImageFormat : uint8_t { Unknown, Trd, Scl, Fdi, Udi, Td0, Hfe };
 
 // Порядок секторов TR-DOS на дорожке: 1, 9, 2, 10, ...
@@ -165,16 +164,13 @@ struct Arena {
     }
 };
 
-// Участок файла - подряд идущие сектора носителя.
-struct MediaExtent {
-    uint32_t lba, sectors;
-};
+using MediaExtent = hal::MediaExtent;
 
 class MediaDisk final : public Disk {
 public:
     static constexpr int kMaxExtents = 32; // участков носителя у одного файла
 
-    // Память буферов - из arena (на плате PSRAM), kArenaBytes, 80 КБ. false - не
+    // Память буферов - из arena (на плате PSRAM), kArenaBytes. false - не
     // TRD/SCL, файл испорчен или памяти нет.
     bool open(ImageFormat fmt, const hal::SectorIo& io, const MediaExtent* ext, int extents, uint32_t size, bool read_only, Arena& arena);
 
@@ -264,7 +260,7 @@ private:
     void entry(const uint8_t* e);
     bool name_taken(const uint8_t* e);
     bool read_sector(uint32_t v, uint8_t* dst);
-    // Сектор носителя: r-й (1..16) на дорожке cyl * 2 + side.
+    // Сектор v диска: r-й (1..16) на дорожке cyl * 2 + side.
     static uint32_t disk_sector(int cyl, int side, unsigned r) {
         return (static_cast<uint32_t>(cyl) * 2u + static_cast<uint32_t>(side)) * kSecPerTrack + r - 1u;
     }

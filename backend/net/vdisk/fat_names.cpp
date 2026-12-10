@@ -27,7 +27,7 @@ uint16_t long_unit(uint32_t c) {
     switch (c) {
         case 0x400u:
         case 0x404u:
-            return 0x415u; // Ѐ Є -> Е
+            return 0x415u; // Е с грависом, украинское Е -> Е
         case 0x450u:
         case 0x454u:
             return 0x435u;
@@ -42,11 +42,11 @@ uint16_t long_unit(uint32_t c) {
         case 0x45du:
             return 0x438u;
         case 0x40eu:
-            return 0x423u; // Ў -> У
+            return 0x423u; // У краткое -> У
         case 0x45eu:
             return 0x443u;
         case 0x490u:
-            return 0x413u; // Ґ -> Г
+            return 0x413u; // Г с подъёмом -> Г
         case 0x491u:
             return 0x433u;
         case 0x2013u:

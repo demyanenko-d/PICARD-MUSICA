@@ -5,7 +5,7 @@
 
 #include "core/codec/pattern_cell_codec.h"
 
-namespace soundsinth::patterns {
+namespace soundsinth::codec {
 
 namespace {
 uint32_t read_u32(const uint8_t* p) {
@@ -13,9 +13,8 @@ uint32_t read_u32(const uint8_t* p) {
 }
 } // namespace
 
-// В SRAM: зовётся из тика секвенсора (read_row_and_scan, тоже в SRAM), и
-// выборка кода из флеша на каждой строке конкурировала бы за QMI с
-// чтением сэмплов.
+// В SRAM: зовётся из тика секвенсора; выборка кода из флеша на каждой
+// строке отнимала бы QMI у чтения сэмплов.
 SOUNDSINTH_HOT_PATH_ATTR("pattern_read_row")
 void PatternReader::read_row(uint16_t row, soundsinth::model::PatternCell* cells_out) const {
     if (row >= row_count_) {
@@ -46,4 +45,4 @@ void PatternReader::read_row(uint16_t row, soundsinth::model::PatternCell* cells
     }
 }
 
-} // namespace soundsinth::patterns
+} // namespace soundsinth::codec

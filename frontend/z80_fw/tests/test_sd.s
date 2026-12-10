@@ -47,9 +47,9 @@ init_ok:
 read_next:
         push    bc
 
-        ld      a, (RESULT+2)   ; запоминаем индекс ДО чтения
+        ld      a, (RESULT+2)
         ld      a, c
-        ld      (RESULT+2), a
+        ld      (RESULT+2), a   ; индекс - до чтения
 
         ld      d, 0 (iy)       ; номер сектора: DEHL, старший байт первым
         ld      e, 1 (iy)

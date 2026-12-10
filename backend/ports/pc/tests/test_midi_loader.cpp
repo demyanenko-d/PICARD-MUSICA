@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
+#include "core/midi/bank_reader.h"
 #include "core/model/song.h"
-#include "core/formats/midi.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/midi/midi.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -43,7 +43,7 @@ struct MidiRows {
     void read_row(uint16_t row, soundsinth::model::PatternCell* out) const {
         for (uint8_t c = 0; c < channels; ++c)
             out[c] = soundsinth::model::PatternCell{};
-        formats::midi::replay_row_at(base + row, out, channels);
+        midi::replay_row_at(base + row, out, channels);
     }
 };
 
@@ -60,11 +60,11 @@ struct NoteRows {
 NoteRows scan_rows(const soundsinth::model::Song& song, memory::TrackMemory& /*mem*/) {
     NoteRows r;
     int abs_row = 0;
-    formats::midi::replay_rewind();
+    midi::replay_rewind();
     for (uint32_t o = 0; o < song.order_count; ++o) {
         const soundsinth::model::Pattern& pat = song.patterns[song.order[o]];
         for (uint16_t row = 0; row < pat.row_count; ++row, ++abs_row) {
-            const soundsinth::model::PatternCell* cells = formats::midi::replay_next_row();
+            const soundsinth::model::PatternCell* cells = midi::replay_next_row();
             if (cells == nullptr) return r;
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
                 if (soundsinth::model::is_real_note(cells[c].note)) {
@@ -80,11 +80,11 @@ NoteRows scan_rows(const soundsinth::model::Song& song, memory::TrackMemory& /*m
     return r;
 }
 
-bool load_smf(const std::vector<uint8_t>& file, const bank::Bank& bnk, memory::TrackMemory& mem, soundsinth::model::Song& song) {
+bool load_smf(const std::vector<uint8_t>& file, const midi::bank::Bank& bnk, memory::TrackMemory& mem, soundsinth::model::Song& song) {
     memory::track_memory_reset_for_new_track(mem);
-    formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
     const char* err = nullptr;
-    const bool ok   = formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
+    const bool ok   = midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
     if (!ok) std::printf("  load: %s\n", err ? err : "?");
     return ok;
 }
@@ -101,8 +101,8 @@ void test_running_status_survives_meta_and_sysex() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -143,8 +143,8 @@ void test_stolen_channel_keeps_new_note() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -223,8 +223,8 @@ void test_doubled_note_released_everywhere() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -283,8 +283,8 @@ void test_broken_timing_rejected_or_defaulted() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -322,7 +322,7 @@ void test_broken_timing_rejected_or_defaulted() {
 }
 
 // Сколько каналов берёт клавиша key программы prog на канале MIDI 0.
-int layers_of(uint8_t prog, uint8_t key, const bank::Bank& bnk, memory::TrackMemory& mem) {
+int layers_of(uint8_t prog, uint8_t key, const midi::bank::Bank& bnk, memory::TrackMemory& mem) {
     const std::vector<uint8_t> f = make_smf(96, {0x00, 0xC0, prog, 0x00, 0x90, key, 0x64, 0x60, 0x80, key, 0x00, 0x00, 0xFF, 0x2F, 0x00});
     soundsinth::model::Song s;
     if (!load_smf(f, bnk, mem, s)) return -1;
@@ -342,8 +342,8 @@ void test_all_notes_off_releases_every_layer() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -472,8 +472,8 @@ void test_silent_notes_counted() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -482,7 +482,7 @@ void test_silent_notes_counted() {
         const std::vector<uint8_t> big = programs_file(0, 127, note_ons);
         soundsinth::model::Song song;
         CHECK(!load_smf(big, bnk, mem, song));
-        const auto& st = formats::midi::last_load_stats();
+        const auto& st = midi::last_load_stats();
         std::printf("  128 programs: note-on %d, beyond 511 instruments %u (instruments %u)\n", note_ons, unsigned(st.notes_over_cap),
                     unsigned(st.instruments));
         CHECK(st.instruments > 255u);
@@ -492,7 +492,7 @@ void test_silent_notes_counted() {
     const std::vector<uint8_t> file = programs_file(0, 15, note_ons);
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
-    const auto& st = formats::midi::last_load_stats();
+    const auto& st = midi::last_load_stats();
 
     int rows_with_note = 0;
     soundsinth::model::PatternCell cells[64];
@@ -531,8 +531,8 @@ void test_zero_controller_silences() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -582,8 +582,8 @@ void test_note_pan_on_note_row() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -644,8 +644,8 @@ void test_bend_reaches_released_note() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -694,8 +694,8 @@ void test_high_notes_reach_cells() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -734,8 +734,8 @@ void test_modwheel_depth_scale() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -788,13 +788,13 @@ void test_shared_envelope_copied_once() {
         return;
     }
     std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
-    const bank::BankPreset& piano = bank::bank_preset(bnk, 0, 0);
-    int patched                   = 0;
-    for (uint16_t l = 0; l < bank::preset_layer_count(piano); ++l) {
-        auto& bi = const_cast<bank::BankInstrument&>(bnk.instruments[bnk.layers[piano.first_layer + l].instrument]);
-        if (bi.env_volume == bank::kNoIndex) continue;
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    const midi::bank::BankPreset& piano = midi::bank::bank_preset(bnk, 0, 0);
+    int patched                         = 0;
+    for (uint16_t l = 0; l < midi::bank::preset_layer_count(piano); ++l) {
+        auto& bi = const_cast<midi::bank::BankInstrument&>(bnk.instruments[bnk.layers[piano.first_layer + l].instrument]);
+        if (bi.env_volume == midi::bank::kNoIndex) continue;
         bi.env_filter = bi.env_volume;
         ++patched;
     }
@@ -831,8 +831,8 @@ void test_lead_trim_keeps_tempo_order() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -871,8 +871,8 @@ void test_layout_losses_counted() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -911,7 +911,7 @@ void test_layout_losses_counted() {
     file.insert(file.end(), ev.begin(), ev.end());
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
-    const auto& st = formats::midi::last_load_stats();
+    const auto& st = midi::last_load_stats();
     std::printf("  steals %u, beyond the tempo map %u\n", unsigned(st.steals), unsigned(st.tempo_dropped));
     CHECK(st.steals >= 6u);
     CHECK_EQ(st.tempo_dropped, 76u);
@@ -919,12 +919,12 @@ void test_layout_losses_counted() {
 }
 
 // Загрузка с текстом отказа: пустая строка - загрузилось.
-std::string load_error(const std::vector<uint8_t>& file, const bank::Bank& bnk, memory::TrackMemory& mem) {
+std::string load_error(const std::vector<uint8_t>& file, const midi::bank::Bank& bnk, memory::TrackMemory& mem) {
     memory::track_memory_reset_for_new_track(mem);
-    formats::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+    io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
     soundsinth::model::Song song;
     const char* err = nullptr;
-    const bool ok   = formats::midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
+    const bool ok   = midi::load(src.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
     return ok ? std::string() : std::string(err ? err : "?");
 }
 
@@ -956,8 +956,8 @@ void test_parse_failures_and_edges() {
         return;
     }
     const std::vector<uint8_t> blob((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    bank::Bank bnk;
-    CHECK(bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
+    midi::bank::Bank bnk;
+    CHECK(midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr));
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
@@ -1012,7 +1012,7 @@ void test_parse_failures_and_edges() {
     // тике 4 - внутри строки при любой сетке; срез паузы выключен, иначе они
     // уехали бы на тик 0.
     {
-        formats::midi::set_trim_lead_silence(false);
+        midi::set_trim_lead_silence(false);
         std::vector<uint8_t> ev = {0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x04};
         for (uint8_t i = 0; i < 64; ++i) {
             if (i) ev.push_back(0x00);
@@ -1020,8 +1020,8 @@ void test_parse_failures_and_edges() {
         }
         ev.insert(ev.end(), {0x00, 0xFF, 0x51, 0x03, 0x03, 0xD0, 0x90, 0x60, 0xFF, 0x2F, 0x00});
         const std::string err = load_error(with_track(make_header(0, 1, 96), ev), bnk, mem);
-        formats::midi::set_trim_lead_silence(true);
-        const auto& st = formats::midi::last_load_stats();
+        midi::set_trim_lead_silence(true);
+        const auto& st = midi::last_load_stats();
         std::printf("  tempo with the columns taken: %s, deferred %u\n", err.empty() ? "loaded" : err.c_str(), unsigned(st.tempo_deferred));
         CHECK(err.empty());
         CHECK(st.tempo_deferred >= 1u);

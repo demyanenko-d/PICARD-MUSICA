@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 
-namespace platform_pc {
+namespace pc {
 
 // Потоковая запись WAV: PCM 16 бит стерео; размеры чанков RIFF и data
 // дописываются в close(). Путь "hash:" - файла нет, close() печатает
@@ -22,4 +22,4 @@ private:
     uint64_t fnv_        = 0;
 };
 
-} // namespace platform_pc
+} // namespace pc

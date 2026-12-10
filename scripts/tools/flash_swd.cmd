@@ -3,21 +3,17 @@ REM ==========================================================================
 REM  flash_swd.cmd <path-to-elf>   --  flash over SWD through a debug probe
 REM
 REM  ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns
-REM  into garbage that breaks command parsing. Same rule as build.bat.
+REM  into garbage that breaks command parsing.
 REM
-REM  This is the fast path and the default one: no BOOTSEL button, no USB
-REM  re-plug, no waiting. The probe is a Raspberry Pi Debug Probe (or any
+REM  The probe is a Raspberry Pi Debug Probe (or any
 REM  picoprobe build new enough to speak CMSIS-DAP v2, VID 2E8A PID 000C).
 REM
-REM  Feeds OpenOCD the ELF, not the UF2 -- "program" wants a real image with
-REM  section addresses, and the ELF is what the build already produces next
-REM  to the UF2.
+REM  OpenOCD 'program' takes the ELF: it carries the section addresses.
 REM
 REM  5000 kHz is measured working on this board. Drop it if the probe wires
 REM  are long or the link turns flaky.
 REM
-REM  See flash_uf2.cmd for the BOOTSEL fallback and for why exit codes
-REM  are compared against "0" rather than tested with "if errorlevel".
+REM  Exit codes are compared against 0: OpenOCD can return negatives.
 REM ==========================================================================
 setlocal
 
@@ -65,7 +61,7 @@ if not "%ERRORLEVEL%"=="0" (
     echo.
     echo *** flash_swd: FAILED ***
     echo     Is the probe plugged in and wired to SWDIO/SWCLK/GND?
-    echo     No probe at hand: pass "bootsel" to flash_zc.cmd / flash_plain.cmd
+    echo     No probe at hand: pass "bootsel" to flash.cmd
     echo     to go through the BOOTSEL button instead.
     exit /b 1
 )

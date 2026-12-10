@@ -24,16 +24,16 @@
 #include <string>
 #include <vector>
 
-#include "core/bank/bank_codec.h"
-#include "core/bank/bank_reader.h"
-#include "core/bank/bank_format.h"
+#include "core/midi/bank_codec.h"
+#include "core/midi/bank_reader.h"
+#include "core/midi/bank_format.h"
 #include "core/codec/dpcm8.h"
 #include "core/model/instrument.h"
 
 namespace {
 
-using namespace soundsinth::bank;
-namespace dpcm8 = soundsinth::dpcm8;
+using namespace soundsinth::midi::bank;
+namespace dpcm8 = soundsinth::codec::dpcm8;
 
 // --- Генераторы SF2, которые нас интересуют ---
 enum Gen {

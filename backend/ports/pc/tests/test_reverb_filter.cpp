@@ -8,11 +8,11 @@
 #include <memory>
 #include <vector>
 
-#include "core/engine/chorus.h"
-#include "core/engine/engine_defs.h"
-#include "core/engine/resonant_filter.h"
-#include "core/engine/reverb.h"
-#include "core/formats/midi_sysex.h"
+#include "core/voice/chorus.h"
+#include "core/voice/engine_defs.h"
+#include "core/voice/resonant_filter.h"
+#include "core/voice/reverb.h"
+#include "core/midi/midi_sysex.h"
 
 // Ревербератор и резонансный фильтр отдельно от движка: затухание до нуля
 // после конца сигнала и независимость ревербератора от разбиения на блоки.
@@ -158,7 +158,7 @@ void test_chorus_delay_and_range() {
 // Параметры эффектов из SysEx GS и XG и их перевод в уровни и обратную связь.
 void test_sysex_effect_params() {
     std::printf("test_sysex_effect_params\n");
-    using soundsinth::formats::midi::sysex_effect_param;
+    using soundsinth::midi::sysex_effect_param;
     uint8_t p = 0xff, v = 0xff;
     const uint8_t gs_level[] = {0x41, 0x10, 0x42, 0x12, 0x40, 0x01, 0x33, 119, 0x00};
     CHECK(sysex_effect_param(gs_level, sizeof gs_level, p, v));

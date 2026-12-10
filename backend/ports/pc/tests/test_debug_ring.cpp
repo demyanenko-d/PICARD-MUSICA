@@ -16,7 +16,7 @@
 
 namespace {
 
-using debug_ring::Ring;
+using platform::debug_ring::Ring;
 
 // Приёмник: не больше cap байт за вызов, как FIFO UART.
 struct Sink {
@@ -31,9 +31,9 @@ struct Sink {
 
 // Каждому кольцу теста - своя память, выдаётся при первом сбросе.
 void reset(Ring& r, uint32_t at) {
-    static uint8_t pool[6][debug_ring::kRingBytes];
+    static uint8_t pool[6][platform::debug_ring::kRingBytes];
     static uint32_t used = 0;
-    if (r.data == nullptr) debug_ring::attach(r, pool[used++], debug_ring::kRingBytes);
+    if (r.data == nullptr) platform::debug_ring::attach(r, pool[used++], platform::debug_ring::kRingBytes);
     r.head.store(at);
     r.tail.store(at);
     r.dropped.store(0);
@@ -50,7 +50,7 @@ uint32_t drain_all(Ring& r, Cursor& left, Sink& k) {
     uint32_t total = 0;
     for (;;) {
         bool full         = false;
-        const uint32_t n  = debug_ring::drain_line(r, UINT32_MAX, left.end, left.open, k, full);
+        const uint32_t n  = platform::debug_ring::drain_line(r, UINT32_MAX, left.end, left.open, k, full);
         total            += n;
         if (full || n == 0) return total;
     }
@@ -67,10 +67,10 @@ std::string text(uint32_t len, uint32_t seed) {
 // наибольшая, что влезает; 2047 не влезает никогда и уходит в потери.
 void test_lengths() {
     static Ring r;
-    for (uint32_t len : {1u, 255u, 256u, debug_ring::kMaxLineBytes}) {
+    for (uint32_t len : {1u, 255u, 256u, platform::debug_ring::kMaxLineBytes}) {
         reset(r, 0);
         const std::string s = text(len, len);
-        CHECK(debug_ring::push(r, s.data(), len));
+        CHECK(platform::debug_ring::push(r, s.data(), len));
         Sink k;
         Cursor left;
         CHECK_EQ(drain_all(r, left, k), len);
@@ -79,22 +79,22 @@ void test_lengths() {
         CHECK_EQ(r.tail.load(), r.head.load());
     }
     reset(r, 0);
-    const std::string big = text(debug_ring::kMaxLineBytes + 1, 7);
-    CHECK(!debug_ring::push(r, big.data(), static_cast<uint32_t>(big.size())));
+    const std::string big = text(platform::debug_ring::kMaxLineBytes + 1, 7);
+    CHECK(!platform::debug_ring::push(r, big.data(), static_cast<uint32_t>(big.size())));
     CHECK_EQ(r.dropped.load(), 1u);
     CHECK_EQ(r.head.load(), 0u);
     // Пустая строка не пишется.
-    CHECK(debug_ring::push(r, "", 0));
+    CHECK(platform::debug_ring::push(r, "", 0));
     CHECK_EQ(r.head.load(), 0u);
     Cursor left;
     // Полное кольцо: следующая строка теряется целиком, прежние целы.
     reset(r, 0);
     // Две строки с заголовками занимают кольцо без 96 байт.
-    constexpr uint32_t kHalf = debug_ring::kRingBytes / 2u - debug_ring::kHeaderBytes - 48u;
+    constexpr uint32_t kHalf = platform::debug_ring::kRingBytes / 2u - platform::debug_ring::kHeaderBytes - 48u;
     const std::string half   = text(kHalf, 3);
-    CHECK(debug_ring::push(r, half.data(), kHalf));
-    CHECK(debug_ring::push(r, half.data(), kHalf));
-    CHECK(!debug_ring::push(r, half.data(), 100));
+    CHECK(platform::debug_ring::push(r, half.data(), kHalf));
+    CHECK(platform::debug_ring::push(r, half.data(), kHalf));
+    CHECK(!platform::debug_ring::push(r, half.data(), 100));
     CHECK_EQ(r.dropped.load(), 1u);
     Sink all;
     CHECK_EQ(drain_all(r, left, all), 2u * kHalf);
@@ -108,7 +108,7 @@ void test_wrap() {
     std::string expect, got;
     for (uint32_t i = 0; i < 100; ++i) {
         const std::string s = text(20 + i % 37, i);
-        CHECK(debug_ring::push(r, s.data(), static_cast<uint32_t>(s.size())));
+        CHECK(platform::debug_ring::push(r, s.data(), static_cast<uint32_t>(s.size())));
         expect += s;
         Sink k;
         Cursor left;
@@ -129,19 +129,19 @@ void test_pair(uint32_t cap, uint32_t max) {
     for (uint32_t i = 0; i < 10; ++i) {
         for (uint32_t c = 0; c < 2; ++c) {
             const std::string s = std::string(1, c ? 'B' : 'A') + text(30 + i * 7, i + c) + "\n";
-            CHECK(debug_ring::push(rings[c], s.data(), static_cast<uint32_t>(s.size())));
+            CHECK(platform::debug_ring::push(rings[c], s.data(), static_cast<uint32_t>(s.size())));
             sent[c].push_back(s);
         }
     }
-    debug_ring::DrainState st;
+    platform::debug_ring::DrainState st;
     std::string out;
-    for (int guard = 0; guard < 100000 && debug_ring::pending(rings, st); ++guard) {
+    for (int guard = 0; guard < 100000 && platform::debug_ring::pending(rings, st); ++guard) {
         Sink k;
         k.cap = cap;
-        debug_ring::drain_pair(rings, st, max, k);
+        platform::debug_ring::drain_pair(rings, st, max, k);
         out += k.out;
     }
-    CHECK(!debug_ring::pending(rings, st));
+    CHECK(!platform::debug_ring::pending(rings, st));
     size_t next[2] = {0, 0};
     char prev      = 0;
     bool alternate = true;
@@ -175,7 +175,7 @@ void test_threads() {
         char buf[64];
         for (uint32_t i = 0; i < kLines; ++i) {
             const int n = std::snprintf(buf, sizeof(buf), "#%u:%s\n", i, text(i % 40, i).c_str());
-            debug_ring::push(r, buf, static_cast<uint32_t>(n));
+            platform::debug_ring::push(r, buf, static_cast<uint32_t>(n));
         }
         done.store(true);
     });
@@ -224,15 +224,15 @@ void test_abandoned_pass() {
     Ring r;
     reset(r, 0);
     const std::string a = text(28, 1) + "\n", b = text(29, 2) + "\n";
-    CHECK(debug_ring::push(r, a.data(), static_cast<uint32_t>(a.size())));
-    CHECK(debug_ring::push(r, b.data(), static_cast<uint32_t>(b.size())));
+    CHECK(platform::debug_ring::push(r, a.data(), static_cast<uint32_t>(a.size())));
+    CHECK(platform::debug_ring::push(r, b.data(), static_cast<uint32_t>(b.size())));
     Cursor c;
     Sink part;
     part.cap  = 10;
     bool full = false;
-    debug_ring::drain_line(r, UINT32_MAX, c.end, c.open, part, full);
+    platform::debug_ring::drain_line(r, UINT32_MAX, c.end, c.open, part, full);
     // Брошен: зафиксированное - только заголовок.
-    r.tail.store(debug_ring::kHeaderBytes);
+    r.tail.store(platform::debug_ring::kHeaderBytes);
     Sink rest;
     drain_all(r, c, rest);
     std::printf("  abandoned pass: resumed %zu bytes, tail %u head %u\n", rest.out.size(), r.tail.load(), r.head.load());

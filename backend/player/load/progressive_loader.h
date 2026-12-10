@@ -10,7 +10,7 @@
 #include <atomic>
 #include <cstdint>
 
-#include "core/engine/engine_defs.h"
+#include "core/sample_rate.h"
 #include "core/memory/track_memory.h"
 
 #include "player/load/sample_prefetch.h" // kSampleNeverUsed
@@ -52,7 +52,7 @@ struct ProgressiveLoader {
     // платы они в TrackMemory::loader_scratch_buffer на время сессии, у ПК
     // свои. Пока указателей нет, plan_count обязан быть 0.
     //
-    // Plan: plan_indices - очередь (отсортирована по file_offset), голова
+    // plan_indices - очередь (отсортирована по file_offset), голова
     // plan_next, конец plan_count. last_use и first_use - по номеру сэмпла:
     // последняя позиция order, где он звучит (жертва вытеснения без карты
     // позиций), и первая ("когда понадобится?", граница упреждения).
@@ -70,7 +70,7 @@ struct ProgressiveLoader {
     // Сколько раз повторный проход не вернул сэмпл: не влез и после
     // одного вытеснения.
     uint16_t rescan_failed = 0;
-    // Plan: на каких позициях звучит каждый сэмпл. Есть - жертва вытеснения
+    // На каких позициях звучит каждый сэмпл. Есть - жертва вытеснения
     // по самому дальнему следующему использованию, повторный проход
     // возвращает только нужное в пределах упреждения. Нет - по last_use.
     UseMap use_map;
@@ -88,10 +88,6 @@ struct ProgressiveLoader {
     // Докуда дошёл просмотр хвоста при упреждении и наименьшая первая
     // позиция среди пропущенного. Пока горизонт ниже её, пропущенное
     // пересматривать незачем - просмотр идёт с lead_scan.
-    //
-    // Выданный сэмпл вынимается сдвигом, а не перестановкой, поэтому
-    // пропущенный префикс остаётся на месте относительно plan_next, и
-    // отметка переживает выдачу.
     uint16_t lead_scan           = 0;
     uint16_t lead_skip_min_first = kSampleNeverUsed;
 };
@@ -135,7 +131,7 @@ struct SamplesInUse {
 
 // Ближе этого к концу прохода вытеснение выключено: после оборота песни
 // звучат строки вступления, а позиция обновляется с опозданием.
-inline constexpr uint32_t kPassEndGuardFrames = soundsinth::engine::kSampleRateHz / 4;
+inline constexpr uint32_t kPassEndGuardFrames = soundsinth::kSampleRateHz / 4;
 
 // Вытеснять на этом шаге нельзя: переход назад посреди прохода (секвенсор
 // вернётся к позиции, которую план считает отыгравшей), трек без
@@ -150,7 +146,7 @@ inline bool progressive_eviction_blocked(bool position_goes_back, uint32_t total
 // Загрузить сэмпл index в память трека. reason_out - причина отказа.
 using ProgressiveLoadFn = bool (*)(void* user, uint16_t sample_index, const char** reason_out);
 
-// Вытеснить один сэмпл, которого не держат голоса. Plan с картой позиций:
+// Вытеснить один сэмпл, которого не держат голоса. С картой позиций:
 // самый дальний по следующему использованию; без карты - отыгравший,
 // последняя позиция, где он звучит, меньше order_pos. false - вытеснять
 // нечего.

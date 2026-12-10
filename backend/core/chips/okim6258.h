@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// OKI MSM6258 (X68000): один голос ADPCM 4 разряда из байтов, которые
+// приходят в регистр данных (обычно потоком журнала), очередь до 8 байт,
+// затухание при опустошении, панорама выключением сторон. Поведение - как у
+// ядра MAME, которым играет VGMPlay: выход 12 разрядов, сдвинутый на 4.
+//
+// Регистры журнала VGM: 0x00 - управление (стоп, игра), 0x01 - данные,
+// 0x02 - панорама, 0x08-0x0B - частота входа, 0x0C - делитель.
+
+#include <cstdint>
+
+namespace soundsinth::chips {
+
+class Okim6258 {
+public:
+    // clock - вход, divider - номер делителя (1024, 768, 512, 512).
+    void init(uint32_t clock, uint8_t divider);
+    void write(uint8_t reg, uint8_t data);
+    // Отсчёт на частоте rate(), левая и правая стороны.
+    void next(int32_t& l, int32_t& r);
+    uint32_t rate() const { return (clock_ + divider_ / 2u) / divider_; }
+    uint32_t heard() const { return playing_ && empty_ < 2 ? 1u : 0u; }
+
+private:
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    int16_t diff_[49 * 16] = {};
+    int32_t adpcm(uint32_t nibble);
+
+    bool playing_   = false;
+    uint32_t clock_ = 0, divider_ = 1024;
+    uint8_t clock_buf_[4] = {};
+    uint8_t data_in_      = 0;
+    uint32_t shift_       = 0;
+    uint8_t buf_[8]       = {};
+    uint8_t buf_pos_      = 0; // разряды 4-6 - чтение, 0-2 - запись
+    uint8_t empty_        = 0xff;
+    uint8_t pan_          = 0;
+    int32_t last_         = 0;
+    int32_t signal_ = -2, step_ = 0;
+};
+
+} // namespace soundsinth::chips

@@ -45,24 +45,24 @@
 
 #include "hardware/pio.h"
 
-namespace bus {
+namespace rp2350::hostlink {
 // Окно 8 КБ адресов Z80: ПЗУ DivMMC и навигатора на 0x0000-0x1FFF, банк их
 // ОЗУ на 0x2000-0x3FFF.
 inline constexpr uint32_t kZ80BankBytes = 0x2000u;
-} // namespace bus
+} // namespace rp2350::hostlink
 
 // ОЗУ DivMMC, 16 банков по 8 КБ: верх SRAM, адрес задаёт скрипт компоновщика.
 // Граница 64 КБ; банки 8-15 при Beta Disk платы заняты его кодом и данными.
-extern "C" uint8_t bus_divmmc_ram[16][bus::kZ80BankBytes];
-// Код Beta Disk - в тех банках: SOUNDSINTH_BDI_CODE (platform/compiler.h).
+extern "C" uint8_t bus_divmmc_ram[16][rp2350::hostlink::kZ80BankBytes];
+// Код Beta Disk - в тех банках: SOUNDSINTH_BDI_CODE.
 // Таблицы шины и ПЗУ DivMMC: массив в своей секции .busmem.<имя>; порядок
 // секций и выравнивание держит скрипт компоновщика.
 #define SOUNDSINTH_BUSMEM(name) __attribute__((section(".busmem." name)))
 
-namespace bus {
+namespace rp2350::hostlink {
 
 // Автомат выдачи байта - в pio1: пины данных и OE_N привязаны к этому
-// блоку. Детектор и сборка адреса пинов не ведут, они в pio0.
+// блоку. Детектор и сборка адреса - в pio0, ведут только ROM_BLK_N.
 inline PIO const PIO_SERVE     = pio1;
 inline constexpr uint SM_SERVE = 2;
 // Детектор чтения и сборка адреса. Звука здесь нет.
@@ -90,10 +90,12 @@ inline constexpr uint SM_DOS_ENTER    = 1;
 // Меньше число - выше приоритет. Порядок задан сроками: у каждого
 // обработчика свой запас до момента, когда Z80 защёлкнет байт.
 //
+//   0x00  doorbell записи настроек перед перезагрузкой: не возвращается
 //   0x40  запись в порт: байт уже на шине, состояние пора менять
 //   0x60  чтение порта состоялось: байт ушёл переносом DMA задолго до
 //         входа сюда, обработчик готовит следующий
 //   0x80  звук и будильник сна Core1: их прерывать можно
+//   0xA0  поток Beta Disk: ядро ВГ93
 //   0xC0  USB-хост: ниже звука, ответ машине на чтение порта USB не ждёт
 //
 // 0x80 равен configMAX_SYSCALL_INTERRUPT_PRIORITY (порог BASEPRI
@@ -115,4 +117,4 @@ static_assert(IRQ_PRIO_BUS_WR < IRQ_PRIO_PORT_RD && IRQ_PRIO_PORT_RD < IRQ_PRIO_
 inline constexpr uint DMA_IRQ_INDEX_AUDIO   = 0; // завершения каналов I2S
 inline constexpr uint DMA_IRQ_INDEX_PORT_RD = 1; // чтение порта состоялось
 
-} // namespace bus
+} // namespace rp2350::hostlink

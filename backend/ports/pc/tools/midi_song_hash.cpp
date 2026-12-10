@@ -16,9 +16,9 @@
 #include <cstring>
 #include <vector>
 
-#include "core/bank/bank_reader.h"
-#include "core/formats/midi.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/midi/bank_reader.h"
+#include "core/midi/midi.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -90,9 +90,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<uint8_t> blob = read_file(argv[1]);
-    bank::Bank bnk;
+    midi::bank::Bank bnk;
     const char* why = nullptr;
-    if (!bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, &why)) {
+    if (!midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, &why)) {
         std::printf("bank: %s\n", why ? why : "?");
         return 1;
     }
@@ -106,10 +106,10 @@ int main(int argc, char** argv) {
         // того, что лежало там от прошлого файла.
         std::memset(mem.psram.base, 0, memory::kPsramChipBytes);
         std::memset(mem.resident.base, 0, mem.resident.capacity);
-        formats::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
+        io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         soundsinth::model::Song song;
         const char* err = nullptr;
-        const bool ok   = formats::midi::load(mbs.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
+        const bool ok   = midi::load(mbs.as_byte_source(), static_cast<uint32_t>(file.size()), mem, bnk, song, &err, true);
         Hash h;
         h.add(ok);
         if (err) h.bytes(err, std::strlen(err));
@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
             soundsinth::model::PatternCell cells[64];
             for (uint32_t pi = 0; pi < song.pattern_count; ++pi) {
                 const soundsinth::model::Pattern& pat = song.patterns[pi];
-                patterns::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+                codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
                 for (uint16_t r = 0; r < pat.row_count; ++r) {
                     reader.read_row(r, cells);
                     for (uint32_t c = 0; c < pat.channel_count; ++c) {

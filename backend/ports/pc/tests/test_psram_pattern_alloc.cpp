@@ -25,6 +25,8 @@ namespace {
 
 using namespace soundsinth;
 
+constexpr uint32_t kStorePages = memory::kPsramStoreBytes / memory::kPsramPageBytes;
+
 void run_alignment_tests() {
     std::printf("test_psram_pattern_alloc_is_4_aligned\n");
 
@@ -78,20 +80,21 @@ void test_small_store_has_no_free_pages() {
     CHECK_EQ(memory::psram_alloc_page(store), memory::kPageChainEnd);
     // Паттернов нет - заморозка отдаёт сэмплам весь блок.
     CHECK_EQ(memory::psram_freeze_pattern_zone(store), 4u);
+    // Потолок - хранилище: хвост чипа под историей журнала.
     memory::psram_set_track_bytes(store, memory::kPsramChipBytes);
-    CHECK_EQ(store.track.pages, memory::kMaxSamplePageCount);
+    CHECK_EQ(store.track.pages, kStorePages);
     memory::psram_destroy(store);
 }
 
-// Верхний край: весь чип, паттернов нет - страниц ровно kMaxSamplePageCount,
+// Верхний край: всё хранилище, паттернов нет - страниц ровно kStorePages,
 // все выдаются, счётчик сходится с проходом, следующая - конец цепочки.
 void test_whole_chip_all_pages() {
     std::printf("test_psram_whole_chip_all_pages\n");
     static memory::PsramStore store;
     memory::psram_create(store);
     memory::psram_set_track_bytes(store, memory::kPsramChipBytes);
-    CHECK_EQ(memory::psram_freeze_pattern_zone(store), memory::kMaxSamplePageCount);
-    CHECK_EQ(memory::psram_free_list_length(store), memory::kMaxSamplePageCount);
+    CHECK_EQ(memory::psram_freeze_pattern_zone(store), kStorePages);
+    CHECK_EQ(memory::psram_free_list_length(store), kStorePages);
     uint32_t got    = 0;
     bool counter_ok = true;
     while (memory::psram_alloc_page(store) != memory::kPageChainEnd) {
@@ -100,7 +103,7 @@ void test_whole_chip_all_pages() {
             counter_ok = false;
         }
     }
-    CHECK_EQ(got, memory::kMaxSamplePageCount);
+    CHECK_EQ(got, kStorePages);
     CHECK(counter_ok);
     CHECK_EQ(memory::psram_free_page_count(store), 0u);
     memory::psram_destroy(store);

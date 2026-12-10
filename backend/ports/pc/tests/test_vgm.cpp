@@ -6,6 +6,7 @@
 #include "testing.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,17 +16,19 @@
 #include <utility>
 #include <vector>
 
-#include "core/formats/memory_byte_source.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/model/song.h"
-#include "player/protocol/track_meta.h"
-#include "player/vgm/vgm_track.h"
+#include "util/cp866.h"
+#include "machine/protocol/track_meta.h"
+#include "core/vgm/vgm_track.h"
+#include "core/chiptune/chiptune_track.h"
 
 namespace {
 
-using player::vgm::Chip;
-using player::vgm::Info;
-using player::vgm::Player;
+using soundsinth::vgm::Chip;
+using soundsinth::vgm::Info;
+using soundsinth::vgm::Player;
 
 // Файл VGM 1.71 с заголовком 0x100 байт.
 struct File {
@@ -74,9 +77,11 @@ struct Sound {
 Sound play(const File& f, uint32_t frames, uint32_t chunk, uint32_t loops = 1) {
     Info info;
     Sound s;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     std::vector<uint8_t> mem(Player::memory_need(info));
+    std::vector<uint8_t> ram(Player::ram_need(info));
     Player p;
+    p.set_chip_ram(ram.data(), ram.size());
     CHECK(p.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), loops));
     s.l.assign(frames, 0);
     s.r.assign(frames, 0);
@@ -114,10 +119,10 @@ void test_vgm_header() {
     f.put32(0x74, 2000000 | 0x40000000u);
     f.b[0x78] = 0x10, f.b[0x79] = 0x10; // YM2149, вход делится на два
     f.put32(0xc8, 8000000);
-    f.put32(0x38, 4000000); // Sega PCM плеер не играет
+    f.put32(0x60, 33868800); // YMF278B плеер не играет
     f.wait(100).loop_here().wait(50).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     CHECK(info.version == 0x171 && info.data_start == 0x100 && info.total_samples == 150 && info.loop_samples == 50);
     CHECK_EQ(info.loop_start, 0x103u);
     CHECK_EQ(info.count, 6u);
@@ -126,25 +131,25 @@ void test_vgm_header() {
     CHECK(info.chips[2].kind == Chip::Opl3 && info.chips[2].clock == 14318180 && info.chips[2].cmd == 0x5e);
     CHECK(info.chips[3].kind == Chip::Ay8910 && info.chips[3].ym && info.chips[3].clock == 1000000 && info.chips[4].second);
     CHECK(info.chips[5].kind == Chip::Saa1099);
-    CHECK(info.unsupported != nullptr && std::strcmp(info.unsupported, "Sega PCM") == 0);
+    CHECK(info.unsupported != nullptr && std::strcmp(info.unsupported, "YMF278B") == 0);
     // Версия 1.50: заголовок 0x40 байт, полей чипов дальше него нет.
     std::vector<uint8_t> old(f.b.begin(), f.b.begin() + 0x40);
     old[0x08] = 0x50, old[0x09] = 0x01, old[0x34] = 0x0c;
     std::memset(old.data() + 0x38, 0, 4); // Sega PCM лежит в первых 0x40 байтах
     old.push_back(0x66);
-    CHECK(player::vgm::parse(old.data(), static_cast<uint32_t>(old.size()), info));
+    CHECK(soundsinth::vgm::parse(old.data(), static_cast<uint32_t>(old.size()), info));
     CHECK(info.data_start == 0x40 && info.count == 2 && info.unsupported == nullptr);
     old[0] = 'X';
-    CHECK(!player::vgm::parse(old.data(), static_cast<uint32_t>(old.size()), info));
+    CHECK(!soundsinth::vgm::parse(old.data(), static_cast<uint32_t>(old.size()), info));
     // OPL2: пара YM3812 и YM3526 - имя по номеру чипа, у второго в паре тоже.
     File o;
     o.put32(0x50, 3579545 | 0x40000000u);
     o.put32(0x54, 3579545 | 0x40000000u);
     o.wait(100).end();
-    CHECK(player::vgm::parse(o.b.data(), static_cast<uint32_t>(o.b.size()), info) && info.count == 4);
-    CHECK(std::strcmp(player::vgm::part_name(info.chips[1]), "YM3812") == 0);
-    CHECK(std::strcmp(player::vgm::part_name(info.chips[2]), "YM3526") == 0);
-    CHECK(std::strcmp(player::vgm::part_name(info.chips[3]), "YM3526") == 0);
+    CHECK(soundsinth::vgm::parse(o.b.data(), static_cast<uint32_t>(o.b.size()), info) && info.count == 4);
+    CHECK(std::strcmp(soundsinth::vgm::part_name(info.chips[1]), "YM3812") == 0);
+    CHECK(std::strcmp(soundsinth::vgm::part_name(info.chips[2]), "YM3526") == 0);
+    CHECK(std::strcmp(soundsinth::vgm::part_name(info.chips[3]), "YM3526") == 0);
 }
 
 // Набор чипов разом: выход не зависит от того, какими кусками его просят.
@@ -262,7 +267,7 @@ void test_vgm_volumes() {
     std::printf("test_vgm_volumes\n");
     auto parsed = [](const File& f) {
         Info info;
-        CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+        CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
         return info;
     };
     auto volume = [](const Info& info, uint32_t i) { return uint32_t{info.chips[i].volume}; };
@@ -335,7 +340,7 @@ void test_vgm_loop_and_end() {
     f.wait(100).loop_here();
     f.cmd({0x50, 0x90}).wait(50).cmd({0x50, 0x9f}).wait(50).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     std::vector<uint8_t> mem(Player::memory_need(info));
     for (const uint32_t loops : {1u, 3u}) {
         Player p;
@@ -344,9 +349,9 @@ void test_vgm_loop_and_end() {
         CHECK_EQ(p.total_frames(), total);
         // Петля в 100 отсчётов - отметка конца, а не петля: длина трека -
         // длина журнала, затухание - четверть.
-        CHECK(!player::vgm::looped(p.info()));
-        CHECK_EQ(player::vgm::track_frames(p), 200u);
-        CHECK_EQ(player::vgm::track_fade_frames(p), 50u);
+        CHECK(!soundsinth::vgm::looped(p.info()));
+        CHECK_EQ(soundsinth::vgm::track_frames(p), 200u);
+        CHECK_EQ(soundsinth::vgm::track_fade_frames(p), 50u);
         std::vector<int32_t> l(total + 10), r(total + 10);
         CHECK(p.render_add(l.data(), r.data(), total));
         CHECK(!p.render_add(l.data() + total, r.data() + total, 10));
@@ -360,9 +365,9 @@ void test_vgm_loop_and_end() {
     lf.wait(100).loop_here().cmd({0x50, 0x90}).wait(44100).end();
     Player lp;
     CHECK(lp.open(lf.b.data(), static_cast<uint32_t>(lf.b.size()), mem.data(), mem.size(), 0));
-    CHECK(player::vgm::looped(lp.info()));
-    CHECK_EQ(player::vgm::track_frames(lp), 100u + 2u * 44100u + player::vgm::kFadeFrames);
-    CHECK_EQ(player::vgm::track_fade_frames(lp), (100u + 2u * 44100u + player::vgm::kFadeFrames) / 4u);
+    CHECK(soundsinth::vgm::looped(lp.info()));
+    CHECK_EQ(soundsinth::vgm::track_frames(lp), 100u + 2u * 44100u + soundsinth::vgm::kFadeFrames);
+    CHECK_EQ(soundsinth::vgm::track_fade_frames(lp), (100u + 2u * 44100u + soundsinth::vgm::kFadeFrames) / 4u);
     Player endless;
     CHECK(endless.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), 0));
     CHECK_EQ(endless.total_frames(), 0u);
@@ -407,6 +412,47 @@ void test_vgm_loop_and_end() {
     std::vector<int32_t> sl(600), sr(600);
     CHECK(s.open(skip.b.data(), static_cast<uint32_t>(skip.b.size()), mem.data(), mem.size(), 1));
     CHECK(s.render_add(sl.data(), sr.data(), 500) && !s.broken() && !silent(sl, 100, 500));
+}
+
+// Журнал, который ещё грузится: у границы готового плеер ждёт - курсор
+// стоит, чипы доигрывают записанное; граница сдвинулась - журнал идёт
+// дальше с того же места. Весь журнал готов с начала - выход как у open().
+void test_vgm_loading() {
+    std::printf("test_vgm_loading\n");
+    File f;
+    f.put32(0x0c, 3579545);
+    f.cmd({0x50, 0x80 | 0x0e}).cmd({0x50, 0x01}).cmd({0x50, 0x90}).wait(1000);
+    const uint32_t first = static_cast<uint32_t>(f.b.size());
+    f.cmd({0x50, 0x9f}).wait(1000).cmd({0x50, 0x90}).wait(1000).end();
+    const uint32_t size = static_cast<uint32_t>(f.b.size());
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), size, info));
+    std::vector<uint8_t> mem(Player::memory_need(info));
+    const Sound whole = play(f, 3000, 256);
+    // Готово всё: тот же выход.
+    {
+        std::atomic<uint32_t> ready{size};
+        Player p;
+        CHECK(p.open_loading(f.b.data(), size, &ready, mem.data(), mem.size(), 1));
+        std::vector<int32_t> l(3000), r(3000);
+        for (uint32_t at = 0; at < 3000; at += 256) {
+            p.render_add(l.data() + at, r.data() + at, 3000 - at < 256 ? 3000 - at : 256);
+        }
+        CHECK(l == whole.l && p.starved() == 0);
+    }
+    // Готово до конца первой паузы: после неё журнал ждёт, нота звучит
+    // дальше, глушение не приходит; граница сдвинулась - глушение приходит.
+    std::atomic<uint32_t> ready{first};
+    Player p;
+    CHECK(p.open_loading(f.b.data(), size, &ready, mem.data(), mem.size(), 1));
+    std::vector<int32_t> l(6000), r(6000);
+    CHECK(p.render_add(l.data(), r.data(), 3000));
+    CHECK(p.starved() > 0 && !silent(l, 2000, 3000));
+    ready.store(size);
+    const uint32_t starved = p.starved();
+    CHECK(p.render_add(l.data() + 3000, r.data() + 3000, 1500));
+    CHECK_EQ(p.starved(), starved);
+    CHECK(silent(l, 3100, 4000));
 }
 
 // Снятие и взятие ноты в одном отсчёте перезапускают её: так пишут журналы
@@ -513,18 +559,19 @@ void test_vgm_track() {
             gz.push_back(static_cast<uint8_t>(v >> (8 * i)));
         }
     }
-    CHECK(player::vgm::sniff(f.b.data(), 4) && player::vgm::sniff(gz.data(), 4) && !player::vgm::sniff(reinterpret_cast<const uint8_t*>("IMPM"), 4));
+    CHECK(soundsinth::vgm::sniff(f.b.data(), 4) && soundsinth::vgm::sniff(gz.data(), 4) &&
+          !soundsinth::vgm::sniff(reinterpret_cast<const uint8_t*>("IMPM"), 4));
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
     for (const std::vector<uint8_t>* file : {&f.b, &gz}) {
-        soundsinth::formats::MemoryByteSource src(file->data(), static_cast<uint32_t>(file->size()));
+        soundsinth::io::MemoryByteSource src(file->data(), static_cast<uint32_t>(file->size()));
         const char* error = nullptr;
-        Player* const p   = player::vgm::load_track(src.as_byte_source(), *mem, &error);
+        Player* const p   = soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error);
         CHECK(p != nullptr);
         if (p == nullptr) continue;
-        CHECK_EQ(player::vgm::track_frames(*p), 600u);
-        CHECK_EQ(player::vgm::track_fade_frames(*p), 150u);
+        CHECK_EQ(soundsinth::vgm::track_frames(*p), 600u);
+        CHECK_EQ(soundsinth::vgm::track_fade_frames(*p), 150u);
         // Журнал лежит в PSRAM трека, плеер - в арене; сценарий распаковки снят.
         CHECK(reinterpret_cast<uint8_t*>(p) >= mem->resident.base && reinterpret_cast<uint8_t*>(p) < mem->resident.base + mem->resident.capacity);
         CHECK(mem->scratch.tenant == soundsinth::memory::Scratch::None);
@@ -534,15 +581,15 @@ void test_vgm_track() {
     }
     // Обрезанная обёртка, не журнал внутри, не тот файл - отказ с причиной.
     for (const size_t cut : {gz.size() - 100, size_t{20}}) {
-        soundsinth::formats::MemoryByteSource src(gz.data(), static_cast<uint32_t>(cut));
+        soundsinth::io::MemoryByteSource src(gz.data(), static_cast<uint32_t>(cut));
         const char* error = nullptr;
-        CHECK(player::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr);
+        CHECK(soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr);
     }
     std::vector<uint8_t> junk(0x100, 0x55);
     std::memcpy(junk.data(), "Vgm ", 4);
-    soundsinth::formats::MemoryByteSource src(junk.data(), static_cast<uint32_t>(junk.size()));
+    soundsinth::io::MemoryByteSource src(junk.data(), static_cast<uint32_t>(junk.size()));
     const char* error = nullptr;
-    CHECK(player::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr);
+    CHECK(soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr);
     soundsinth::memory::track_memory_destroy(*mem);
     delete mem;
 }
@@ -572,7 +619,7 @@ void test_vgm_ym2612() {
     note(f, 0x80); // только левая сторона
     f.wait(2000).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2612 && info.chips[0].ym && info.chips[0].clock == 7670453 && info.unsupported == nullptr);
     const Sound s = play(f, 2000, 64);
     CHECK(!silent(s.l, 100, 2000) && silent(s.r, 0, 2000));
@@ -648,7 +695,7 @@ void test_vgm_old_version_fm() {
         return f;
     };
     Info info;
-    auto parse = [&](const File& f) { return player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info); };
+    auto parse = [&](const File& f) { return soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info); };
     // Команды YM2612: чип один, громкость одиночного - 0x200.
     File a = old(7670453);
     a.wait(10).cmd({0x52, 0x28, 0x00}).cmd({0x53, 0x30, 0x01}).wait(100).end();
@@ -687,7 +734,7 @@ void test_vgm_vrc7() {
     };
     const File opll = note(3579545), vrc7 = note(3579545 | 0x80000000u);
     Info info;
-    CHECK(player::vgm::parse(vrc7.b.data(), static_cast<uint32_t>(vrc7.b.size()), info));
+    CHECK(soundsinth::vgm::parse(vrc7.b.data(), static_cast<uint32_t>(vrc7.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2413 && info.chips[0].ym && info.chips[0].clock == 3579545);
     const Sound a = play(opll, 4000, 64), b = play(vrc7, 4000, 64);
     CHECK(!silent(a.l, 500, 4000) && !silent(b.l, 500, 4000));
@@ -728,18 +775,18 @@ void test_vgm_gd3() {
     char out[8];
     const uint8_t* d = f.b.data();
     const uint32_t n = static_cast<uint32_t>(f.b.size());
-    CHECK(player::vgm::gd3_text(d, n, 0, out, sizeof(out)) && std::strcmp(out, "Title") == 0);
-    CHECK(!player::vgm::gd3_text(d, n, 1, out, sizeof(out)) && out[0] == 0);
-    CHECK(player::vgm::gd3_text(d, n, 2, out, sizeof(out)) && std::strcmp(out, "Game") == 0);
-    CHECK(player::vgm::gd3_text(d, n, 4, out, 4) && std::strcmp(out, "Sys") == 0);
-    CHECK(player::vgm::gd3_text(d, n, 5, out, sizeof(out)) && std::strcmp(out, "?") == 0);
-    CHECK(player::vgm::gd3_text(d, n, 6, out, sizeof(out)) && std::strcmp(out, "A?b") == 0);
-    CHECK(!player::vgm::gd3_text(d, n, 7, out, sizeof(out)));
+    CHECK(soundsinth::vgm::gd3_text(d, n, 0, out, sizeof(out)) && std::strcmp(out, "Title") == 0);
+    CHECK(!soundsinth::vgm::gd3_text(d, n, 1, out, sizeof(out)) && out[0] == 0);
+    CHECK(soundsinth::vgm::gd3_text(d, n, 2, out, sizeof(out)) && std::strcmp(out, "Game") == 0);
+    CHECK(soundsinth::vgm::gd3_text(d, n, 4, out, 4) && std::strcmp(out, "Sys") == 0);
+    CHECK(soundsinth::vgm::gd3_text(d, n, 5, out, sizeof(out)) && std::strcmp(out, "?") == 0);
+    CHECK(soundsinth::vgm::gd3_text(d, n, 6, out, sizeof(out)) && std::strcmp(out, "A?b") == 0);
+    CHECK(!soundsinth::vgm::gd3_text(d, n, 7, out, sizeof(out)));
     // Тега нет или смещение за файлом.
     f.put32(0x14, 0);
-    CHECK(!player::vgm::gd3_text(d, n, 0, out, sizeof(out)));
+    CHECK(!soundsinth::vgm::gd3_text(d, n, 0, out, sizeof(out)));
     f.put32(0x14, n);
-    CHECK(!player::vgm::gd3_text(d, n, 0, out, sizeof(out)));
+    CHECK(!soundsinth::vgm::gd3_text(d, n, 0, out, sizeof(out)));
 }
 
 // Перемотка вперёд: записи пропущенного куска доходят до чипа, журнал
@@ -752,7 +799,7 @@ void test_vgm_skip() {
     f.cmd({0x50, 0x80}).cmd({0x50, 0x10}).cmd({0x50, 0x90}).wait(44100);
     f.cmd({0x50, 0x80}).cmd({0x50, 0x04}).wait(44100).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     std::vector<uint8_t> mem(Player::memory_need(info));
     auto crossings_after = [&](uint32_t skip) {
         Player p;
@@ -795,8 +842,8 @@ void test_vgm_loop_parameters() {
         f.b[0x7f] = static_cast<uint8_t>(modifier);
         f.cmd({0x50, 0x9f}).wait(100).loop_here().wait(200).end();
         Info info;
-        CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
-        return player::vgm::track_loops(info);
+        CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+        return soundsinth::vgm::track_loops(info);
     };
     CHECK(loops(0, 0) == 2 && loops(0, 0x10) == 2);
     CHECK(loops(0, 8) == 1 && loops(0, 0x20) == 4 && loops(0, 0x80) == 16);
@@ -833,7 +880,7 @@ void test_vgm_ym2151() {
     };
     const File both = note(0xc0, false);
     Info info;
-    CHECK(player::vgm::parse(both.b.data(), static_cast<uint32_t>(both.b.size()), info));
+    CHECK(soundsinth::vgm::parse(both.b.data(), static_cast<uint32_t>(both.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2151 && info.chips[0].clock == 3579545 && info.chips[0].volume == 0x200 &&
           info.unsupported == nullptr);
     const Sound s = play(both, 2000, 64);
@@ -884,7 +931,7 @@ void test_vgm_ym2610() {
     fm(a, 1);
     a.wait(2000).end();
     Info info;
-    CHECK(player::vgm::parse(a.b.data(), static_cast<uint32_t>(a.b.size()), info));
+    CHECK(soundsinth::vgm::parse(a.b.data(), static_cast<uint32_t>(a.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2610 && !info.chips[0].ym && info.chips[0].clock == 8000000 && info.unsupported == nullptr);
     CHECK(info.chips[0].volume == 0x200 && info.chips[0].ssg_volume == 0x100);
     const Sound sa = play(a, 2000, 64);
@@ -943,7 +990,7 @@ void test_vgm_ym2608() {
     fm(a, 0);
     a.wait(2000).end();
     Info info;
-    CHECK(player::vgm::parse(a.b.data(), static_cast<uint32_t>(a.b.size()), info));
+    CHECK(soundsinth::vgm::parse(a.b.data(), static_cast<uint32_t>(a.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2608 && info.chips[0].clock == 7987200 && info.unsupported == nullptr);
     CHECK(info.chips[0].volume == 0x200 && info.chips[0].ssg_volume == 0x100);
     const Sound sa = play(a, 2000, 64);
@@ -979,13 +1026,13 @@ void test_vgm_ym2608() {
     File drum = chip();
     drum.cmd({0x56, 0x11, 0x3f}).cmd({0x56, 0x18, 0xdf}).cmd({0x56, 0x10, 0x01}).wait(2000).end();
     CHECK(silent(play(drum, 2000, 64).l, 0, 2000));
-    static uint8_t rom[player::vgm::kRhythmRomBytes];
+    static uint8_t rom[soundsinth::vgm::kRhythmRomBytes];
     for (size_t i = 0; i < sizeof(rom); i++) {
         rom[i] = (i / 16) % 2 != 0 ? 0x08 : 0x70;
     }
-    player::vgm::set_rhythm_rom(rom);
+    soundsinth::vgm::set_rhythm_rom(rom);
     CHECK(!silent(play(drum, 2000, 64).l, 100, 2000));
-    player::vgm::set_rhythm_rom(nullptr);
+    soundsinth::vgm::set_rhythm_rom(nullptr);
 
     // Образ от загрузки трека (на плате - файл на карте): зовётся только у
     // файла с YM2608; nullptr - ритм молчит.
@@ -998,9 +1045,9 @@ void test_vgm_ym2608() {
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
     auto drum_via_load = [&](const File& f) {
-        soundsinth::formats::MemoryByteSource src(f.b.data(), static_cast<uint32_t>(f.b.size()));
+        soundsinth::io::MemoryByteSource src(f.b.data(), static_cast<uint32_t>(f.b.size()));
         const char* error = nullptr;
-        Player* const p   = player::vgm::load_track(src.as_byte_source(), *mem, &error, nullptr, nullptr, give);
+        Player* const p   = soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error, nullptr, nullptr, give);
         std::vector<int32_t> l(2000), r(2000);
         CHECK(p != nullptr && p->render_add(l.data(), r.data(), 2000));
         return l;
@@ -1014,11 +1061,11 @@ void test_vgm_ym2608() {
     File other;
     other.put32(0x0c, 3579545); // SN76489
     other.cmd({0x50, 0x90}).wait(100).end();
-    soundsinth::formats::MemoryByteSource osrc(other.b.data(), static_cast<uint32_t>(other.b.size()));
+    soundsinth::io::MemoryByteSource osrc(other.b.data(), static_cast<uint32_t>(other.b.size()));
     const char* oerr = nullptr;
-    CHECK(player::vgm::load_track(osrc.as_byte_source(), *mem, &oerr, nullptr, nullptr, give) != nullptr);
+    CHECK(soundsinth::vgm::load_track(osrc.as_byte_source(), *mem, &oerr, nullptr, nullptr, give) != nullptr);
     CHECK_EQ(s_asked, 2);
-    player::vgm::set_rhythm_rom(nullptr);
+    soundsinth::vgm::set_rhythm_rom(nullptr);
     soundsinth::memory::track_memory_destroy(*mem);
     delete mem;
 }
@@ -1029,7 +1076,7 @@ void test_vgm_unused_chips() {
     std::printf("test_vgm_unused_chips\n");
     Info declared;
     auto opened = [&declared](const File& f) {
-        CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), declared));
+        CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), declared));
         std::vector<uint8_t> mem(Player::memory_need(declared));
         Player p;
         CHECK(p.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), 1));
@@ -1127,7 +1174,7 @@ void test_vgm_ym2413() {
     // Ритм: бочка.
     f.cmd({0x51, 0x16, 0x20}).cmd({0x51, 0x26, 0x05}).cmd({0x51, 0x36, 0x00}).cmd({0x51, 0x0e, 0x30}).wait(3000).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2413 && info.chips[0].cmd == 0x51 && info.chips[0].volume == 0x400 && info.unsupported == nullptr);
     const Sound a = play(f, 9000, 64), b = play(f, 9000, 333);
     CHECK(a.l == a.r && a.l == b.l);
@@ -1162,7 +1209,7 @@ void test_vgm_scc() {
     };
     const File f = tone(0, 0, 0);
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Scc && info.chips[0].clock == 1789772 && info.unsupported == nullptr);
     const Sound a = play(f, 9000, 64), b = play(f, 9000, 501);
     CHECK(a.l == a.r && a.l == b.l);
@@ -1189,6 +1236,534 @@ void test_vgm_scc() {
     CHECK(silent(play(halt, 11000, 64).l, 9100, 11000));
 }
 
+// NES APU: прямоугольник 440 Гц и DMC из памяти, записанной блоком 0xC2;
+// поздний блок по тем же адресам перекрывает ранний.
+void test_vgm_nes() {
+    std::printf("test_vgm_nes\n");
+    File f;
+    f.put32(0x84, 1789772);
+    // Канал 1: скважность 50%, громкость 15 без огибающей, таймер 253.
+    f.cmd({0xb4, 0x15, 0x01}).cmd({0xb4, 0x00, 0xbf}).cmd({0xb4, 0x02, 253}).cmd({0xb4, 0x03, 0x08});
+    f.wait(9000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::NesApu && info.unsupported == nullptr);
+    const Sound a = play(f, 9000, 64), b = play(f, 9000, 333);
+    CHECK(a.l == a.r && a.l == b.l);
+    uint32_t periods = 0;
+    int64_t mean     = 0;
+    for (size_t i = 1000; i < 9000; i++) {
+        mean += a.l[i];
+    }
+    mean /= 8000;
+    for (size_t i = 1001; i < 9000; i++) {
+        periods += a.l[i - 1] < mean && a.l[i] >= mean ? 1u : 0u;
+    }
+    CHECK(periods >= 79 && periods <= 81);
+
+    // DMC: 17 байт с 0xC000, бит 1 поднимает уровень. Блок "единиц" позже
+    // блока "нулей" по тем же адресам - уровень растёт.
+    auto dmc = [](bool ones_later) {
+        File g;
+        g.put32(0x84, 1789772);
+        auto block = [&](int v) {
+            g.cmd({0x67, 0x66, 0xc2, 2 + 17, 0, 0, 0, 0x00, 0xc0});
+            for (int i = 0; i < 17; i++) {
+                g.cmd({v});
+            }
+        };
+        block(0x00);
+        if (ones_later) block(0xff);
+        g.cmd({0xb4, 0x11, 0x00}).cmd({0xb4, 0x12, 0x00}).cmd({0xb4, 0x13, 0x01}).cmd({0xb4, 0x10, 0x0f}).cmd({0xb4, 0x15, 0x10});
+        g.wait(4000).end();
+        return play(g, 4000, 64);
+    };
+    const Sound zeros = dmc(false), ones = dmc(true);
+    CHECK(zeros.l[3000] == zeros.l[20]);
+    CHECK(ones.l[3000] != ones.l[20]);
+}
+
+// HuC6280: волна-меандр в канал 1, частота 254 - 440 Гц, правая сторона
+// канала ослаблена до предела.
+void test_vgm_huc6280() {
+    std::printf("test_vgm_huc6280%c", 10);
+    File f;
+    f.put32(0xa4, 3579545);
+    f.cmd({0xb9, 0x00, 0x00}).cmd({0xb9, 0x01, 0xff}).cmd({0xb9, 0x04, 0x00});
+    for (int i = 0; i < 32; i++) {
+        f.cmd({0xb9, 0x06, i < 16 ? 0x1f : 0x00});
+    }
+    f.cmd({0xb9, 0x02, 254}).cmd({0xb9, 0x03, 0x00}).cmd({0xb9, 0x05, 0xf0}).cmd({0xb9, 0x04, 0x9f});
+    f.wait(9000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Huc6280 && info.unsupported == nullptr);
+    const Sound a = play(f, 9000, 64), b = play(f, 9000, 777);
+    CHECK(a.l == b.l && a.r == b.r);
+    // Правая сторона канала в нуле - ослабление 45 дБ, а не тишина.
+    int32_t top_l = 0, top_r = 0;
+    for (size_t i = 1000; i < 9000; i++) {
+        top_l = std::max(top_l, std::abs(a.l[i]));
+        top_r = std::max(top_r, std::abs(a.r[i]));
+    }
+    CHECK(top_l > 0 && top_r * 30 < top_l);
+    uint32_t periods = 0;
+    for (size_t i = 1001; i < 9000; i++) {
+        periods += a.l[i - 1] <= 0 && a.l[i] > 0 ? 1u : 0u;
+    }
+    CHECK(periods >= 79 && periods <= 81);
+}
+
+// Game Boy: прямоугольник канала 2, 440 Гц (частота 1750), в обе стороны.
+void test_vgm_dmg() {
+    std::printf("test_vgm_dmg%c", 10);
+    File f;
+    f.put32(0x80, 4194304);
+    f.cmd({0xb3, 0x16, 0x80}).cmd({0xb3, 0x14, 0x77}).cmd({0xb3, 0x15, 0x22});
+    f.cmd({0xb3, 0x07, 0xf0}).cmd({0xb3, 0x06, 0x80}).cmd({0xb3, 0x08, 0xd6}).cmd({0xb3, 0x09, 0x86});
+    f.wait(9000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Dmg && info.unsupported == nullptr);
+    const Sound a = play(f, 9000, 64), b = play(f, 9000, 777);
+    CHECK(a.l == b.l && a.l == a.r);
+    uint32_t periods = 0;
+    for (size_t i = 1001; i < 9000; i++) {
+        periods += a.l[i - 1] <= 0 && a.l[i] > 0 ? 1u : 0u;
+    }
+    CHECK(periods >= 79 && periods <= 81);
+}
+
+// OKIM6295: сэмпл 0 из ПЗУ в блоке 0x8B (0x400-0x4FF, 512 отсчётов при
+// 8 кГц - 64 мс), громкость 0 - звучит, затем стихает.
+void test_vgm_okim6295() {
+    std::printf("test_vgm_okim6295%c", 10);
+    File f;
+    f.put32(0x98, 1056000 | 0x80000000u); // вывод 7: 1056000 / 132 = 8000 Гц
+    const uint32_t rom = 0x500;
+    f.cmd({0x67, 0x66, 0x8b, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        const int table[8] = {0x00, 0x04, 0x00, 0x00, 0x04, 0xff, 0, 0};
+        f.cmd({i < 8 ? table[i] : i < 0x400 ? 0 : (i & 1) != 0 ? 0x17 : 0x71});
+    }
+    f.cmd({0xb8, 0x00, 0x80}).cmd({0xb8, 0x00, 0x10});
+    f.wait(8000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Okim6295 && info.unsupported == nullptr);
+    const Sound a = play(f, 8000, 64), b = play(f, 8000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    CHECK(!silent(a.l, 0, 2000));
+    CHECK(silent(a.l, 4000, 8000));
+}
+
+// OKIM6258: байты ADPCM идут потоком журнала из банка вида 4 в регистр
+// данных; без потока - тишина.
+void test_vgm_okim6258() {
+    std::printf("test_vgm_okim6258%c", 10);
+    auto file = [](bool stream) {
+        File f;
+        f.put32(0x90, 4000000);
+        f.b[0x94] = 0x02; // делитель 512: 7812 Гц
+        f.cmd({0x67, 0x66, 0x04, 0x00, 0x04, 0, 0});
+        for (int i = 0; i < 0x400; i++) {
+            f.cmd({(i & 1) != 0 ? 0x17 : 0x71});
+        }
+        f.cmd({0xb7, 0x00, 0x02});
+        if (stream) {
+            f.cmd({0x90, 0x00, 0x17, 0x00, 0x01}).cmd({0x91, 0x00, 0x04, 0x01, 0x00}).cmd({0x92, 0x00, 0x84, 0x1e, 0x00, 0x00});
+            f.cmd({0x95, 0x00, 0x00, 0x00, 0x00});
+        }
+        f.wait(8000).end();
+        return f;
+    };
+    const File f = file(true);
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Okim6258 && info.unsupported == nullptr);
+    const Sound a = play(f, 8000, 64), b = play(f, 8000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    CHECK(!silent(a.l, 100, 4000));
+    const Sound quiet = play(file(false), 8000, 64);
+    int32_t top       = 0;
+    for (size_t i = 2000; i < 8000; i++) {
+        top = std::max(top, std::abs(quiet.l[i]));
+    }
+    int32_t loud = 0;
+    for (size_t i = 100; i < 4000; i++) {
+        loud = std::max(loud, std::abs(a.l[i]));
+    }
+    CHECK(top * 10 < loud);
+}
+
+// K054539: канал 0, 8 разрядов из ПЗУ в блоке 0x8C, отсчёт за отсчёт;
+// метка 0x80 гасит канал.
+void test_vgm_k054539() {
+    std::printf("test_vgm_k054539%c", 10);
+    File f;
+    f.put32(0xa0, 18432000);
+    const uint32_t rom = 2048;
+    f.cmd({0x67, 0x66, 0x8c, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({i < 1500 ? ((i & 16) != 0 ? 0x40 : 0xc0) : 0x80});
+    }
+    auto reg = [&](int r, int v) { f.cmd({0xd3, r >> 8, r & 0xff, v}); };
+    reg(0x22f, 1);
+    reg(0x000, 0x00);
+    reg(0x001, 0x00);
+    reg(0x002, 0x01);
+    reg(0x003, 0x00);
+    reg(0x004, 0xff); // без посыла в реверберацию
+    reg(0x005, 0x18);
+    reg(0x200, 0x00);
+    reg(0x214, 0x01);
+    f.wait(4000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::K054539 && info.unsupported == nullptr);
+    const Sound a = play(f, 4000, 64), b = play(f, 4000, 999);
+    CHECK(a.l == b.l && a.r == b.r);
+    CHECK(!silent(a.l, 10, 1000));
+    CHECK(silent(a.l, 2500, 4000));
+}
+
+// C140: голос 0, 8 разрядов из ПЗУ в блоке 0x8D, без петли - звучит и
+// стихает в конце сэмпла.
+void test_vgm_c140() {
+    std::printf("test_vgm_c140%c", 10);
+    File f;
+    f.put32(0xa8, 8192000);
+    const uint32_t rom = 0x800;
+    f.cmd({0x67, 0x66, 0x8d, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({(i & 8) != 0 ? 0x60 : 0xa0});
+    }
+    const int regs[12] = {0xff, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00};
+    for (int r = 0; r < 12; r++) {
+        if (r != 5) f.cmd({0xd4, 0, r, regs[r]});
+    }
+    f.cmd({0xd4, 0, 5, 0x80});
+    f.wait(6000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::C140 && info.unsupported == nullptr);
+    const Sound a = play(f, 6000, 64), b = play(f, 6000, 999);
+    CHECK(a.l == b.l && a.r == b.r && a.l == a.r);
+    CHECK(!silent(a.l, 10, 1000));
+    CHECK(silent(a.l, 4000, 6000));
+}
+
+// X1-010: канал 0, PCM из ПЗУ в блоке 0x91 (0-0x1000), звучит и стихает в
+// конце сэмпла.
+void test_vgm_x1010() {
+    std::printf("test_vgm_x1010%c", 10);
+    File f;
+    f.put32(0xd8, 16000000);
+    const uint32_t rom = 0x1000;
+    f.cmd({0x67, 0x66, 0x91, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({(i & 8) != 0 ? 0x60 : 0xa0});
+    }
+    f.cmd({0xc8, 0, 1, 0xff}).cmd({0xc8, 0, 2, 0x80}).cmd({0xc8, 0, 4, 0x00}).cmd({0xc8, 0, 5, 0xff}).cmd({0xc8, 0, 0, 0x01});
+    f.wait(8000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::X1010 && info.unsupported == nullptr);
+    const Sound a = play(f, 8000, 64), b = play(f, 8000, 999);
+    CHECK(a.l == b.l && a.r == b.r && a.l == a.r);
+    CHECK(!silent(a.l, 10, 1000));
+    CHECK(silent(a.l, 6000, 8000));
+}
+
+// GA20: канал 0 из ПЗУ в блоке 0x93 (0x000-0x400), звучит и стихает у
+// конца; не записанное внутри образа - 0xFF, как у VGMPlay.
+void test_vgm_ga20() {
+    std::printf("test_vgm_ga20%c", 10);
+    File f;
+    f.put32(0xe0, 3579545);
+    const uint32_t rom = 0x400;
+    f.cmd({0x67, 0x66, 0x93, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({0x00, 0x10, 0, 0, 0, 0, 0, 0}); // образ 4 КБ, записан первый 1 КБ
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({(i & 8) != 0 ? 0xc0 : 0x40});
+    }
+    f.cmd({0xbf, 0, 0x00}).cmd({0xbf, 1, 0x00}).cmd({0xbf, 2, 0x00}).cmd({0xbf, 3, 0x01});
+    f.cmd({0xbf, 4, 0xf0}).cmd({0xbf, 5, 0xff}).cmd({0xbf, 6, 0x01});
+    f.wait(6000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ga20 && info.unsupported == nullptr);
+    const Sound a = play(f, 6000, 64), b = play(f, 6000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    CHECK(!silent(a.l, 10, 500));
+    CHECK(silent(a.l, 4000, 6000));
+}
+
+// K053260: канал 0, PCM из ПЗУ в блоке 0x8E (0x400 байт, байт за отсчёт
+// чипа), без петли - звучит и стихает.
+void test_vgm_k053260() {
+    std::printf("test_vgm_k053260%c", 10);
+    File f;
+    f.put32(0xac, 3579545);
+    const uint32_t rom = 0x400;
+    f.cmd({0x67, 0x66, 0x8e, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({(i & 8) != 0 ? 0x60 : 0xa0});
+    }
+    const int regs[][2] = {{0x2f, 0x02}, {0x08, 0xe0}, {0x09, 0x0f}, {0x0a, 0x00}, {0x0b, 0x04}, {0x0f, 0x7f}, {0x2c, 0x04}, {0x28, 0x01}};
+    for (const auto& rv : regs) {
+        f.cmd({0xba, rv[0], rv[1]});
+    }
+    f.wait(3000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::K053260 && info.unsupported == nullptr);
+    const Sound a = play(f, 3000, 64), b = play(f, 3000, 999);
+    CHECK(a.l == b.l && a.r == b.r);
+    CHECK(!silent(a.l, 10, 300) && !silent(a.r, 10, 300));
+    CHECK(silent(a.l, 1500, 3000));
+}
+
+// Virtual Boy: канал 1, волна-меандр, частота 1693 - 440 Гц.
+void test_vgm_vsu() {
+    std::printf("test_vgm_vsu%c", 10);
+    File f;
+    f.put32(0xc4, 5000000);
+    for (int i = 0; i < 32; i++) {
+        f.cmd({0xc7, 0x00, i, i < 16 ? 0x3f : 0x00});
+    }
+    const int regs[][2] = {{1, 0xff}, {2, 0x9d}, {3, 0x06}, {4, 0xf0}, {6, 0x00}, {0, 0x80}};
+    for (const auto& rv : regs) {
+        f.cmd({0xc7, 0x01, rv[0], rv[1]});
+    }
+    f.wait(9000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Vsu && info.unsupported == nullptr);
+    const Sound a = play(f, 9000, 64), b = play(f, 9000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    uint32_t periods = 0;
+    for (size_t i = 1001; i < 9000; i++) {
+        periods += a.l[i - 1] <= 0 && a.l[i] > 0 ? 1u : 0u;
+    }
+    CHECK(periods >= 79 && periods <= 81);
+}
+
+// WonderSwan: волна-меандр в ОЗУ (0x400), канал 1, частота 1830 - 440 Гц.
+void test_vgm_wonderswan() {
+    std::printf("test_vgm_wonderswan%c", 10);
+    File f;
+    f.put32(0xc0, 3072000);
+    for (int i = 0; i < 16; i++) {
+        f.cmd({0xc6, 0x04, i, i < 8 ? 0xff : 0x00});
+    }
+    const int regs[][2] = {{0x0f, 0x10}, {0x00, 0x26}, {0x01, 0x07}, {0x08, 0xff}, {0x10, 0x01}};
+    for (const auto& rv : regs) {
+        f.cmd({0xbc, rv[0], rv[1]});
+    }
+    f.wait(9000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::WonderSwan && info.unsupported == nullptr);
+    const Sound a = play(f, 9000, 64), b = play(f, 9000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    uint32_t periods = 0;
+    for (size_t i = 1001; i < 9000; i++) {
+        periods += a.l[i - 1] <= 0 && a.l[i] > 0 ? 1u : 0u;
+    }
+    CHECK(periods >= 79 && periods <= 81);
+}
+
+// RF5C68: ОЗУ залито блоком 0xC0, канал 0 играет по кругу; без памяти чипа
+// (Player::set_chip_ram) - тишина.
+void test_vgm_rf5c68() {
+    std::printf("test_vgm_rf5c68%c", 10);
+    File f;
+    f.put32(0x40, 12500000);
+    const uint32_t n = 0x400;
+    f.cmd({0x67, 0x66, 0xc0, static_cast<int>((n + 2) & 0xff), static_cast<int>((n + 2) >> 8), 0, 0, 0x00, 0x00});
+    for (uint32_t i = 0; i < n; i++) {
+        f.cmd({(i & 16) != 0 ? 0xf0 : 0x70});
+    }
+    const int regs[][2] = {{0x07, 0xc0}, {0x00, 0xff}, {0x01, 0xff}, {0x02, 0x00}, {0x03, 0x08}, {0x04, 0x00}, {0x05, 0x00}, {0x06, 0x00}, {0x08, 0xfe}};
+    for (const auto& rv : regs) {
+        f.cmd({0xb0, rv[0], rv[1]});
+    }
+    f.wait(4000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Rf5c68 && info.unsupported == nullptr);
+    CHECK(Player::ram_need(info) == 0x10000);
+    const Sound a = play(f, 4000, 64), b = play(f, 4000, 999);
+    CHECK(a.l == b.l && a.r == b.r);
+    CHECK(!silent(a.l, 100, 4000));
+    std::vector<uint8_t> mem(Player::memory_need(info));
+    Player p;
+    CHECK(p.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), 1));
+    std::vector<int32_t> l(4000), r(4000);
+    p.render_add(l.data(), r.data(), 4000);
+    CHECK(silent(l, 0, 4000));
+}
+
+// Sega PCM: канал 0 из ПЗУ в блоке 0x80 без петли - 256 байт и стоп.
+void test_vgm_segapcm() {
+    std::printf("test_vgm_segapcm%c", 10);
+    File f;
+    f.put32(0x38, 4000000);
+    const uint32_t rom = 0x400;
+    f.cmd({0x67, 0x66, 0x80, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({(i & 8) != 0 ? 0xc0 : 0x40});
+    }
+    const int regs[][2] = {{0x02, 0x7f}, {0x03, 0x7f}, {0x84, 0x00}, {0x85, 0x00}, {0x06, 0x00}, {0x07, 0x80}, {0x86, 0x02}};
+    for (const auto& rv : regs) {
+        f.cmd({0xc0, rv[0], 0x00, rv[1]});
+    }
+    f.wait(3000).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::SegaPcm && info.unsupported == nullptr);
+    const Sound a = play(f, 3000, 64), b = play(f, 3000, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    CHECK(!silent(a.l, 10, 500));
+    CHECK(silent(a.l, 1500, 3000));
+}
+
+// Namco C352: голос 0 из ПЗУ в блоке 0x92 без петли, только левый перед -
+// 4096 байт и стоп; с разрядом 31 частоты зад не слышен.
+void test_vgm_c352() {
+    std::printf("test_vgm_c352%c", 10);
+    auto make = [](uint32_t clock, int vol_f, int vol_r) {
+        File f;
+        f.put32(0xdc, clock);
+        const uint32_t rom = 0x1000;
+        f.cmd({0x67, 0x66, 0x92, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+        f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+        for (uint32_t i = 0; i < rom; i++) {
+            f.cmd({(i & 8) != 0 ? 0xc0 : 0x40});
+        }
+        const int regs[][2] = {{0, vol_f}, {1, vol_r}, {2, 0x1000}, {4, 0}, {5, 0}, {6, 0x0fff}, {7, 0}, {3, 0x4000}, {0x202, 0}};
+        for (const auto& rv : regs) {
+            f.cmd({0xe1, rv[0] >> 8, rv[0] & 0xff, rv[1] >> 8, rv[1] & 0xff});
+        }
+        f.wait(44100).end();
+        return f;
+    };
+    File f = make(24192000, 0xff00, 0);
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::C352 && info.unsupported == nullptr);
+    const Sound a = play(f, 44100, 64), b = play(f, 44100, 999);
+    CHECK(a.l == b.l && silent(a.r, 0, 44100));
+    CHECK(!silent(a.l, 100, 30000));
+    CHECK(silent(a.l, 36000, 44100));
+    // Только зад: слышен, а с разрядом 31 частоты - тишина.
+    CHECK(!silent(play(make(24192000, 0, 0xff00), 44100, 64).l, 100, 30000));
+    CHECK(silent(play(make(24192000u | 0x80000000u, 0, 0xff00), 44100, 64).l, 0, 44100));
+}
+
+// Sega MultiPCM: сэмпл 0 из таблицы ПЗУ (блок 0x89) с панорамой только
+// вправо; снятие с RR = 15 глушит сразу.
+void test_vgm_multipcm() {
+    std::printf("test_vgm_multipcm%c", 10);
+    File f;
+    f.put32(0x88, 8053975);
+    const uint32_t rom = 0x1800, start = 0x1000;
+    f.cmd({0x67, 0x66, 0x89, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+    f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+    // Начало 0x1000, петля 0, длина 0x800, AR 15, KRS 15, RR 15.
+    const int entry[12] = {0x00, 0x10, 0x00, 0x00, 0x00, 0xf7, 0xff, 0x00, 0xf0, 0x00, 0xff, 0x00};
+    for (uint32_t i = 0; i < rom; i++) {
+        f.cmd({i < 12 ? entry[i] : i < start ? 0 : (i & 8) != 0 ? 0xc0 : 0x40});
+    }
+    auto reg = [&](int r, int v) { f.cmd({0xb5, 2, r}).cmd({0xb5, 0, v}); };
+    f.cmd({0xb5, 1, 0});
+    reg(0, 0x70);
+    reg(1, 0);
+    reg(2, 0);
+    reg(3, 0x10);
+    reg(5, 1);
+    reg(4, 0x80);
+    f.wait(22050);
+    reg(4, 0);
+    f.wait(22050).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::MultiPcm && info.unsupported == nullptr);
+    const Sound a = play(f, 44100, 64), b = play(f, 44100, 999);
+    CHECK(a.r == b.r && silent(a.l, 0, 44100));
+    CHECK(!silent(a.r, 100, 22000));
+    CHECK(silent(a.r, 22200, 44100));
+}
+
+// YMZ280B: голос 0 PCM8 из ПЗУ (блок 0x86), панорама 0 - только левая
+// сторона; 32768 отсчётов на половине частоты чипа и стоп. Без
+// разрешения включения (регистр 0xFF) голос молчит.
+void test_vgm_ymz280b() {
+    std::printf("test_vgm_ymz280b%c", 10);
+    auto make = [](bool enable) {
+        File f;
+        f.put32(0x68, 16934400);
+        const uint32_t rom = 0x8000;
+        f.cmd({0x67, 0x66, 0x86, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
+        f.cmd({static_cast<int>(rom & 0xff), static_cast<int>(rom >> 8), 0, 0, 0, 0, 0, 0});
+        for (uint32_t i = 0; i < rom; i++) {
+            f.cmd({(i & 8) != 0 ? 0xc0 : 0x40});
+        }
+        const int regs[][2] = {{0xff, enable ? 0x80 : 0}, {0x00, 0xff}, {0x02, 0xff}, {0x03, 0x00}, {0x43, 0x80}, {0x01, 0xc0}};
+        for (const auto& rv : regs) {
+            f.cmd({0x5d, rv[0], rv[1]});
+        }
+        f.wait(44100).end();
+        return f;
+    };
+    File f = make(true);
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ymz280b && info.unsupported == nullptr);
+    const Sound a = play(f, 44100, 64), b = play(f, 44100, 999);
+    CHECK(a.l == b.l && silent(a.r, 0, 44100));
+    CHECK(!silent(a.l, 100, 30000));
+    CHECK(silent(a.l, 34000, 44100));
+    CHECK(silent(play(make(false), 44100, 64).l, 0, 44100));
+}
+
+// Atari POKEY: канал 1 - чистый тон на 64 кГц, потом громкость 0 - тишина;
+// режим "только громкость" - постоянный уровень.
+void test_vgm_pokey() {
+    std::printf("test_vgm_pokey%c", 10);
+    File f;
+    f.put32(0xb0, 1789772);
+    f.cmd({0xbb, 0x08, 0x00}).cmd({0xbb, 0x00, 0x40}).cmd({0xbb, 0x01, 0xa8});
+    f.wait(22050);
+    f.cmd({0xbb, 0x01, 0xa0});
+    f.wait(22050).end();
+    Info info;
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Pokey && info.unsupported == nullptr);
+    const Sound a = play(f, 44100, 64), b = play(f, 44100, 999);
+    CHECK(a.l == b.l && a.l == a.r);
+    // Тон: уровень меняется, после громкости 0 - постоянный.
+    CHECK(!silent(a.l, 1000, 20000));
+    bool steady = true;
+    for (uint32_t i = 23000; i < 44100; i++) {
+        steady = steady && a.l[i] == a.l[23000];
+    }
+    CHECK(steady);
+    File dc;
+    dc.put32(0xb0, 1789772);
+    dc.cmd({0xbb, 0x01, 0x1f});
+    dc.wait(4410).end();
+    const Sound d = play(dc, 4410, 64);
+    CHECK(d.l[2000] != 0 && d.l[2000] == d.l[4000]);
+}
+
 // Y8950: FM как у YM3526 и ADPCM-B из образа памяти в блоке данных журнала.
 void test_vgm_y8950() {
     std::printf("test_vgm_y8950\n");
@@ -1212,7 +1787,7 @@ void test_vgm_y8950() {
     adpcm(f);
     f.wait(3000).end();
     Info info;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Y8950 && info.chips[0].cmd == 0x5c && info.unsupported == nullptr);
     const Sound a = play(f, 3000, 64), b = play(f, 3000, 333);
     CHECK(!silent(a.l, 100, 3000) && a.l == a.r && a.l == b.l);
@@ -1267,7 +1842,7 @@ void test_vgm_repeated_writes() {
     const File plain = song(false), noisy = song(true);
     CHECK(play(plain, 2000, 64).l == play(noisy, 2000, 64).l);
     Info info;
-    CHECK(player::vgm::parse(noisy.b.data(), static_cast<uint32_t>(noisy.b.size()), info));
+    CHECK(soundsinth::vgm::parse(noisy.b.data(), static_cast<uint32_t>(noisy.b.size()), info));
     std::vector<uint8_t> mem(Player::memory_need(info));
     Player p;
     CHECK(p.open(noisy.b.data(), static_cast<uint32_t>(noisy.b.size()), mem.data(), mem.size(), 1));
@@ -1299,7 +1874,7 @@ void test_vgm_heard() {
     std::printf("test_vgm_heard\n");
     auto heard_after = [](const File& f, uint32_t frames) {
         Info info;
-        CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+        CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
         std::vector<uint8_t> mem(Player::memory_need(info));
         Player p;
         CHECK(p.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), 1));
@@ -1345,7 +1920,9 @@ void test_vgm_heard() {
 // 16, бит 7 на последнем кадре. Трек движка - чип MUSICA.
 void test_vgm_track_meta() {
     std::printf("test_vgm_track_meta\n");
-    using namespace player::protocol;
+    using namespace machine::protocol;
+    using util::cp866;
+    using util::cp866_from_cp437;
     // Свёртка кадров с 0 по 79 вместе с ответом "кадр есть": разбивка на
     // строки и блоки сверяется целиком, байт в байт.
     auto digest = [](TrackMeta& meta) {
@@ -1392,7 +1969,7 @@ void test_vgm_track_meta() {
     f.put32(tag + 8, static_cast<uint32_t>(f.b.size() - tag - 12));
 
     Info vi;
-    CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), vi));
+    CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), vi));
     std::vector<uint8_t> mem(Player::memory_need(vi));
     Player p;
     CHECK(p.open(f.b.data(), static_cast<uint32_t>(f.b.size()), mem.data(), mem.size(), 1));
@@ -1440,6 +2017,44 @@ void test_vgm_track_meta() {
     CHECK_EQ(frames[7][0], 0x12u);
     CHECK_EQ(frames[8][0], 0x94u);
     CHECK(std::memcmp(frames[8].data() + 2, "1991", 5) == 0);
+
+    // Приёмы - строки чипа с частотой 0 за чипами; скрытый чип номер не берёт.
+    auto chip_rows = [&t]() {
+        std::vector<std::vector<uint8_t>> rows;
+        for (uint8_t k = 0; k < 64; ++k) {
+            uint8_t out[HostProtocol::kTrackMetaBytes];
+            if (!track_meta_frame(&t, k, out)) break;
+            if ((out[0] & 0x7f) >= kMetaChip && (out[0] & 0x7f) < kMetaChip + 16) rows.emplace_back(out, out + sizeof(out));
+            if ((out[0] & HostProtocol::kTrackMetaLast) != 0) break;
+        }
+        return rows;
+    };
+    const std::atomic<uint32_t> tricks{soundsinth::chiptune::kTrickSid | soundsinth::chiptune::kTrickBuzzer};
+    t.tricks       = &tricks;
+    t.shown_tricks = tricks.load();
+    auto rows      = chip_rows();
+    CHECK_EQ(rows.size(), size_t{4});
+    if (rows.size() == 4) {
+        CHECK(rows[2][0] == kMetaChip + 2 && std::memcmp(rows[2].data() + 2, "ESID", 5) == 0);
+        CHECK(rows[3][0] == kMetaChip + 3 && std::memcmp(rows[3].data() + 2, "SYNCBUZZER", 11) == 0);
+        const uint8_t clock0[4] = {};
+        CHECK(std::memcmp(rows[2].data() + 13, clock0, 4) == 0 && rows[2][17] == 1);
+    }
+    t.hidden_chips = ~1u; // все чипы, кроме первого, - дежурные и ещё не звучали
+    rows           = chip_rows();
+    CHECK_EQ(rows.size(), size_t{3});
+    if (rows.size() == 3) CHECK(rows[1][0] == kMetaChip + 1 && std::memcmp(rows[1].data() + 2, "ESID", 5) == 0);
+
+    // Частота кадров машины трека (Пентагон 48.83 Гц) - в строке чисел вместо
+    // целой из заголовка VGM.
+    t.frame_centi_hz = 4883;
+    bool centi       = false;
+    for (uint8_t k = 0; k < 64 && !centi; ++k) {
+        uint8_t out[HostProtocol::kTrackMetaBytes];
+        if (!track_meta_frame(&t, k, out)) break;
+        centi = (out[0] & 0x7f) == kMetaParams && out[2] == 0x83 && out[3] == 0x48 && out[4] == 0 && out[5] == 0;
+    }
+    CHECK(centi);
 
     // Трек движка: формат и чип MUSICA на 44100 Гц, он же последний.
     TrackMeta m;
@@ -1591,7 +2206,7 @@ File golden_log(const GoldenCase& g) {
 
 void test_vgm_golden() {
     std::printf("test_vgm_golden\n");
-    static uint8_t rhythm[player::vgm::kRhythmRomBytes];
+    static uint8_t rhythm[soundsinth::vgm::kRhythmRomBytes];
     for (uint32_t i = 0; i < sizeof(rhythm); i++) {
         rhythm[i] = static_cast<uint8_t>(i * 37u + (i >> 5));
     }
@@ -1608,23 +2223,23 @@ void test_vgm_golden() {
         {"YM3438 x2", {{0x2c, 7670453 | two | flag}}, {{0x52, 0x21, 0xb6}, {0x52, 0x28, 0x28}, {0x53, 0x30, 0xb6}, {0xa2, 0x21, 0xb6}, {0xa2, 0x28, 0x28}, {0xa3, 0x30, 0xb6}}, {0x00}, true, 0x96515dd3bf22f001ull, 0x63e08ee99ce36a04ull},
         {"YM2413", {{0x10, 3579545}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0xdbbdb548ecf29475ull, 0x8735055a19a93347ull},
         {"VRC7", {{0x10, 3579545 | flag}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0xcfee34b5c57a4b3cull, 0x03002dc25ca42ed5ull},
-        {"YM2151", {{0x30, 3579545}}, {{0x54, 0x00, 0xff}, {0x54, 0x08, 0x08}}, {}, false, 0xbd5acbab85447de7ull, 0x41ded4cb00cc7bafull},
+        {"YM2151", {{0x30, 3579545}}, {{0x54, 0x00, 0xff}, {0x54, 0x08, 0x08}}, {}, false, 0x93bce49a9abf1d81ull, 0x8f6c83bfd9ee6edeull},
         {"YM2610", {{0x4c, 8000000}}, {{0x58, 0x00, 0xb6}, {0x58, 0x28, 0x28}, {0x58, 0x10, 0x1c}, {0x59, 0x00, 0xb6}, {0x59, 0x00, 0x2f}}, {0x82, 0x83}, false, 0x352ea73e81867b33ull, 0x07f46c3c46a4ca08ull},
         {"YM2608", {{0x48, 7987200}}, {{0x56, 0x00, 0xb6}, {0x56, 0x28, 0x29}, {0x56, 0x10, 0x1f}, {0x57, 0x00, 0xb6}, {0x57, 0x00, 0x10}}, {0x81}, false, 0x1b40cf94b1dc0b87ull, 0xca1a47acae19d508ull},
-        {"YM3812", {{0x50, 3579545}}, {{0x5a, 0x00, 0xf5}, {0x5a, 0xb0, 0xb8}, {0x5a, 0x01, 0x01}, {0x5a, 0xe0, 0xf5}}, {}, false, 0x6cccdc7af050d65eull, 0xd19694fbec93ecb5ull},
-        {"YM3526", {{0x54, 3579545}}, {{0x5b, 0x00, 0xf5}, {0x5b, 0xb0, 0xb8}, {0x5b, 0x01, 0x01}, {0x5b, 0xe0, 0xf5}}, {}, false, 0x07cf32698938a8d2ull, 0xa1965671b9449d1dull},
-        {"Y8950", {{0x58, 3579545}}, {{0x5c, 0x00, 0xf5}, {0x5c, 0xb0, 0xb8}, {0x5c, 0x07, 0x17}}, {0x88}, false, 0xc1aa0c9842c8482cull, 0x20c47bfe8f3e801aull},
-        {"OPL3", {{0x5c, 14318180}}, {{0x5e, 0x00, 0xf5}, {0x5e, 0xb0, 0xb8}, {0x5f, 0x00, 0xf5}, {0x5f, 0xb0, 0xb8}, {0x5f, 0x04, 0x05}}, {}, false, 0xcebe216d13730ae3ull, 0x0b69fdbd089ae39aull},
+        {"YM3812", {{0x50, 3579545}}, {{0x5a, 0x00, 0xf5}, {0x5a, 0xb0, 0xb8}, {0x5a, 0x01, 0x01}, {0x5a, 0xe0, 0xf5}}, {}, false, 0xde6946f7d5321472ull, 0x2ceb7a7129bd87f5ull},
+        {"YM3526", {{0x54, 3579545}}, {{0x5b, 0x00, 0xf5}, {0x5b, 0xb0, 0xb8}, {0x5b, 0x01, 0x01}, {0x5b, 0xe0, 0xf5}}, {}, false, 0xbe61db78299b3e82ull, 0x5d9c9b3f7c87c129ull},
+        {"Y8950", {{0x58, 3579545}}, {{0x5c, 0x00, 0xf5}, {0x5c, 0xb0, 0xb8}, {0x5c, 0x07, 0x17}}, {0x88}, false, 0x9de567401e341808ull, 0x1bcd1bfec93bf1beull},
+        {"OPL3", {{0x5c, 14318180}}, {{0x5e, 0x00, 0xf5}, {0x5e, 0xb0, 0xb8}, {0x5f, 0x00, 0xf5}, {0x5f, 0xb0, 0xb8}, {0x5f, 0x04, 0x05}}, {}, false, 0xdfdf714c3428e324ull, 0xf80b559e8c1a727eull},
         {"eight chips", {{0x0c, 3579545}, {0x2c, 7670453}, {0x30, 3579545}, {0x44, 3993600}, {0x74, 1789773}, {0xc8, 8000000}, {0x5c, 14318180}, {0x9c, 1789773}},
          {{0x50, 0, 0}, {0x52, 0x21, 0xb6}, {0x54, 0x00, 0xff}, {0x55, 0x00, 0xb6}, {0xa0, 0x00, 0x0f}, {0xbd, 0x00, 0x1f}, {0x5e, 0x00, 0xf5}, {0xd2, 0x000, 0x5ff}},
          {0x00}, true, 0xec46ea519612738full, 0xbeb18800b6231047ull},
     };
     // clang-format on
-    player::vgm::set_rhythm_rom(rhythm);
+    soundsinth::vgm::set_rhythm_rom(rhythm);
     for (const GoldenCase& g : cases) {
         const File f = golden_log(g);
         Info info;
-        CHECK(player::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
+        CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
         std::vector<uint8_t> mem(Player::memory_need(info));
         // Петля дважды кусками разной длины; голоса - после каждого куска.
         auto run = [&](uint32_t skip) {
@@ -1653,7 +2268,7 @@ void test_vgm_golden() {
         CHECK(sound == g.sound);
         CHECK(skipped == g.skipped);
     }
-    player::vgm::set_rhythm_rom(nullptr);
+    soundsinth::vgm::set_rhythm_rom(nullptr);
 }
 
 void run_vgm_tests() {
@@ -1678,9 +2293,28 @@ void run_vgm_tests() {
     test_vgm_ym2203_divider();
     test_vgm_ym2413();
     test_vgm_scc();
+    test_vgm_nes();
+    test_vgm_huc6280();
+    test_vgm_dmg();
+    test_vgm_okim6295();
+    test_vgm_okim6258();
+    test_vgm_k054539();
+    test_vgm_c140();
+    test_vgm_x1010();
+    test_vgm_ga20();
+    test_vgm_k053260();
+    test_vgm_vsu();
+    test_vgm_wonderswan();
+    test_vgm_rf5c68();
+    test_vgm_segapcm();
+    test_vgm_c352();
+    test_vgm_multipcm();
+    test_vgm_ymz280b();
+    test_vgm_pokey();
     test_vgm_y8950();
     test_vgm_repeated_writes();
     test_vgm_loop_and_end();
+    test_vgm_loading();
     test_vgm_restart_in_one_sample();
     test_vgm_feedback_at_chip_rate();
     test_vgm_track();

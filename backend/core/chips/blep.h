@@ -33,6 +33,18 @@ inline void blep_add(int32_t* buf, uint32_t idx, uint32_t phase, int32_t d) {
     out[kBlepTaps - 1] += d - sum;
 }
 
+// Итог разностей в отсчёт int16: уровень / 2 с ограничением.
+inline int16_t blep_clip(int32_t acc) {
+    const int32_t v = acc >> 1;
+    return static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+}
+
+// Конец батча из n отсчётов для одного канала BlepOut: d - его строка
+// разностей (open - заведена в батче), acc - уровень, tail - хвост
+// ступенек kBlepTaps разностей, to - выход. true - канал звучал. Одна копия
+// на все BlepOut: зовётся раз на канал за батч.
+bool blep_end_row(int32_t* d, bool open, uint32_t n, int32_t& acc, bool& tail_set, int32_t* tail, int16_t* to);
+
 // Выход чипа с перепадами: N каналов, батч до kMaxBatch отсчётов. Такт t
 // ложится в отсчёт t * mul / div от начала (q, r - начало батча в тактах и
 // остаток), без накопления ошибки. Перепады канала - в строку разностей,
@@ -77,9 +89,16 @@ public:
         uint32_t idx, phase;
     };
     Pos at(uint64_t t) const {
-        const uint32_t n = static_cast<uint32_t>((t - q_) * mul_ - r_);
-        return {n / div_, static_cast<uint32_t>((static_cast<uint64_t>(n % div_) * kBlepPhases) / div_)};
+        const uint32_t n   = static_cast<uint32_t>((t - q_) * mul_ - r_);
+        const uint32_t rem = n % div_;
+        // Произведение в 32 разрядах, пока помещается: деление 64 на 32 -
+        // подпрограмма на сотни тактов, а позиция нужна на каждое событие.
+        const uint32_t phase =
+            div_ <= 0xffffffffu / kBlepPhases ? rem * kBlepPhases / div_ : static_cast<uint32_t>((static_cast<uint64_t>(rem) * kBlepPhases) / div_);
+        return {n / div_, phase};
     }
+    // Уровень канала c сейчас.
+    int32_t level(uint32_t c) const { return y_[c]; }
     // Уровень канала c с позиции p.
     void put(Pos p, uint32_t c, int32_t y) {
         if (y == y_[c]) return;
@@ -99,32 +118,7 @@ public:
     bool end(int16_t* const out[N]) {
         bool sounded = false;
         for (uint32_t c = 0; c < N; ++c) {
-            int32_t acc = acc_[c];
-            // Ступеньки в батче, хвост прошлых или уровень не ноль - канал
-            // звучал.
-            const bool steps   = open_[c] || tail_set_[c];
-            sounded           |= steps || acc != 0;
-            int16_t* const to  = out[c];
-            // Без ступенек уровень постоянный.
-            if (!steps) {
-                const int16_t v = clip(acc);
-                for (uint32_t i = 0; i < n_; ++i) {
-                    to[i] = v;
-                }
-                continue;
-            }
-            const int32_t* const d = row(c);
-            for (uint32_t i = 0; i < n_; ++i) {
-                acc   += d[i];
-                to[i]  = clip(acc);
-            }
-            acc_[c]   = acc;
-            bool tail = false;
-            for (uint32_t i = 0; i < kBlepTaps; ++i) {
-                tail_[c][i]  = d[n_ + i];
-                tail        |= d[n_ + i] != 0;
-            }
-            tail_set_[c] = tail;
+            sounded |= blep_end_row(rows_[c], open_[c], n_, acc_[c], tail_set_[c], tail_[c], out[c]);
         }
         const uint64_t total  = static_cast<uint64_t>(n_) * div_ + r_;
         q_                   += total / mul_;
@@ -133,11 +127,6 @@ public:
     }
 
 private:
-    static int16_t clip(int32_t acc) {
-        const int32_t v = acc >> 1;
-        return static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
-    }
-
     // Строка канала c, готовая к батчу: хвост прошлых ступенек, дальше нули.
     int32_t* row(uint32_t c) {
         int32_t* const d = rows_[c];

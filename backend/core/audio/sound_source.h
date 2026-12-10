@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace soundsinth::mixbus {
+namespace soundsinth::audio {
 
 // Q24.8: 256 единиц - одна единица int16. В целых каждый голос отбрасывает
 // дробь вниз: шум и смещение нуля растут с полифонией. У Q16.16 нет запаса
@@ -17,9 +17,9 @@ struct SoundSource {
     void* self;
     // Добавляет (суммирует, не перезаписывает) свой вклад в буфер блока.
     // mix_l/mix_r в Q24.8 (kMixFracBits): полная громкость около
-    // +-32767*256. Источник не ограничивает сам, это делает MixBus::render()
-    // один раз в конце, после округления до целых.
+    // +-32767*256. Источник не ограничивает сам: ограничение одно, в конце
+    // смешивания, после округления до целых.
     void (*render_add)(void* self, int32_t* mix_l, int32_t* mix_r, uint32_t n_frames);
 };
 
-} // namespace soundsinth::mixbus
+} // namespace soundsinth::audio

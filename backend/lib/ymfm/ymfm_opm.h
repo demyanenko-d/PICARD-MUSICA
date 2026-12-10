@@ -160,7 +160,7 @@ public:
 	uint32_t lfo_am_offset(uint32_t choffs) const;
 
 	// SoundSinth: the waveforms of the shared tables
-	void set_tables(fm_tables const &tables) { m_waveform = tables.waveform; m_lfo_waveform = tables.opm_lfo; }
+	void set_tables(fm_tables const &tables) { m_waveform = tables.waveform; m_lfo_waveform = tables.opm_lfo; fill_key_code_steps(); }
 
 	// SoundSinth: the AM LFO and noise state of a batch, the AM offset for a
 	// channel as lfo_am_offset()
@@ -168,6 +168,8 @@ public:
 	void set_lfo_am_raw(uint8_t raw) { m_lfo_am = raw; }
 	uint32_t lfo_am_from_raw(uint32_t choffs, uint8_t raw) const { return (ch_lfo_am_sens(choffs) == 0) ? 0 : uint32_t(raw) << (ch_lfo_am_sens(choffs) - 1); }
 	void set_noise_state(uint8_t state) { m_noise_state = state; }
+	// SoundSinth: lfo_am_from_raw() is raw << shift; false - it is zero
+	bool lfo_am_shift(uint32_t choffs, uint32_t &shift) const { shift = ch_lfo_am_sens(choffs) - 1; return ch_lfo_am_sens(choffs) != 0; }
 
 	// return the current noise state, gated by the noise clock
 	uint32_t noise_state() const { return m_noise_state; }
@@ -177,6 +179,19 @@ public:
 
 	// compute the phase step, given a PM value
 	uint32_t compute_phase_step(uint32_t choffs, uint32_t opoffs, opdata_cache const &cache, int32_t lfo_raw_pm);
+
+	// SoundSinth: the PM of compute_phase_step() as a base row of the channel.
+	// key_codes_begin: the channel of the rows that follow. key_code_steps:
+	// opm_key_code_to_phase_step() with the PM delta at each of pm[0..n),
+	// n <= 32, the row of the coarse detune dt2, kept until another pm, n or
+	// channel; key_code_row is the same for batch_lfo. pm_step_params: the
+	// step of an operator from its row for the ratio (Q24), false - its
+	// detune or multiple does not fit the form; key_code_group: its row.
+	void key_codes_begin(uint32_t choffs, uint32_t block_freq) { m_kc_ch = choffs; m_kc_block_freq = block_freq; m_kc_pm = nullptr; }
+	uint32_t const *key_code_steps(uint32_t dt2, int8_t const *pm, uint32_t n);
+	static uint32_t const *key_code_row(void *self, uint32_t dt2, int8_t const *pm, uint32_t n);
+	bool pm_step_params(opdata_cache const &cache, uint32_t ratio, batch_pm &out) const;
+	uint32_t key_code_group(uint32_t opoffs) const { return op_detune2(opoffs); }
 
 	// log a key-on event
 	std::string log_keyon(uint32_t choffs, uint32_t opoffs);
@@ -250,6 +265,16 @@ protected:
 	int16_t const (*m_lfo_waveform)[LFO_WAVEFORM_LENGTH] = nullptr; // SoundSinth: LFO waveforms 0-2 of the shared fm_tables; AM in low 8, PM in upper 8
 	int16_t m_lfo_noise[LFO_WAVEFORM_LENGTH]; // SoundSinth: LFO waveform 3, noise, filled in dynamically
 	uint16_t const (*m_waveform)[WAVEFORM_LENGTH] = nullptr; // SoundSinth: waveforms of the shared fm_tables
+	// SoundSinth: the rows of key_code_steps() per coarse
+	// detune, the mask of the filled ones and their key
+	int8_t const *m_kc_pm = nullptr;
+	uint32_t m_kc_n = 0, m_kc_ch = 0, m_kc_block_freq = 0, m_kc_have = 0;
+	uint32_t m_kc[4][32];
+	// SoundSinth: opm_key_code_to_phase_step() of block 7 >> 5 (all its values
+	// are multiples of 32): the table of key_code_steps() in the chip
+	// object, out of flash
+	uint16_t m_kc_steps[768];
+	void fill_key_code_steps();
 };
 
 

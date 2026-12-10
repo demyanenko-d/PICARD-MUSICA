@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// ASC Sound Master 0.x и 1.x: кадр 1/50 с -> регистры AY. Поведение - как у
+// проигрывателя ZXTune (module/players/aym/ascsoundmaster.cpp). Паттерн
+// хранится началами ячеек в файле.
+
+#include <cstdint>
+
+#include "core/chiptune/pt3.h"
+
+namespace soundsinth::chiptune {
+
+class Asc {
+public:
+    static constexpr uint32_t kMaxRows = 64; // разобранных строк паттерна
+
+    // Версия по заголовку (0 или 1) и проверки ZXTune; -1 - не ASC.
+    static int32_t sniff(const uint8_t* data, uint32_t size);
+    // data живёт дольше объекта; зовётся один раз на свежем объекте.
+    bool open(const uint8_t* data, uint32_t size);
+    void frame(ChipRegs& out);
+    uint32_t loops() const { return loops_; }
+    uint32_t version() const { return version_; }
+    // Название (author = false) или автор из идентификатора; пустая строка -
+    // поля нет.
+    void text(bool author, char* out, uint32_t cap) const;
+
+private:
+    struct Slider {
+        int32_t sliding = 0, glissade = 0, steps = 0; // steps < 0 - без конца
+        void set(int32_t s, int32_t range);
+        void update();
+    };
+    struct Chan {
+        bool enabled = false, envelope = false, brk = false;
+        uint32_t volume    = 15;
+        int32_t vol_addon  = 0;
+        uint32_t vol_delay = 0;
+        int32_t vol_step   = 0;
+        uint32_t vol_count = 0;
+        int32_t base_noise = 0;
+        int32_t noise      = 0;
+        uint32_t note      = 0;
+        int8_t note_addon  = 0;
+        uint32_t sample = 0, cur_sample = 0, pos_smp = 0;
+        uint32_t orn = 0, cur_orn = 0, pos_orn = 0;
+        int32_t deviation = 0;
+        Slider slide;
+    };
+    // Сэмпл (строка 3 байта) или орнамент (2 байта): строки, их число,
+    // петля Loop..Limit.
+    struct Object {
+        const uint8_t* lines = nullptr;
+        uint32_t size = 0, loop = 0, limit = 0;
+    };
+    struct Rows {
+        uint32_t size  = 0;
+        uint32_t count = 0;
+        uint16_t line[kMaxRows];
+        uint16_t cell[kMaxRows][3]; // начало ячейки, 0 - ячейки нет
+        uint8_t env[kMaxRows];      // каналы, у которых за нотой идёт период огибающей
+        uint8_t tempo[kMaxRows];
+    };
+    struct Cell;
+
+    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns);
+    uint32_t decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool& broken) const;
+    Object object(uint32_t offset, uint32_t line_bytes) const;
+    bool service(uint32_t at, uint32_t bytes);
+    void enter(uint32_t pos);
+    void new_cell(Chan& c, const Cell& cell);
+    void synth(Chan& c, uint32_t index);
+
+    const uint8_t* data_ = nullptr;
+    uint32_t size_       = 0;
+    uint32_t version_    = 1;
+    uint32_t header_     = 0; // байт заголовка с позициями
+    uint32_t pat_off_    = 0;
+    uint32_t end_        = 0; // конец задействованных данных
+    ServiceRanges ranges_;
+    Object samples_[32];
+    Object orns_[32];
+
+    uint32_t pos_ = 0, line_ = 0, row_ = 0, quirk_ = 0, tempo_ = 3, loops_ = 0;
+    uint32_t loop_temp_ = 0; // скорость на первом входе в позицию петли
+    uint32_t env_tone_  = 0;
+    Rows rows_;
+    Chan ch_[3];
+    ChipRegs regs_;
+};
+
+} // namespace soundsinth::chiptune

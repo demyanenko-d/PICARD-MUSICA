@@ -10,13 +10,13 @@
 #include "core/codec/dpcm8.h"
 #include "core/model/instrument.h"
 
-namespace soundsinth::model {
+namespace soundsinth::codec {
 
 inline constexpr uint32_t kForceDownsampleSizeThresholdBytes = 1u * 1024u * 1024u; // 1 МБ, по размеру после кодирования
 inline constexpr uint32_t kForceDownsampleRateThresholdHz    = 20000; // не трогать и так низкочастотные Amiga-сэмплы
 
 struct ResidentEncodingDecision {
-    ResidentEncoding mode;
+    model::ResidentEncoding mode;
     bool decimate; // сэмпл прореживается 2:1 при упаковке
 };
 
@@ -25,27 +25,25 @@ struct ResidentEncodingDecision {
 // базового кодека до прореживания: "если закодировать как есть, выйдет
 // больше 1 МБ".
 //
-// allow_raw16 - решение на весь трек (choose_resident_encoding), поэтому не
-// зависит от порядка сэмплов: иначе один и тот же сэмпл кодировался бы
-// по-разному в зависимости от того, что грузилось перед ним.
+// allow_raw16 - решение на весь трек, от порядка сэмплов не зависит.
 inline ResidentEncodingDecision decide_resident_encoding(bool is16bit, uint32_t length_samples, uint32_t c5_speed, bool allow_raw16 = false) {
     // 16 бит и место есть: хранить как есть, без потерь и без распаковки на
     // каждый выходной отсчёт. Прореживание не нужно: оно ради размера, а
     // размер проверен.
-    if (is16bit && allow_raw16) return ResidentEncodingDecision{ResidentEncoding::Raw16, false};
+    if (is16bit && allow_raw16) return ResidentEncodingDecision{model::ResidentEncoding::Raw16, false};
 
-    const ResidentEncoding mode = is16bit ? ResidentEncoding::Dpcm8 : ResidentEncoding::Raw8;
+    const model::ResidentEncoding mode = is16bit ? model::ResidentEncoding::Dpcm8 : model::ResidentEncoding::Raw8;
 
     uint32_t base_bytes;
-    if (mode == ResidentEncoding::Raw8) {
+    if (mode == model::ResidentEncoding::Raw8) {
         base_bytes = length_samples;
     } else {
-        const uint32_t checkpoints = (length_samples + dpcm8::kCheckpointIntervalSamples - 1) / dpcm8::kCheckpointIntervalSamples;
-        base_bytes                 = length_samples + checkpoints * static_cast<uint32_t>(sizeof(dpcm8::Dpcm8Checkpoint));
+        const uint32_t checkpoints = (length_samples + codec::dpcm8::kCheckpointIntervalSamples - 1) / codec::dpcm8::kCheckpointIntervalSamples;
+        base_bytes                 = length_samples + checkpoints * static_cast<uint32_t>(sizeof(codec::dpcm8::Dpcm8Checkpoint));
     }
 
     const bool decimate = base_bytes > kForceDownsampleSizeThresholdBytes && c5_speed > kForceDownsampleRateThresholdHz;
     return ResidentEncodingDecision{mode, decimate};
 }
 
-} // namespace soundsinth::model
+} // namespace soundsinth::codec

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// SAP (Slight Atari Player): код 6502 Atari XL/XE с адресами INIT и
+// PLAYER, звук - POKEY (два при STEREO). Текстовый заголовок до байтов
+// FF FF, за ним блоки DOS: FF FF (не у каждого), начало, конец, данные.
+//
+// Машина - как у ASAP: 6502 1773447 Гц PAL (1789772 NTSC), строка 114
+// тактов, кадр 312 строк (262 NTSC); PLAYER - каждые FASTPLAY строк.
+// Типы: B - INIT с A = номер песни, PLAYER - подпрограмма; C - CMC: INIT
+// по PLAYER+3 (A = 0x70, X/Y - адрес MUSIC), затем PLAYER+3 с A = 0 и X =
+// песня, PLAYER+6 - каждый период. Типы D и S (свой цикл с прерываниями)
+// не поддержаны.
+//
+// Регистры: POKEY 0xD200-0xD20F (второй - 0xD210-0xD21F, без STEREO -
+// зеркало первого), RANDOM 0xD20A, VCOUNT 0xD40B, WSYNC 0xD40A, PAL 0xD014.
+
+#include <cstdint>
+
+#include "core/cpu/m6502.h"
+
+namespace soundsinth::chiptune {
+
+// Команда журнала VGM: отсчёт 44100 Гц от начала периода, байты команды.
+struct SapSink {
+    void* self;
+    void (*write)(void* self, uint32_t sample, const uint8_t* bytes, uint32_t n);
+};
+
+class Sap {
+public:
+    static constexpr uint32_t kMemBytes    = 65536;
+    static constexpr uint32_t kLineCycles  = 114;
+    static constexpr uint32_t kDefaultSecs = 180; // без TIME
+    static constexpr uint32_t kTextBytes   = 72;
+
+    static bool sniff(const uint8_t* d, uint32_t size);
+    // mem - kMemBytes байт; song < 0 - DEFSONG. false - не SAP, тип не
+    // поддержан или INIT не вернулся.
+    bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1);
+    // Период PLAYER: записи POKEY в sink; начальное состояние регистров -
+    // в первом периоде.
+    void frame(const SapSink& sink);
+    // Отсчётов 44100 Гц в следующем периоде (дробь копится).
+    uint32_t period_samples() const;
+
+    bool stereo() const { return stereo_; }
+    bool ntsc() const { return ntsc_; }
+    char type() const { return type_; }
+    uint32_t song() const { return song_; }
+    uint32_t songs() const { return songs_; }
+    uint32_t clock() const { return ntsc_ ? 1789772u : 1773447u; }
+    uint32_t frame_lines() const { return ntsc_ ? 262u : 312u; }
+    // Периодов PLAYER в песне (TIME или kDefaultSecs) и в секунде.
+    uint32_t periods() const { return periods_; }
+    uint32_t rate() const { return clock() / period_ != 0 ? clock() / period_ : 1u; }
+    uint32_t period_cycles() const { return period_; }
+    bool looped() const { return loop_; }
+    const char* name() const { return name_; }
+    const char* author() const { return author_; }
+    const char* date() const { return date_; }
+
+private:
+    static uint8_t read(void* self, uint16_t addr);
+    static void write(void* self, uint16_t addr, uint8_t v);
+    bool header(const uint8_t* d, uint32_t size, uint32_t& body);
+    bool load(const uint8_t* d, uint32_t size, uint32_t at);
+    bool call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget);
+    void emit(uint32_t chip, uint8_t reg, uint8_t v);
+    uint64_t now() const { return base_ + cpu_.t; }
+
+    cpu::M6502 cpu_;
+    const SapSink* sink_   = nullptr;
+    uint8_t* mem_          = nullptr;
+    uint64_t base_         = 0; // тактов машины до начала периода
+    uint64_t periods_done_ = 0;
+    uint32_t period_       = 0; // тактов в периоде
+    uint32_t fastplay_     = 312;
+    uint32_t periods_      = 0;
+    uint32_t song_ = 0, songs_ = 1, defsong_ = 0;
+    uint32_t time_ms_[32] = {};
+    bool loop_flags_[32]  = {};
+    uint16_t init_ = 0, music_ = 0, player_ = 0;
+    char type_   = 'B';
+    bool stereo_ = false, ntsc_ = false, loop_ = false;
+    bool have_init_ = false, have_player_ = false, have_music_ = false;
+    bool primed_           = false; // начальные регистры отданы
+    uint32_t random_       = 0x1FFFF;
+    uint8_t regs_[2][16]   = {};
+    char name_[kTextBytes] = {}, author_[kTextBytes] = {}, date_[kTextBytes] = {};
+};
+
+} // namespace soundsinth::chiptune

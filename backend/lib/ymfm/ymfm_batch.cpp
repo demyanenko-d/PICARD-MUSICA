@@ -5,6 +5,8 @@
 #include "ymfm_fm.h"
 #include "ymfm_fm.ipp"
 
+#include <type_traits>
+
 namespace ymfm
 {
 
@@ -78,22 +80,6 @@ uint32_t batch_algorithm(uint32_t algorithm)
 	static uint8_t const s_terms[8] = { 0, 1, 2, 4, 0, 3, 5, 6 };
 	uint32_t ops = s_algorithm_ops[algorithm];
 	return s_terms[bitfield(ops, 0, 1)] | (s_terms[bitfield(ops, 1, 3)] << 4) | (s_terms[bitfield(ops, 4, 3)] << 8) | (bitfield(ops, 7, 3) << 12);
-}
-
-// chip sample >= from, below limit, where clock_envelope() changes the
-// attenuation; limit if none
-static uint32_t next_envelope_step(batch_op const &op, batch_clock const &clock, uint32_t from, uint32_t limit)
-{
-	// SSG-EG clocks on every chip sample
-	if (op.ssg != 0)
-		return (from < limit) ? from : limit;
-	// rates 0 and 1 never change the attenuation
-	uint32_t rate = op.rate[*op.state];
-	if (rate < 2 || from >= limit || batch_envelope_ended(*op.att, *op.state))
-		return limit;
-	uint32_t rate_shift = rate >> 2;
-	uint32_t at = clock.next(from, (rate_shift >= 11) ? 1 : 1u << (11 - rate_shift));
-	return (at < limit) ? at : limit;
 }
 
 bool envelope_stepper::ssg_clock(uint32_t chip)
@@ -174,18 +160,41 @@ uint32_t batch_fill_ssg(batch_op &op, batch_frame const &f, uint32_t limit, uint
 	return restarts;
 }
 
-static bool fast_envelope(batch_op const &op)
+// the phases of the PM operators of an inactive channel over output samples
+// [from, to)
+static void pm_phases(batch_piece<4> &p, uint32_t from, uint32_t to)
 {
-	if (op.ssg != 0)
+	for (uint32_t c = from; c < to; c += 32)
+	{
+		uint32_t n = std::min<uint32_t>(32u, to - c);
+		for (uint32_t k = 0; k < 4; k++)
+			if (bitfield(p.pm_rows, k))
+				p.ph[k] += batch_pm_sum(p.lfo->pm[k], p.lfo->pm_row(p.lfo->self, p.lfo->group[k], p.frame->pm + c, n), (k == 0 && p.chip) ? p.frame->chips + c : nullptr, n);
+	}
+}
+
+// the LFO rows of a piece: every operator on the whole table, none under
+// SSG-EG (its phase restarts and inverted envelope stay cut by the LFO)
+template<uint32_t N, class Kernel>
+static bool rows_fit(batch_op const *ops, Kernel const &kernel)
+{
+	if constexpr (std::is_same<Kernel, kernel_4op>::value)
+	{
+		for (uint32_t k = 0; k < N; k++)
+			if (ops[k].ssg != 0 || !batch_whole_table(kernel.w[k]))
+				return false;
 		return true;
-	uint32_t rate = op.rate[*op.state];
-	return rate >= 2 && (rate >> 2) >= 5 && !batch_envelope_ended(*op.att, *op.state);
+	}
+	return false;
 }
 
 // A channel goes in pieces: a piece ends at a slow envelope step or an LFO
 // change the channel hears, inside it the phase steps and attenuations are
 // constant. An envelope stepping every 64 chip samples or more often does
-// not cut pieces: batch_run steps it per sample.
+// not cut pieces: batch_run steps it per sample. The 4-op kernel takes every
+// envelope per sample and the LFO in rows (rows_fit): its pieces end only
+// with the range; without the base row form of the PM (OPN, OPL) its changes
+// cut.
 template<uint32_t N, class Kernel>
 void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, uint32_t from, uint32_t to, bool active, Kernel &kernel)
 {
@@ -198,6 +207,10 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 	p.frame = &f;
 	p.limit = limit;
 	p.chip = f.ratio != (1u << 24) && kernel.recursive();
+	p.src = &src;
+	p.lfo = src.lfo;
+	p.pm_rows = 0;
+	p.am_rows = 0;
 	uint32_t next[N];
 	// the answers of src change with the LFO only: asked again when it moves
 	int32_t last_pm = 0x7fffffff;
@@ -211,12 +224,39 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 	{
 		if (ticks)
 			batch_settle(ops[k]);
-		next[k] = next_envelope_step(ops[k], f.clock, chips[from], limit);
+		next[k] = batch_next_step(ops[k], f.clock, chips[from], limit);
 		p.ph[k] = ops[k].phase;
 		pm_cut |= ops[k].phase_step == BATCH_PHASE_DYNAMIC;
 		am_cut |= src.am_offset(k, 0x3f) != 0;
 	}
+	// 4-op on the sine without SSG-EG: the LFO goes per sample inside the
+	// piece instead of cutting it - the PM where the register class gives the
+	// base row form for every operator it moves, the AM of an active channel;
+	// an inactive channel moves its phases by the sums of the PM steps and
+	// does not hear the AM
+	bool pm_rowed = false, am_rowed = false;
+	if (std::is_same<Kernel, kernel_4op>::value && (pm_cut || am_cut) && rows_fit<N>(ops, kernel))
+	{
+		pm_rowed = pm_cut;
+		for (uint32_t k = 0; k < N; k++)
+			if (ops[k].phase_step == BATCH_PHASE_DYNAMIC)
+			{
+				if (p.lfo != nullptr && bitfield(p.lfo->pm_ops, k))
+					p.pm_rows |= 1u << k;
+				else
+					pm_rowed = false;
+			}
+		if (!pm_rowed)
+			p.pm_rows = 0;
+		am_rowed = am_cut && active;
+		for (uint32_t k = 0; am_rowed && k < N; k++)
+			p.am_rows |= uint32_t(src.am_offset(k, 0x3f) != 0) << k;
+	}
+	bool const pm_c = pm_cut && !pm_rowed, am_c = am_cut && active && !am_rowed;
 
+	// 4-op: the steps of slow envelopes cut pieces of a few samples (four
+	// operators, each its own step), the row per sample is cheaper
+	bool const every = std::is_same<Kernel, kernel_4op>::value && active;
 	for (uint32_t i = from; i < to; )
 	{
 		// envelope steps of the chip samples of this output sample; the piece
@@ -231,15 +271,16 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 					batch_step_envelope(ops[k], f, limit, next[k], chips[i + 1]);
 				else if (batch_step_ssg(ops[k], f, limit, next[k], chips[i + 1]))
 					p.ph[k] = 0;
-				next[k] = next_envelope_step(ops[k], f.clock, chips[i + 1], limit);
+				next[k] = batch_next_step(ops[k], f.clock, chips[i + 1], limit);
 			}
-			p.fast[k] = fast_envelope(ops[k]);
+			// a slow envelope without a step in the range is one value
+			p.fast[k] = batch_fast_envelope(ops[k], every && next[k] < limit);
 			p.any_fast |= p.fast[k];
 			if (!p.fast[k])
 				end = std::min(end, output_of(next[k]));
 		}
-		uint32_t lfo_end = (am_cut || pm_cut) ? i + 1 : to;
-		while (lfo_end < to && (!am_cut || f.am[lfo_end] == f.am[i]) && (!pm_cut || f.pm[lfo_end] == f.pm[i]))
+		uint32_t lfo_end = (am_c || pm_c) ? i + 1 : to;
+		while (lfo_end < to && (!am_c || f.am[lfo_end] == f.am[i]) && (!pm_c || f.pm[lfo_end] == f.pm[i]))
 			lfo_end++;
 		end = std::min(end, lfo_end);
 
@@ -248,9 +289,10 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 			last_pm = f.pm[i];
 			for (uint32_t k = 0; k < N; k++)
 			{
+				// an operator with the PM in rows takes no step of the piece
 				uint32_t s = ops[k].phase_step;
 				if (s == BATCH_PHASE_DYNAMIC)
-					s = src.phase_step(k, f.pm[i]);
+					s = bitfield(p.pm_rows, k) ? 0 : src.phase_step(k, f.pm[i]);
 				p.step[k] = uint32_t(((uint64_t(s) << 12) * f.ratio) >> 24);
 				if (k == 0)
 					p.feed_step = p.chip ? s << 12 : p.step[0];
@@ -265,8 +307,12 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 			{
 				if (p.fast[k])
 					batch_step_envelope(ops[k], f, limit, chips[i + 1], chips[end]);
-				p.ph[k] += (k == 0) ? p.feed_step * (p.chip ? uint32_t(chips[end] - chips[i]) : end - i) : p.step[k] * (end - i);
+				if (!bitfield(p.pm_rows, k))
+					p.ph[k] += (k == 0) ? p.feed_step * (p.chip ? uint32_t(chips[end] - chips[i]) : end - i) : p.step[k] * (end - i);
 			}
+			if constexpr (N == 4)
+				if (p.pm_rows != 0)
+					pm_phases(p, i, end);
 			kernel.idle(i, end);
 		}
 		else
@@ -274,8 +320,9 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 			if (f.am[i] != last_am)
 			{
 				last_am = f.am[i];
+				// an operator with an AM row takes no offset of the piece
 				for (uint32_t k = 0; k < N; k++)
-					am_off[k] = src.am_offset(k, f.am[i]);
+					am_off[k] = bitfield(p.am_rows, k) ? 0 : src.am_offset(k, f.am[i]);
 			}
 			for (uint32_t k = 0; k < N; k++)
 			{
@@ -290,7 +337,7 @@ void batch_render(batch_op *ops, batch_source const &src, batch_frame const &f, 
 		// the fast envelopes went past the slow cut: resume their schedule
 		for (uint32_t k = 0; k < N; k++)
 			if (p.fast[k])
-				next[k] = next_envelope_step(ops[k], f.clock, chips[end], limit);
+				next[k] = batch_next_step(ops[k], f.clock, chips[end], limit);
 		i = end;
 	}
 

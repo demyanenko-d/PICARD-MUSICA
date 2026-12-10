@@ -51,9 +51,9 @@ Queue* as_queue(QueueHandle_t h) {
 // вернуть nullptr значило бы отказ звука где-то дальше и без причины.
 namespace {
 
-// Размеры пула - ключами: прошивка берёт 8 семафоров (3 у RenderTask, 5 у
-// SequencerTask) и 2 очереди (BufferPool), ПК - больше (по семафору на
-// сток). Новый потребитель на плате упрётся в configASSERT на первом треке.
+// Размеры пула - ключами: прошивка берёт 9 семафоров (3 у RenderTask, 5 у
+// SequencerTask, 1 у BufferPool) и 3 очереди (BufferPool), ПК - больше (по семафору на
+// вывод звука). Новый потребитель на плате упрётся в configASSERT на первом треке.
 #ifndef SOUNDSINTH_OS_SEM_SLOTS
 #define SOUNDSINTH_OS_SEM_SLOTS 12u
 #endif
@@ -110,6 +110,12 @@ void os_sem_post(Semaphore* sem) {
     xSemaphoreGive(handle(sem));
 }
 
+void SOUNDSINTH_HOT_PATH(os_sem_post_from_isr)(Semaphore* sem) {
+    BaseType_t higher_priority_task_woken = pdFALSE;
+    xSemaphoreGiveFromISR(handle(sem), &higher_priority_task_woken);
+    SOUNDSINTH_OS_YIELD_FROM_ISR(higher_priority_task_woken);
+}
+
 bool os_sem_try_wait(Semaphore* sem) {
     return xSemaphoreTake(handle(sem), 0) == pdTRUE;
 }
@@ -124,15 +130,15 @@ void os_task_create(TaskFn fn, void* arg, const char* name, uint32_t stack_words
 }
 #endif
 
-// Место постоянных задач. Массивы здесь, а не у вызывающего, потому что
-// ширина слова стека - свойство порта: на плате четыре байта, в симуляторе
-// Windows восемь.
+// Место постоянных задач здесь: тип слова стека StackType_t задаёт порт
+// FreeRTOS.
 namespace {
 
 constexpr uint32_t kRoleCount = static_cast<uint32_t>(TaskRole::Count);
 StackType_t s_stack_render[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Render)]];
 StackType_t s_stack_seq[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Sequencer)]];
-StackType_t* const s_stacks[kRoleCount] = {s_stack_render, s_stack_seq};
+StackType_t s_stack_live[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Live)]];
+StackType_t* const s_stacks[kRoleCount] = {s_stack_render, s_stack_seq, s_stack_live};
 StaticTask_t s_tcbs[kRoleCount];
 // Хэндлы держатся ради запаса стека: задача-логгер меряет чужие, а не свой.
 TaskHandle_t s_role_handles[kRoleCount] = {};

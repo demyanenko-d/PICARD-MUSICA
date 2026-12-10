@@ -3,9 +3,9 @@
 
 #include <cstdio>
 
-#include "core/formats/it_decompress.h"
+#include "core/tracker/it_decompress.h"
 
-using namespace soundsinth::formats::it;
+using namespace soundsinth::tracker::it;
 
 namespace {
 

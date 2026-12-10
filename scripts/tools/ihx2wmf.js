@@ -16,7 +16,7 @@ const HEADER_SIZE = 512;
 const PLUGIN_ORG  = 0x8000;
 const PLUGIN_NAME = 'SoundSinth Player v0.1';   /* дополняется пробелами до 32 */
 const EXTENSIONS  = ['XM', 'MOD', 'S3M', 'IT', 'MID'];
-const SC_MENU_EMENU = 0x05;                     /* как в wc_api.h */
+const SC_MENU_EMENU = 0x05;
 const MENU_TEXT = 'Play tracker module';        /* +204, до 24 байт */
 
 function parseIHX(src) {
@@ -50,10 +50,8 @@ function buildHeader(totalPages, blockEntries) {
     const hdr = Buffer.alloc(HEADER_SIZE, 0x00);
 
     Buffer.from('WildCommanderMDL').copy(hdr, 16);
-    // Версия формата заголовка: WC отвергает плагин, если байт +32 вне
-    // диапазона PLGOV(#02)..PLGCV(#10). 0x10 на
-    // живом железе даёт "wrong version"; 0x0A - версия TRDisp.wmf,
-    // совместимая с более широким диапазоном прошивок WC.
+    // Байт +32 - версия формата заголовка. 0x10 WC на машине отвергает
+    // ("wrong version"), 0x0A (как у TRDisp.wmf) берёт.
     hdr[32] = 0x0A;
     hdr[34] = totalPages;
     hdr[35] = 0;
@@ -65,11 +63,8 @@ function buildHeader(totalPages, blockEntries) {
 
     hdr[63] = 0;
 
-    // Каждая запись - 3 байта, короче 3 символов - дополняется ПРОБЕЛОМ
-    // (0x20), не нулём: WC оперирует FAT32-подобными записями каталога
-    // (запись TENTRY - "структура как в каталоге FAT32"), где
-    // 3-байтное расширение всегда space-padded. "XM"/"IT" короче "MOD"/
-    // "S3M" - единственные записи, которых это реально касается.
+    // Расширение - 3 байта, короткое дополняется пробелом (0x20), как в
+    // каталоге FAT32.
     let extOff = 64;
     for (const ext of EXTENSIONS) {
         for (let i = 0; i < 3; i++) hdr[extOff + i] = i < ext.length ? ext.charCodeAt(i) : 0x20;

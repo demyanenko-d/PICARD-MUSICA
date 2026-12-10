@@ -7,7 +7,7 @@ _wc_save512::
         ld      ix, #0
         add     ix, sp
         ld      b, 4(ix)
-        ; HL = src (DON'T ex de, hl!)
+        ; HL = src (без ex de, hl)
         ld      a, #0x31
         call    WC_ENTRY
         pop     ix

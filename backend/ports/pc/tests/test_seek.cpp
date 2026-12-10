@@ -14,10 +14,10 @@
 #include <fstream>
 #include <vector>
 
-#include "core/engine/tracker_engine.h"
-#include "core/formats/it.h"
-#include "core/formats/xm.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/sequencer/tracker_engine.h"
+#include "core/tracker/it.h"
+#include "core/tracker/xm.h"
+#include "core/io/memory_byte_source.h"
 #include "core/audio/mixbus.h"
 #include "core/memory/track_memory.h"
 
@@ -31,7 +31,7 @@ std::vector<uint8_t> read_whole_file(const char* path) {
     return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-using LoadFn = bool (*)(formats::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
+using LoadFn = bool (*)(io::ByteSource, memory::TrackMemory&, soundsinth::model::Song&, const char**, bool);
 
 // Где стоит секвенсор и на чём он играет: этим сравниваются два пути.
 struct Spot {
@@ -73,7 +73,7 @@ void check_seek_matches_playback(LoadFn load, const char* path, uint32_t target_
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
         const char* err = nullptr;
         if (!load(src.as_byte_source(), mem, song, &err, false)) {
             CHECK(false);
@@ -85,7 +85,7 @@ void check_seek_matches_playback(LoadFn load, const char* path, uint32_t target_
         if (pass == 0) {
             constexpr uint32_t kChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES;
             std::vector<int32_t> mix_l(kChunk), mix_r(kChunk);
-            mixbus::SoundSource* s = eng.as_sound_source();
+            soundsinth::audio::SoundSource* s = eng.as_sound_source();
             // Ровно до кадра: буфер кратен цели, иначе пути разойдутся на
             // остаток батча, а не по существу.
             for (uint32_t done = 0; done < target_frames; done += kChunk) {
@@ -117,7 +117,7 @@ void check_seek_refuses_backwards(LoadFn load, const char* path) {
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
-    formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
     if (!load(src.as_byte_source(), mem, song, &err, false)) {
         CHECK(false);
@@ -155,7 +155,7 @@ void check_seek_keeps_end_fade(LoadFn load, const char* path, uint32_t end_frame
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
         const char* err = nullptr;
         if (!load(src.as_byte_source(), mem, song, &err, false)) {
             CHECK(false);
@@ -163,7 +163,7 @@ void check_seek_keeps_end_fade(LoadFn load, const char* path, uint32_t end_frame
             return;
         }
         engine::TrackerEngine eng(song, mem);
-        mixbus::MixBus bus;
+        soundsinth::audio::MixBus bus;
         bus.start_track();
         bus.set_end_frame(end_frame);
         CHECK(bus.add_source(eng.as_sound_source()));
@@ -217,7 +217,7 @@ void check_seek_to_end_stays_silent(LoadFn load, const char* path, uint32_t end_
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
         const char* err = nullptr;
         if (!load(src.as_byte_source(), mem, song, &err, false)) {
             CHECK(false);
@@ -225,7 +225,7 @@ void check_seek_to_end_stays_silent(LoadFn load, const char* path, uint32_t end_
             return;
         }
         engine::TrackerEngine eng(song, mem);
-        mixbus::MixBus bus;
+        soundsinth::audio::MixBus bus;
         bus.start_track();
         bus.set_end_frame(end_frame);
         CHECK(bus.add_source(eng.as_sound_source()));
@@ -265,26 +265,26 @@ void check_seek_to_end_stays_silent(LoadFn load, const char* path, uint32_t end_
 }
 void test_seek_lands_where_playback_would() {
     std::printf("test_seek_lands_where_playback_would\n");
-    check_seek_matches_playback(&formats::it::load, "SD/test_music/it/00009.it", 44100u * 8u);
-    check_seek_matches_playback(&formats::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 12u);
-    check_seek_matches_playback(&formats::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 12u);
+    check_seek_matches_playback(&tracker::it::load, "SD/test_music/it/00009.it", 44100u * 8u);
+    check_seek_matches_playback(&tracker::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 12u);
+    check_seek_matches_playback(&tracker::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 12u);
 }
 
 void test_seek_keeps_end_fade() {
     std::printf("test_seek_keeps_end_fade\n");
-    check_seek_keeps_end_fade(&formats::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 18u, 44100u * 4u, 44100u * 5u);
-    check_seek_keeps_end_fade(&formats::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 18u, 44100u * 4u, 44100u * 5u);
+    check_seek_keeps_end_fade(&tracker::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 18u, 44100u * 4u, 44100u * 5u);
+    check_seek_keeps_end_fade(&tracker::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 18u, 44100u * 4u, 44100u * 5u);
 }
 
 void test_seek_to_end_stays_silent() {
     std::printf("test_seek_to_end_stays_silent\n");
-    check_seek_to_end_stays_silent(&formats::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 18u, 44100u * 4u);
-    check_seek_to_end_stays_silent(&formats::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 18u, 44100u * 4u);
+    check_seek_to_end_stays_silent(&tracker::it::load, "SD/test_music/it/ivi-lite__v61.it", 44100u * 18u, 44100u * 4u);
+    check_seek_to_end_stays_silent(&tracker::xm::load, "SD/test_music/xm/final_fantasy.xm", 44100u * 18u, 44100u * 4u);
 }
 
 void test_seek_refuses_backwards() {
     std::printf("test_seek_refuses_backwards\n");
-    check_seek_refuses_backwards(&formats::it::load, "SD/test_music/it/00009.it");
+    check_seek_refuses_backwards(&tracker::it::load, "SD/test_music/it/00009.it");
 }
 
 } // namespace

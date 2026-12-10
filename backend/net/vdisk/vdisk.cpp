@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <cstring>
 
-#include "core/util/fnv1a.h"
-#include "core/util/le_bytes.h"
+#include "util/fnv1a.h"
+#include "util/le_bytes.h"
 
 #include "devices/storage/fat_layout.h"
 #include "net/vdisk/fat_names.h"
@@ -82,7 +82,7 @@ WantKind s_want_kind        = WantKind::None;
 uint16_t s_failed_slot      = kNoSlot; // отказ поставщика: одно чтение вернёт Error
 Stats s_stats{};
 
-// Записи - в хвосте блока: читает и пишет только цикл Core1, через кэш.
+// Записи - в хвосте блока: читает и пишет только поток диска, через кэш.
 // Строки кэша с участками под алиасом записи не делит: начало и размер
 // кратны 8.
 struct Tables {
@@ -150,8 +150,8 @@ void touch(uint32_t slot) {
     if (s_clock - get_stamp(slot) >= kStampStep) put_stamp(slot, s_clock);
 }
 
-using soundsinth::util::put_le16;
-using soundsinth::util::put_le32;
+using util::put_le16;
+using util::put_le32;
 
 uint32_t slot_cluster(uint32_t slot) {
     return kRootCluster + slot * kSlotClusters;
@@ -317,7 +317,7 @@ uint32_t slot_hash(Key key, uint32_t parent) {
     return static_cast<uint32_t>(h % (kSlots - 1u)) + 1u;
 }
 
-// Из занятых, которые можно отдать, - давно не читанная.
+// Свободная ячейка, а нет её - давно не читанная из тех, что можно отдать.
 struct Pick {
     uint16_t slot = kNoSlot;
     uint32_t age  = 0;
@@ -353,7 +353,8 @@ uint16_t alloc_slot(Key key, uint32_t parent, bool dir, bool& same) {
         }
         pick.offer(i, s);
     }
-    // Окно занято: вся таблица, а не найдётся - вытеснять листинги.
+    // Среди kProbes ячеек от хэша годной нет: искать по всей таблице, нет и
+    // там - вытеснять листинги.
     while (pick.slot == kNoSlot) {
         for (uint32_t i = 1; i < kSlots && !pick.empty; ++i) {
             pick.offer(i, get_slot(i));
@@ -486,9 +487,9 @@ uint32_t long_entries(uint8_t* out, const uint16_t* name, uint32_t len, uint8_t 
 
 // Хэш длинного имени без учёта регистра, как сравнивает FAT.
 uint32_t long_hash(const uint16_t* name, uint32_t len) {
-    uint32_t h = soundsinth::util::kFnvSeed;
+    uint32_t h = util::kFnvSeed;
     for (uint32_t i = 0; i < len; ++i) {
-        h = (h ^ fat_fold(name[i])) * soundsinth::util::kFnvPrime;
+        h = (h ^ fat_fold(name[i])) * util::kFnvPrime;
     }
     return h;
 }
@@ -513,7 +514,7 @@ bool long_taken(const uint16_t* name, uint32_t len) {
 }
 
 bool sfn_taken(const uint8_t sfn[11]) {
-    const uint32_t h = soundsinth::util::fnv1a(soundsinth::util::kFnvSeed, sfn, 11) & ~1u;
+    const uint32_t h = util::fnv1a(util::kFnvSeed, sfn, 11) & ~1u;
     return hash_taken(h == 0u ? 2u : h);
 }
 

@@ -67,19 +67,25 @@ enum HID_ReportItemTypes_t {
 //                 Тридцать два было мало по-настоящему: пульт с двумя
 //                 десятками кнопок, шестью осями и шляпкой даёт больше, и
 //                 дескриптор переставал разбираться целиком;
-//   COLLECTIONS - глубина и число вложенных коллекций;
-//   REPORT_IDS  - сколько разных номеров отчётов у устройства.
+//   COLLECTIONS - глубина и число вложенных коллекций: слоты не
+//                 освобождаются, это потолок на весь дескриптор;
+//   REPORT_IDS  - сколько разных номеров отчётов у устройства;
+//   USAGE_STACK - назначений на один предмет (Consumer у приёмников
+//                 перечисляет их поштучно).
+// Всё это - стек Core1 на время разбора, около 220 Б сверх прежнего;
+// .bss не растёт. Переполнение роняет разбор целиком, и мышь остаётся без
+// колеса (BOOT) или без карты вовсе.
 #ifndef HID_MAX_REPORTITEMS
 #define HID_MAX_REPORTITEMS 1
 #endif
 #ifndef HID_MAX_COLLECTIONS
-#define HID_MAX_COLLECTIONS 10
+#define HID_MAX_COLLECTIONS 20
 #endif
 #ifndef HID_MAX_REPORT_IDS
-#define HID_MAX_REPORT_IDS 8
+#define HID_MAX_REPORT_IDS 16
 #endif
 #ifndef HID_USAGE_STACK_DEPTH
-#define HID_USAGE_STACK_DEPTH 16
+#define HID_USAGE_STACK_DEPTH 32
 #endif
 #ifndef HID_STATETABLE_STACK_DEPTH
 #define HID_STATETABLE_STACK_DEPTH 3

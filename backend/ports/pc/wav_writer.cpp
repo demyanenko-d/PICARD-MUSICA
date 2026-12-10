@@ -3,7 +3,7 @@
 
 #include <cstring>
 
-namespace platform_pc {
+namespace pc {
 namespace {
 
 void write_u32le(std::FILE* f, uint32_t v) {
@@ -83,4 +83,4 @@ void WavWriter::close() {
     file_ = nullptr;
 }
 
-} // namespace platform_pc
+} // namespace pc

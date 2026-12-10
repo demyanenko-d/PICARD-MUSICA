@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
 
-#include "core/engine/song_duration.h"
+#include "core/sequencer/song_duration.h"
 #include "player/load/session_loader.h"
 
 #include <cstdio>
@@ -10,10 +10,10 @@
 
 #include <xmp.h>
 
-#include "core/engine/effect_dispatch.h"
-#include "core/engine/sequencer.h"
-#include "core/formats/mod.h"
-#include "core/formats/memory_byte_source.h"
+#include "core/sequencer/effect_dispatch.h"
+#include "core/sequencer/sequencer.h"
+#include "core/tracker/mod.h"
+#include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 
 // Сверка диспетчера эффектов с libxmp: у libxmp независимые и разбор, и
@@ -63,12 +63,12 @@ void test_setvolume_volumeslide_matches_libxmp() {
     std::vector<uint8_t> file_bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
     // --- Наша сторона ---
-    formats::MemoryByteSource mbs(file_bytes.data(), static_cast<uint32_t>(file_bytes.size()));
+    io::MemoryByteSource mbs(file_bytes.data(), static_cast<uint32_t>(file_bytes.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     soundsinth::model::Song song;
     const char* error = nullptr;
-    CHECK(formats::mod::load(mbs.as_byte_source(), mem, song, &error));
+    CHECK(tracker::mod::load(mbs.as_byte_source(), mem, song, &error));
 
     std::vector<engine::ChannelState> channels(song.channel_count);
     std::vector<soundsinth::model::PatternCell> last_row;
@@ -153,12 +153,12 @@ void test_period_matches_libxmp() {
             std::printf("  SKIP (no file): %s\n", path);
             continue;
         }
-        formats::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
         const char* error = nullptr;
-        CHECK(formats::mod::load(mbs.as_byte_source(), mem, song, &error));
+        CHECK(tracker::mod::load(mbs.as_byte_source(), mem, song, &error));
         std::vector<engine::ChannelState> channels(song.channel_count);
         std::vector<soundsinth::model::PatternCell> last_row;
         DiagContext ctx{{channels.data(), &song}, &last_row};
@@ -240,7 +240,7 @@ void test_song_duration_matches_libxmp() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
         player::load::SessionLoadResult load;
         if (!player::load::run_session_load(mbs.as_byte_source(), mem, song, load)) {
             std::printf("  SKIP (did not load): %s\n", path);
@@ -298,7 +298,7 @@ void test_position_row_by_tick_matches_libxmp() {
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         soundsinth::model::Song song;
-        formats::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
+        io::MemoryByteSource mbs(bytes.data(), static_cast<uint32_t>(bytes.size()));
         player::load::SessionLoadResult load;
         CHECK(player::load::run_session_load(mbs.as_byte_source(), mem, song, load));
         xmp_context xmp = xmp_create_context();

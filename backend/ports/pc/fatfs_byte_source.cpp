@@ -9,7 +9,7 @@
 #endif
 #include "ff.h"
 
-namespace soundsinth::formats {
+namespace pc {
 
 FatFsByteSource::FatFsByteSource() : file_(new FIL()) {}
 
@@ -34,8 +34,8 @@ bool FatFsByteSource::is_open() const {
     return static_cast<const FIL*>(file_)->obj.fs != nullptr;
 }
 
-ByteSource FatFsByteSource::as_byte_source() {
-    return ByteSource{this, &read_fn, &seek_fn, &size_fn};
+soundsinth::io::ByteSource FatFsByteSource::as_byte_source() {
+    return soundsinth::io::ByteSource{this, &read_fn, &seek_fn, &size_fn};
 }
 
 uint32_t FatFsByteSource::read_fn(void* self, void* dst, uint32_t n) {
@@ -55,4 +55,4 @@ uint32_t FatFsByteSource::size_fn(void* self) {
     return static_cast<uint32_t>(f_size(static_cast<FIL*>(src->file_)));
 }
 
-} // namespace soundsinth::formats
+} // namespace pc

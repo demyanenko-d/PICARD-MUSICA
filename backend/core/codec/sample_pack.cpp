@@ -4,16 +4,16 @@
 #include <cstring>
 
 #include "core/codec/block_locate.h"
-#include "core/audio/saturate.h"
+#include "core/saturate.h"
 
-namespace soundsinth::sample_pack {
+namespace soundsinth::codec {
 
 namespace {
 // Кусок Dpcm8 не выходит за страницу данных, а страница начинается с
 // отсчёта, кратного её размеру: точек на кусок не больше этого числа.
-constexpr uint32_t kCheckpointsPerChunk = memory::kPsramPageBytes / dpcm8::kCheckpointIntervalSamples;
-static_assert(memory::kPsramPageBytes % dpcm8::kCheckpointIntervalSamples == 0, "points are multiples of a page");
-static_assert(memory::kPsramPageBytes % sizeof(dpcm8::Dpcm8Checkpoint) == 0, "a point does not cross a page");
+constexpr uint32_t kCheckpointsPerChunk = memory::kPsramPageBytes / codec::dpcm8::kCheckpointIntervalSamples;
+static_assert(memory::kPsramPageBytes % codec::dpcm8::kCheckpointIntervalSamples == 0, "points are multiples of a page");
+static_assert(memory::kPsramPageBytes % sizeof(codec::dpcm8::Dpcm8Checkpoint) == 0, "a point does not cross a page");
 } // namespace
 
 SamplePacker::SamplePacker(memory::PsramStore& psram, ResidentEncoding mode, bool decimate) : psram_(psram), mode_(mode), decimate_(decimate) {}
@@ -54,9 +54,9 @@ bool SamplePacker::pack(const int16_t* samples, uint32_t count) {
     using soundsinth::model::LoopUnroll;
     while (count > 0) {
         uint32_t n = count;
-        if (unroll_ != LoopUnroll::None) {
+        if (unroll_ != model::LoopUnroll::None) {
             if (total_samples_ == unroll_end_ && !write_unroll()) return false;
-            if (unroll_ != LoopUnroll::None && total_samples_ + n > unroll_end_) n = unroll_end_ - total_samples_;
+            if (unroll_ != model::LoopUnroll::None && total_samples_ + n > unroll_end_) n = unroll_end_ - total_samples_;
         }
         if (!write(samples, n)) return false;
         samples += n;
@@ -64,7 +64,7 @@ bool SamplePacker::pack(const int16_t* samples, uint32_t count) {
     }
     // Петля кончается вместе с куском: обратный проход сразу, хвоста может
     // и не быть.
-    if (unroll_ != LoopUnroll::None && total_samples_ == unroll_end_) return write_unroll();
+    if (unroll_ != model::LoopUnroll::None && total_samples_ == unroll_end_) return write_unroll();
     return true;
 }
 
@@ -73,10 +73,10 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
     // Dpcm8 распаковывается от контрольной точки блока, куда попал first:
     // она уже записана, first меньше total_samples_.
     uint32_t from = first;
-    dpcm8::Dpcm8State st;
+    codec::dpcm8::Dpcm8State st;
     if (mode_ == ResidentEncoding::Dpcm8) {
-        from         = first - first % dpcm8::kCheckpointIntervalSamples;
-        st.predictor = dpcm8::read_checkpoint(psram_, cp_first_page_, first / dpcm8::kCheckpointIntervalSamples).predictor;
+        from         = first - first % codec::dpcm8::kCheckpointIntervalSamples;
+        st.predictor = codec::dpcm8::read_checkpoint(psram_, cp_first_page_, first / codec::dpcm8::kCheckpointIntervalSamples).predictor;
     }
     uint32_t byte = from * bytes_per_sample;
     uint16_t page = memory::psram_page_advance(psram_, first_page_, byte / memory::kPsramPageBytes);
@@ -96,7 +96,7 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
                 v = static_cast<int16_t>(static_cast<uint16_t>(p[0] | (p[1] << 8)));
                 break;
             default:
-                v = dpcm8::decode_delta(p[0], st);
+                v = codec::dpcm8::decode_delta(p[0], st);
                 break;
         }
         pos += bytes_per_sample;
@@ -110,12 +110,12 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.CallAndMessage)
 bool SamplePacker::write_unroll() {
     using soundsinth::model::LoopUnroll;
-    const LoopUnroll mode = unroll_;
-    unroll_               = LoopUnroll::None; // дальше пишется обычным путём
+    const model::LoopUnroll mode = unroll_;
+    unroll_                      = model::LoopUnroll::None; // дальше пишется обычным путём
     // Кусками по 64 с конца петли: буфер на стеке Core1.
     constexpr uint32_t kChunk = 64;
     int16_t buf[kChunk];
-    if (mode == LoopUnroll::Xm) {
+    if (mode == model::LoopUnroll::Xm) {
         // Отражение на le: s[le-1] звучит лишний раз.
         read_back(unroll_end_ - 1u, 1u, buf);
         if (!write(buf, 1u)) return false;
@@ -166,8 +166,9 @@ bool SamplePacker::write(const int16_t* samples, uint32_t count) {
                 }
                 break;
             case ResidentEncoding::Dpcm8: {
-                dpcm8::Dpcm8Checkpoint points[kCheckpointsPerChunk];
-                const uint32_t n = dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk);
+                codec::dpcm8::Dpcm8Checkpoint points[kCheckpointsPerChunk];
+                const uint32_t n =
+                    codec::dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk);
                 if (!append_checkpoints(points, n)) return false;
                 break;
             }
@@ -206,7 +207,7 @@ bool SamplePacker::link_new_page(uint16_t& first, uint16_t& current) {
     return true;
 }
 
-bool SamplePacker::append_checkpoints(const dpcm8::Dpcm8Checkpoint* points, uint32_t count) {
+bool SamplePacker::append_checkpoints(const codec::dpcm8::Dpcm8Checkpoint* points, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         if (cp_page_ == memory::kPageChainEnd || cp_pos_ >= memory::kPsramPageBytes) {
             if (!link_new_page(cp_first_page_, cp_page_)) return false;
@@ -256,12 +257,9 @@ bool finish_and_publish(SamplePacker& packer, bool data_ok, memory::PsramStore& 
     if (data_ok && reason_out) {
         *reason_out = result.ok ? memory::kSampleCatalogFull : result.error;
     }
-    // Не опубликована - освобождается ровно один раз: точки в той же
-    // цепочке (checkpoint_first_page - узел внутри first_page). Второе
-    // освобождение замыкает список свободных в кольцо: страница уходит двум
-    // сэмплам.
+    // Не опубликована - освобождается одна цепочка: точки пришиты за данными.
     memory::psram_free_chain(psram, result.first_page);
     return false;
 }
 
-} // namespace soundsinth::sample_pack
+} // namespace soundsinth::codec

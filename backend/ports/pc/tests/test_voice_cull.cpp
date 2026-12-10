@@ -8,8 +8,8 @@
 
 #include "core/config.h"
 #include "core/codec/dpcm8.h"
-#include "core/engine/engine_defs.h" // kSampleRateHz
-#include "core/engine/tracker_engine.h"
+#include "core/voice/engine_defs.h" // kSampleRateHz
+#include "core/sequencer/tracker_engine.h"
 #include "core/model/song.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_packer.h"
@@ -54,9 +54,9 @@ struct Fixture {
 
     uint16_t add_constant_sample(int16_t value, uint32_t length) {
         std::vector<int16_t> native(length, value);
-        sample_pack::SamplePacker packer(mem.psram, sample_pack::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
-        const sample_pack::PackResult result = packer.finish();
+        const codec::PackResult result = packer.finish();
         CHECK(result.ok);
 
         SampleDescriptor sd;
@@ -86,7 +86,7 @@ struct Fixture {
 
     void add_pattern(const std::vector<std::vector<PatternCell>>& rows, uint8_t channel_count) {
         const uint16_t row_count = static_cast<uint16_t>(rows.size());
-        patterns::PatternPacker packer(scratch.data(), static_cast<uint32_t>(scratch.size()), row_count, channel_count);
+        codec::PatternPacker packer(scratch.data(), static_cast<uint32_t>(scratch.size()), row_count, channel_count);
         for (const auto& row : rows) {
             CHECK(row.size() == channel_count);
             CHECK(packer.add_row(row.data()));
@@ -123,7 +123,7 @@ struct Fixture {
 
 std::vector<float> render_sum(engine::TrackerEngine& engine, uint32_t n_frames) {
     std::vector<int32_t> mix_l(n_frames, 0), mix_r(n_frames, 0);
-    mixbus::SoundSource* src = engine.as_sound_source();
+    soundsinth::audio::SoundSource* src = engine.as_sound_source();
     src->render_add(src->self, mix_l.data(), mix_r.data(), n_frames);
     std::vector<float> sum(n_frames);
     for (uint32_t i = 0; i < n_frames; ++i)

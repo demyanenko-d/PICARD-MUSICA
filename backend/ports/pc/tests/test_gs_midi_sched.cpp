@@ -11,11 +11,11 @@
 #include <cstring>
 #include <vector>
 
-#include "player/gs/midi_sched.h"
+#include "machine/gs/midi_sched.h"
 
-using player::gs::kMidiFrameData;
-using player::gs::kMidiWorkSize;
-using player::gs::MidiSched;
+using machine::gs::kMidiFrameData;
+using machine::gs::kMidiWorkSize;
+using machine::gs::MidiSched;
 
 namespace {
 
@@ -273,11 +273,37 @@ void playing_falls_after_last_events() {
     int last_data = -1, fell = -1;
     for (int i = 0; i < 16 && fell < 0; ++i) {
         if (s.next_frame() > 1) last_data = i;
-        if (state[player::gs::kMidiStatePlaying] == 0) fell = i;
+        if (state[machine::gs::kMidiStatePlaying] == 0) fell = i;
     }
     std::printf("  last events in frame %d, playing falls in frame %d\n", last_data, fell);
     CHECK(last_data >= 0);
     CHECK(fell > last_data);
+}
+
+// Длина дампа в файле больше остатка дорожки (испорченный файл): дамп
+// кончается с дорожкой, а не отдаёт нули кадрами до часов.
+void sysex_length_past_track_end() {
+    MidiBuilder m;
+    m.header(96);
+    m.track_begin();
+    m.varlen(0);
+    m.u8(0xf0);
+    m.varlen(100000);
+    for (uint8_t b : kGmReset)
+        m.u8(b);
+    m.track_end();
+
+    auto work                                   = work_buf();
+    uint8_t state[devices::gs::kMidiStateBytes] = {};
+    MidiSched s;
+    CHECK(s.begin(m.bytes.data(), (uint32_t)m.bytes.size(), facts_for(m, 96), work.data(), state));
+    int fell = -1;
+    for (int i = 0; i < 64 && fell < 0; ++i) {
+        s.next_frame();
+        if (state[machine::gs::kMidiStatePlaying] == 0) fell = i;
+    }
+    std::printf("  sysex length past the track end: playing falls in frame %d\n", fell);
+    CHECK(fell >= 0);
 }
 
 // Дамп, разрезанный между кадрами, обязан дойти подряд. Вторая дорожка
@@ -390,6 +416,7 @@ void run_gs_midi_sched_tests() {
     sysex_split_is_not_interleaved();
     sysex_tail_longer_than_two_frames();
     playing_falls_after_last_events();
+    sysex_length_past_track_end();
     frame_counts_status_byte();
     system_status_over_frame_keeps_status();
 }

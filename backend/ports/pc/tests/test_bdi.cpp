@@ -10,19 +10,19 @@
 #include <string>
 #include <vector>
 
-#include "core/util/fnv1a.h"
+#include "util/fnv1a.h"
 #include "devices/bdi/bdi.h"
 #include "vg93_ref/beta_disk.h"
 #include "vg93_ref/disk_image.h"
 #include "vg93_ref/image_source.h"
-#include "player/nav/nav.h"
-#include "player/nav/nav_page.h"
+#include "machine/nav/nav.h"
+#include "machine/nav/nav_page.h"
 #include "devices/bdi/disk.h"
 #include "vg93_ref/mfm.h"
 
 using namespace devices::bdi;
-namespace nav      = player::nav;
-namespace nav_page = player::nav_page;
+namespace nav      = machine::nav;
+namespace nav_page = machine::nav::page;
 
 namespace {
 
@@ -115,7 +115,7 @@ void test_mfm_all_sync() {
 uint32_t mfm_hash(const SectorSpec* s, int count, int gap3) {
     static uint8_t bits[kTrackBytes];
     build_mfm_track(bits, s, count, gap3);
-    return soundsinth::util::fnv1a(soundsinth::util::kFnvSeed, bits, kTrackBytes);
+    return util::fnv1a(util::kFnvSeed, bits, kTrackBytes);
 }
 
 // Эталоны дорожки: TR-DOS с удалённым сектором, плохими CRC и
@@ -850,8 +850,64 @@ bool bdi_host_pause() {
     return n == 256 && (st & 0x1C) == 0 && std::memcmp(buf, trd.data() + 3 * 256, 256) == 0 && h.stats().pauses == 1;
 }
 
+// Чтение #7F пришло, пока поток разбирал кольцо: метка позже взятого now.
+// Публикация поверх него вернула бы DRQ, снятый обработчиком, и Z80 прочитал
+// бы байт дважды. Обращение разбирается раньше публикации, DRQ снят.
+namespace late_read {
+const uint64_t* g_now = nullptr;
+uint64_t g_extra      = 0;
+BdiHost* g_host       = nullptr;
+bool g_armed          = false;
+uint64_t clock() {
+    const uint64_t t = *g_now + g_extra;
+    if (g_armed) {
+        g_armed = false;
+        g_host->bus_read_done(0x7F, static_cast<uint32_t>(t + 5));
+        g_extra = 10;
+    }
+    return t;
+}
+} // namespace late_read
+
+bool bdi_host_late_read() {
+    std::vector<uint8_t> trd(655360);
+    ImageArena a;
+    static DiskImage img;
+    CHECK(img.open(ImageFormat::Trd, trd.data(), trd.size(), a.arena));
+    static BdiHost h;
+    HostBus z{h, 1000, 0, 0, false};
+    late_read::g_now   = &z.now;
+    late_read::g_extra = 0;
+    late_read::g_host  = &h;
+    h.init(1000, &late_read::clock);
+    static ImageTracks src;
+    src = ImageTracks(&img, &a.arena);
+    h.insert(0, &src, 1000);
+    z.out(0xFF, 0x3C);
+    z.tick(200);
+    z.out(0x1F, 0xD0);
+    z.tick(20000);
+    (void)z.in(0x1F);
+    z.command(0x08, nullptr, nullptr, 0);
+    z.out(0x5F, 1);
+    z.out(0x1F, 0x80);
+    bool drq = false;
+    for (long i = 0; i < 2000000 && !drq; i++) {
+        drq = (z.in(0xFF) & 0x40) != 0;
+    }
+    if (!drq) return false;
+    // Z80 видит DRQ в ячейке и читает #7F, пока поток в разборе.
+    late_read::g_armed = true;
+    const uint32_t ev0 = h.stats().events;
+    h.service(z.now);
+    std::printf("  late read: extra %u, cell %02X, events %u, vg sys %02X\n", (unsigned)late_read::g_extra, *h.cell(0xFF), (unsigned)(h.stats().events - ev0),
+                h.vg93().sys());
+    return late_read::g_extra == 10 && (*h.cell(0xFF) & 0x40) == 0;
+}
+
 void test_bdi_host() {
     std::printf("test_bdi_host\n");
+    CHECK(bdi_host_late_read());
     CHECK(bdi_host_pause());
     CHECK(bdi_host_run(1000, 0));
     CHECK(bdi_host_dal());
@@ -1305,6 +1361,13 @@ void test_bdi_nav() {
     m.remember(nav::Place{1, "/XC"});
     CHECK_EQ(mem.recent_count, 10);
     CHECK(std::strcmp(mem.recent[0].path, "/XC") == 0 && std::strcmp(mem.recent[1].path, "/XL") == 0);
+    // Вставка из RECENT поднимает образ наверх: список перестроен, и строка
+    // под курсором - тот же образ, что вставится.
+    CHECK(m.enter(3, picked) == nav::Pick::Moved);
+    CHECK(m.enter(3, picked) == nav::Pick::Image && std::strcmp(picked.path, "/XK") == 0);
+    m.remember(picked);
+    CHECK(std::strcmp(m.item(1).name, "XK") == 0);
+    CHECK(m.enter(3, picked) == nav::Pick::Image && std::strcmp(picked.path, std::string("/").append(m.item(3).name).c_str()) == 0);
 }
 
 // Плата навигатора: что вставлено куда.
@@ -1320,13 +1383,13 @@ uint8_t mount_set(int drive, const nav::Navigator& nv, int& bad) {
         if (!nv.item(i).marked) continue;
         if (std::strcmp(nv.item(i).name, g_bad) == 0) {
             bad = i;
-            return player::nav_page::NoFile;
+            return machine::nav::page::NoFile;
         }
         g_set += std::string(nv.where().path) + "/" + nv.item(i).name + ";";
         files++;
     }
     std::snprintf(g_name[drive], sizeof(g_name[drive]), "FILES: %d", files);
-    return player::nav_page::Ok;
+    return machine::nav::page::Ok;
 }
 bool mount(int drive, const nav::Place& p, bool read_only) {
     const char* s = std::strrchr(p.path, '/');
@@ -1341,12 +1404,61 @@ bool eject(int drive) {
 const char* drive_name(int drive) {
     return g_name[drive];
 }
+bool writable(int drive) {
+    return g_name[drive][0] != 0 && !g_ro[drive];
+}
+uint8_t g_flags = 0;
+int g_emu       = -1; // последний заказ эмулятору
+uint8_t flags() {
+    return g_flags;
+}
+uint8_t emulator(bool on) {
+    g_emu = on ? 1 : 0;
+    return on ? machine::nav::page::Ok : machine::nav::page::Reset;
+}
 } // namespace fake_board
+
+// Запуск программы из навигатора: файлы в памяти, машина 128K с 7FFD.
+namespace fake_run {
+std::vector<uint8_t> g_file;
+uint8_t g_data[0x2000]; // банк N1
+int32_t read(const nav::Place&, uint32_t at, uint8_t* dst, uint32_t len) {
+    if (at + len > g_file.size()) return -1;
+    if (len != 0) std::memcpy(dst, g_file.data() + at, len);
+    return static_cast<int32_t>(g_file.size());
+}
+uint8_t* data() {
+    return g_data;
+}
+int list(int, const char*, nav::Item* out, int) {
+    out[0] = nav::Item{nav::Kind::File, 0, true, {}, false, nav::kSna48Bytes};
+    std::strcpy(out[0].name, "game.sna");
+    out[1] = nav::Item{nav::Kind::File, 0, true, {}, false, 100};
+    std::strcpy(out[1].name, "code.$C");
+    out[2] = nav::Item{nav::Kind::File, 0, true, {}, false, 100};
+    std::strcpy(out[2].name, "boot.$B");
+    return 3;
+}
+
+// Машина глазами ПЗУ навигатора: 7FFD с замком, банки 5, 2 и банк 7FFD.
+struct Machine {
+    uint8_t bank[8][0x4000];
+    uint8_t port;
+    uint16_t pc, sp;
+    void out(uint8_t v) {
+        if ((port & 0x20) == 0) port = v;
+    }
+    uint8_t& at(uint16_t a) {
+        const int b = a < 0x8000 ? 5 : a < 0xc000 ? 2 : port & 7;
+        return bank[b][a & 0x3fff];
+    }
+};
+} // namespace fake_run
 
 // Страница обмена глазами ПЗУ навигатора: запрос - ack - строки.
 void test_bdi_nav_page() {
     std::printf("test_bdi_nav_page\n");
-    namespace pg = player::nav_page;
+    namespace pg = machine::nav::page;
     static nav::Item items[200];
     static nav::Memory mem;
     static uint8_t page[0x2000]; // банк N0
@@ -1357,8 +1469,11 @@ void test_bdi_nav_page() {
     nav::Place picked{};
     fake_nav::g_usb = false;
     n.init(items, 200, &mem, nav::Media{&fake_nav::present, &fake_nav::list});
-    const nav::Board board{&fake_board::mount, &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set};
-    auto ask = [&](uint8_t cmd, unsigned arg, uint8_t drive = 0) {
+    const nav::Board board{&fake_board::mount,    &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
+                           &fake_board::emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
+    fake_board::g_flags = pg::kFlagExt | pg::kFlagReset;
+    fake_board::g_emu   = -1;
+    auto ask            = [&](uint8_t cmd, unsigned arg, uint8_t drive = 0) {
         page[pg::kCmd]      = cmd;
         page[pg::kArgLo]    = static_cast<uint8_t>(arg);
         page[pg::kArgHi]    = static_cast<uint8_t>(arg >> 8);
@@ -1379,7 +1494,13 @@ void test_bdi_nav_page() {
     CHECK_EQ(page[pg::kCount], 6);
     CHECK_EQ(page[pg::kPort7ffd], 0x17);
     CHECK_EQ(page[pg::kBank], 0);
+    CHECK_EQ(page[pg::kFlags], pg::kFlagExt | pg::kFlagReset);
     CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kTitle), "SD:/") == 0);
+    // EXT BDI: включение эмулятора - разрядом 0, ответ платы как есть.
+    CHECK_EQ(ask(pg::Emulator, 0, 1), pg::Ok);
+    CHECK_EQ(fake_board::g_emu, 1);
+    CHECK_EQ(ask(pg::Emulator, 0, 0), pg::Reset);
+    CHECK_EQ(fake_board::g_emu, 0);
     CHECK_EQ(page[pg::kRows], static_cast<uint8_t>(nav::Kind::Dir));
     CHECK(std::strcmp(row(0), "..") == 0 && std::strcmp(row(1), "demos") == 0 && row(6)[-1] == 0);
     // Повтор без нового запроса не трогает страницу.
@@ -1388,7 +1509,8 @@ void test_bdi_nav_page() {
     CHECK_EQ(page[pg::kRows], 0x55);
 
     CHECK_EQ(ask(pg::Window, 4), pg::Ok);
-    CHECK(std::strcmp(row(0), "Alpha.scl") == 0 && page[pg::kFirst] == 4);
+    // Файл и образ - расширение колонкой справа, заглавными.
+    CHECK(std::strcmp(row(0), "Alpha                        SCL") == 0 && page[pg::kFirst] == 4);
     // Номер пункта - от начала списка, не окна; смена списка - окно с начала.
     CHECK_EQ(ask(pg::Enter, 2), pg::Moved);
     CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kTitle), "SD:/Games") == 0 && page[pg::kFirst] == 0);
@@ -1396,6 +1518,7 @@ void test_bdi_nav_page() {
     CHECK_EQ(ask(pg::Mount, 0, 0x81), pg::Ok);
     CHECK(fake_board::g_ro[1] && std::strcmp(fake_board::g_name[1], "DIZZY.TRD") == 0);
     CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kDrives + 16), "DIZZY.TRD") == 0);
+    CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kPicked), "DIZZY               TRD") == 0);
     CHECK(mem.recent_count == 1 && std::strcmp(mem.recent[0].path, "/Games/DIZZY.TRD") == 0);
     CHECK_EQ(ask(pg::Eject, 0, 1), pg::Ok);
     CHECK_EQ(page[pg::kDrives + 16], 0);
@@ -1406,7 +1529,7 @@ void test_bdi_nav_page() {
 
     // Отметки: "..", fat, many, a.pt3, big.mod, boot.$B, z.trd.
     CHECK_EQ(ask(pg::Enter, 1), pg::Moved);
-    CHECK(std::strcmp(row(3), "a.pt3") == 0 && kind(3) == pg::kKindFile && kind(6) == pg::kKindImage && kind(1) < pg::kKindImage);
+    CHECK(std::strcmp(row(3), "a                            PT3") == 0 && kind(3) == pg::kKindFile && kind(6) == pg::kKindImage && kind(1) < pg::kKindImage);
     CHECK_EQ(ask(pg::Mark, 0), pg::Fail);    // ".."
     CHECK_EQ(ask(pg::Mark, 6), pg::Fail);    // образ
     CHECK_EQ(ask(pg::Mark, 4), pg::TooLong); // 300000 Б
@@ -1457,6 +1580,260 @@ void test_bdi_nav_page() {
     CHECK_EQ(marked(), 17);
 }
 
+void test_bdi_nav_run() {
+    std::printf("test_bdi_nav_run\n");
+    namespace pg = machine::nav::page;
+    using fake_run::g_file;
+    CHECK(nav::run_kind("a.sna", nav::kSna48Bytes) == nav::RunKind::Sna48);
+    CHECK(nav::run_kind("A.SNA", nav::kSna128Bytes) == nav::RunKind::Sna128);
+    CHECK(nav::run_kind("a.sna", nav::kSna128Bytes2) == nav::RunKind::Sna128);
+    CHECK(nav::run_kind("a.sna", 1000) == nav::RunKind::None);
+    CHECK(nav::run_kind("a.$C", 18) == nav::RunKind::Code);
+    CHECK(nav::run_kind("a.$c", 17) == nav::RunKind::None);
+    CHECK(nav::run_kind("a.$B", 100) == nav::RunKind::None);
+    CHECK(nav::run_kind("a.snap", nav::kSna48Bytes) == nav::RunKind::None);
+
+    static nav::Item items[8];
+    static nav::Memory mem;
+    static uint8_t page[0x2000];
+    static fake_run::Machine m;
+    std::memset(&mem, 0, sizeof(mem));
+    nav::Navigator n;
+    n.init(items, 8, &mem, nav::Media{&fake_nav::present, &fake_run::list});
+    n.open();
+    nav::Place picked{};
+    // По алфавиту: "..", boot.$B, code.$C, game.sna.
+    CHECK(n.enter(3, picked) == nav::Pick::Program && std::strcmp(picked.path, "/game.sna") == 0);
+    CHECK(n.enter(2, picked) == nav::Pick::Program && std::strcmp(picked.path, "/code.$C") == 0);
+    CHECK(n.enter(1, picked) == nav::Pick::None);
+    const nav::Board board{&fake_board::mount,    &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
+                           &fake_board::emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
+    // Запуск целиком, как ПЗУ: куски по порядку, затем RETN.
+    // Куски Run по порядку, затем RETN; запуск файла path - с куска 0.
+    auto load = [&](uint8_t port) {
+        std::memset(&m, 0, sizeof(m));
+        m.port    = port;
+        uint8_t r = pg::Ok;
+        for (unsigned i = 0; r == pg::Ok; i++) {
+            page[pg::kCmd]   = pg::Run;
+            page[pg::kArgLo] = static_cast<uint8_t>(i);
+            page[pg::kArgHi] = static_cast<uint8_t>(i >> 8);
+            page[pg::kReq]++;
+            nav::serve(n, picked, page, m.port, board);
+            r = page[pg::kResult];
+            if (r != pg::Ok && r != pg::Last) return r;
+            m.out(page[pg::kRunPort]);
+            const unsigned dest = page[pg::kRunDest] | page[pg::kRunDest + 1] << 8, len = page[pg::kRunLen] | page[pg::kRunLen + 1] << 8;
+            CHECK(len > 0 && len <= pg::kRunChunk && dest >= 0x4000 && dest + len <= 0x10000);
+            for (unsigned k = 0; k < len; k++) {
+                m.at(static_cast<uint16_t>(dest + k)) = fake_run::g_data[pg::kRunData + k];
+            }
+            if (r == pg::Last) break;
+        }
+        const uint8_t* g = page + pg::kRunRegs;
+        m.out(g[27]);
+        m.sp = static_cast<uint16_t>(g[20] | g[21] << 8);
+        m.pc = static_cast<uint16_t>(m.at(m.sp) | m.at(static_cast<uint16_t>(m.sp + 1)) << 8);
+        m.sp = static_cast<uint16_t>(m.sp + 2);
+        return r;
+    };
+    auto run = [&](const char* path, uint8_t port) {
+        std::memset(page, 0, sizeof(page));
+        picked = nav::Place{0, {}};
+        std::strcpy(picked.path, path);
+        return load(port);
+    };
+    auto ask = [&](uint8_t cmd, unsigned arg, uint8_t drive, uint8_t port) {
+        page[pg::kCmd]      = cmd;
+        page[pg::kArgLo]    = static_cast<uint8_t>(arg);
+        page[pg::kArgHi]    = static_cast<uint8_t>(arg >> 8);
+        page[pg::kArgDrive] = drive;
+        page[pg::kReq]++;
+        nav::serve(n, picked, page, port, board);
+        return page[pg::kResult];
+    };
+    const uint8_t* g = page + pg::kRunRegs;
+    auto w           = [&](int at) { return g[at] | g[at + 1] << 8; };
+
+    // SNA 48K: память с 0x4000 как в файле, PC - со стека, 7FFD 0x30.
+    g_file.assign(nav::kSna48Bytes, 0);
+    for (size_t i = 0; i < g_file.size(); i++)
+        g_file[i] = static_cast<uint8_t>(i * 13 + (i >> 9));
+    const uint8_t head[27] = {0x3f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 4, 0x55, 0x21, 0x22, 0x00, 0x90, 2, 5};
+    std::memcpy(g_file.data(), head, sizeof(head));
+    g_file[27 + 0x9000 - 0x4000]     = 0x34; // слово на стеке - адрес запуска
+    g_file[27 + 0x9000 - 0x4000 + 1] = 0x12;
+    CHECK_EQ(run("/game.sna", 0x00), pg::Last);
+    bool same = true;
+    for (unsigned a = 0x4000; a < 0x10000; a++)
+        same = same && m.at(static_cast<uint16_t>(a)) == g_file[27 + a - 0x4000];
+    CHECK(same);
+    CHECK(m.pc == 0x1234 && m.sp == 0x9002 && m.port == 0x30);
+    CHECK(w(6) == 0x0201 && w(4) == 0x0403 && w(2) == 0x0605 && w(0) == 0x0807); // HL', DE', BC', AF'
+    CHECK(w(14) == 0x0a09 && w(12) == 0x0c0b && w(10) == 0x0e0d && w(18) == 0x100f && w(8) == 0x1211 && w(16) == 0x2221);
+    CHECK(g[22] == 0x3f && g[23] == 0x55 && g[24] == 2 && g[25] == 1 && g[26] == 5);
+    // Закрытый 7FFD: ПЗУ 48 уже стоит - можно, ПЗУ 128 - нет.
+    CHECK_EQ(run("/game.sna", 0x30), pg::Last);
+    CHECK_EQ(run("/game.sna", 0x20), pg::Locked);
+
+    // SNA 128K: банк 0xC000 - 3 и 5 (тогда он в файле дважды).
+    for (const uint8_t top : {3, 5}) {
+        const uint32_t size = top == 5 ? nav::kSna128Bytes2 : nav::kSna128Bytes;
+        g_file.assign(size, 0);
+        std::memcpy(g_file.data(), head, sizeof(head));
+        auto put_bank = [&](uint32_t at, int b) {
+            for (uint32_t k = 0; k < 0x4000; k++)
+                g_file[at + k] = static_cast<uint8_t>(b * 31 + k * 7 + (k >> 8));
+        };
+        put_bank(27, 5);
+        put_bank(27 + 0x4000, 2);
+        put_bank(27 + 0x8000, top);
+        uint32_t at = nav::kSna48Bytes;
+        g_file[at] = 0x78, g_file[at + 1] = 0x56, g_file[at + 2] = static_cast<uint8_t>(0x18 | top), g_file[at + 3] = 0;
+        at += 4;
+        for (int b = 0; b < 8; b++) {
+            if (b == 2 || b == 5 || b == top) continue;
+            put_bank(at, b);
+            at += 0x4000;
+        }
+        CHECK_EQ(run("/big.sna", 0x00), pg::Last);
+        same = true;
+        for (int b = 0; b < 8; b++) {
+            for (uint32_t k = 0; k < 0x4000; k++) {
+                // Два байта под SP банка 2 - адрес запуска.
+                if (b == 2 && (k == 0x1000 - 2 || k == 0x1000 - 1)) continue;
+                same = same && m.bank[b][k] == static_cast<uint8_t>(b * 31 + k * 7 + (k >> 8));
+            }
+        }
+        CHECK(same);
+        CHECK(m.pc == 0x5678 && m.sp == 0x9000 && m.port == (0x18 | top));
+    }
+    CHECK_EQ(run("/big.sna", 0x20), pg::Locked);
+
+    // Hobeta $C: переменные 48 BASIC, код по адресу из заголовка, PC = адрес.
+    auto hobeta = [&](uint16_t start, uint16_t len) {
+        g_file.assign(17u + len, 0);
+        std::memcpy(g_file.data(), "code    C", 9);
+        g_file[9] = static_cast<uint8_t>(start), g_file[10] = static_cast<uint8_t>(start >> 8);
+        g_file[11] = static_cast<uint8_t>(len), g_file[12] = static_cast<uint8_t>(len >> 8);
+        for (uint32_t k = 0; k < len; k++)
+            g_file[17 + k] = static_cast<uint8_t>(k * 5 + 1);
+    };
+    hobeta(0x8000, 5000);
+    CHECK_EQ(run("/code.$C", 0x00), pg::Last);
+    same = true;
+    for (uint32_t k = 0; k < 5000; k++)
+        same = same && m.at(static_cast<uint16_t>(0x8000 + k)) == static_cast<uint8_t>(k * 5 + 1);
+    CHECK(same);
+    CHECK(m.pc == 0x8000 && m.sp == 0xff54 && m.port == 0x10);
+    CHECK(m.at(0x5c53) == 0xcb && m.at(0x5c54) == 0x5c); // PROG
+    CHECK(m.at(0x5cb2) == 0x57 && m.at(0x5cb3) == 0xff); // RAMTOP
+    CHECK(w(10) == 0x8000 && w(18) == 0x5c3a && w(6) == 0x2758 && g[22] == 0x3f && g[24] == 1 && g[25] == 1);
+    // Код до верха памяти - стек под ним.
+    hobeta(0x6000, 0xa000);
+    CHECK_EQ(run("/code.$C", 0x00), pg::Last);
+    CHECK(m.pc == 0x6000 && m.sp == 0x6000);
+    hobeta(0x5000, 0xb000);
+    CHECK_EQ(run("/code.$C", 0x00), pg::Fail);
+    hobeta(0x3000, 100);
+    CHECK_EQ(run("/code.$C", 0x00), pg::Fail);
+    CHECK_EQ(run("/code.$C", 0x20), pg::Locked);
+
+    // Каталог образа: TRD - записи по 16 байт, SCL - "SINCLAIR", число, по 14.
+    auto disk = [&](bool scl, std::initializer_list<const char*> files) {
+        const size_t n = files.size(), bytes = scl ? 14 : 16, base = scl ? 9 : 0;
+        g_file.assign(scl ? 9 + n * bytes + 512 : 0x900, 0);
+        if (scl) {
+            std::memcpy(g_file.data(), "SINCLAIR", 8);
+            g_file[8] = static_cast<uint8_t>(n);
+        }
+        size_t i = 0;
+        for (const char* e : files) {
+            std::memcpy(g_file.data() + base + i++ * bytes, e, 9); // имя 8 и тип
+        }
+        std::memset(page, 0, sizeof(page));
+        picked = nav::Place{0, {}};
+        std::strcpy(picked.path, scl ? "/disk.scl" : "/disk.trd");
+    };
+    // Строка редактора после запуска: команда TR-DOS с именем, 0x0D, 0x80.
+    auto line_is = [&](const char* name) {
+        static const uint8_t kCmd[] = {0xf9, 0xc0, 0xb0, '"', '1', '5', '6', '1', '9', '"', ':', 0xea, ':', 0xf7, '"', 'A', ':'};
+        uint16_t a                  = 0x5ccc;
+        bool ok                     = m.at(0x5c59) == 0xcc && m.at(0x5c5a) == 0x5c;
+        for (const uint8_t c : kCmd)
+            ok = ok && m.at(a++) == c;
+        for (const char* p = name; *p; p++)
+            ok = ok && m.at(a++) == static_cast<uint8_t>(*p);
+        ok = ok && m.at(a++) == '"' && m.at(a++) == 0x0d && m.at(a++) == 0x80;
+        // WORKSP, STKBOT, STKEND - за строкой; ERR_SP - главного цикла.
+        for (uint16_t v = 0x5c61; v <= 0x5c65; v += 2)
+            ok = ok && (m.at(v) | m.at(static_cast<uint16_t>(v + 1)) << 8) == a;
+        ok = ok && m.at(0x5c3d) == 0x54 && m.at(0x5c3e) == 0xff;
+        return ok && m.pc == 0x12b4 && m.sp == 0xff56 && m.port == 0x10;
+    };
+    fake_board::g_flags = 0;
+    std::memset(fake_board::g_name, 0, sizeof(fake_board::g_name));
+    disk(false, {"boot    B", "game    B", "game    C", "old    B", "say\"hi\" B"});
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgReadOnlyBit, 0x00), pg::Moved);
+    CHECK(n.level() == pg::Level::Files && n.count() == 5); // "..", без удалённого
+    CHECK(std::strcmp(n.item(1).name, "boot     B") == 0 && n.item(1).enabled);
+    CHECK(std::strcmp(n.item(3).name, "game     C") == 0 && !n.item(3).enabled);
+    CHECK(!n.item(4).enabled); // кавычка в имени
+    CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kTitle), "SD:/disk.trd") == 0);
+    // Программа из каталога: образ - в A для чтения, затем куски.
+    CHECK_EQ(ask(pg::Enter, 2, 0, 0x00), pg::Program);
+    CHECK(std::strcmp(fake_board::g_name[0], "disk.trd") == 0 && fake_board::g_ro[0]);
+    CHECK_EQ(page[pg::kDriveRw], 0);
+    CHECK_EQ(load(0x00), pg::Last);
+    CHECK(line_is("game"));
+    CHECK_EQ(ask(pg::Back, 0, 0, 0x00), pg::Moved);
+    CHECK(n.level() == pg::Level::Dir);
+    // Mount and run: boot - сразу, список прежний; режим R/W.
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::Program);
+    CHECK(n.level() == pg::Level::Dir && !fake_board::g_ro[0] && (page[pg::kDriveRw] & 1) != 0);
+    CHECK_EQ(load(0x00), pg::Last);
+    CHECK(line_is("boot"));
+    // Без boot единственная программа - сразу; SCL.
+    disk(true, {"code    C", "PROG    B"});
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::Program);
+    CHECK_EQ(load(0x00), pg::Last);
+    CHECK(line_is("PROG"));
+    // Программ несколько - выбор: в списке только они; отказ - Back.
+    disk(true, {"one     B", "data    C", "two     B"});
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::Choose);
+    CHECK(n.level() == pg::Level::Files && n.count() == 2 && n.picking());
+    CHECK(std::strcmp(reinterpret_cast<const char*>(page + pg::kRows + pg::kRowBytes + 1), "two      B") == 0);
+    CHECK_EQ(ask(pg::Back, 0, 0, 0x00), pg::Moved);
+    CHECK(n.level() == pg::Level::Dir);
+    // Выбор пункта - запуск, список - прежний.
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::Choose);
+    CHECK_EQ(ask(pg::Enter, 1, 0, 0x00), pg::Program);
+    CHECK(n.level() == pg::Level::Dir);
+    CHECK_EQ(load(0x00), pg::Last);
+    CHECK(line_is("two"));
+    // Ни одной программы - отказ, список прежний.
+    disk(false, {"code    C"});
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::NoBasic);
+    CHECK(n.level() == pg::Level::Dir);
+    // 7FFD закрыт на ПЗУ 128 - отказ до вставки; на ПЗУ 48 - можно.
+    disk(false, {"boot    B"});
+    fake_board::g_name[0][0] = 0;
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x20), pg::Locked);
+    CHECK_EQ(fake_board::g_name[0][0], 0);
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x30), pg::Program);
+    // EXT BDI с выключенным эмулятором: запуск его включает.
+    fake_board::g_flags = pg::kFlagExt;
+    fake_board::g_emu   = -1;
+    CHECK_EQ(ask(pg::Files, 0, pg::kArgRunBit, 0x00), pg::Program);
+    CHECK_EQ(fake_board::g_emu, 1);
+    fake_board::g_flags = 0;
+    // Файл после программы с диска - снова из файла.
+    hobeta(0x8000, 100);
+    CHECK_EQ(ask(pg::Enter, 2, 0, 0x00), pg::Program);
+    CHECK_EQ(load(0x00), pg::Last);
+    CHECK(m.pc == 0x8000);
+}
+
 } // namespace
 
 void run_bdi_tests() {
@@ -1469,6 +1846,7 @@ void run_bdi_tests() {
     test_media_image_set();
     test_bdi_nav();
     test_bdi_nav_page();
+    test_bdi_nav_run();
     test_image_trd();
     test_image_scl();
     test_image_fdi();

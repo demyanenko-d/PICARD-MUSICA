@@ -54,8 +54,6 @@ struct SessionOrchestrator {
     bool host_here = true; // клиент хоста опрашивает порт состояния (для строки лога)
     // Виды телеметрии, заказанные хостом в начале сеанса (kTelemetry*).
     uint8_t telemetry = 0;
-    // Кадров затухания перед концом трека.
-    uint32_t end_fade = 0;
     // Итог связи этой сессии уже в журнале (конец плана или отказ); нет -
     // его печатает старт следующей сессии. До первой сессии печатать нечего.
     bool link_reported = true;
@@ -66,6 +64,8 @@ struct SessionOrchestrator {
 
     // Состояние трека: close_session_source снимает его целиком.
     struct Track {
+        // Кадров затухания перед концом трека.
+        uint32_t end_fade = 0;
         // Самый долгий шаг фоновой догрузки и его сэмпл - в строку конца
         // плана.
         uint32_t longest_step_us     = 0;
@@ -88,6 +88,9 @@ struct SessionOrchestrator {
         // трек не VGM.
         soundsinth::vgm::Loading* vgm_loading = nullptr;
         soundsinth::vgm::Player* vgm          = nullptr;
+
+        // Поток трека (MP3, журнал VGM) дочитывается циклом.
+        bool needs_feed() const { return mp3 != nullptr || vgm_loading != nullptr; }
     } track;
 };
 
@@ -104,6 +107,6 @@ void session_set_config_mode(ConfigModeServe serve);
 // Обслужить карту и протокол и вернуться. Для долгих работ Core1, где
 // ждать нечего (распаковка сэмпла банка, снос движка перед разбором
 // модуля GS): __wfi усыпил бы Core1 до следующего обращения хоста.
-void serve_without_wait(void*);
+void serve_without_wait(void* user);
 
 } // namespace machine

@@ -36,40 +36,40 @@ void SnChip::reset() {
         period_[c] = (sega || c == 3) ? 0 : 0x400;
         next_[c]   = now_ + 1u; // счётчик в нуле: перепад на первом такте
     }
-    for (uint32_t c = 0; c < 3; ++c) {
+    for (uint32_t c = 0; c < kTones; ++c) {
         set_period(c);
     }
-    lfsr_   = feedback_;
-    bit_[3] = static_cast<uint8_t>(lfsr_ & 1u);
-    stereo_ = 0xff;
+    lfsr_        = feedback_;
+    bit_[kNoise] = static_cast<uint8_t>(lfsr_ & 1u);
+    stereo_      = 0xff;
     update_activity();
 }
 
 void SnChip::set_period(uint32_t c) {
-    const uint32_t p = period_[c] ? period_[c] : 1u;
-    avg_[c]          = static_cast<uint64_t>(p) * out_.mul() < out_.div();
+    const uint32_t p = period(c);
+    tone_mean_[c]    = out_.shorter_than_sample(p);
 }
 
 // Тон слышен: громкость не ноль и он не средний. Шум - громкость не ноль.
 void SnChip::update_activity() {
-    for (uint32_t c = 0; c < 3; ++c) {
-        on_[c] = (regs_[2u * c + 1u] & 0x0fu) != 0x0fu && !avg_[c];
+    for (uint32_t c = 0; c < kTones; ++c) {
+        on_[c] = (regs_[2u * c + 1u] & 0x0fu) != 0x0fu && !tone_mean_[c];
     }
     // Белый шум с шагом короче отсчёта выхода - средним по отсчёту, без событий.
     const bool heard = (regs_[7] & 0x0fu) != 0x0fu;
-    flat_            = heard && (regs_[6] & 4u) != 0 && static_cast<uint64_t>(period_[3] ? period_[3] : 1u) * out_.mul() < out_.div();
-    on_[3]           = heard && !flat_;
+    noise_mean_      = heard && (regs_[6] & kNoiseWhite) != 0 && out_.shorter_than_sample(period(kNoise));
+    on_[kNoise]      = heard && !noise_mean_;
 }
 
 // Неслышные каналы догоняются здесь: тон - разом, чётностью перепадов (период
 // меняется только записью), шум - по шагам, без выхода.
 void SnChip::catch_up() {
-    for (const uint32_t p = period_[3] ? period_[3] : 1u; !on_[3] && !flat_ && next_[3] <= now_; next_[3] += p) {
+    for (const uint32_t p = period(kNoise); !on_[kNoise] && !noise_mean_ && next_[kNoise] <= now_; next_[kNoise] += p) {
         noise_step();
     }
-    for (uint32_t c = 0; c < 3; ++c) {
+    for (uint32_t c = 0; c < kTones; ++c) {
         if (on_[c] || next_[c] > now_) continue;
-        const uint32_t p  = period_[c] ? period_[c] : 1u;
+        const uint32_t p  = period(c);
         const uint64_t k  = (now_ - next_[c]) / p + 1u;
         bit_[c]          ^= static_cast<uint8_t>(k & 1u);
         next_[c]         += k * p;
@@ -79,12 +79,12 @@ void SnChip::catch_up() {
 // Шаги шума до такта t (шаг в самом t - уже следующего куска) с площадью
 // единиц.
 void SnChip::flat_to(uint64_t t) {
-    for (const uint32_t p = period_[3] ? period_[3] : 1u; next_[3] < t; next_[3] += p) {
-        area_ += bit_[3] * (next_[3] - from_);
-        from_  = next_[3];
+    for (const uint32_t p = period(kNoise); next_[kNoise] < t; next_[kNoise] += p) {
+        area_ += bit_[kNoise] * (next_[kNoise] - from_);
+        from_  = next_[kNoise];
         noise_step();
     }
-    area_ += bit_[3] * (t - from_);
+    area_ += bit_[kNoise] * (t - from_);
     from_  = t;
 }
 
@@ -107,21 +107,21 @@ void SnChip::noise_step() {
     const bool b1   = (lfsr_ & tap1_) != 0;
     const bool b2   = (lfsr_ & tap2_) != (v_.ncr ? tap2_ : 0u);
     lfsr_         >>= 1;
-    if (b1 != (b2 && (regs_[6] & 4u) != 0)) lfsr_ |= feedback_;
-    bit_[3] = static_cast<uint8_t>(lfsr_ & 1u);
+    if (b1 != (b2 && (regs_[6] & kNoiseWhite) != 0)) lfsr_ |= feedback_;
+    bit_[kNoise] = static_cast<uint8_t>(lfsr_ & 1u);
 }
 
 int32_t SnChip::level(uint32_t c) const {
     const int32_t full = kVolume[regs_[2u * c + 1u] & 0x0fu];
     // Половинки: средний тон - 1, иначе 0 или 2.
-    const int32_t half = (c < 3 && avg_[c]) ? 1 : bit_[c] * 2;
+    const int32_t half = (c < kTones && tone_mean_[c]) ? 1 : bit_[c] * 2;
     const int32_t y    = (full * half) >> 1;
     return v_.negate ? -y : y;
 }
 
 void SnChip::emit(uint64_t t) {
     const auto p = out_.at(t);
-    for (uint32_t c = 0; c < kChannels - (flat_ ? 1u : 0u); ++c) {
+    for (uint32_t c = 0; c < (noise_mean_ ? kTones : kChannels); ++c) {
         out_.put(p, c, level(c));
     }
 }
@@ -134,21 +134,21 @@ SOUNDSINTH_NOINLINE void SnChip::step_to(uint64_t t) {
             if (on_[c] && next_[c] < e) e = next_[c];
         }
         // Граница отсчёта: среднее шума за отсчёт перед ней.
-        const uint64_t edge = flat_ && edge_ < batch_ ? out_.first(edge_) : kNever;
+        const uint64_t edge = noise_mean_ && edge_ < batch_ ? out_.first(edge_) : kNever;
         if (edge <= e) {
             if (edge > t) break;
             flat_put(edge, edge_++);
             continue;
         }
         if (e > t) break;
-        for (uint32_t c = 0; c < 3; ++c) {
+        for (uint32_t c = 0; c < kTones; ++c) {
             if (!on_[c] || next_[c] != e) continue;
             bit_[c]  ^= 1u;
-            next_[c]  = e + (period_[c] ? period_[c] : 1u);
+            next_[c]  = e + (period(c));
         }
-        if (on_[3] && next_[3] == e) {
+        if (on_[kNoise] && next_[kNoise] == e) {
             noise_step();
-            next_[3] = e + (period_[3] ? period_[3] : 1u);
+            next_[kNoise] = e + (period(kNoise));
         }
         emit(e);
     }
@@ -168,12 +168,12 @@ void SnChip::run_to(uint64_t units) {
 
 void SnChip::write(uint8_t data) {
     catch_up();
-    if (flat_) flat_put(now_, out_.at(now_).idx + 1u);
+    if (noise_mean_) flat_put(now_, out_.at(now_).idx + 1u);
     uint32_t r = latch_;
     if (data & 0x80u) {
         r      = (data >> 4) & 7u;
         latch_ = static_cast<uint8_t>(r);
-        if (v_.ncr && r == 6 && (data & 4u) != (regs_[6] & 4u)) lfsr_ = feedback_;
+        if (v_.ncr && r == 6 && (data & kNoiseWhite) != (regs_[6] & kNoiseWhite)) lfsr_ = feedback_;
         regs_[r] = static_cast<uint16_t>((regs_[r] & 0x3f0u) | (data & 0x0fu));
     }
     const uint32_t c = r >> 1;
@@ -184,11 +184,11 @@ void SnChip::write(uint8_t data) {
             if (!(data & 0x80u)) regs_[r] = static_cast<uint16_t>((regs_[r] & 0x0fu) | ((data & 0x3fu) << 4));
             period_[c] = (regs_[r] != 0 || !v_.freq0_max) ? regs_[r] : 0x400u;
             set_period(c);
-            if (r == 4 && (regs_[6] & 3u) == 3u) period_[3] = period_[2] << 1;
+            if (r == 4 && (regs_[6] & kNoiseRateMask) == kNoiseRateTone2) period_[kNoise] = period_[2] << 1;
             break;
         case 6:
             if (!(data & 0x80u)) regs_[6] = static_cast<uint16_t>((regs_[6] & 0x3f0u) | (data & 0x0fu));
-            period_[3] = (regs_[6] & 3u) == 3u ? period_[2] << 1 : 1u << (5u + (regs_[6] & 3u));
+            period_[kNoise] = (regs_[6] & kNoiseRateMask) == kNoiseRateTone2 ? period_[2] << 1 : 1u << (5u + (regs_[6] & kNoiseRateMask));
             if (!v_.ncr) lfsr_ = feedback_;
             break;
         default: // громкость: младшая тетрада байта, и с защёлкой, и без
@@ -196,7 +196,7 @@ void SnChip::write(uint8_t data) {
             break;
     }
     update_activity();
-    if (flat_) {
+    if (noise_mean_) {
         // Среднее - с этого такта.
         start_ = from_ = now_;
         area_          = 0;

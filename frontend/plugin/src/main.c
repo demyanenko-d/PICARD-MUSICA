@@ -6,22 +6,36 @@
 #include "inc/clk.h"
 #include "bus_client.h"
 
-#define EIHALT \
+// Ждать кадр: прерывания разрешить и встать до INT.
+#define WAIT_FRAME() \
     __asm \
     ei \
     halt \
-    __endasm;
+    __endasm
 
 /*
  * Обмен с платой - на 3.5 МГц: всё, что трогает порт
  * BUS_PORT_CMD или читает BUS_PORT_DAT. Запись в BUS_PORT_DAT
  * (bus_send/bus_send_fast), экран и диск остаются на 14 МГц.
  */
-#define ON_BUS(call) do { clk_3m5(); call; clk_14m(); } while (0)
+/* Точки трассы bus_trace. TRACE_WAIT_KEYS и TRACE_KEYS_FREE сейчас не
+   ставятся - номера заняты под ожидание клавиш. */
+#define TRACE_ENTER        1
+#define TRACE_PINGED       2
+#define TRACE_SESSION      3
+#define TRACE_LOADED       4
+#define TRACE_WAIT_KEYS    5
+#define TRACE_KEYS_FREE    6
+#define TRACE_LOOP         7
+#define TRACE_PULSE        8
+#define TRACE_HALT         9
+#define TRACE_LOOP_END    10
+#define TRACE_EXIT        11
 
-void plat_send_data(u32 offset, u16 len);
-void plat_send_data_fast(u32 offset);
-void ui_update(void);
+// Строка трассы "пульс" - раз в столько кругов цикла.
+#define PULSE_LAPS 256u
+
+#define ON_BUS(call) do { clk_3m5(); call; clk_14m(); } while (0)
 
 /* Экран: окно Wild Commander. */
 
@@ -40,10 +54,27 @@ void ui_update(void);
 #define ROW_LOAD      10    // голоса и нагрузка ядра
 #define ROW_HELP       (WND_H - 2)
 
-// Смещение от низа окна: строка = (WND_H - 1) - from_bottom.
-#define DIV1_FROM_BOTTOM 8  // -> строка 5: между File и состоянием
-#define DIV2_FROM_BOTTOM 2  // -> строка 11: между нагрузкой и подсказкой
+// Разделители: между File и состоянием, между нагрузкой и подсказкой. WC
+// принимает их строкой от низа окна.
+#define ROW_DIV1         5
+#define ROW_DIV2         11
+#define FROM_BOTTOM(row) (WND_H - 1 - (row))
 
+// Экран WC: 36 строк - режим 90 колонок, иначе 80.
+#define WC_SCREEN_90X36 36
+#define WC_SCREEN_W90   90
+#define WC_SCREEN_W80   80
+#define WND_CURSOR_MASK 0x05 // маска цвета курсора окна
+#define CPU_WARN_PCT    90   // нагрузка ядра платы - красным с этого процента
+
+// Чтение файла кусками по сектору; счётчик пропуска WC однобайтовый.
+#define SECTOR           512u
+#define MAX_FILE_SECTORS 32768u // 16 МБ
+#define LOADNONE_MAX     255u
+
+// Окно в _DATA: crt0 обнуляет его при каждом входе, ui_init - один на запуск.
+// buf_addr = 0 - "окно не выведено, подставь адрес"; по нему wc_rresb потом
+// восстанавливает экран.
 static wc_window_t s_wnd;
 
 // txtlib-буфер: s_buf[0]=ёмкость, s_buf[1]=длина, [2..]=текст.
@@ -51,8 +82,8 @@ static wc_window_t s_wnd;
 // буфера не проверяя, - отсюда проверки ниже.
 // Вторая - на случай win.width == 0, когда txtlib берёт ширину 96.
 static char s_buf[96];
-typedef char s_buf_fits_window[(sizeof(s_buf) >= (2 + WND_W - 4)) ? 1 : -1];
-typedef char s_buf_fits_default[(sizeof(s_buf) >= (2 + 96 - 4)) ? 1 : -1];
+_Static_assert(sizeof(s_buf) >= 2 + WND_W - 4, "s_buf fits the window line");
+_Static_assert(sizeof(s_buf) >= 2 + 96 - 4, "s_buf fits the default width line");
 
 /** Строка "подпись + текст". value может быть 0. */
 static void draw_line(u8 row, const char *label, const char *value, u8 attr)
@@ -86,13 +117,16 @@ static const char *const k_state_text[] = {
     "State: starting", "State: playing", "State: finished"
 };
 static const u8 k_state_color[] = { WC_YELLOW, WC_BRIGHT_GREEN, WC_BRIGHT_CYAN };
+_Static_assert(BUS_STATE_LOADING == 0, "the state tables start at LOADING");
+_Static_assert(sizeof(k_state_text) / sizeof(k_state_text[0]) == BUS_STATE_ENDED + 1, "a text per state");
+_Static_assert(sizeof(k_state_color) == BUS_STATE_ENDED + 1, "a color per state");
 
 /*
  * Перерисовать меняющееся по ходу игры. Состояние и загрузка приходят
  * разными кадрами и при фоновой догрузке верны обе сразу ("playing" плюс
  * "Loading: 12 / 47") - отсюда две строки.
  */
-void ui_update(void)
+static void ui_update(void)
 {
     static u8 drawn_frame;
     static bool_t drawn_any;
@@ -163,7 +197,7 @@ void ui_update(void)
         add_num("   CPU: ", bus_cpu);
         buf_append_str(s_buf, "%");
         print_line(&s_wnd, ROW_LOAD, s_buf,
-                   WC_COLOR(WC_BLACK, bus_cpu >= 90 ? WC_BRIGHT_RED : WC_WHITE));
+                   WC_COLOR(WC_BLACK, bus_cpu >= CPU_WARN_PCT ? WC_BRIGHT_RED : WC_WHITE));
     }
 }
 
@@ -174,23 +208,19 @@ static void ui_init(void)
     wc_gedpl();
 
     // Центрируем сами: автоцентр WC по 255 ненадёжен.
-    // buf_addr = 0 - "окно не выведено, подставь адрес"; по нему wc_rresb
-    // потом восстанавливает экран.
-    wc_strset((char *)&s_wnd, sizeof(s_wnd), 0);
     s_wnd.type = WC_WIN_TYPE3 | WC_WIN_SHADOW;
-    s_wnd.cur_mask = 0x05;
+    s_wnd.cur_mask = WND_CURSOR_MASK;
     {
         u8 scr_h = wc_get_height();            /* 25/30/36 */
-        u8 scr_w = (scr_h >= 36) ? 90 : 80;
+        u8 scr_w = (scr_h >= WC_SCREEN_90X36) ? WC_SCREEN_W90 : WC_SCREEN_W80;
         s_wnd.x = (scr_w > WND_W) ? (scr_w - WND_W) / 2 : 0;
         s_wnd.y = (scr_h > WND_H) ? (scr_h - WND_H) / 2 : 0;
     }
     s_wnd.width = WND_W;
     s_wnd.height = WND_H;
     s_wnd.color = WC_COLOR(WC_BLACK, WC_WHITE);
-    s_wnd.buf_addr = 0;
-    s_wnd.divider1 = DIV1_FROM_BOTTOM;
-    s_wnd.divider2 = DIV2_FROM_BOTTOM;
+    s_wnd.divider1 = FROM_BOTTOM(ROW_DIV1);
+    s_wnd.divider2 = FROM_BOTTOM(ROW_DIV2);
 
     buf_init(s_buf, (u8)(sizeof(s_buf) - 2));   // минус два служебных байта
     wc_prwow(&s_wnd);
@@ -209,7 +239,7 @@ static void ui_done(const char *error)
     if (error) {
         uint16_t t0 = wc_get_timer();
         draw_line(ROW_TIME, error, 0, WC_COLOR(WC_BLACK, WC_BRIGHT_RED));
-        while ((uint16_t)(wc_get_timer() - t0) < 150u && !wc_key_any()) EIHALT
+        while ((uint16_t)(wc_get_timer() - t0) < 150u && !wc_key_any()) WAIT_FRAME();
     }
     wc_rresb(&s_wnd);
     wc_turbopl(WC_TURBO_RESTORE, 0);
@@ -264,9 +294,9 @@ static void stream_rewind(void)
 // идёт от нуля. Сдвигаем настоящим чтением сектора.
 static void stream_prime(u32 aligned)
 {
-    if (aligned < 512u) return;
-    wc_load512((u16)s_reply, 1);
-    s_stream_pos = 512u;
+    if (aligned < SECTOR) return;
+    wc_load512(s_reply, 1);
+    s_stream_pos = SECTOR;
 }
 
 static void stream_seek(u32 aligned)
@@ -278,12 +308,12 @@ static void stream_seek(u32 aligned)
         stream_prime(aligned);
     }
 
-    blocks = (aligned - s_stream_pos) / 512u;
-    if (blocks > 32768u) blocks = 0;    // файл заведомо меньше 16 МБ
+    blocks = (aligned - s_stream_pos) / SECTOR;
+    if (blocks > MAX_FILE_SECTORS) blocks = 0;    // файл заведомо меньше 16 МБ
     while (blocks > 0) {
-        u8 chunk = (blocks > 255u) ? (u8)255 : (u8)blocks;   // счётчик однобайтовый
+        u8 chunk = (blocks > LOADNONE_MAX) ? (u8)LOADNONE_MAX : (u8)blocks;
         wc_loadnone(chunk);
-        s_stream_pos += (u32)chunk * 512u;
+        s_stream_pos += (u32)chunk * SECTOR;
         blocks -= chunk;
     }
 }
@@ -292,38 +322,40 @@ static void stream_seek(u32 aligned)
  * Последний сектор файла может быть неполным; WC читает его целиком,
  * байты за концом файла плата не возьмёт.
  */
-void plat_send_data(u32 offset, u16 len)
+static void plat_send_data(u32 offset, u16 len)
 {
     // len проверен библиотекой и не ноль - сектор минимум один.
-    u8 blocks = (u8)(((u32)len + 511u) / 512u);
+    u8 blocks = (u8)(((u32)len + SECTOR - 1u) / SECTOR);
 
     stream_seek(offset);
-    wc_load512((u16)s_reply, blocks);
-    s_stream_pos += (u32)blocks * 512u;
+    wc_load512(s_reply, blocks);
+    s_stream_pos += (u32)blocks * SECTOR;
 
     bus_send(s_reply, len);
     ON_BUS(bus_done());
 }
 
-void plat_send_data_fast(u32 offset)
+static void plat_send_data_fast(u32 offset)
 {
     stream_seek(offset);
-    wc_load512((u16)s_reply, (u8)(BUS_WINDOW_BYTES / 512u));
+    wc_load512(s_reply, (u8)(BUS_WINDOW_BYTES / SECTOR));
     s_stream_pos += BUS_WINDOW_BYTES;
 
     bus_send_fast(s_reply);
     ON_BUS(bus_done());
 }
 
-/* Пустых кругов до отказа: плата с прошивкой до 0.49 об отказе молчит,
-   новая шлёт состояние BUS_STATE_FAILED. */
-#define SESSION_TRIES 2000000ul
+/* Кадров полного молчания платы на загрузке до отказа: плата с прошивкой
+   до 0.49 об отказе молчит, новая шлёт состояние BUS_STATE_FAILED. 1500
+   кадров - около 30 с. */
+#define SESSION_FRAMES 1500u
 
 static u16 s_laps;   // круги главного цикла, для пульса
 
 void main(void)
 {
-    u32 idle = 0;               // пустых кругов подряд, пока не заиграло
+    u16 quiet = 0;              // кадров молчания платы подряд, пока не заиграло
+    u8 quiet_tmn = *(volatile u8 *)WC_SYS_TMN;
 
     wc_exit_code = WC_EXIT_ESC; // если что-то сорвётся по пути
     wc_cache_set(WC_CACHE_OFF);
@@ -359,32 +391,36 @@ void main(void)
         u8 event;
 
         clk_3m5();
-        // Пульс - раз в 256 кругов
-        if ((++s_laps & 0x00FFu) == 0u) bus_trace(TRACE_PULSE, s_laps, bus_state);
+        if ((++s_laps % PULSE_LAPS) == 0u) bus_trace(TRACE_PULSE, s_laps, bus_state);
         event = bus_poll();
         clk_14m();
 
         switch (event) {
         case BUS_EV_READ_FAST:
             plat_send_data_fast(bus_req_offset);
-            idle = 0;
+            quiet = 0;
             break;
         case BUS_EV_READ:
             plat_send_data(bus_req_offset, bus_req_length);
-            idle = 0;
+            quiet = 0;
             break;
         case BUS_EV_READY:
             ON_BUS(bus_trace(TRACE_LOADED, 1, 0));
             ui_update();
-            idle = 0;
+            quiet = 0;
             break;
         case BUS_EV_TELEMETRY:
             ui_update();
-            idle = 0;
+            quiet = 0;
             break;
         default:
             if (bus_state == BUS_STATE_LOADING) {
-                if (++idle > SESSION_TRIES) {
+                u8 now = *(volatile u8 *)WC_SYS_TMN;
+                if (now != quiet_tmn) {
+                    quiet_tmn = now;
+                    ++quiet;
+                }
+                if (quiet > SESSION_FRAMES) {
                     ON_BUS(bus_trace(TRACE_LOADED, 0, 0));
                     ui_done("Session rejected by board");
                     return;
@@ -392,7 +428,7 @@ void main(void)
             } else {
                 // След - до halt: если halt не вернётся, после него ничего не напечатать.
                 if ((s_laps & 0x00FFu) == 0u) ON_BUS(bus_trace(TRACE_HALT, s_laps, 0));
-                EIHALT
+                WAIT_FRAME();
             }
             break;
         }

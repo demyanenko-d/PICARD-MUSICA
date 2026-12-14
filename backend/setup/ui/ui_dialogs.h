@@ -16,16 +16,11 @@ class ConfigUi;
 
 namespace setup::ui {
 
-// Коды клавиш ПЗУ.
-constexpr uint8_t KEY_LEFT = 8, KEY_RIGHT = 9, KEY_DOWN = 10, KEY_UP = 11, KEY_DEL = 12, KEY_ENTER = 13, KEY_ESC = 27, KEY_SPACE = 32;
-// Коды USB отмены захвата клавиши.
-constexpr uint8_t kHidEsc = 0x29, kHidBackspace = 0x2a;
-
 // Окно.
-constexpr uint32_t DLG_W_MAX    = kInner - 2;
-constexpr uint32_t DLG_ROWS     = 5;
-constexpr uint32_t TEXT_VIEW    = DLG_W_MAX - 4;
-constexpr uint32_t kDlgToolRows = kToolBodyLines - DLG_BODY - 1u; // тело окна инструмента
+constexpr uint32_t kDlgWidthMax = kInner - 2;
+constexpr uint32_t kDlgListRows = 7; // окно списка: 5 вариантов и две метки "---" или до 7 без меток
+constexpr uint32_t kTextView    = kDlgWidthMax - 4;
+constexpr uint32_t kDlgToolRows = kToolBodyLines - kDlgBody - 1u; // тело окна инструмента
 
 class UiDialog {
 public:
@@ -52,8 +47,9 @@ public:
     const char* render(const ConfigUi& ui, Pen& p, const char* label) const override;
 
 private:
-    const char* option(const ConfigUi& ui, uint32_t n) const;
+    const char* option(uint32_t n) const;
 
+    uint8_t field_ = 0;
     uint8_t count_ = 0;
     uint8_t sel_   = 0;
     uint8_t top_   = 0;
@@ -62,11 +58,15 @@ private:
 // Число: стрелки влево и вправо по одному, вверх и вниз по десять.
 class NumberDialog final : public UiDialog {
 public:
-    void open(uint8_t v) { value_ = v; }
+    void open(uint8_t f, uint8_t v) {
+        field_ = f;
+        value_ = v;
+    }
     bool key(ConfigUi& ui, uint8_t k) override;
     const char* render(const ConfigUi& ui, Pen& p, const char* label) const override;
 
 private:
+    uint8_t field_ = 0;
     uint8_t value_ = 0;
 };
 
@@ -74,21 +74,31 @@ private:
 class TextDialog final : public UiDialog {
 public:
     static constexpr uint32_t kTextMax = 64;
-    void open(const char* t);
+    void open(uint8_t f, const char* t);
     bool key(ConfigUi& ui, uint8_t k) override;
     const char* render(const ConfigUi& ui, Pen& p, const char* label) const override;
 
 private:
     char text_[kTextMax + 1]{};
-    uint8_t len_ = 0;
+    uint8_t len_   = 0;
+    uint8_t field_ = 0;
 };
 
 // Клавиша USB для привязки: ждёт захвата платы.
 class KeyDialog final : public UiDialog {
 public:
+    // f - поле клавиши, col - колонка таблицы (KEY 1 или KEY 2).
+    void open(uint8_t f, uint8_t col) {
+        field_ = f;
+        col_   = col;
+    }
     bool key(ConfigUi& ui, uint8_t k) override;
     bool poll(ConfigUi& ui) override;
     const char* render(const ConfigUi& ui, Pen& p, const char* label) const override;
+
+private:
+    uint8_t field_ = 0;
+    uint8_t col_   = 0;
 };
 
 // Экран инструмента: текст пишет служба инструментов (ToolArea), нажатия

@@ -12,12 +12,13 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class NesApu {
 public:
     // Байт памяти DMC по адресу 0x8000-0xFFFF.
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
 
     // clock - вход, Гц; fds - есть ли FDS.
     void init(uint32_t clock, bool fds, ReadFn read, void* ctx);
@@ -28,12 +29,6 @@ public:
     uint32_t heard() const;
 
 private:
-    void make_tables();
-
-    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
-    int16_t pulse_mix_[16][16] = {};
-    uint16_t lin_t_[16] = {}, lin_n_[16] = {}, lin_d_[128] = {};
-    int32_t fds_master_[4] = {};
     struct Pulse {
         int32_t counter = 0, phase = 0, duty = 0, volume = 0, freq = 0, sfreq = 0;
         bool sweep_on = false, sweep_neg = false, sweep_write = false;
@@ -43,6 +38,8 @@ private:
         int32_t length = 0;
         bool enable    = false;
     };
+    // Пары полей FDS: модулятор и волна.
+    enum : uint32_t { kMod = 0, kWave = 1 };
     struct Fds {
         bool io = true, wav_write = false, wav_halt = true, env_halt = true, mod_halt = true;
         uint8_t master_vol = 0;
@@ -56,39 +53,69 @@ private:
         int32_t out = 0, rc = 0, rc_k = 0, rc_l = 0;
     };
 
-    void sweep(int i);
-    void frame(int step);
-    int32_t pulse(int i, uint32_t clocks);
+    void make_tables();
+    void sweep(int32_t i);
+    void frame(int32_t step);
+    int32_t pulse(int32_t i, uint32_t clocks);
     uint32_t triangle(uint32_t clocks);
     uint32_t noise(uint32_t clocks);
     uint32_t dmc(uint32_t clocks);
     int32_t fds_tick(uint32_t clocks);
-    void fds_write(uint32_t adr, uint8_t v);
+    void fds_write(uint32_t adr, uint8_t data);
     int32_t tnd_mix(uint32_t t, uint32_t n, uint32_t d);
 
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    int16_t pulse_mix_[16][16] = {};
+    uint16_t lin_t_[16]        = {};
+    uint16_t lin_n_[16]        = {};
+    uint16_t lin_d_[128]       = {};
+    int32_t fds_master_[4]     = {};
     Pulse sq_[2];
     // Треугольник, шум, DMC.
-    uint32_t tri_counter_ = 0, tri_freq_ = 0;
-    int32_t tri_phase_ = 0;
-    int32_t lin_ = 0, lin_reload_ = 0;
-    bool lin_halt_ = false, lin_control_ = false;
-    int32_t tri_length_ = 0;
+    uint32_t tri_counter_ = 0;
+    uint32_t tri_freq_    = 0;
+    int32_t tri_phase_    = 0;
+    int32_t lin_          = 0;
+    int32_t lin_reload_   = 0;
+    bool lin_halt_        = false;
+    bool lin_control_     = false;
+    int32_t tri_length_   = 0;
     // noise_ = 1 | 41 - как у эталона VGMPlay: шум стартует с 1 | rand(), а первый
     // rand() MSVC без srand - 41.
-    uint32_t noise_counter_ = 0, noise_freq_ = 4, noise_ = 1 | 41, noise_tap_ = 2;
-    int32_t noise_volume_ = 0, noise_length_ = 0;
-    bool nenv_off_ = false, nenv_loop_ = false, nenv_write_ = false;
-    int32_t nenv_period_ = 0, nenv_div_ = 0, nenv_ = 0;
-    bool enable_[3]       = {};
-    uint32_t dmc_counter_ = 0, dmc_freq_ = 428, dmc_addr_ = 0, dmc_len_ = 0, dmc_data_ = 0x100;
-    uint32_t dmc_adr_reg_ = 0, dmc_len_reg_ = 0;
-    int32_t damp_ = 0, dac_lsb_ = 0, dmc_mode_ = 0;
-    bool dmc_active_ = false;
-    bool pal_        = false;
+    uint32_t noise_counter_ = 0;
+    uint32_t noise_freq_    = 4;
+    uint32_t noise_         = 1 | 41;
+    uint32_t noise_tap_     = 2;
+    int32_t noise_volume_   = 0;
+    int32_t noise_length_   = 0;
+    bool nenv_off_          = false;
+    bool nenv_loop_         = false;
+    bool nenv_write_        = false;
+    int32_t nenv_period_    = 0;
+    int32_t nenv_div_       = 0;
+    int32_t nenv_           = 0;
+    bool enable_[2]         = {}; // треугольник, шум; у DMC - dmc_active_
+    uint32_t dmc_counter_   = 0;
+    uint32_t dmc_freq_      = 428;
+    uint32_t dmc_addr_      = 0;
+    uint32_t dmc_len_       = 0;
+    uint32_t dmc_data_      = 0x100;
+    uint32_t dmc_adr_reg_   = 0;
+    uint32_t dmc_len_reg_   = 0;
+    int32_t damp_           = 0;
+    int32_t dac_lsb_        = 0;
+    int32_t dmc_mode_       = 0;
+    bool dmc_active_        = false;
+    bool pal_               = false;
     // Кадровый счётчик.
-    int32_t fs_count_ = 0, fs_length_ = 7458, fs_step_ = 0, fs_steps_ = 4;
+    int32_t fs_count_  = 0;
+    int32_t fs_length_ = 7458;
+    int32_t fs_step_   = 0;
+    int32_t fs_steps_  = 4;
     // Время: тактов чипа на отсчёт, Q24.
-    uint32_t tick_ = 0, tick_step_ = 0, tick_last_ = 0;
+    uint32_t tick_      = 0;
+    uint32_t tick_step_ = 0;
+    uint32_t tick_last_ = 0;
     // Последний отсчёт треугольника, шума и DMC с их смесью.
     uint32_t tnd_key_ = 0xffffffffu;
     int32_t tnd_val_  = 0;

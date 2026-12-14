@@ -5,7 +5,7 @@
 // порт.
 //
 // Запрос один за раз. Ответ порт отдаёт вызовами net::zxart::zxart_http_*
-// изнутри net_pump - в потоке того, кто её зовёт, то есть там же, где
+// изнутри net_deliver_responses - в потоке того, кто её зовёт, то есть там же, где
 // работают диск и поставщик.
 
 #include <cstdint>
@@ -25,6 +25,6 @@ bool net_http_get(const char* path, bool stream);
 void net_http_cancel();
 
 // Отдать поставщику то, что пришло с прошлого вызова. Звать с цикла.
-void net_pump();
+void net_deliver_responses();
 
 } // namespace net::hal

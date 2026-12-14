@@ -285,8 +285,8 @@ void check_file_loads_over_bus(const char* path) {
     uint8_t info[9]; // 8 байт + контрольный
     CHECK(host.link.read_args(info, sizeof(info)));
     // minutes/seconds - всегда BCD.
-    const uint8_t minutes          = static_cast<uint8_t>(((info[0] >> 4) & 0x0F) * 10 + (info[0] & 0x0F));
-    const uint8_t seconds          = static_cast<uint8_t>(((info[1] >> 4) & 0x0F) * 10 + (info[1] & 0x0F));
+    const uint8_t minutes          = static_cast<uint8_t>(((info[0] >> 4) & 0x0f) * 10 + (info[0] & 0x0f));
+    const uint8_t seconds          = static_cast<uint8_t>(((info[1] >> 4) & 0x0f) * 10 + (info[1] & 0x0f));
     const uint16_t num_samples     = static_cast<uint16_t>(info[2] | (info[3] << 8));
     const uint16_t num_patterns    = static_cast<uint16_t>(info[4] | (info[5] << 8));
     const uint16_t num_instruments = static_cast<uint16_t>(info[6] | (info[7] << 8));

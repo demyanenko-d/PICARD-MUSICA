@@ -63,7 +63,9 @@ static_assert(sizeof(VoiceRamp) == 32, "VoiceRamp is 32 bytes, the slot address 
 inline uint32_t voice_cost_ns(soundsinth::model::ResidentEncoding encoding, uint32_t step, bool filter_on) {
     uint32_t cost = SOUNDSINTH_VOICE_COST_BASE_NS;
     if (soundsinth::model::resident_is_direct(encoding)) {
-        cost += SOUNDSINTH_VOICE_COST_JUMP_NS; // прыжок за постоянное время - высота на цену не влияет
+        // Прыжок за постоянное время - высота на цену не влияет; отдельно не мерен,
+        // взята цена одного вызова распаковки.
+        cost += SOUNDSINTH_VOICE_COST_DECODE_NS;
     } else {
         // Dpcm8: распаковка последовательная, step вызовов на выходной отсчёт.
         cost += static_cast<uint32_t>((static_cast<uint64_t>(step) * SOUNDSINTH_VOICE_COST_DECODE_NS) >> kQ16Bits);
@@ -127,8 +129,6 @@ public:
 
     // --- Команды тика на голос слота ---
 
-    // Голос звучит (читает сэмпл).
-    bool playing(uint8_t slot) const { return voices[slot].active; }
     // Снять голос; гашение последнего значения - на пересборке списка.
     void stop(uint8_t slot) { voices[slot].active = false; }
 
@@ -145,12 +145,12 @@ public:
 
     // Голос слота играет канал эмулятора чипа channel: разгон с тишины, фильтр с нуля.
     void trigger_stream(uint8_t slot, uint16_t channel) {
-        voices[slot]            = Voice{};
-        voices[slot].active     = true;
-        voices[slot].stream     = true;
-        voices[slot].first_page = channel;
-        ramp[slot].restart      = true;
-        filter_state[slot]      = FilterState{};
+        voices[slot]        = Voice{};
+        voices[slot].active = true;
+        voices[slot].stream = true;
+        voices[slot].set_stream_channel(channel);
+        ramp[slot].restart = true;
+        filter_state[slot] = FilterState{};
     }
 
     // Высота звучащего голоса готовым шагом Q16.16: считает её тик, здесь
@@ -171,8 +171,6 @@ public:
     void move(uint8_t from, uint8_t to);
 
     // --- Команды тика: список голосов этого тика ---
-    uint8_t list_size() const { return active_count; }
-    uint8_t list_at(uint8_t k) const { return active[k]; }
     void list_clear() { active_count = 0; }
     void list_push(uint8_t slot) { active[active_count++] = slot; }
     // Убрать k-й: на его место переезжает последний. Порядок не важен -
@@ -186,9 +184,6 @@ public:
     // ramp_samples отсчётов; wave_tail (.mid) - гаснет продолжение волны.
     void fade_stopped(bool wave_tail);
     void fade(uint8_t slot) { fade_out(ramp[slot]); }
-    bool fading(uint8_t slot) const { return ramp[slot].fading(); }
-    bool wave_fading(uint8_t slot) const { return ramp[slot].wave_remaining != 0; }
-    bool tail_fading(uint8_t slot) const { return ramp[slot].tail_remaining != 0; }
 
     // --- Команды тика: сведение голоса ---
     // Громкости L/R этого тика (масштаб шины).
@@ -199,7 +194,6 @@ public:
     // Антиклик: новая громкость - не значение, а цель, до которой голос
     // доезжает за ramp_samples отсчётов. Перезапущенный голос - с тишины.
     void ramp_to_gains(uint8_t slot);
-    bool filter_on(uint8_t slot) const { return filter_coeffs[slot].active; }
     void filter_off(uint8_t slot) { filter_coeffs[slot].active = false; }
     void set_filter(uint8_t slot, const FilterCoeffs& c) { filter_coeffs[slot] = c; }
     void set_route(uint8_t slot, bool to_discard, uint8_t send, uint8_t chorus = 0) {

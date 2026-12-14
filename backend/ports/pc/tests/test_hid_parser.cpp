@@ -24,9 +24,9 @@ namespace {
 const uint8_t kBootMouse[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x02,       // Usage (Mouse)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x09, 0x01,       //   Usage (Pointer)
-    0xA1, 0x00,       //   Collection (Physical)
+    0xa1, 0x00,       //   Collection (Physical)
     0x05, 0x09,       //     Usage Page (Button)
     0x19, 0x01,       //     Usage Minimum (Button 1)
     0x29, 0x03,       //     Usage Maximum (Button 3)
@@ -42,12 +42,12 @@ const uint8_t kBootMouse[] = {
     0x09, 0x30,       //     Usage (X)
     0x09, 0x31,       //     Usage (Y)
     0x15, 0x81,       //     Logical Minimum (-127)
-    0x25, 0x7F,       //     Logical Maximum (127)
+    0x25, 0x7f,       //     Logical Maximum (127)
     0x75, 0x08,       //     Report Size (8)
     0x95, 0x02,       //     Report Count (2)
     0x81, 0x06,       //     Input (Data, Variable, Relative)
-    0xC0,             //   End Collection
-    0xC0              // End Collection
+    0xc0,             //   End Collection
+    0xc0              // End Collection
 };
 // clang-format on
 
@@ -57,33 +57,33 @@ const uint8_t kBootMouse[] = {
 const uint8_t kMouse12[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x02,       // Usage (Mouse)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x09, 0x01,       //   Usage (Pointer)
-    0xA1, 0x00,       //   Collection (Physical)
+    0xa1, 0x00,       //   Collection (Physical)
     0x05, 0x01,       //     Usage Page (Generic Desktop)
     0x09, 0x30,       //     Usage (X)
     0x09, 0x31,       //     Usage (Y)
-    0x16, 0x01, 0xF8, //     Logical Minimum (-2047)
-    0x26, 0xFF, 0x07, //     Logical Maximum (2047)
-    0x75, 0x0C,       //     Report Size (12)
+    0x16, 0x01, 0xf8, //     Logical Minimum (-2047)
+    0x26, 0xff, 0x07, //     Logical Maximum (2047)
+    0x75, 0x0c,       //     Report Size (12)
     0x95, 0x02,       //     Report Count (2)
     0x81, 0x06,       //     Input (Data, Variable, Relative)
-    0xC0,             //   End Collection
-    0xC0              // End Collection
+    0xc0,             //   End Collection
+    0xc0              // End Collection
 };
 
 // Ось 16 разрядов с границами одним байтом: -1..1.
 const uint8_t kAxis16[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x04,       // Usage (Joystick)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x09, 0x30,       //   Usage (X)
-    0x15, 0xFF,       //   Logical Minimum (-1)
+    0x15, 0xff,       //   Logical Minimum (-1)
     0x25, 0x01,       //   Logical Maximum (1)
     0x75, 0x10,       //   Report Size (16)
     0x95, 0x01,       //   Report Count (1)
     0x81, 0x02,       //   Input (Data, Variable, Absolute)
-    0xC0              // End Collection
+    0xc0              // End Collection
 };
 
 // 0..255 одним байтом: максимум 0xFF при неотрицательном минимуме -
@@ -91,14 +91,14 @@ const uint8_t kAxis16[] = {
 const uint8_t kAxisU8[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x04,       // Usage (Joystick)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x09, 0x30,       //   Usage (X)
     0x15, 0x00,       //   Logical Minimum (0)
-    0x25, 0xFF,       //   Logical Maximum (255)
+    0x25, 0xff,       //   Logical Maximum (255)
     0x75, 0x08,       //   Report Size (8)
     0x95, 0x01,       //   Report Count (1)
     0x81, 0x02,       //   Input (Data, Variable, Absolute)
-    0xC0              // End Collection
+    0xc0              // End Collection
 };
 
 // Клавиатура без номера отчёта, за ней коллекции с номерами на чужих
@@ -108,9 +108,9 @@ const uint8_t kAxisU8[] = {
 const uint8_t kKeyboardForeignIds[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x06,       // Usage (Keyboard)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x05, 0x07,       //   Usage Page (Keyboard)
-    0x19, 0xE0, 0x29, 0xE7,
+    0x19, 0xe0, 0x29, 0xe7,
     0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08,
     0x81, 0x02,       //   Input - восемь модификаторов
@@ -120,10 +120,10 @@ const uint8_t kKeyboardForeignIds[] = {
     0x15, 0x00, 0x25, 0x65,
     0x19, 0x00, 0x29, 0x65,
     0x81, 0x00,       //   Input (Data, Array) - шесть слотов
-    0xC0,             // End Collection
+    0xc0,             // End Collection
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x80,       // Usage (System Control)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x02,       //   Report ID (2)
     0x19, 0x81, 0x29, 0x83,
     0x15, 0x00, 0x25, 0x01,
@@ -131,16 +131,16 @@ const uint8_t kKeyboardForeignIds[] = {
     0x81, 0x02,       //   Input (Data, Variable) - три разряда
     0x95, 0x05,
     0x81, 0x01,       //   Input (Constant)
-    0xC0,             // End Collection
-    0x05, 0x0C,       // Usage Page (Consumer)
+    0xc0,             // End Collection
+    0x05, 0x0c,       // Usage Page (Consumer)
     0x09, 0x01,       // Usage (Consumer Control)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x03,       //   Report ID (3)
-    0x15, 0x00, 0x26, 0x3C, 0x02,
-    0x19, 0x00, 0x2A, 0x3C, 0x02,
+    0x15, 0x00, 0x26, 0x3c, 0x02,
+    0x19, 0x00, 0x2a, 0x3c, 0x02,
     0x75, 0x10, 0x95, 0x01,
     0x81, 0x00,       //   Input (Data, Array)
-    0xC0              // End Collection
+    0xc0              // End Collection
 };
 
 // Мышь с номером 1 и Consumer Control с номером 2: номера есть у своих
@@ -148,7 +148,7 @@ const uint8_t kKeyboardForeignIds[] = {
 const uint8_t kMouseAndConsumerIds[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x02,       // Usage (Mouse)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x01,       //   Report ID (1)
     0x05, 0x09,       //   Usage Page (Button)
     0x19, 0x01, 0x29, 0x03,
@@ -159,19 +159,19 @@ const uint8_t kMouseAndConsumerIds[] = {
     0x81, 0x01,       //   Input (Constant)
     0x05, 0x01,
     0x09, 0x30, 0x09, 0x31,
-    0x15, 0x81, 0x25, 0x7F,
+    0x15, 0x81, 0x25, 0x7f,
     0x75, 0x08, 0x95, 0x02,
     0x81, 0x06,       //   Input - X, Y
-    0xC0,             // End Collection
-    0x05, 0x0C,       // Usage Page (Consumer)
+    0xc0,             // End Collection
+    0x05, 0x0c,       // Usage Page (Consumer)
     0x09, 0x01,       // Usage (Consumer Control)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x02,       //   Report ID (2)
-    0x15, 0x00, 0x26, 0x3C, 0x02,
-    0x19, 0x00, 0x2A, 0x3C, 0x02,
+    0x15, 0x00, 0x26, 0x3c, 0x02,
+    0x19, 0x00, 0x2a, 0x3c, 0x02,
     0x75, 0x10, 0x95, 0x01,
     0x81, 0x00,       //   Input (Data, Array)
-    0xC0              // End Collection
+    0xc0              // End Collection
 };
 // clang-format on
 
@@ -223,7 +223,7 @@ void run_hid_parser_tests() {
 
     // Извлечение значения из сырого отчёта: нажата вторая кнопка,
     // X = +5, Y = -3.
-    const uint8_t report[3] = {0x02, 0x05, 0xFD};
+    const uint8_t report[3] = {0x02, 0x05, 0xfd};
     CHECK(report_button_read(map.button[1], report, sizeof(report)));
     CHECK(!report_button_read(map.button[0], report, sizeof(report)));
     int32_t vx = 0, vy = 0;
@@ -239,7 +239,7 @@ void run_hid_parser_tests() {
     CHECK(x12.present());
     CHECK_EQ(static_cast<int>(x12.logical_min), -2047);
     CHECK_EQ(static_cast<int>(x12.logical_max), 2047);
-    const uint8_t r12[3] = {0xFF, 0xFF, 0xFF}; // X = -1, Y = -1
+    const uint8_t r12[3] = {0xff, 0xff, 0xff}; // X = -1, Y = -1
     int32_t v12          = 0;
     CHECK(report_field_read(x12, r12, sizeof(r12), v12));
     CHECK_EQ(static_cast<int>(v12), -1);

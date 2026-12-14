@@ -15,21 +15,21 @@ namespace setup::pages {
 
 // Вид пункта.
 enum class MenuItemType : uint8_t {
-    Blank    = 0, // пустая строка
-    Field    = 1, // поле страницы
-    Submenu  = 2, // переход на экран; при заданном поле справа его значение
-    KeyRow   = 3, // строка таблицы: два поля подряд, клавиши 1 и 2
-    Save     = 4,
-    Exit     = 5,  // выход без сохранения
-    Back     = 6,  // назад на экран выше, как ESC
-    Header   = 7,  // шапка таблицы клавиш, не выбирается
-    Tool     = 8,  // экран инструмента; номер ui::ToolId - в menu
-    RomImage = 9,  // образ ПЗУ: диалог файла; platform::RomArea - в menu
-    Preset   = 10, // готовый набор в черновик; player::config::Preset - в menu
+    Blank,   // пустая строка
+    Field,   // поле страницы
+    Submenu, // переход на экран; при заданном поле справа его значение
+    KeyRow,  // строка таблицы: два поля подряд, клавиши 1 и 2
+    Save,
+    Exit,     // выход без сохранения
+    Back,     // назад на экран выше, как ESC
+    Header,   // шапка таблицы клавиш, не выбирается
+    Tool,     // экран инструмента; номер ui::ToolId - в menu
+    RomImage, // образ ПЗУ: диалог файла; platform::RomArea - в menu
+    Preset,   // готовый набор в черновик; player::config::Preset - в menu
 };
 
 // Вид экрана: список или таблица клавиш.
-enum class MenuKind : uint8_t { List = 0, KeyTable = 1 };
+enum class MenuKind : uint8_t { List, KeyTable };
 
 struct MenuItemDesc {
     MenuItemType type;
@@ -85,8 +85,7 @@ inline constexpr uint8_t rom_area(platform::RomArea a) {
 
 inline constexpr const char* kBackHelp = "BACK TO THE PREVIOUS SCREEN. ESC DOES THE SAME.";
 // Первые строки каждого подменю: назад и пустая.
-// clang-format off
-#define SOUNDSINTH_BACK {T::Back, nullptr, 0, "BACK [ESC]", kBackHelp}, {T::Blank, nullptr, 0, nullptr, nullptr}
-// clang-format on
+inline constexpr MenuItemDesc kBackItem  = {MenuItemType::Back, nullptr, 0, "BACK [ESC]", kBackHelp};
+inline constexpr MenuItemDesc kBlankItem = {MenuItemType::Blank, nullptr, 0, nullptr, nullptr};
 
 } // namespace setup::pages

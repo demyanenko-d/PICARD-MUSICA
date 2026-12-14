@@ -2,46 +2,53 @@
 #include "core/chiptune/stp.h"
 
 #include <cstring>
+#include <type_traits>
+
+#include "util/le_bytes.h"
 
 namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint32_t kHeader    = 10;
-constexpr uint32_t kId        = 53;
-constexpr uint32_t kMaxSize   = 0x2800;
-constexpr uint32_t kMinSize   = 200;
-constexpr uint32_t kMinRows   = 5;
-constexpr uint32_t kUndefined = ~0u;
-constexpr char kIdText[]      = "KSA SOFTWARE COMPILATION OF ";
+constexpr uint32_t kHeader  = 10;
+constexpr uint32_t kId      = 53;
+constexpr uint32_t kMaxSize = 0x2800;
+constexpr uint32_t kMinSize = 200;
+constexpr uint32_t kMinRows = 5;
+// Поля заголовка: темп, слова начал позиций, паттернов, орнаментов и
+// сэмплов.
+constexpr uint32_t kTempoAt     = 0;
+constexpr uint32_t kPositionsAt = 1;
+constexpr uint32_t kPatternsAt  = 3;
+constexpr uint32_t kOrnsAt      = 5;
+constexpr uint32_t kSamplesAt   = 7;
 
-uint16_t le16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
+using util::le16;
 
 bool has_id(const uint8_t* d, uint32_t size) {
-    return kHeader + kId <= size && std::memcmp(d + kHeader, kIdText, sizeof(kIdText) - 1) == 0;
+    return kHeader + kId <= size && std::memcmp(d + kHeader, kKsaId, sizeof(kKsaId) - 1) == 0;
 }
 
 // Виды команд ячейки.
-enum Cmd : uint8_t { Envelope, Ornament, Gliss };
+enum class Cmd : uint8_t { Envelope, Ornament, Gliss };
 
 } // namespace
 
 struct Stp::Cell {
     struct Command {
-        uint8_t type;
+        Cmd type;
         int32_t p1, p2;
     };
-    int32_t note   = -1;
-    int8_t enabled = -1;
-    int8_t sample  = -1;
-    int8_t volume  = -1;
-    uint32_t count = 0;
+    int32_t note       = -1;
+    int8_t enabled     = -1;
+    int8_t sample      = -1;
+    int8_t attenuation = -1;
+    uint32_t count     = 0;
     Command cmd[3];
+    static_assert(std::extent_v<decltype(cmd)> >= static_cast<uint32_t>(Cmd::Gliss) + 1u, "a cell holds one command of each kind");
 
     // Повтор вида заменяет прежнюю команду и встаёт в конец.
-    void put(uint8_t type, int32_t p1, int32_t p2) {
+    void put(Cmd type, int32_t p1, int32_t p2) {
         uint32_t w = 0;
         for (uint32_t i = 0; i < count; ++i) {
             if (cmd[i].type != type) cmd[w++] = cmd[i];
@@ -51,31 +58,28 @@ struct Stp::Cell {
     }
 };
 
-bool Stp::sniff(const uint8_t* d, uint32_t size) {
+bool Stp::sniff(const uint8_t* data, uint32_t size) {
     const uint32_t n = size < kMaxSize ? size : kMaxSize;
-    if (n < kMinSize || d[0] < 3 || d[0] > 15 || d[2] > 0x26 || d[4] > 0x27 || d[6] > 0x27 || d[8] > 0x27) return false;
-    const uint32_t pos = le16(d + 1), pat = le16(d + 3), orn = le16(d + 5), smp = le16(d + 7);
+    if (n < kMinSize || data[kTempoAt] < 3 || data[kTempoAt] > 15 || data[kPositionsAt + 1] > 0x26 || data[kPatternsAt + 1] > 0x27 ||
+        data[kOrnsAt + 1] > 0x27 || data[kSamplesAt + 1] > 0x27) {
+        return false;
+    }
+    const uint32_t pos = le16(data + kPositionsAt), pat = le16(data + kPatternsAt), orn = le16(data + kOrnsAt), smp = le16(data + kSamplesAt);
     if (pos < kHeader || pos > 0x2600 || pat < kHeader || pat > 0x2700 || orn < kHeader || orn > 0x2700 || smp < kHeader || smp > 0x2700) return false;
     // Области - на данных до конца таблицы сэмплов (15 слов).
-    const uint32_t lim     = n < smp + 30u ? n : smp + 30u;
-    const uint32_t addr[7] = {0, has_id(d, lim) ? kHeader : kUndefined, pos, pat, orn, smp, lim};
-    auto area              = [&addr](uint32_t a) {
-        uint32_t best = kUndefined;
-        for (uint32_t j = 0; j < 7; ++j) {
-            if (j != a && addr[j] != kUndefined && addr[j] >= addr[a] && addr[j] - addr[a] < best) best = addr[j] - addr[a];
-        }
-        return best;
-    };
-    if (area(0) < kHeader || area(6) != kUndefined) return false;
-    if (area(5) == kUndefined || smp + area(5) != lim || area(4) != 32) return false;
-    if (pos + 4u > n || d[pos] == 0) return false;
-    const uint32_t have = area(2), need = 4u + 2u * (d[pos] - 1u);
+    const uint32_t lim = n < smp + 30u ? n : smp + 30u;
+    enum { Header, Id, Positions, Patterns, Orns, Samples, End, Count };
+    const uint32_t addr[Count] = {0, has_id(data, lim) ? kHeader : kUndefined, pos, pat, orn, smp, lim};
+    if (area_size(addr, Header) < kHeader || area_size(addr, End) != kUndefined) return false;
+    if (area_size(addr, Samples) == kUndefined || smp + area_size(addr, Samples) != lim || area_size(addr, Orns) != 32) return false;
+    if (pos + 4u > n || data[pos] == 0) return false;
+    const uint32_t have = area_size(addr, Positions), need = 4u + 2u * (data[pos] - 1u);
     return have != kUndefined && need <= have && (have - need) % 2 == 0;
 }
 
 bool Stp::service(uint32_t at, uint32_t bytes) {
     if (!ranges_.add(at, bytes, size_)) return false;
-    end_ = at + bytes > end_ ? at + bytes : end_;
+    extend_end(end_, at + bytes);
     return true;
 }
 
@@ -83,7 +87,7 @@ bool Stp::service(uint32_t at, uint32_t bytes) {
 // петля и длина (байты со знаком), затем строки; данные обязаны уместиться.
 bool Stp::object(uint32_t table, uint32_t index, uint32_t line_bytes, Object& out) {
     if (!service(table + 2u * index, 2)) return false;
-    const uint32_t at = (le16(data_ + table + 2u * index) - delta_) & 0xFFFFu;
+    const uint32_t at = (le16(data_ + table + 2u * index) - delta_) & 0xffffu;
     if (at + 2u > size_) return false;
     const int8_t loop = static_cast<int8_t>(data_[at]), size = static_cast<int8_t>(data_[at + 1]);
     out.size         = size < 0 ? 0u : static_cast<uint32_t>(size);
@@ -92,7 +96,7 @@ bool Stp::object(uint32_t table, uint32_t index, uint32_t line_bytes, Object& ou
     out.lines        = data_ + at + 2;
     const uint32_t n = out.size * line_bytes < 256u ? out.size * line_bytes : 256u;
     if (at + 2u + n > size_) return false;
-    end_ = at + 2u + n > end_ ? at + 2u + n : end_;
+    extend_end(end_, at + 2u + n);
     return true;
 }
 
@@ -111,24 +115,24 @@ uint32_t Stp::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
             cell.enabled = 1;
             break;
         }
-        if (cmd <= 0x6F) {
+        if (cmd <= 0x6f) {
             cell.sample = static_cast<int8_t>(cmd - 0x61);
-        } else if (cmd <= 0x7F) {
-            cell.put(Ornament, static_cast<int32_t>(cmd - 0x70), 0);
-        } else if (cmd <= 0xBF) {
+        } else if (cmd <= 0x7f) {
+            cell.put(Cmd::Ornament, static_cast<int32_t>(cmd - 0x70), 0);
+        } else if (cmd <= 0xbf) {
             period = cmd - 0x80;
-        } else if (cmd <= 0xCF) {
-            const uint32_t type = cmd - 0xC0;
-            cell.put(Envelope, static_cast<int32_t>(type), type != 0 ? static_cast<int32_t>(arg()) : 0);
-        } else if (cmd <= 0xDF) {
+        } else if (cmd <= 0xcf) {
+            const uint32_t type = cmd - 0xc0;
+            cell.put(Cmd::Envelope, static_cast<int32_t>(type), type != 0 ? static_cast<int32_t>(arg()) : 0);
+        } else if (cmd <= 0xdf) {
             cell.enabled = 0;
             break;
-        } else if (cmd <= 0xEF) {
+        } else if (cmd <= 0xef) {
             break;
-        } else if (cmd == 0xF0) {
-            cell.put(Gliss, 0, static_cast<int8_t>(arg()));
+        } else if (cmd == 0xf0) {
+            cell.put(Cmd::Gliss, 0, static_cast<int8_t>(arg()));
         } else {
-            cell.volume = static_cast<int8_t>(cmd - 0xF1);
+            cell.attenuation = static_cast<int8_t>(cmd - 0xf1);
         }
     }
     return at;
@@ -136,9 +140,8 @@ uint32_t Stp::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
 
 // Проход по паттерну: конец - канал A ждёт ячейку и видит 0x00, длина не
 // меньше 5. -1 - поток вне данных или аргумент за концом.
-int32_t Stp::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns) {
-    const uint32_t entry = le16(data_ + 3) + 6u * pattern;
-    if (used_samples != nullptr && !service(entry, 6)) return -1;
+int32_t Stp::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
+    const uint32_t entry = le16(data_ + kPatternsAt) + 6u * pattern;
     uint32_t at[3], start[3], period[3] = {}, counter[3] = {};
     for (uint32_t c = 0; c < 3; ++c) {
         const uint32_t off = le16(data_ + entry + 2 * c);
@@ -176,10 +179,10 @@ int32_t Stp::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t
             Cell cell;
             at[c]      = decode(at[c], cell, period[c], broken);
             counter[c] = period[c];
-            if (used_samples == nullptr) continue;
-            if (cell.sample >= 0) *used_samples |= 1u << cell.sample;
+            if (use == nullptr) continue;
+            if (cell.sample >= 0) use->samples |= 1u << cell.sample;
             for (uint32_t i = 0; i < cell.count; ++i) {
-                if (cell.cmd[i].type == Ornament) *used_orns |= 1u << cell.cmd[i].p1;
+                if (cell.cmd[i].type == Cmd::Ornament) use->orns |= 1u << cell.cmd[i].p1;
             }
         }
     }
@@ -195,19 +198,19 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
     if (!sniff(data, size)) return false;
     data_              = data;
     const uint32_t n   = size < kMaxSize ? size : kMaxSize;
-    const uint32_t smp = le16(data + 7);
+    const uint32_t smp = le16(data + kSamplesAt);
     size_              = n < smp + 30u ? n : smp + 30u;
-    if (!service(0, kHeader) || kHeader + kId > size_ || !service(le16(data + 3), 6)) return false;
+    if (!service(0, kHeader) || kHeader + kId > size_ || !service(le16(data + kPatternsAt), 6)) return false;
     end_ = end_ > kHeader + kId ? end_ : kHeader + kId;
     // Поправка адресов: поток A паттерна 0 начинается сразу за заголовком.
     const bool id        = has_id(data, size_);
     header_              = kHeader + (id ? kId : 0u);
-    const uint32_t first = le16(data + le16(data + 3));
+    const uint32_t first = le16(data + le16(data + kPatternsAt));
     if (data[9] != 0 ? first != header_ : first < header_) return false;
     delta_ = first - header_;
     if (id && !service(kHeader, kId)) return false;
 
-    const uint32_t pos = le16(data + 1), len = data[pos];
+    const uint32_t pos = le16(data + kPositionsAt), len = data[pos];
     if (pos + 4u > size_ || len == 0 || !service(pos, 4u + 2u * (len - 1u))) return false;
     uint32_t used = 0;
     for (uint32_t i = 0; i < len; ++i) {
@@ -215,22 +218,23 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
         if (off % 6 != 0 || off / 6 >= 32) return false;
         used |= 1u << (off / 6);
     }
-    uint32_t used_samples = 1u << 0, used_orns = 1u << 0;
+    ScanUse use{1u << 0, 1u << 0};
     bool any = false;
     for (uint32_t p = 0; p < 32; ++p) {
         if ((used & (1u << p)) == 0) continue;
-        const int32_t lines = scan(p, rows_, &used_samples, &used_orns);
+        if (!service(le16(data + kPatternsAt) + 6u * p, 6)) return false;
+        const int32_t lines = scan(p, rows_, &use);
         if (lines < 0) return false;
         any = any || lines >= static_cast<int32_t>(kMinRows);
     }
     if (!any) return false;
     for (uint32_t i = 0; i < 15; ++i) {
-        if ((used_samples & (1u << i)) != 0 && !object(smp, i, 4, samples_[i])) return false;
+        if ((use.samples & (1u << i)) != 0 && !object(smp, i, 4, samples_[i])) return false;
     }
     const uint32_t table = smp + 30u < size_ ? smp + 30u : size_;
-    end_                 = table > end_ ? table : end_;
+    extend_end(end_, table);
     for (uint32_t i = 0; i < 16; ++i) {
-        if ((used_orns & (1u << i)) != 0 && !object(le16(data + 5), i, 1, orns_[i])) return false;
+        if ((use.orns & (1u << i)) != 0 && !object(le16(data + kOrnsAt), i, 1, orns_[i])) return false;
     }
     if (end_ < kMinSize || end_ + delta_ > 0x10000) return false;
     enter(0);
@@ -239,8 +243,8 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
 
 void Stp::enter(uint32_t pos) {
     pos_ = pos;
-    scan(data_[le16(data_ + 1) + 2 + 2 * pos] / 6u, rows_, nullptr, nullptr);
-    line_ = row_ = quirk_ = 0;
+    scan(data_[le16(data_ + kPositionsAt) + 2 + 2 * pos] / 6u, rows_, nullptr);
+    line_ = row_ = tick_ = 0;
 }
 
 // Ячейка на первом кадре строки.
@@ -252,27 +256,27 @@ void Stp::new_cell(Chan& c, const Cell& cell) {
         c.slide               = 0;
     }
     if (cell.sample >= 0) c.sample = static_cast<uint32_t>(cell.sample);
-    if (cell.volume >= 0) c.volume = cell.volume;
+    if (cell.attenuation >= 0) c.attenuation = cell.attenuation;
     for (uint32_t i = 0; i < cell.count; ++i) {
         const Cell::Command& k = cell.cmd[i];
         switch (k.type) {
-            case Envelope:
+            case Cmd::Envelope:
                 if (k.p1 != 0) {
-                    regs_.r[13] = static_cast<uint8_t>(k.p1);
-                    regs_.r[11] = static_cast<uint8_t>(k.p2);
-                    regs_.r[12] = 0;
-                    regs_.env   = true;
+                    regs_.r[kAyRegEnvShape]  = static_cast<uint8_t>(k.p1);
+                    regs_.r[kAyRegEnvFine]   = static_cast<uint8_t>(k.p2);
+                    regs_.r[kAyRegEnvCoarse] = 0;
+                    regs_.env                = true;
                 }
                 c.envelope = true;
                 c.glissade = 0;
                 c.pos_orn  = 0;
                 break;
-            case Ornament:
+            case Cmd::Ornament:
                 c.envelope = false;
                 c.glissade = 0;
                 c.orn      = static_cast<uint32_t>(k.p1);
                 break;
-            case Gliss:
+            case Cmd::Gliss:
                 c.glissade = k.p2;
                 break;
             default:
@@ -285,8 +289,8 @@ void Stp::new_cell(Chan& c, const Cell& cell) {
 void Stp::synth(Chan& c, uint32_t index) {
     uint8_t* regs = regs_.r;
     if (!c.enabled) {
-        regs[8 + index]  = 0;
-        regs[7]         |= static_cast<uint8_t>(9u << index);
+        regs[kAyRegVolumeA + index] = 0;
+        regs_.mute(index);
         return;
     }
     const Object& smp = samples_[c.sample];
@@ -294,21 +298,20 @@ void Stp::synth(Chan& c, uint32_t index) {
     // Строка за концом: громкость 0, тон и шум выключены, огибающая разрешена.
     const uint8_t* s = c.pos_smp < smp.size ? smp.lines + 4u * (c.pos_smp % 64u) : nullptr;
     const uint8_t s0 = s != nullptr ? s[0] : 0x90, s1 = s != nullptr ? s[1] : 0x01;
-    const int32_t vib    = s != nullptr ? static_cast<int16_t>(s[2] | s[3] << 8) : 0;
-    const int32_t shift  = !c.envelope && c.pos_orn < orn.size ? static_cast<int8_t>(orn.lines[c.pos_orn & 0xFFu]) : 0;
-    c.slide             += c.glissade;
-    const int32_t level  = static_cast<int32_t>(s0 & 15u) - c.volume;
-    regs[8 + index]      = static_cast<uint8_t>(level < 0 ? 0 : level > 15 ? 15 : level);
-    if ((s1 & 1u) != 0 && c.envelope) regs[8 + index] |= 0x10u;
-    const int32_t transposition = static_cast<int8_t>(data_[le16(data_ + 1) + 3 + 2 * pos_]);
-    const uint32_t tone         = static_cast<uint32_t>(note_period(kSoundTrackerPro, c.note + transposition + shift) + c.slide + vib) & 0xFFFu;
-    regs[2 * index]             = static_cast<uint8_t>(tone & 0xFFu);
-    regs[2 * index + 1]         = static_cast<uint8_t>(tone >> 8);
-    if ((s0 & 16u) != 0) regs[7] |= static_cast<uint8_t>(1u << index);
-    if ((s0 & 128u) == 0) {
-        regs[6] = static_cast<uint8_t>((s1 & 62u) >> 1);
+    const int32_t tone_offset    = s != nullptr ? static_cast<int16_t>(s[2] | s[3] << 8) : 0;
+    const int32_t shift          = !c.envelope && c.pos_orn < orn.size ? static_cast<int8_t>(orn.lines[c.pos_orn & 0xffu]) : 0;
+    c.slide                     += c.glissade;
+    const int32_t level          = static_cast<int32_t>(s0 & 0x0fu) - c.attenuation;
+    regs[kAyRegVolumeA + index]  = static_cast<uint8_t>(level < 0 ? 0 : level > 15 ? 15 : level);
+    if ((s1 & 1u) != 0 && c.envelope) regs[kAyRegVolumeA + index] |= kAyVolumeEnvelope;
+    const int32_t transposition = static_cast<int8_t>(data_[le16(data_ + kPositionsAt) + 3 + 2 * pos_]);
+    const uint32_t tone         = static_cast<uint32_t>(note_period(kSoundTrackerPro, c.note + transposition + shift) + c.slide + tone_offset) & 0xfffu;
+    regs_.set_tone(index, tone);
+    if ((s0 & 0x10u) != 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
+    if ((s0 & 0x80u) == 0) {
+        regs[kAyRegNoise] = static_cast<uint8_t>((s1 & 0x3eu) >> 1);
     } else {
-        regs[7] |= static_cast<uint8_t>(8u << index);
+        regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << index);
     }
     if (!c.envelope && ++c.pos_orn >= orn.size) c.pos_orn = orn.loop;
     if (++c.pos_smp >= smp.size) {
@@ -321,9 +324,9 @@ void Stp::synth(Chan& c, uint32_t index) {
 }
 
 void Stp::frame(ChipRegs& out) {
-    regs_.env  = false;
-    regs_.r[7] = 0;
-    if (quirk_ == 0 && row_ < rows_.count && rows_.line[row_] == line_) {
+    regs_.env            = false;
+    regs_.r[kAyRegMixer] = 0;
+    if (tick_ == 0 && row_ < rows_.count && rows_.line[row_] == line_) {
         for (uint32_t i = 0; i < 3; ++i) {
             const uint32_t at = rows_.cell[row_][i];
             if (at == 0) continue;
@@ -339,10 +342,10 @@ void Stp::frame(ChipRegs& out) {
         synth(ch_[i], i);
     }
     out = regs_;
-    if (++quirk_ < data_[0]) return;
-    quirk_ = 0;
+    if (++tick_ < data_[kTempoAt]) return;
+    tick_ = 0;
     if (++line_ < rows_.size) return;
-    const uint32_t pos = le16(data_ + 1), len = data_[pos], loop = data_[pos + 1];
+    const uint32_t pos = le16(data_ + kPositionsAt), len = data_[pos], loop = data_[pos + 1];
     if (pos_ + 1u < len) {
         enter(pos_ + 1u);
         return;
@@ -351,10 +354,12 @@ void Stp::frame(ChipRegs& out) {
     enter(loop < len ? loop : 0u);
 }
 
-void Stp::title(char* out, uint32_t cap) const {
+// Название; автора формат не хранит - author даёт пустую строку.
+void Stp::text(bool author, char* out, uint32_t cap) const {
     if (cap == 0) return;
     out[0] = '\0';
-    if (data_ != nullptr && has_id(data_, size_)) ascii_field(data_ + kHeader + sizeof(kIdText) - 1, 25, out, cap);
+    if (author) return;
+    if (data_ != nullptr && has_id(data_, size_)) ascii_field(data_ + kHeader + sizeof(kKsaId) - 1, 25, out, cap);
 }
 
 } // namespace soundsinth::chiptune

@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "platform/hot_path.h"
+#include "util/single_writer.h"
 
 #include "core/sample_rate.h"
 
@@ -58,7 +59,7 @@ void FxPlayer::request_start(const devices::gs::FxStart& cmd) {
 
 void FxPlayer::request_stop(uint8_t mask) {
     for (uint8_t c = 0; c < devices::gs::kFxChannels; ++c) {
-        if ((mask & (1u << c)) != 0) stop_gen_[c].store(static_cast<uint8_t>(stop_gen_[c].load(std::memory_order_relaxed) + 1u), std::memory_order_release);
+        if ((mask & (1u << c)) != 0) util::single_writer_add(stop_gen_[c], 1u, std::memory_order_release);
     }
     stop_mask_.fetch_or(mask, std::memory_order_release);
 }

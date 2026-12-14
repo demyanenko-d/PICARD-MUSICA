@@ -17,7 +17,7 @@
 #include "player/config/config_ini.h"
 #include "setup/pages/menu.h"
 #include "player/config/config_page.h"
-#include "setup/ui/config_term.h"
+#include "setup/ui/term_draw.h"
 #include "setup/ui/tool_screen.h"
 #include "setup/tools/info_view.h"
 #include "setup/tools/tool_pads.h"
@@ -42,7 +42,7 @@ namespace {
 
 // Стёртый блок флеша - одни единицы.
 void erase(uint8_t* page) {
-    std::memset(page, 0xFF, kPageBytes);
+    std::memset(page, 0xff, kStoreBlockBytes);
 }
 
 Settings other_than_default() {
@@ -72,11 +72,11 @@ bool same(const Settings& a, const Settings& b) {
 }
 
 void test_store_empty_flash() {
-    uint8_t p0[kPageBytes], p1[kPageBytes];
+    uint8_t p0[kStoreBlockBytes], p1[kStoreBlockBytes];
     erase(p0);
     erase(p1);
 
-    CHECK_EQ(page_inspect(p0).valid, false);
+    CHECK_EQ(block_inspect(p0).valid, false);
     CHECK_EQ(store_pick(p0, p1), -1);
 
     // Годных блоков нет: первая запись идёт в нулевой, счётчик с единицы.
@@ -86,25 +86,25 @@ void test_store_empty_flash() {
 }
 
 void test_store_alternates_and_survives_torn_write() {
-    uint8_t p0[kPageBytes], p1[kPageBytes];
+    uint8_t p0[kStoreBlockBytes], p1[kStoreBlockBytes];
     erase(p0);
     erase(p1);
 
     Settings a;
     a.mouse_speed = 5;
     NextWrite w   = store_next(p0, p1);
-    page_build(p0, a, w.counter, nullptr);
+    block_build(p0, a, w.counter, nullptr);
 
     // Второй записью занимается соседний блок, счётчик на единицу больше.
     Settings b = other_than_default();
     w          = store_next(p0, p1);
     CHECK_EQ(w.slot, 1);
     CHECK_EQ(w.counter, 2u);
-    page_build(p1, b, w.counter, nullptr);
+    block_build(p1, b, w.counter, nullptr);
 
     CHECK_EQ(store_pick(p0, p1), 1);
     Settings got;
-    CHECK(page_read(p1, got));
+    CHECK(block_read(p1, got));
     CHECK(same(got, b));
 
     // Третья запись возвращается в нулевой: износ ложится на оба.
@@ -113,10 +113,10 @@ void test_store_alternates_and_survives_torn_write() {
     CHECK_EQ(w.counter, 3u);
 
     // Обрыв записи: свежий блок испорчен, прежний цел и берётся он.
-    p1[kPayloadOffset + 2u] ^= 0x5Au;
-    CHECK_EQ(page_inspect(p1).valid, false);
+    p1[kPayloadOffset + 2u] ^= 0x5au;
+    CHECK_EQ(block_inspect(p1).valid, false);
     CHECK_EQ(store_pick(p0, p1), 0);
-    CHECK(page_read(p0, got));
+    CHECK(block_read(p0, got));
     CHECK(same(got, a));
     // И следующая запись идёт в испорченный, а не в единственный целый.
     w = store_next(p0, p1);
@@ -125,28 +125,28 @@ void test_store_alternates_and_survives_torn_write() {
 }
 
 void test_store_rejects_foreign_format() {
-    uint8_t p0[kPageBytes];
+    uint8_t p0[kStoreBlockBytes];
     erase(p0);
-    page_build(p0, Settings{}, 7u, nullptr);
-    CHECK(page_inspect(p0).valid);
+    block_build(p0, Settings{}, 7u, nullptr);
+    CHECK(block_inspect(p0).valid);
 
     // Номер формата поднялся - блок чужой, настройки из него не берутся.
     const uint16_t alien = kFormatVersion + 1u;
-    std::memcpy(p0 + offsetof(PageHeader, format), &alien, sizeof(alien));
-    CHECK_EQ(page_inspect(p0).valid, false);
+    std::memcpy(p0 + offsetof(StoreHeader, format), &alien, sizeof(alien));
+    CHECK_EQ(block_inspect(p0).valid, false);
 }
 
 void test_store_counter_wraps() {
-    uint8_t p0[kPageBytes], p1[kPageBytes];
+    uint8_t p0[kStoreBlockBytes], p1[kStoreBlockBytes];
     // Счётчик перевернулся: следующий после 0xFFFFFFFF - ноль, и он свежее.
-    page_build(p0, Settings{}, 0xFFFFFFFFu, nullptr);
-    page_build(p1, Settings{}, 0u);
+    block_build(p0, Settings{}, 0xffffffffu, nullptr);
+    block_build(p1, Settings{}, 0u);
     CHECK_EQ(store_pick(p0, p1), 1);
 }
 
 void test_ini_round_trip() {
     const Settings src = other_than_default();
-    char text[kIniMaxBytes];
+    char text[kIniBytesMax];
     const uint32_t len = ini_render(src, text, sizeof(text));
     CHECK(len > 0 && len < sizeof(text));
 
@@ -218,7 +218,7 @@ void test_ini_render_measures_when_it_does_not_fit() {
     const Settings s;
     const uint32_t need = ini_render(s, nullptr, 0);
     CHECK(need > 0);
-    CHECK(need < kIniMaxBytes);
+    CHECK(need < kIniBytesMax);
     char small[8] = {};
     CHECK_EQ(ini_render(s, small, sizeof(small)), need);
 }
@@ -236,17 +236,17 @@ void test_keyboard_off_is_a_layout() {
 }
 
 void test_clamp() {
-    uint8_t p0[kPageBytes];
+    uint8_t p0[kStoreBlockBytes];
     Settings wild;
     wild.mouse_speed     = 200;
     wild.disksys         = 9;
     wild.divmmc_card1    = 5;
     wild.mod_left_ctrl   = 77;
     wild.keyboard_layout = 99;
-    page_build(p0, wild, 1u);
+    block_build(p0, wild, 1u);
 
     Settings got;
-    CHECK(page_read(p0, got));
+    CHECK(block_read(p0, got));
     CHECK_EQ(got.mouse_speed, kMouseSpeedMax);
     CHECK_EQ(got.disksys, static_cast<uint8_t>(DiskSys::None));
     CHECK_EQ(got.divmmc_card1, static_cast<uint8_t>(Media::None));
@@ -335,11 +335,11 @@ void test_store_reads_shorter_payload() {
     old.wifi                 = 1;
     old.mod_panning          = 50;
 
-    uint8_t page[kPageBytes];
-    page_build(page, old, 7u);
+    uint8_t page[kStoreBlockBytes];
+    block_build(page, old, 7u);
     // Укоротить payload и пересчитать сумму - ровно то, что записала бы
     // прошивка, у которой этих полей ещё не было.
-    PageHeader h{};
+    StoreHeader h{};
     std::memcpy(&h, page, sizeof(h));
     h.bytes      = kOldBytes;
     uint32_t crc = util::kCrc32Init;
@@ -350,7 +350,7 @@ void test_store_reads_shorter_payload() {
     std::memcpy(page, &h, sizeof(h));
 
     Settings got;
-    CHECK(page_read(page, got));
+    CHECK(block_read(page, got));
     // Что в блоке было - прочитано; чего не было - умолчание, а не мусор.
     const Settings def;
     CHECK_EQ(got.disksys, old.disksys);
@@ -417,9 +417,9 @@ void test_usb_host_used_by_every_consumer() {
 // Номер поля по указателю на член: тест обязан знать, какой бит маски чей.
 uint32_t field_index(uint8_t Settings::*f) {
     Settings mark;
-    mark.*f = 0x5A;
+    mark.*f = 0x5a;
     for (uint32_t i = 0; i < kPageFieldCount; ++i) {
-        if (config_field_value(mark, i) == 0x5A && config_field_value(Settings{}, i) != 0x5A) return i;
+        if (config_field_value(mark, i) == 0x5a && config_field_value(Settings{}, i) != 0x5a) return i;
     }
     CHECK(false);
     return 0;
@@ -492,12 +492,12 @@ void put_records(uint8_t* page, const uint8_t* records, uint16_t bytes) {
 // остаются умолчаниями.
 void test_store_block_without_records() {
     const Settings src = other_than_default();
-    uint8_t page[kPageBytes];
-    page_build(page, src, 3u);
-    std::memset(page + kExtAt, 0xFF, kPageBytes - kExtAt);
+    uint8_t page[kStoreBlockBytes];
+    block_build(page, src, 3u);
+    std::memset(page + kExtAt, 0xff, kStoreBlockBytes - kExtAt);
 
     Settings got;
-    CHECK(page_read(page, got));
+    CHECK(block_read(page, got));
     const Settings def;
     CHECK(std::memcmp(&got, &src, kLegacyBytes) == 0);
     CHECK_EQ(got.joy_8bit, def.joy_8bit);
@@ -507,17 +507,17 @@ void test_store_block_without_records() {
 // Незнакомая запись пропускается, короткая ложится началом поверх
 // умолчаний.
 void test_store_records_unknown_and_short() {
-    uint8_t page[kPageBytes];
-    page_build(page, Settings{}, 3u);
+    uint8_t page[kStoreBlockBytes];
+    block_build(page, Settings{}, 3u);
     const uint8_t records[] = {
-        99, 0, 3, 0, 0xAA, 0xBB, 0xCC, // номер 99, три байта
+        99, 0, 3, 0, 0xaa, 0xbb, 0xcc, // номер 99, три байта
         2,  0, 2, 0, 0x07, 0x09,       // клавиши джойстика: только первая строка
         1,  0, 1, 0, 1,                // JOY_8BIT
     };
     put_records(page, records, sizeof(records));
 
     Settings got;
-    CHECK(page_read(page, got));
+    CHECK(block_read(page, got));
     const Settings def;
     CHECK_EQ(got.joy_keys[0][0], 0x07);
     CHECK_EQ(got.joy_keys[0][1], 0x09);
@@ -528,32 +528,32 @@ void test_store_records_unknown_and_short() {
 // Пульты - запись 23 мимо Settings: есть только там, где её передали, и
 // переносятся из блока в блок байт в байт.
 void test_store_pads() {
-    uint8_t p0[kPageBytes], p1[kPageBytes];
+    uint8_t p0[kStoreBlockBytes], p1[kStoreBlockBytes];
     erase(p0);
     erase(p1);
     CHECK(store_pads(p0, p1) == nullptr);
-    page_build(p0, Settings{}, 1u, nullptr);
-    CHECK(page_pads(p0) == nullptr);
+    block_build(p0, Settings{}, 1u, nullptr);
+    CHECK(block_pads(p0) == nullptr);
     static uint8_t pads[kPadStoreBytes];
     for (uint32_t i = 0; i < kPadStoreBytes; ++i) {
         pads[i] = static_cast<uint8_t>(i * 7u);
     }
-    page_build(p1, other_than_default(), 2u, pads);
+    block_build(p1, other_than_default(), 2u, pads);
     const uint8_t* got = store_pads(p0, p1);
     CHECK(got != nullptr);
     CHECK(std::memcmp(got, pads, kPadStoreBytes) == 0);
     // Остальные записи на месте.
     Settings s;
-    CHECK(page_read(p1, s));
+    CHECK(block_read(p1, s));
     CHECK(same(s, other_than_default()));
     // Следующая запись берёт пульты из нынешнего блока.
-    page_build(p0, Settings{}, 3u, store_pads(p0, p1));
-    CHECK(std::memcmp(page_pads(p0), pads, kPadStoreBytes) == 0);
+    block_build(p0, Settings{}, 3u, store_pads(p0, p1));
+    CHECK(std::memcmp(block_pads(p0), pads, kPadStoreBytes) == 0);
     // Запись прежней прошивки без системных кнопок: при записи блока хвост
     // добивается нулями.
-    page_build(p1, Settings{}, 4u, pads, kPadEntriesBytes);
+    block_build(p1, Settings{}, 4u, pads, kPadEntriesBytes);
     uint32_t bytes = 0;
-    got            = page_pads(p1, &bytes);
+    got            = block_pads(p1, &bytes);
     CHECK_EQ(bytes, kPadStoreBytes);
     CHECK(std::memcmp(got, pads, kPadEntriesBytes) == 0);
     for (uint32_t i = kPadEntriesBytes; i < kPadStoreBytes; ++i) {
@@ -563,12 +563,12 @@ void test_store_pads() {
 
 void test_store_records_bad_crc_keeps_fixed_part() {
     const Settings src = other_than_default();
-    uint8_t page[kPageBytes];
-    page_build(page, src, 3u);
-    page[kExtAt + sizeof(ExtHeader) + 4u] ^= 0x5Au;
+    uint8_t page[kStoreBlockBytes];
+    block_build(page, src, 3u);
+    page[kExtAt + sizeof(ExtHeader) + 4u] ^= 0x5au;
 
     Settings got;
-    CHECK(page_read(page, got));
+    CHECK(block_read(page, got));
     CHECK(std::memcmp(&got, &src, kLegacyBytes) == 0);
     CHECK_EQ(got.joy_8bit, Settings{}.joy_8bit);
 }
@@ -577,16 +577,16 @@ void test_store_records_bad_crc_keeps_fixed_part() {
 // неподвижной части - носитель DivMMC при DISKSYS=DIVMMC, флаг и носитель
 // Z-Controller. Вторая карта выключена.
 void test_store_legacy_devices() {
-    uint8_t page[kPageBytes];
+    uint8_t page[kStoreBlockBytes];
     Settings old;
     old.disksys                  = static_cast<uint8_t>(DiskSys::DivMmc);
     old.legacy_divmmc_media      = static_cast<uint8_t>(Media::Usb);
     old.legacy_zcontroller       = 1;
     old.legacy_zcontroller_media = static_cast<uint8_t>(Media::Usb);
-    page_build(page, old, 3u);
-    std::memset(page + kExtAt, 0xFF, kPageBytes - kExtAt);
+    block_build(page, old, 3u);
+    std::memset(page + kExtAt, 0xff, kStoreBlockBytes - kExtAt);
     Settings got;
-    CHECK(page_read(page, got));
+    CHECK(block_read(page, got));
     CHECK_EQ(got.divmmc_card1, static_cast<uint8_t>(Media::Usb));
     CHECK_EQ(got.divmmc_card2, static_cast<uint8_t>(Media::None));
     CHECK_EQ(got.zcontroller, static_cast<uint8_t>(Media::Usb));
@@ -594,9 +594,9 @@ void test_store_legacy_devices() {
     // Без DIVMMC носитель DivMMC прежде не значил ничего: карта выключена.
     old.disksys            = static_cast<uint8_t>(DiskSys::TrDos);
     old.legacy_zcontroller = 0;
-    page_build(page, old, 4u);
-    std::memset(page + kExtAt, 0xFF, kPageBytes - kExtAt);
-    CHECK(page_read(page, got));
+    block_build(page, old, 4u);
+    std::memset(page + kExtAt, 0xff, kStoreBlockBytes - kExtAt);
+    CHECK(block_read(page, got));
     CHECK_EQ(got.divmmc_card1, static_cast<uint8_t>(Media::None));
     CHECK_EQ(got.zcontroller, static_cast<uint8_t>(Media::None));
 
@@ -604,8 +604,8 @@ void test_store_legacy_devices() {
     Settings now;
     now.legacy_zcontroller = 1;
     now.zcontroller        = static_cast<uint8_t>(Media::None);
-    page_build(page, now, 5u);
-    CHECK(page_read(page, got));
+    block_build(page, now, 5u);
+    CHECK(block_read(page, got));
     CHECK_EQ(got.zcontroller, static_cast<uint8_t>(Media::None));
 }
 
@@ -635,7 +635,7 @@ void test_clamp_joy_keys() {
     Settings s;
     s.joy_keys[0][0] = kKeyEsc;
     s.joy_keys[0][1] = 0x02;
-    s.joy_keys[1][0] = 0xE0;
+    s.joy_keys[1][0] = 0xe0;
     s.joy_keys[2][1] = 0x63;
     s.joy_keys[3][1] = kKeyBackspace;
     settings_clamp(s);
@@ -704,10 +704,10 @@ void test_wifi_texts() {
     CHECK(text.find("; WIFI_PASSWORD= (set, not written)") != std::string::npos);
 
     // Флеш: строки переживают запись и чтение.
-    static uint8_t block[kPageBytes];
-    page_build(block, s, 1);
+    static uint8_t block[kStoreBlockBytes];
+    block_build(block, s, 1);
     Settings back;
-    CHECK(page_read(block, back));
+    CHECK(block_read(block, back));
     CHECK_EQ(std::string(back.wifi_pass), std::string("p@ss W0rd;#"));
 
     // Поля: текст, пароль - секрет; значение - длина; без Wi-Fi поля
@@ -776,24 +776,16 @@ void test_custom_rom() {
 
 // Строк подсказки при переносе по словам, как в ConfigUi::render.
 uint32_t help_lines(const char* h) {
-    constexpr uint32_t kWidth = 30;
-    uint32_t lines            = 0;
-    while (*h != 0) {
-        uint32_t b = 0, e = 0;
-        for (; h[b] != 0; ++b) {
-            if (b == kWidth) {
-                if (e != 0 && h[b] != ' ') b = e;
-                break;
-            }
-            if (h[b] == ' ') e = b;
-        }
-        h += b;
+    uint32_t lines = 0;
+    for (;;) {
         while (*h == ' ') {
             ++h;
         }
+        if (*h == 0) return lines;
+        h += wrap_len(h, setup::ui::kInner);
+        if (*h == '\n') ++h;
         ++lines;
     }
-    return lines;
 }
 
 // Меню конфигуратора: каждое поле показано ровно одним пунктом, надписи и
@@ -865,8 +857,8 @@ void test_rom_areas() {
     CHECK_EQ(std::strcmp(rom_name(RomArea::Slot2), "QUORUM.ROM"), 0);
     CHECK_EQ(rom_name(RomArea::Slot1)[0], 0);
     Settings s;
-    CHECK_EQ(std::strcmp(config_choice_name(s, Kind::Rom, 1), "SLOT1"), 0);
-    CHECK_EQ(std::strcmp(config_choice_name(s, Kind::Rom, 2), "QUORUM.ROM"), 0);
+    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 1), "SLOT1"), 0);
+    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 2), "QUORUM.ROM"), 0);
     // Подпись снята: повторная загрузка ничего не пишет.
     rom_stage_apply(sector);
     // Образ испорчен - область негодна, имя остаётся.
@@ -1494,55 +1486,6 @@ void test_tools_serve() {
     tool_area_reset(page);
 }
 
-void test_page_inc_matches_board() {
-    std::printf("test_page_inc_matches_board\n");
-    FILE* f = std::fopen("frontend/config_rom/page.inc", "r");
-    if (f == nullptr) {
-        std::printf("  SKIP (file not found): frontend/config_rom/page.inc\n");
-        return;
-    }
-    const struct {
-        const char* name;
-        uint32_t value;
-    } want[] = {
-        {"PAGE", 0x2000},
-        {"TM_UPD", offsetof(TermHeader, upd)},
-        {"TM_SHOWN", offsetof(TermHeader, shown)},
-        {"TM_REQ", offsetof(TermHeader, req)},
-        {"TM_ACK", offsetof(TermHeader, ack)},
-        {"TM_COUNT", offsetof(TermHeader, count)},
-        {"TM_KEYS", offsetof(TermHeader, keys)},
-        {"TM_SPANS", sizeof(TermHeader)},
-        {"TM_CHARS", 0x2000u + kTermCharsAt},
-        {"TM_ATTRS", 0x2000u + kTermAttrsAt},
-        {"TM_STARTS", 0x2000u + kTermStartsAt},
-        {"TM_KEY_SLOTS", kTermKeySlots},
-        {"TM_ALL", kTermAll},
-    };
-    char line[160];
-    uint32_t seen = 0;
-    while (std::fgets(line, sizeof(line), f) != nullptr) {
-        char name[48], expr[64];
-        if (std::sscanf(line, " %47[A-Z0-9_] .equ %63[^;\r\n]", name, expr) != 2) continue;
-        // Значение - число или "PAGE + число".
-        const char* plus = std::strchr(expr, '+');
-        const uint32_t v =
-            plus != nullptr ? 0x2000u + static_cast<uint32_t>(std::strtoul(plus + 1, nullptr, 0)) : static_cast<uint32_t>(std::strtoul(expr, nullptr, 0));
-        bool known = false;
-        for (const auto& w : want) {
-            if (std::strcmp(w.name, name) != 0) continue;
-            known = true;
-            if (v != w.value) std::printf("  %s: page.inc %u, board %u\n", name, static_cast<unsigned>(v), static_cast<unsigned>(w.value));
-            CHECK_EQ(v, w.value);
-        }
-        if (!known) std::printf("  %s: no board value in the test\n", name);
-        CHECK(known);
-        ++seen;
-    }
-    std::fclose(f);
-    CHECK_EQ(seen, static_cast<uint32_t>(sizeof(want) / sizeof(want[0])));
-}
-
 void run_config_tests() {
     std::printf("test_config\n");
     test_wifi_texts();
@@ -1579,9 +1522,8 @@ void run_config_tests() {
     test_tools_serve();
     test_pad_editor();
     test_pad_file();
-    test_page_inc_matches_board();
 
-    char text[kIniMaxBytes];
+    char text[kIniBytesMax];
     const uint32_t len = ini_render(Settings{}, text, sizeof(text));
     std::printf("  default settings file: %u B, keys %u\n", static_cast<unsigned>(len), static_cast<unsigned>(sizeof(Settings)));
 }

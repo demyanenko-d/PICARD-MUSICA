@@ -35,6 +35,10 @@ void nav_run(void);
 #define ROWS       20
 #define ROW_DRIVES 21
 #define ROW_HELP   23
+#define SCR_COLS   32
+#define ROW_NAME   1            /* имя в строке списка - за байтом признаков */
+#define DRIVE_COLS (SCR_COLS / 2) /* дисковод: буква, знак, имя */
+#define DRIVE_FIELD (DRIVE_COLS - 2)
 
 #define ATTR_TITLE  (FW_INK(FW_WHITE) | FW_PAPER(FW_BLUE) | FW_BRIGHT)
 #define ATTR_LIST   (FW_INK(FW_BLACK) | FW_PAPER(FW_WHITE))
@@ -55,6 +59,14 @@ void nav_run(void);
 #define MENU_W 26 /* заголовок "Needs computer reset" с рамкой */
 #define BOX_H  0xCD
 #define BOX_V  0xBA
+#define BOX_TL 0xC9
+#define BOX_TR 0xBB
+#define BOX_BL 0xC8
+#define BOX_BR 0xBC
+#define BOX_SEP_L 0xC7          /* одиночная линия под строкой sub */
+#define BOX_SEP_H 0xC4
+#define BOX_SEP_R 0xB6
+#define MENU_CANCEL 0xFF        /* menu: отказ (Esc, Backspace) */
 
 #define FLAGS PAGE_V[NP_FLAGS] /* плата: EXT BDI, эмулятор, сброс */
 
@@ -115,21 +127,23 @@ static void draw_row(u8 r)
     const u16 i = s_top + r;
     const u8 *row = item(i);
     const char *name;
-    u8 n = 32;
+    u8 n = SCR_COLS;
     bool_t dir;
 
     if (row == NULL) {
-        field(0, ROW_LIST + r, 32, "", ATTR_LIST);
+        field(0, ROW_LIST + r, SCR_COLS, "", ATTR_LIST);
         return;
     }
     dir = (row[0] & NP_ROW_KIND_MASK) < NP_KIND_IMAGE;
     if (row[0] & NP_ROW_MARKED_BIT) {
         fw_scr_attr = i == s_cur ? ATTR_CURSOR_MARK : ATTR_MARK;
-    } else {
+    } else if (i == s_cur) {
+        fw_scr_attr = ATTR_CURSOR;
+    } else if (!(row[0] & NP_ROW_LOCKED_BIT) && (dir || (row[0] & NP_ROW_KIND_MASK) == NP_KIND_ENTRY)) {
         /* Синие - каталоги и программы каталога образа, в которые можно войти. */
-        fw_scr_attr = i == s_cur ? ATTR_CURSOR
-                      : !(row[0] & NP_ROW_LOCKED_BIT) && (dir || (row[0] & NP_ROW_KIND_MASK) == NP_KIND_ENTRY) ? ATTR_DIR
-                                                                                                              : ATTR_LIST;
+        fw_scr_attr = ATTR_DIR;
+    } else {
+        fw_scr_attr = ATTR_LIST;
     }
     fw_scr_at(0, ROW_LIST + r);
     if (dir) {
@@ -137,7 +151,7 @@ static void draw_row(u8 r)
         --n;
     }
     /* Файл - во всю ширину, каталог - на знак ] короче. */
-    for (name = (const char *)row + 1; *name && n > (u8)dir; --n) fw_scr_putc((u8)*name++);
+    for (name = (const char *)row + ROW_NAME; *name && n > (u8)dir; --n) fw_scr_putc((u8)*name++);
     if (dir) {
         fw_scr_putc(']');
         --n;
@@ -173,7 +187,7 @@ static void draw_help(void)
     const u16 marked = get16(NP_MARKED);
     s_note = FALSE;
     if (marked == 0) {
-        field(0, ROW_HELP, 32, (FLAGS & (NP_FLAG_EXT | NP_FLAG_EMU_ON)) == NP_FLAG_EXT ? "BDI OFF  ENTER open  M menu" : "ENTER open  SPACE mark  M menu",
+        field(0, ROW_HELP, SCR_COLS, (FLAGS & (NP_FLAG_EXT | NP_FLAG_EMU_ON)) == NP_FLAG_EXT ? "BDI OFF  ENTER open  M menu" : "ENTER open  SPACE mark  M menu",
               ATTR_HELP);
         return;
     }
@@ -184,29 +198,29 @@ static void draw_help(void)
     fw_scr_puts(", ");
     put_num(get16(NP_MARKED_KB));
     fw_scr_puts(" KB");
-    fw_scr_fill((u8)(32 - fw_scr_x));
+    fw_scr_fill((u8)(SCR_COLS - fw_scr_x));
 }
 
 static void note(const char *s)
 {
-    field(0, ROW_HELP, 32, s, ATTR_ALARM);
+    field(0, ROW_HELP, SCR_COLS, s, ATTR_ALARM);
     s_note = TRUE;
 }
 
 static void draw_all(void)
 {
     u8 d;
-    field(0, 0, 32, (const char *)PAGE + NP_TITLE, ATTR_TITLE);
+    field(0, 0, SCR_COLS, (const char *)PAGE + NP_TITLE, ATTR_TITLE);
     draw_list();
     for (d = 0; d < 4; ++d) {
-        const char *name = (const char *)PAGE + NP_DRIVES + d * 16;
-        const u8 x = (d & 1) ? 16 : 0, y = ROW_DRIVES + (d >> 1);
+        const char *name = (const char *)PAGE + NP_DRIVES + d * NP_DRIVE_NAME_BYTES;
+        const u8 x = (d & 1) ? DRIVE_COLS : 0, y = ROW_DRIVES + (d >> 1);
         const bool_t rw = (PAGE[NP_DRIVE_RW] >> d) & 1;
         fw_scr_attr = rw ? ATTR_ALARM : ATTR_PLAIN;
         fw_scr_at(x, y);
         fw_scr_putc((u8)('A' + d));
         fw_scr_putc(rw ? '!' : ':');
-        field(x + 2, y, 14, *name ? name : "-", fw_scr_attr);
+        field(x + 2, y, DRIVE_FIELD, *name ? name : "-", fw_scr_attr);
     }
     draw_help();
 }
@@ -279,20 +293,20 @@ static u8 key(void)
 static u8 box(const char *title, const char *sub, u8 n)
 {
     u8 y = (u8)((ROW_DRIVES - n - (sub ? 4 : 2)) / 2 + 1);
-    menu_line(y, 0xC9, BOX_H, 0xBB);
+    menu_line(y, BOX_TL, BOX_H, BOX_TR);
     fw_scr_at(MENU_X + 2, y);
     fw_scr_putc(' ');
     fw_scr_puts(title);
     fw_scr_putc(' ');
     if (sub) {
         menu_row(++y, sub, ATTR_MENU);
-        menu_line(++y, 0xC7, 0xC4, 0xB6);
+        menu_line(++y, BOX_SEP_L, BOX_SEP_H, BOX_SEP_R);
     }
-    menu_line((u8)(y + n + 1), 0xC8, BOX_H, 0xBC);
+    menu_line((u8)(y + n + 1), BOX_BL, BOX_H, BOX_BR);
     return (u8)(y + 1);
 }
 
-/* Меню из n пунктов. Возврат - пункт; 0xFF - отказ (Esc, Backspace). */
+/* Меню из n пунктов. Возврат - пункт или MENU_CANCEL. */
 static u8 menu(const char *title, const char *sub, const char *const *items, u8 n)
 {
     const u8 y = box(title, sub, n);
@@ -303,7 +317,7 @@ static u8 menu(const char *title, const char *sub, const char *const *items, u8 
         if (k == FW_KEY_UP && sel > 0) --sel;
         if (k == FW_KEY_DOWN && sel + 1 < n) ++sel;
         if (k == FW_KEY_ENTER) return sel;
-        if (k == FW_KEY_ESC || k == FW_KEY_DEL) return 0xFF;
+        if (k == FW_KEY_ESC || k == FW_KEY_DEL) return MENU_CANCEL;
     }
 }
 
@@ -486,6 +500,7 @@ static bool_t mark(void)
 }
 
 static const char *const k_drives[4] = {"Drive A", "Drive B", "Drive C", "Drive D"};
+enum { MARKED_DISK, MARKED_CLEAR, MARKED_INSERT };
 static const char *const k_marked[3] = {"Disk of marked files", "Clear all marks", "Insert this image"};
 
 /* Диск TR-DOS из отмеченных файлов (отметок нет - из файла под курсором) -
@@ -493,7 +508,7 @@ static const char *const k_marked[3] = {"Disk of marked files", "Clear all marks
 static void make_disk(void)
 {
     const u8 d = menu("Disk of files into", NULL, k_drives, 4);
-    const u8 r = d == 0xFF ? NP_RESULT_OK : ask(NP_CMD_MOUNT_SET, s_cur, d);
+    const u8 r = d == MENU_CANCEL ? NP_RESULT_OK : ask(NP_CMD_MOUNT_SET, s_cur, d);
     const u16 old = s_cur;
     draw_all();
     if (r == NP_RESULT_OK) return;
@@ -562,13 +577,13 @@ static void pick(void)
 {
     const u8 n = s_count > PICK_MAX ? PICK_MAX : (u8)s_count;
     u8 i, r;
-    for (i = 0; i < n; ++i) s_pick[i] = (const char *)PAGE + NP_ROWS + i * NP_ROW_BYTES + 1;
+    for (i = 0; i < n; ++i) s_pick[i] = (const char *)PAGE + NP_ROWS + i * NP_ROW_BYTES + ROW_NAME;
     draw_all();
     i = menu("Run from drive A", NULL, s_pick, n);
-    r = ask(i == 0xFF ? NP_CMD_BACK : NP_CMD_ENTER, i, 0);
+    r = ask(i == MENU_CANCEL ? NP_CMD_BACK : NP_CMD_ENTER, i, 0);
     moved();
     if (r == NP_RESULT_PROGRAM) run();
-    else if (i != 0xFF) failed(r, " Can not run this file");
+    else if (i != MENU_CANCEL) failed(r, " Can not run this file");
 }
 
 static void enter(void)
@@ -579,9 +594,9 @@ static void enter(void)
     kind = row[0] & NP_ROW_KIND_MASK;
     if (kind >= NP_KIND_IMAGE && get16(NP_MARKED) != 0) {
         r = menu("Marked files", NULL, k_marked, kind == NP_KIND_FILE ? 2 : 3);
-        if (r == 1) ask(NP_CMD_UNMARK, 0, 0);
-        if (r != 2) {
-            if (r == 0) {
+        if (r == MARKED_CLEAR) ask(NP_CMD_UNMARK, 0, 0);
+        if (r != MARKED_INSERT) {
+            if (r == MARKED_DISK) {
                 make_disk();
             } else {
                 draw_all();
@@ -635,18 +650,18 @@ static void enter(void)
    стрелки (их повторяет опрос клавиатуры) и Esc. */
 static u8 held_key(void)
 {
-    if (!(fw_kbd_matrix[0] & 1)) return 0;
-    if (!(fw_kbd_matrix[7] & 1)) return ' ';
-    if (!(fw_kbd_matrix[2] & 1)) return FW_KEY_UP;    /* Q */
-    if (!(fw_kbd_matrix[1] & 1)) return FW_KEY_DOWN;  /* A */
-    if (!(fw_kbd_matrix[5] & 2)) return FW_KEY_LEFT;  /* O */
-    if (!(fw_kbd_matrix[5] & 1)) return FW_KEY_RIGHT; /* P */
+    if (FW_KBD_DOWN(FW_KBD_CS)) return 0;
+    if (FW_KBD_DOWN(FW_KBD_SPACE)) return ' ';
+    if (FW_KBD_DOWN(FW_KBD_Q)) return FW_KEY_UP;
+    if (FW_KBD_DOWN(FW_KBD_A)) return FW_KEY_DOWN;
+    if (FW_KBD_DOWN(FW_KBD_O)) return FW_KEY_LEFT;
+    if (FW_KBD_DOWN(FW_KBD_P)) return FW_KEY_RIGHT;
     return 0;
 }
 
 void main(void)
 {
-    u8 port, k, h;
+    u8 port, k, h, go;
     u8 rep = 0;  /* удержанная клавиша */
     u8 held = 0; /* опросов с удержанной; REP_OFF - до отпускания */
     u16 old;
@@ -660,8 +675,8 @@ void main(void)
         return;
     }
     port = PAGE[NP_PORT7FFD];
-    shown = (port & 0x28) == 0x08; /* виден экран 7, 7FFD не закрыт */
-    if (shown) nav_out_7ffd(port & 0xF7);
+    shown = (port & (P7FFD_SCREEN7 | P7FFD_LOCK)) == P7FFD_SCREEN7; /* 7FFD не закрыт */
+    if (shown) nav_out_7ffd(port & (u8)~P7FFD_SCREEN7);
     moved();
 
     for (;;) {
@@ -683,10 +698,10 @@ void main(void)
             enter();
             if (s_quit) break;
         } else if (k == 'm') {
-            h = dialog(NULL);
-            if (h == GO_EXIT) break;
+            go = dialog(NULL);
+            if (go == GO_EXIT) break;
             draw_all();
-            if (h == GO_FAIL) note(" Drive busy: try again");
+            if (go == GO_FAIL) note(" Drive busy: try again");
         } else if (k == FW_KEY_DEL) {
             if (ask(NP_CMD_BACK, 0, 0) == NP_RESULT_MOVED) moved();
         } else if (k == ' ') {

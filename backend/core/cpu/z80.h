@@ -11,8 +11,9 @@
 
 namespace soundsinth::cpu {
 
-class Z80 {
-public:
+// Подключение процессора к машине: порты, страницы памяти, точка простоя.
+// Сброс процессора его не трогает.
+struct Z80Wiring {
     struct Bus {
         void* self                                   = nullptr;
         uint8_t (*in)(void*, uint16_t port)          = nullptr;
@@ -21,13 +22,6 @@ public:
     };
     static constexpr uint32_t kPageBits = 13, kPages = 8;
 
-    // Сброс: IM 0, прерывания запрещены, PC = 0.
-    void reset();
-    // Исполнение до такта until (счёт t); HALT досчитывает до until сразу.
-    void run(uint32_t until);
-    // Запрос INT на window тактов от текущего; шина данных - 0xFF.
-    void interrupt(uint32_t window) { int_until = t + window; }
-
     Bus bus;
     uint8_t* rd[kPages] = {};
     uint8_t* wr[kPages] = {}; // nullptr - запись только в bus.write или никуда
@@ -35,6 +29,16 @@ public:
     // PC, на котором процессор простаивает до конца run (KSS: возврат из
     // INIT и PLAY); 0x10000 - нет.
     uint32_t stop_pc = 0x10000;
+};
+
+class Z80 : public Z80Wiring {
+public:
+    // Сброс: IM 0, прерывания запрещены, PC = 0.
+    void reset();
+    // Исполнение до такта until (счёт t); HALT досчитывает до until сразу.
+    void run(uint32_t until);
+    // Запрос INT на window тактов от текущего; шина данных - 0xFF.
+    void interrupt(uint32_t window) { int_until = t + window; }
 
     uint32_t t         = 0;
     uint32_t int_until = 0;
@@ -45,6 +49,8 @@ public:
     bool iff1 = false, iff2 = false, halted = false;
 
 private:
+    friend struct Z80Test; // тест ПК: exec0 против exec(op, kHl)
+
     uint8_t rb(uint16_t addr) const { return rd[addr >> kPageBits][addr & ((1u << kPageBits) - 1u)]; }
     void wb(uint16_t addr, uint8_t v);
     uint16_t rw(uint16_t addr) const { return static_cast<uint16_t>(rb(addr) | rb(static_cast<uint16_t>(addr + 1)) << 8); }
@@ -60,11 +66,17 @@ private:
     void exec_cb(uint16_t addr, bool indexed, uint8_t op);
     void exec_ed(uint8_t op);
     uint8_t& reg8(uint32_t n, uint32_t idx);
-    uint16_t& index(uint32_t idx) { return idx == 1 ? ix : iy; }
+    // Индексный регистр команды (префикс DD - IX, FD - IY) и пара по полю
+    // команды: 2 - HL или индексный.
+    enum Index : uint32_t { kHl, kIx, kIy };
+    enum Pair : uint32_t { kBc, kDe, kHlPair, kSp };
+    uint16_t& index(uint32_t idx) { return idx == kIx ? ix : iy; }
     uint16_t hl() const { return static_cast<uint16_t>(h << 8 | l); }
     uint16_t pair(uint32_t n, uint32_t idx) const;
     void set_pair(uint32_t n, uint32_t idx, uint16_t v);
-    void alu(uint32_t op, uint8_t v);
+    // Операция АЛУ по разрядам 5-3 команды: ADD ADC SUB SBC AND XOR OR CP.
+    enum Alu : uint32_t { kAluAdd, kAluAdc, kAluSub, kAluSbc, kAluAnd, kAluXor, kAluOr, kAluCp };
+    void alu(Alu op, uint8_t v);
     uint8_t inc8(uint8_t v);
     uint8_t dec8(uint8_t v);
     uint8_t rot(uint32_t op, uint8_t v);

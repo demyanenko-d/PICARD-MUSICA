@@ -197,16 +197,12 @@ bool reader(unsigned long lba, unsigned char* out) {
     return false;
 }
 
-uint8_t* identity(uint8_t* p, size_t) {
-    return p;
-}
-
 std::vector<uint8_t> g_mem;
 FATFS g_fs;
 
 void mount() {
     g_mem.assign(kMemoryBytes, 0xcc);
-    CHECK(vdisk_init(g_mem.data(), static_cast<uint32_t>(g_mem.size()), &identity));
+    CHECK(vdisk_init(g_mem.data(), static_cast<uint32_t>(g_mem.size())));
     g_fetches.clear();
     g_manual = false;
     g_xfer   = Xfer{};

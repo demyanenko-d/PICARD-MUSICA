@@ -7,11 +7,9 @@ namespace soundsinth::engine {
 
 // Команды, которые случаются на ноте и на тике, а не на каждый голос: тела
 // во флеше, чтобы не раздувать горячие функции тика в SRAM.
-void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint8_t note,
-                        soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
+void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, [[maybe_unused]] uint8_t note,
+                        [[maybe_unused]] soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
                         uint16_t checkpoint_first_page) {
-    (void)note;
-    (void)frequency_model;
     // Начало ноты разбирает тик: вниз уходит отсчёт, годность петли и
     // интерполяция, а не квирки формата. Нота может и не зазвучать.
     const TriggerStart start = voice_trigger_start(sample, first_page, start_offset, quirks);

@@ -7,6 +7,7 @@
 #include "util/le_bytes.h"
 
 #include "devices/bdi/disk.h"
+#include "machine/nav/nav.h"
 #include "machine/nav/nav_page.h"
 
 namespace machine::nav {
@@ -41,30 +42,41 @@ constexpr uint16_t kVarsLow = 0x5b00;
 // RANDOMIZE USR VAL "15619": REM : RUN "A: - токенами, как их кладёт редактор.
 constexpr uint8_t kTrdosRun[] = {0xf9, 0xc0, 0xb0, '"', '1', '5', '6', '1', '9', '"', ':', 0xea, ':', 0xf7, '"', 'A', ':'};
 
-// Раскладка page::kRunRegs.
-enum : uint32_t {
-    kAf2    = 0,
-    kBc2    = 2,
-    kDe2    = 4,
-    kHl2    = 6,
-    kIx     = 8,
-    kBc     = 10,
-    kDe     = 12,
-    kHl     = 14,
-    kAf     = 16,
-    kIy     = 18,
-    kSp     = 20,
-    kI      = 22,
-    kR      = 23,
-    kIm     = 24,
-    kIff    = 25,
-    kBorder = 26,
-    kPort   = 27,
-};
-static_assert(kPort + 1 == page::kRunRegsBytes, "the register block matches the page");
+using RunReg = page::RunReg;
 
-char lower(char c) {
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+// Заголовок SNA (27 байт): I, HL', DE', BC', AF', HL, DE, BC, IY, IX, IFF2
+// (разряд 2), R, AF, SP, IM, бордюр.
+enum : uint32_t {
+    kSnaI      = 0,
+    kSnaHl2    = 1,
+    kSnaDe2    = 3,
+    kSnaBc2    = 5,
+    kSnaAf2    = 7,
+    kSnaHl     = 9,
+    kSnaDe     = 11,
+    kSnaBc     = 13,
+    kSnaIy     = 15,
+    kSnaIx     = 17,
+    kSnaIff2   = 19,
+    kSnaR      = 20,
+    kSnaAf     = 21,
+    kSnaSp     = 23,
+    kSnaIm     = 25,
+    kSnaBorder = 26,
+};
+static_assert(kSnaBorder + 1 == kSnaHead, "the SNA header is 27 bytes");
+constexpr uint8_t kSnaIff2Bit = 0x04u;
+
+// Регистры бейсика после сброса: HL' калькулятора, IY на системные
+// переменные, I ПЗУ 48, белый бордюр.
+constexpr uint16_t kCalcHl2    = 0x2758;
+constexpr uint16_t kSysvarsIy  = 0x5c3a;
+constexpr uint8_t kRomI        = 0x3f;
+constexpr uint8_t kWhiteBorder = 7;
+
+// Знак имени прописным (fold), для сравнения расширений.
+char up(char c) {
+    return static_cast<char>(fold(static_cast<uint8_t>(c)));
 }
 
 } // namespace
@@ -72,12 +84,12 @@ char lower(char c) {
 RunKind run_kind(const char* name, uint32_t size) {
     const char* const dot = std::strrchr(name, '.');
     if (dot == nullptr) return RunKind::None;
-    if (lower(dot[1]) == 's' && lower(dot[2]) == 'n' && lower(dot[3]) == 'a' && dot[4] == 0) {
+    if (up(dot[1]) == 'S' && up(dot[2]) == 'N' && up(dot[3]) == 'A' && dot[4] == 0) {
         if (size == kSna48Bytes) return RunKind::Sna48;
         if (size == kSna128Bytes || size == kSna128Bytes2) return RunKind::Sna128;
         return RunKind::None;
     }
-    if (dot[1] == '$' && lower(dot[2]) == 'c' && dot[3] == 0 && size > kHobetaHead) return RunKind::Code;
+    if (dot[1] == '$' && up(dot[2]) == 'C' && dot[3] == 0 && size > kHobetaHead) return RunKind::Code;
     return RunKind::None;
 }
 
@@ -91,36 +103,35 @@ bool RunPlan::push_pc(uint16_t sp, uint16_t pc, uint8_t port) {
     if (at < 0x4000u || at == 0xffffu) return false;
     pc_ = pc;
     add(RunSrc::Pc, 0, 2, at, port);
-    put_le16(regs_ + kSp, at);
+    put_le16(regs_ + RunReg::Sp, at);
     return true;
 }
 
-uint8_t RunPlan::open(RunKind kind, const uint8_t* head, const uint8_t* tail, uint32_t size, uint8_t port_7ffd) {
+page::Result RunPlan::open(RunKind kind, const uint8_t* head, const uint8_t* tail, uint32_t size, uint8_t port_7ffd) {
     clear();
-    std::memset(regs_, 0, sizeof(regs_));
     const bool locked = (port_7ffd & kPortLock) != 0;
     if (kind == RunKind::Code) return open_code(head, size, port_7ffd);
     if (kind != RunKind::Sna48 && kind != RunKind::Sna128) return page::Fail;
-    // Заголовок SNA: I, HL', DE', BC', AF', HL, DE, BC, IY, IX, IFF2
-    // (разряд 2), R, AF, SP, IM, бордюр.
-    regs_[kI] = head[0];
+    regs_[RunReg::I] = head[kSnaI];
     static constexpr struct {
-        uint32_t from, to;
-    } kWords[] = {{1, kHl2}, {3, kDe2}, {5, kBc2}, {7, kAf2}, {9, kHl}, {11, kDe}, {13, kBc}, {15, kIy}, {17, kIx}, {21, kAf}};
+        uint32_t from;
+        uint32_t to;
+    } kWords[] = {{kSnaHl2, RunReg::Hl2}, {kSnaDe2, RunReg::De2}, {kSnaBc2, RunReg::Bc2}, {kSnaAf2, RunReg::Af2}, {kSnaHl, RunReg::Hl},
+                  {kSnaDe, RunReg::De},   {kSnaBc, RunReg::Bc},   {kSnaIy, RunReg::Iy},   {kSnaIx, RunReg::Ix},   {kSnaAf, RunReg::Af}};
     for (const auto& w : kWords) {
         put_le16(regs_ + w.to, le16(head + w.from));
     }
-    regs_[kIff]       = (head[19] >> 2) & 1u;
-    regs_[kR]         = head[20];
-    const uint16_t sp = le16(head + 23);
-    regs_[kIm]        = head[25] & 3u;
-    regs_[kBorder]    = head[26] & 7u;
+    regs_[RunReg::Iff]    = (head[kSnaIff2] & kSnaIff2Bit) != 0 ? 1u : 0u;
+    regs_[RunReg::R]      = head[kSnaR];
+    const uint16_t sp     = le16(head + kSnaSp);
+    regs_[RunReg::Im]     = head[kSnaIm] & 3u;
+    regs_[RunReg::Border] = head[kSnaBorder] & 7u;
     if (kind == RunKind::Sna48) {
         // Адрес запуска уже на стеке программы. 7FFD - как у машины 48K.
         if (locked && (port_7ffd & kPortBanks & ~0x08u) != kPortRom48) return page::Locked;
         add(RunSrc::File, kSnaHead, 0xc000, 0x4000, kPortRom48);
-        put_le16(regs_ + kSp, sp);
-        regs_[kPort] = kPortRom48 | kPortLock;
+        put_le16(regs_ + RunReg::Sp, sp);
+        regs_[RunReg::Port] = kPortRom48 | kPortLock;
         return page::Ok;
     }
     // SNA 128K: за 48K - PC, 7FFD, флаг TR-DOS, затем банки по возрастанию,
@@ -139,15 +150,15 @@ uint8_t RunPlan::open(RunKind kind, const uint8_t* head, const uint8_t* tail, ui
         at += 0x4000;
     }
     if (at != size || !push_pc(sp, le16(tail), port(top))) return page::Fail;
-    regs_[kPort] = last;
+    regs_[RunReg::Port] = last;
     return page::Ok;
 }
 
 // Hobeta: имя, тип, адрес, длина, секторов, сумма; данные за 17 байтами.
-uint8_t RunPlan::open_code(const uint8_t* head, uint32_t size, uint8_t port_7ffd) {
+page::Result RunPlan::open_code(const uint8_t* head, uint32_t size, uint8_t port_7ffd) {
     if (size <= kHobetaHead || head[8] != 'C') return page::Fail;
     uint8_t port = 0;
-    if (const uint8_t r = basic_state(port_7ffd, port); r != page::Ok) return r;
+    if (const page::Result r = plan_basic_after_reset(port_7ffd, port); r != page::Ok) return r;
     const uint16_t start = le16(head + 9);
     const uint32_t avail = size - kHobetaHead;
     uint32_t len         = le16(head + 11);
@@ -161,58 +172,64 @@ uint8_t RunPlan::open_code(const uint8_t* head, uint32_t size, uint8_t port_7ffd
     }
     add(RunSrc::File, kHobetaHead, len, start, port);
     if (!push_pc(sp, start, port)) return page::Fail;
-    put_le16(regs_ + kBc, start); // как у USR
+    put_le16(regs_ + RunReg::Bc, start); // как у USR
     return page::Ok;
 }
 
 // Бейсик после сброса: образ переменных, регистры как в главном цикле. Ответ
 // - Ok или Locked; port - 7FFD на время кусков.
-uint8_t RunPlan::basic_state(uint8_t port_7ffd, uint8_t& port) {
+page::Result RunPlan::plan_basic_after_reset(uint8_t port_7ffd, uint8_t& port) {
     // При закрытом 7FFD ПЗУ остаётся как есть: годится только ПЗУ 48.
     const bool locked = (port_7ffd & kPortLock) != 0;
     if (locked && (port_7ffd & kPortRom48) == 0) return page::Locked;
     port = locked ? port_7ffd : kPortRom48;
     add(RunSrc::Sysvars, 0, kSysvarsLow, kVarsLow, port);
     add(RunSrc::Sysvars, kSysvarsLow, 0x100, 0xff00, port);
-    put_le16(regs_ + kHl2, 0x2758); // калькулятор бейсика
-    put_le16(regs_ + kIy, 0x5c3a);
-    regs_[kI]      = 0x3f;
-    regs_[kIm]     = 1;
-    regs_[kIff]    = 1;
-    regs_[kBorder] = 7;
-    regs_[kPort]   = port;
+    put_le16(regs_ + RunReg::Hl2, kCalcHl2);
+    put_le16(regs_ + RunReg::Iy, kSysvarsIy);
+    regs_[RunReg::I]      = kRomI;
+    regs_[RunReg::Im]     = 1;
+    regs_[RunReg::Iff]    = 1;
+    regs_[RunReg::Border] = kWhiteBorder;
+    regs_[RunReg::Port]   = port;
     return page::Ok;
 }
 
-uint8_t RunPlan::open_basic(const char* name, uint8_t port_7ffd) {
+page::Result RunPlan::open_basic(const char* name, uint8_t port_7ffd) {
     clear();
-    std::memset(regs_, 0, sizeof(regs_));
     const size_t n = std::strlen(name);
     if (n == 0 || n > 8 || sizeof(kTrdosRun) + n + 1 > sizeof(line_)) return page::Fail;
     uint8_t port = 0;
-    if (const uint8_t r = basic_state(port_7ffd, port); r != page::Ok) return r;
+    if (const page::Result r = plan_basic_after_reset(port_7ffd, port); r != page::Ok) return r;
     std::memcpy(line_, kTrdosRun, sizeof(kTrdosRun));
     std::copy_n(name, n, line_ + sizeof(kTrdosRun)); // строка бейсика: без нуля
     line_[sizeof(kTrdosRun) + n] = '"';
     line_len_                    = static_cast<uint8_t>(sizeof(kTrdosRun) + n + 1);
-    put_le16(regs_ + kSp, kBasicSp); // RETN снимает 0x12B4
+    put_le16(regs_ + RunReg::Sp, kBasicSp); // RETN снимает 0x12B4
     return page::Ok;
 }
+
+namespace {
+// Кусков на отрезок len: вверх до целого page::kRunChunk.
+int parts(uint32_t len) {
+    return static_cast<int>((len + page::kRunChunk - 1) / page::kRunChunk);
+}
+} // namespace
 
 int RunPlan::chunks() const {
     int n = 0;
     for (int s = 0; s < segs_; s++) {
-        n += static_cast<int>((seg_[s].len + page::kRunChunk - 1) / page::kRunChunk);
+        n += parts(seg_[s].len);
     }
     return n;
 }
 
 RunChunk RunPlan::chunk(int i) const {
     for (int s = 0; s < segs_; s++) {
-        const Seg& g     = seg_[s];
-        const auto parts = static_cast<int>((g.len + page::kRunChunk - 1) / page::kRunChunk);
-        if (i >= parts) {
-            i -= parts;
+        const Seg& g = seg_[s];
+        const int n  = parts(g.len);
+        if (i >= n) {
+            i -= n;
             continue;
         }
         const uint32_t off = static_cast<uint32_t>(i) * page::kRunChunk;
@@ -225,10 +242,14 @@ RunChunk RunPlan::chunk(int i) const {
 void RunPlan::fill(const RunChunk& c, uint8_t* dst) const {
     if (c.from == RunSrc::Sysvars) std::memcpy(dst, kSysvars + c.src, c.len);
     if (c.from == RunSrc::Pc) put_le16(dst, pc_);
-    if (c.from != RunSrc::Sysvars || c.dest != kVarsLow || line_len_ == 0) return;
-    // Строка редактора: команда, 0x0D, 0x80; рабочая область и стек
-    // калькулятора - за ней. ERR_SP - уровня главного цикла, как после
-    // выхода из редактора.
+    // Кусок переменных с kVarsLow несёт и строку редактора, если она есть.
+    if (c.from == RunSrc::Sysvars && c.dest == kVarsLow && line_len_ != 0) patch_editor_line(dst);
+}
+
+// Строка редактора в куске переменных dst (с kVarsLow): команда, 0x0D,
+// 0x80; рабочая область и стек калькулятора - за ней. ERR_SP - уровня
+// главного цикла, как после выхода из редактора.
+void RunPlan::patch_editor_line(uint8_t* dst) const {
     const auto at        = [dst](uint16_t a) { return dst + (a - kVarsLow); };
     const uint16_t eline = le16(at(kELine));
     const auto end       = static_cast<uint16_t>(eline + line_len_);

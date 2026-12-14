@@ -56,9 +56,9 @@ void test_roundtrip_exact() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t offset = packer.finish(psram);
-    CHECK(offset != memory::kPatternAllocFailed);
+    CHECK(offset != memory::kPsramAllocFailed);
 
-    codec::PatternReader reader(memory::psram_pattern_ptr(psram, offset), kRowCount, kChannelCount);
+    codec::PatternReader reader(memory::psram_track_ptr(psram, offset), kRowCount, kChannelCount);
     for (uint16_t r = 0; r < kRowCount; ++r) {
         std::vector<PatternCell> decoded(kChannelCount);
         reader.read_row(r, decoded.data());
@@ -100,8 +100,8 @@ void test_empty_rows_share_one_body_and_high_channels_roundtrip() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t offset = packer.finish(psram);
-    CHECK(offset != memory::kPatternAllocFailed);
-    const uint8_t* block = memory::psram_pattern_ptr(psram, offset);
+    CHECK(offset != memory::kPsramAllocFailed);
+    const uint8_t* block = memory::psram_track_ptr(psram, offset);
 
     auto row_offset           = [&](uint16_t r) { return static_cast<uint16_t>(block[2 + r * 2] | (block[3 + r * 2] << 8)); };
     const uint16_t empty_body = row_offset(1);
@@ -158,7 +158,7 @@ void test_packer_failure_branches() {
         CHECK(p.add_row(&a));
         CHECK(!p.add_row(&b)); // новая ячейка словаря не влезает
         CHECK(!p.ok());
-        CHECK_EQ(p.finish(psram), memory::kPatternAllocFailed);
+        CHECK_EQ(p.finish(psram), memory::kPsramAllocFailed);
     }
     {
         // Зона паттернов не тронута отказом: удачная упаковка встаёт с нуля.
@@ -197,8 +197,8 @@ void test_packer_rate_and_last_channel_roundtrip() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t off = p.finish(psram);
-    CHECK(off != memory::kPatternAllocFailed);
-    codec::PatternReader reader(memory::psram_pattern_ptr(psram, off), 3, kCh);
+    CHECK(off != memory::kPsramAllocFailed);
+    codec::PatternReader reader(memory::psram_track_ptr(psram, off), 3, kCh);
     for (uint16_t r = 0; r < 3; ++r) {
         std::vector<PatternCell> got(kCh);
         reader.read_row(r, got.data());
@@ -234,8 +234,8 @@ void test_dict_lookup_word_collisions_roundtrip() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     const uint32_t off = p.finish(psram);
-    CHECK(off != memory::kPatternAllocFailed);
-    codec::PatternReader reader(memory::psram_pattern_ptr(psram, off), kRows, kCh);
+    CHECK(off != memory::kPsramAllocFailed);
+    codec::PatternReader reader(memory::psram_track_ptr(psram, off), kRows, kCh);
     uint32_t bad = 0;
     std::vector<PatternCell> got(kCh);
     for (uint16_t r = 0; r < kRows; ++r) {
@@ -262,7 +262,7 @@ void test_cell_codec_instrument_9_bits() {
             c.instrument   = static_cast<uint16_t>(inst);
             c.note         = static_cast<uint8_t>(inst % 120);
             c.volume.type  = static_cast<VolumeColumnType>(vt);
-            c.volume.param = static_cast<uint8_t>(inst ^ 0x5A);
+            c.volume.param = static_cast<uint8_t>(inst ^ 0x5a);
             c.effect.type  = Effect::SetPanning;
             c.effect.param = static_cast<uint8_t>(inst * 7);
             uint8_t enc[codec::kEncodedCellBytes];

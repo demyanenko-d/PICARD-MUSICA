@@ -43,6 +43,8 @@ DIR_DATA  .equ  0xC002
 DIR_FIRST .equ  0xC004
 DIR_INDEX .equ  0xFFFE
 
+        .include "fw_ports.inc"
+
         .area   _DATA
 
 _fat_dir_count::.ds     2       ; сколько записей уложилось
@@ -85,7 +87,7 @@ fdl_next:
 
         ;; Метку тома пропускаем, "." и ".." оставляем навигатору.
         ld      a, (_fat_ent_attr)
-        and     #0x08
+        and     #ATTR_VOLUME
         jr      nz, fdl_next
 
         call    fdl_put
@@ -114,7 +116,7 @@ fdl_hook:
 fdl_put:
         ;; Длина записи: 9 байт полей и имя с нулём.
         ld      hl, #_fat_ent_name
-        ld      bc, #9
+        ld      bc, #FAT_ENT_HDR
 fdp_len:
         ld      a, (hl)
         inc     hl
@@ -191,7 +193,7 @@ fdg_ok:
 
         ;; Поля, затем имя до нуля.
         ld      de, #_fat_ent_attr
-        ld      bc, #9
+        ld      bc, #FAT_ENT_HDR
         ldir
 fdg_name:
         ld      a, (hl)

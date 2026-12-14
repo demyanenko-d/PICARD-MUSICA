@@ -5,9 +5,9 @@
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
+#include "util/saturate.h"
 
 #include "core/voice/engine_defs.h"
-#include "core/saturate.h"
 
 namespace soundsinth::engine {
 
@@ -19,9 +19,13 @@ constexpr int32_t kQ24Limit  = 2147483000; // предел коэффициен�
 constexpr float kTwoPi       = 6.283185307f;
 constexpr float kMinCutoffHz = 120.0f;
 constexpr float kMaxCutoffHz = 20000.0f;
-// Срез с огибающей на шкале 0..254 (co * (env + 256) / 256): 254 и выше без
-// резонанса - фильтра нет.
-constexpr int32_t kCutoffOpen = 254;
+// Огибающая среза env - от -kFilterEnvNeutral до kFilterEnvNeutral (256 -
+// нейтраль); на шкале среза она смещена в 0..512: env + kEnvOffset.
+constexpr int32_t kEnvOffset = 256;
+// Срез с огибающей на шкале 0..254 (co * (env + kEnvOffset) / kEnvScaleDiv):
+// 254 и выше без резонанса - фильтра нет.
+constexpr int32_t kEnvScaleDiv = 256;
+constexpr int32_t kCutoffOpen  = 254;
 // Верх шкалы SF2 (13500 центов): выше него без резонанса фильтр не считается,
 // как у эталонного синтезатора. У .mid шкала 16 делений на октаву, и срезы
 // банка сплошь выше этой границы: без неё на SWARS.MID с SGM фильтр стоит на
@@ -38,6 +42,10 @@ float cutoff_to_hz(float raw, float units_per_octave) {
 // фильтр может разогнаться, и без ограничения обратная связь уходит
 // вразнос.
 constexpr int32_t kStateClip = 32768 * 2 * kPreamp;
+
+SOUNDSINTH_ALWAYS_INLINE int32_t clip_state(int32_t v) {
+    return (v > kStateClip) ? kStateClip : ((v < -kStateClip) ? -kStateClip : v);
+}
 
 // Таблицы для filter_compute: pow() на Cortex-M33 программный, сотни
 // тактов, а нужен на каждый голос с фильтром каждый тик. Заполняются тем же
@@ -56,7 +64,7 @@ struct FilterTables {
         }
     }
 };
-FilterTables g_filter_tables;
+FilterTables s_filter_tables;
 
 int32_t to_q24(float v) {
     const float scaled = v * static_cast<float>(1 << kPrecision);
@@ -68,15 +76,15 @@ int32_t to_q24(float v) {
 } // namespace
 
 void filter_prepare(uint8_t units_per_octave) {
-    if (units_per_octave == 0 || g_filter_tables.units == units_per_octave) return;
-    g_filter_tables.units = 0;
+    if (units_per_octave == 0 || s_filter_tables.units == units_per_octave) return;
+    s_filter_tables.units = 0;
     for (uint32_t i = 0; i < kFilterParamSteps; ++i) {
         // Нейтраль - 256, а не 0: env_modifier = raw_env * 8 - 256, и
         // "огибающей нет" даёт +256. Поэтому co * (256 + 256).
-        const float raw                 = static_cast<float>(i) * 512.0f;
-        g_filter_tables.freq_neutral[i] = cutoff_to_hz(raw, static_cast<float>(units_per_octave));
+        const float raw                 = static_cast<float>(i) * static_cast<float>(kFilterEnvNeutral + kEnvOffset);
+        s_filter_tables.freq_neutral[i] = cutoff_to_hz(raw, static_cast<float>(units_per_octave));
     }
-    g_filter_tables.units = units_per_octave;
+    s_filter_tables.units = units_per_octave;
 }
 
 FilterCoeffs filter_compute(uint8_t cutoff, uint8_t resonance, int32_t env_modifier, uint8_t units_per_octave, bool sf2_response) {
@@ -85,30 +93,30 @@ FilterCoeffs filter_compute(uint8_t cutoff, uint8_t resonance, int32_t env_modif
     int32_t co = cutoff;
     if (co > 127) co = 127;
     int32_t res = resonance & 0x7fu;
-    if (env_modifier < -256) env_modifier = -256;
-    if (env_modifier > 256) env_modifier = 256;
+    if (env_modifier < -kFilterEnvNeutral) env_modifier = -kFilterEnvNeutral;
+    if (env_modifier > kFilterEnvNeutral) env_modifier = kFilterEnvNeutral;
 
     // Фильтр выключен, когда срез открыт и резонанса нет. Шкала здесь другая,
     // чем у перевода в герцы: делится на 256, диапазон 0..254.
-    const int32_t computed_cutoff = co * (env_modifier + 256) / 256;
+    const int32_t computed_cutoff = co * (env_modifier + kEnvOffset) / kEnvScaleDiv;
     if (res == 0 && computed_cutoff >= kCutoffOpen) {
         return out; // active == false
     }
 
     // Резонанс в децибелах: 0..127 -> 0..-24 дБ демпфирования. По таблице
     // (FilterTables).
-    const float dmpfac = g_filter_tables.dmpfac[res];
+    const float dmpfac = s_filter_tables.dmpfac[res];
 
     // Срез в герцы, делитель units_per_octave * 512: у IT (24) потолок около
     // 5 кГц - так в формате.
-    const float raw = static_cast<float>(co) * static_cast<float>(env_modifier + 256);
+    const float raw = static_cast<float>(co) * static_cast<float>(env_modifier + kEnvOffset);
     // Огибающей фильтра у большинства инструментов нет, env_modifier
     // держит нейтраль 256, и raw зависит только от co (0..127) - таблица
     // шкалы песни покрывает этот случай точно. С огибающей или с другой
     // шкалой - pow.
     float freq;
-    if (env_modifier == 256 && units_per_octave == g_filter_tables.units) {
-        freq = g_filter_tables.freq_neutral[co];
+    if (env_modifier == kFilterEnvNeutral && units_per_octave == s_filter_tables.units) {
+        freq = s_filter_tables.freq_neutral[co];
     } else {
         freq = cutoff_to_hz(raw, static_cast<float>(units_per_octave));
     }
@@ -183,7 +191,7 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
     // Насыщение y1 в цикле не считается - это тождество: в конце итерации
     // y1 = y0, поэтому y1 на шаге i - это y0 шага i-1, его насыщение уже
     // посчитано. Готовое значение переносится вперёд.
-    int32_t y1c = (y1 > kStateClip) ? kStateClip : ((y1 < -kStateClip) ? -kStateClip : y1);
+    int32_t y1c = clip_state(y1);
 
     // По указателю, а не по индексу: у варианта kFir121 иначе не хватает
     // регистров, и a0, b1 перечитываются со стека на каждом отсчёте.
@@ -200,7 +208,7 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
             in = static_cast<int32_t>(*samples) * kPreamp;
         }
 
-        const int32_t y0c = (y0 > kStateClip) ? kStateClip : ((y0 < -kStateClip) ? -kStateClip : y0);
+        const int32_t y0c = clip_state(y0);
 
         // Сначала округление и слагаемые, не зависящие от прошлого выхода,
         // y0c * b0 - последним: на цепочке рекурсии остаётся одно умножение с
@@ -217,7 +225,7 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
         // входного, и значение иначе заворачивается в другой знак. Прижим - от
         // уже поделённого: деление усекает к нулю, а сдвиг без поправки знака
         // дал бы у отрицательных на единицу меньше.
-        *samples = static_cast<int16_t>(sat_s16(val / kPreamp));
+        *samples = static_cast<int16_t>(util::sat_s16(val / kPreamp));
     }
 
     s.y0 = y0;

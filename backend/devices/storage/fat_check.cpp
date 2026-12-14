@@ -11,8 +11,6 @@
 namespace devices::storage {
 namespace {
 
-constexpr uint32_t kSector = hal::kSectorBytes;
-
 using util::le16;
 using util::le32;
 using util::put_le32;
@@ -46,11 +44,11 @@ bool fat_volume_open(const hal::SectorIo& io, uint8_t* sector, FatVolume& v) {
     const uint32_t root_ents = le16(sector + kBpbRootEntries);
     const uint32_t total     = le16(sector + kBpbTotal16) != 0 ? le16(sector + kBpbTotal16) : le32(sector + kBpbTotal32);
     const uint32_t fat_size  = le16(sector + kBpbFatSize16) != 0 ? le16(sector + kBpbFatSize16) : le32(sector + kBpbFatSize32);
-    const uint32_t root_secs = (root_ents * 32u + kSector - 1u) / kSector;
+    const uint32_t root_secs = (root_ents * 32u + hal::kSectorBytes - 1u) / hal::kSectorBytes;
     const uint32_t meta      = reserved + fats * fat_size + root_secs;
     if (fat_size == 0 || total <= meta) return false;
     v.clusters      = (total - meta) / spc;
-    v.cluster_bytes = spc * kSector;
+    v.cluster_bytes = spc * hal::kSectorBytes;
     v.fat_count     = static_cast<uint8_t>(fats);
     v.fat_lba       = v.part_lba + reserved;
     v.fat_size      = fat_size;
@@ -60,7 +58,7 @@ bool fat_volume_open(const hal::SectorIo& io, uint8_t* sector, FatVolume& v) {
     // Записей в таблице - номера 0..clusters+1.
     const uint32_t entries = v.clusters + 2u;
     const uint32_t bytes   = v.fat_bits == 32 ? entries * 4u : v.fat_bits == 16 ? entries * 2u : (entries * 3u + 1u) / 2u;
-    v.fat_sectors          = (bytes + kSector - 1u) / kSector;
+    v.fat_sectors          = (bytes + hal::kSectorBytes - 1u) / hal::kSectorBytes;
     if (v.fat_sectors > fat_size) v.fat_sectors = fat_size;
     if (v.fat_bits == 32) {
         copy_label(v.label, sector + kBpbLabel32);
@@ -85,12 +83,12 @@ void fat_check_begin(FatCheck& c) {
 bool fat_check_step(const hal::SectorIo& io, const FatVolume& v, FatCheck& c, uint8_t* buf, uint32_t run) {
     if (v.fat_bits == 12 || c.io_error) return false;
     const bool wide       = v.fat_bits == 32;
-    const uint32_t per    = wide ? kSector / 4u : kSector / 2u;
+    const uint32_t per    = wide ? hal::kSectorBytes / 4u : hal::kSectorBytes / 2u;
     const uint32_t last   = v.clusters + 1u;
-    const uint32_t bad    = wide ? 0x0ffffff7u : 0xfff7u;
-    const uint32_t eoc    = wide ? 0x0ffffff8u : 0xfff8u;
+    const uint32_t bad    = wide ? kFat32Bad : kFat16Bad;
+    const uint32_t eoc    = wide ? kFat32Eoc : kFat16Eoc;
     uint8_t* const first  = buf;
-    uint8_t* const second = buf + kSector;
+    uint8_t* const second = buf + hal::kSectorBytes;
     for (uint32_t n = 0; n < run && c.sector < v.fat_sectors; ++n, ++c.sector) {
         if (!io.read(io.user, v.fat_lba + c.sector, first)) {
             c.io_error = true;
@@ -101,14 +99,14 @@ bool fat_check_step(const hal::SectorIo& io, const FatVolume& v, FatCheck& c, ui
                 c.io_error = true;
                 return false;
             }
-            if (std::memcmp(first, second, kSector) != 0) ++c.copies_differ;
+            if (std::memcmp(first, second, hal::kSectorBytes) != 0) ++c.copies_differ;
         }
         for (uint32_t e = 0; e < per; ++e) {
             const uint32_t idx = c.sector * per + e;
             if (idx > last) break;
-            const uint32_t val = wide ? le32(first + e * 4u) & 0x0fffffffu : le16(first + e * 2u);
+            const uint32_t val = wide ? le32(first + e * 4u) & kFat32Mask : le16(first + e * 2u);
             if (idx == 1) {
-                c.dirty = (val & (wide ? 0x08000000u : 0x8000u)) == 0;
+                c.dirty = (val & (wide ? kFat32Clean : kFat16Clean)) == 0;
                 continue;
             }
             if (idx < 2) continue;
@@ -134,7 +132,7 @@ bool fat_fsinfo_next_wrong(const FatVolume& v, const FatCheck& c) {
     if (v.fsinfo_lba == 0 || c.first_free == kFatNoValue) return false;
     const uint32_t n = v.fsinfo_next;
     if (n < 2u || n > v.clusters + 1u || c.free_after_hint == kFatNoValue) return true;
-    const uint32_t per = v.fat_bits == 32 ? kSector / 4u : kSector / 2u;
+    const uint32_t per = v.fat_bits == 32 ? hal::kSectorBytes / 4u : hal::kSectorBytes / 2u;
     return c.free_after_hint - n > kHintSectors * per;
 }
 

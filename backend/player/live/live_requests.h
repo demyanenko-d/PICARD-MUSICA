@@ -44,10 +44,10 @@ public:
     }
 
     // Читатель (загрузка). false - кольцо пусто.
-    bool pop(uint16_t& sample_index) {
+    bool pop(uint16_t& sample_index_out) {
         const uint32_t r = read_.load(std::memory_order_relaxed);
         if (r == write_.load(std::memory_order_acquire)) return false;
-        sample_index = ring_[r & (kLiveRequestCapacity - 1)];
+        sample_index_out = ring_[r & (kLiveRequestCapacity - 1)];
         read_.store(r + 1, std::memory_order_release);
         return true;
     }

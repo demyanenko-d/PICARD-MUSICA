@@ -8,7 +8,7 @@
 
 #include "devices/hid/report_map.h"
 
-#include "usb_host.h"
+#include "usb/usb_host.h"
 
 namespace rp2350::usb {
 
@@ -67,7 +67,7 @@ void pad_report(uint8_t slot, const devices::hid::ReportMap& map, const uint8_t*
 // Органы карты геймпада - редактору профилей.
 void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap& map);
 // Блок редактора в начале блока копий HID.
-uint32_t pad_diag_bytes();
+inline constexpr uint32_t kPadDiagBytes = 64; // sizeof проверяется в usb_pad.cpp
 void pad_diag_attach(void* mem);
 
 } // namespace rp2350::usb

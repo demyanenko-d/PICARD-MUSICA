@@ -22,6 +22,12 @@ using soundsinth::chips::kBlepTaps;
 std::atomic<uint32_t> s_word{0};
 
 constexpr uint32_t kOn = 1u << 31;
+// Поля слова: сигнал - младший байт, частота, уровень, каналы (4 разряда).
+constexpr uint32_t kToneFreqLsb     = 8;
+constexpr uint32_t kToneLevelLsb    = 16;
+constexpr uint32_t kToneChannelsLsb = 24;
+constexpr uint32_t kToneByteMask    = 0xffu;
+constexpr uint32_t kToneChannelMask = 0x0fu;
 
 // Отсчёты считаются порциями: строка разностей ступенек - на стеке рендера,
 // в .bss только её хвост.
@@ -39,7 +45,8 @@ static_assert((1u << kFracBits) == kBlepPhases * 256u, "fraction bits = table ph
 constexpr uint32_t kSweepStep = 64;
 
 uint32_t pack(bool on, const ToneParams& p) {
-    return (on ? kOn : 0u) | static_cast<uint32_t>(p.signal) | (uint32_t{p.freq} << 8) | (uint32_t{p.level} << 16) | (static_cast<uint32_t>(p.channels) << 24);
+    return (on ? kOn : 0u) | static_cast<uint32_t>(p.signal) | (uint32_t{p.freq} << kToneFreqLsb) | (uint32_t{p.level} << kToneLevelLsb) |
+           (static_cast<uint32_t>(p.channels) << kToneChannelsLsb);
 }
 
 // Состояние - только задачи рендера.
@@ -68,10 +75,10 @@ void restart(uint32_t word) {
     Gen& g              = s_gen;
     g                   = Gen{};
     g.word              = word;
-    g.signal            = static_cast<ToneSignal>(word & 0xffu);
-    const uint8_t freq  = static_cast<uint8_t>((word >> 8) & 0xffu);
-    const uint8_t level = static_cast<uint8_t>((word >> 16) & 0xffu);
-    g.channels          = static_cast<ToneChannels>((word >> 24) & 0x0fu);
+    g.signal            = static_cast<ToneSignal>(word & kToneByteMask);
+    const uint8_t freq  = static_cast<uint8_t>((word >> kToneFreqLsb) & kToneByteMask);
+    const uint8_t level = static_cast<uint8_t>((word >> kToneLevelLsb) & kToneByteMask);
+    g.channels          = static_cast<ToneChannels>((word >> kToneChannelsLsb) & kToneChannelMask);
     g.peak              = test_tone_peak(level);
     g.amp               = static_cast<float>(g.peak);
     // Шаг фазы целым счётом: частота точна до 2^-32 периода на отсчёт.

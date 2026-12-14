@@ -58,20 +58,20 @@ Bytes module() {
     b[98]  = 0x20; // один чип
     b[100] = 3;    // скорость
     b[201] = 0;    // позиция: паттерн 0
-    b[202] = 0xFF;
+    b[202] = 0xff;
     put16(b, 103, 203);
     const uint32_t pat = 203, a = pat + 6, bb = a + 3, c = bb + 5, smp = c + 1, orn = smp + 6;
     b.resize(orn + 3, 0);
     put16(b, pat, a);
     put16(b, pat + 2, bb);
     put16(b, pat + 4, c);
-    const uint8_t chan_a[] = {0xD1, 0x80, 0x00};
-    const uint8_t chan_b[] = {0xB2, 0x00, 0x10, 0xD1, 0x80};
+    const uint8_t chan_a[] = {0xd1, 0x80, 0x00};
+    const uint8_t chan_b[] = {0xb2, 0x00, 0x10, 0xd1, 0x80};
     std::memcpy(b.data() + a, chan_a, sizeof(chan_a));
     std::memcpy(b.data() + bb, chan_b, sizeof(chan_b));
-    b[c] = 0xD0;
+    b[c] = 0xd0;
     // Сэмпл 1: строка - уровень 15, тон есть, шума нет, огибающая разрешена.
-    const uint8_t sample[] = {0, 1, 0x00, 0x8F, 0x00, 0x00};
+    const uint8_t sample[] = {0, 1, 0x00, 0x8f, 0x00, 0x00};
     std::memcpy(b.data() + smp, sample, sizeof(sample));
     put16(b, 105 + 2, smp);
     const uint8_t ornament[] = {0, 1, 0};
@@ -120,7 +120,7 @@ void test_frames() {
     CHECK_EQ(r[0].r[2] | r[0].r[3] << 8, static_cast<int>(c5));
     CHECK_EQ(r[0].r[7], 0x18); // шум A и B выключен, тон включён
     CHECK_EQ(r[0].r[8], 15);
-    CHECK_EQ(r[0].r[9], 0x1F); // B под огибающей
+    CHECK_EQ(r[0].r[9], 0x1f); // B под огибающей
     CHECK_EQ(r[0].r[10], 0);   // C молчит
     CHECK(r[0].env && r[0].r[13] == 1);
     CHECK_EQ(r[0].r[11], 0x10);
@@ -149,6 +149,12 @@ void test_hot_window() {
     CHECK(scratch_take(scratch, Scratch::Unpack, 32) != nullptr && !arena_hold_top(a, 64));
     scratch_leave(scratch, Scratch::Unpack);
     CHECK(arena_hold_top(a, 64));
+    // Новый пул забывает удержанный верх прежнего.
+    arena_init(a, pool, sizeof(pool));
+    CHECK(a.held == 0 && a.capacity == sizeof(pool));
+    // Огромный размер не переполняет проверку границы.
+    CHECK(arena_alloc(a, 16, 1) != nullptr);
+    CHECK(arena_alloc(a, ~static_cast<size_t>(0) - 8u, 1) == nullptr && a.offset == 16);
 }
 
 void test_pair_and_log() {
@@ -184,24 +190,24 @@ void test_pair_and_log() {
 // (октава 2), огибающая 0x96; каналы 1-5 пусты. Сэмпл: префикс 0x06 - пять
 // строк следующей строки тона (тон и шум), уровни 05..01, затем конец.
 Bytes etracker() {
-    Bytes b(0x1E, 0);
+    Bytes b(0x1e, 0);
     std::memcpy(b.data() + 10, "ETracker (C) BY ESI.", 20);
     auto at              = [&b]() { return static_cast<uint32_t>(b.size()); };
     auto add             = [&b](std::initializer_list<uint8_t> v) { b.insert(b.end(), v.begin(), v.end()); };
     const uint32_t chan0 = at();
-    add({0x52, 0x72 + 24, 0x22, 0xD2, 0x51});
+    add({0x52, 0x72 + 24, 0x22, 0xd2, 0x51});
     const uint32_t empty = at();
-    add({0xD2, 0x51});
+    add({0xd2, 0x51});
     const uint32_t sample = at();
-    add({0x06, 0x31, 0x00, 0x05, 0x04, 0x03, 0x02, 0x01, 0xFC});
+    add({0x06, 0x31, 0x00, 0x05, 0x04, 0x03, 0x02, 0x01, 0xfc});
     const uint32_t samples = at();
     add({static_cast<uint8_t>(sample), static_cast<uint8_t>(sample >> 8)});
     const uint32_t orns = at();
     add({0, 0});
     const uint32_t decode = at();
-    add({0xF0, 0x00});
+    add({0xf0, 0x00});
     const uint32_t positions = at();
-    add({0x00, 0xFF});
+    add({0x00, 0xff});
     const uint32_t patterns = at();
     for (uint32_t c = 0; c < 6; ++c) {
         const uint32_t o = c == 0 ? chan0 : empty;
@@ -221,7 +227,7 @@ void test_etracker() {
     const uint32_t n = static_cast<uint32_t>(m.size());
     CHECK_EQ(soundsinth::chiptune::ETracker::sniff(m.data(), n, n), 0);
     Bytes song(soundsinth::chiptune::ETracker::kCompiledAt, 0);
-    const uint8_t replayer[] = {0x21, 0xB3, 0x84, 0xC3, 0xEF, 0x83};
+    const uint8_t replayer[] = {0x21, 0xb3, 0x84, 0xc3, 0xef, 0x83};
     std::memcpy(song.data(), replayer, sizeof(replayer));
     song.insert(song.end(), m.begin(), m.end());
     const uint32_t sn = static_cast<uint32_t>(song.size());
@@ -238,7 +244,7 @@ void test_etracker() {
     CHECK_EQ(r.r[0x14], 0x01);
     CHECK_EQ(r.r[0x15], 0x01);
     CHECK_EQ(r.r[0x18], 0x96);
-    CHECK_EQ(r.r[0x1C], 0x01);
+    CHECK_EQ(r.r[0x1c], 0x01);
     for (uint8_t level = 4; level >= 1; --level) {
         p.frame(r);
         CHECK_EQ(r.r[0x00], level);
@@ -277,19 +283,19 @@ struct TfmLog {
 // TFD: кадр 0 - частота и ключ канала 0 чипа 0, кадр 1 - запись во второй
 // чип, затем пустые кадры; 150 маркеров - 149 кадров (последний не играется).
 void test_tfd() {
-    Bytes b = {'T', 'F', 'M', 'D', 0, 0, 0, 0xFF, 0xA4, 0x22, 0xA0, 0x69, 0x28, 0xF0, 0xFF, 0xFD, 0xA4, 0x11};
+    Bytes b = {'T', 'F', 'M', 'D', 0, 0, 0, 0xff, 0xa4, 0x22, 0xa0, 0x69, 0x28, 0xf0, 0xff, 0xfd, 0xa4, 0x11};
     for (uint32_t i = 0; i < 148; ++i)
-        b.push_back(0xFF);
-    b.push_back(0xFB);
+        b.push_back(0xff);
+    b.push_back(0xfb);
     static soundsinth::chiptune::Tfd p;
     CHECK(p.open(b.data(), static_cast<uint32_t>(b.size())));
     TfmLog log;
     const soundsinth::chiptune::TfmSink sink{&log, &TfmLog::put};
     p.frame(sink);
-    CHECK(log.w == std::vector<uint32_t>({0x00A422u, 0x00A069u, 0x0028F0u}));
+    CHECK(log.w == std::vector<uint32_t>({0x00a422u, 0x00a069u, 0x0028f0u}));
     log.w.clear();
     p.frame(sink);
-    CHECK(log.w == std::vector<uint32_t>({0x01A411u}));
+    CHECK(log.w == std::vector<uint32_t>({0x01a411u}));
     for (uint32_t i = 2; i < 149; ++i)
         p.frame(sink);
     CHECK_EQ(p.loops(), 0u);
@@ -308,13 +314,13 @@ void test_tfc() {
     b[9] = 50;
     b.insert(b.end(), {'T', 0, 'A', 0, 0});
     const uint32_t ch0 = static_cast<uint32_t>(b.size());
-    b.insert(b.end(), {0x00, 0x81, 0x22, 0x69, 0xFE, 0x7F});
+    b.insert(b.end(), {0x00, 0x81, 0x22, 0x69, 0xfe, 0x7f});
     const uint32_t ch3 = static_cast<uint32_t>(b.size());
-    b.insert(b.end(), {0x80, 0x7F});
+    b.insert(b.end(), {0x80, 0x7f});
     put16(b, 10, ch0);
     put16(b, 16, ch3);
     while (b.size() < 43)
-        b.push_back(0x7F);
+        b.push_back(0x7f);
     static soundsinth::chiptune::Tfc p;
     CHECK(p.open(b.data(), static_cast<uint32_t>(b.size())));
     CHECK_EQ(p.rate(), 50u);
@@ -322,10 +328,10 @@ void test_tfc() {
     TfmLog log;
     const soundsinth::chiptune::TfmSink sink{&log, &TfmLog::put};
     p.frame(sink);
-    CHECK(log.w == std::vector<uint32_t>({0x012804u, 0x0128F4u}));
+    CHECK(log.w == std::vector<uint32_t>({0x012804u, 0x0128f4u}));
     log.w.clear();
     p.frame(sink);
-    CHECK(log.w == std::vector<uint32_t>({0x002800u, 0x00A422u, 0x00A069u, 0x0028F0u}));
+    CHECK(log.w == std::vector<uint32_t>({0x002800u, 0x00a422u, 0x00a069u, 0x0028f0u}));
     log.w.clear();
     p.frame(sink);
     p.frame(sink);
@@ -356,7 +362,7 @@ void test_tfc() {
 // проигрывателя. Без поиска файл не модуль, с поиском - модуль за кодом;
 // файл без модуля - отказ без причины.
 void test_search() {
-    Bytes f(300, 0xC3);
+    Bytes f(300, 0xc3);
     const char decoy[] = "ProTracker 3.x player";
     f.insert(f.begin() + 100, decoy, decoy + sizeof(decoy) - 1);
     const Bytes code = f, m = module();
@@ -387,7 +393,7 @@ void test_search() {
 // потока, шесть последних байт. Биты: 1 | 0 00 111 | 0 11 00 0 0 0001111 -
 // слова 0x8EC0 и 0x7800; слово берётся, как кончилось прежнее.
 void test_hrust1() {
-    const uint8_t block[] = {'H', 'R', 9, 0, 18, 0, '1', '2', '3', '4', '5', '6', 0xC0, 0x8E, 'A', 'B', 0x00, 0x78};
+    const uint8_t block[] = {'H', 'R', 9, 0, 18, 0, '1', '2', '3', '4', '5', '6', 0xc0, 0x8e, 'A', 'B', 0x00, 0x78};
     static uint8_t out[soundsinth::chiptune::kUnpackMax];
     const char* name = nullptr;
     CHECK_EQ(soundsinth::chiptune::unpack(block, sizeof(block), out, &name), 9u);
@@ -404,7 +410,7 @@ void test_hrust1() {
 // 0 0 1 11 00, слово 0x3800; пять последних байт. Блок переносится вперёд:
 // поток с адреса Src.
 void test_msp() {
-    const uint8_t block[] = {'M', 'S', 'P', 'k', 0x0B, 0x80, 0x00, 0x80, 0, 0, 7, 0, 0, 0, 0x00, 0x38, 'A', 'B', 0xFF, '1', '2', '3', '4', '5'};
+    const uint8_t block[] = {'M', 'S', 'P', 'k', 0x0b, 0x80, 0x00, 0x80, 0, 0, 7, 0, 0, 0, 0x00, 0x38, 'A', 'B', 0xff, '1', '2', '3', '4', '5'};
     uint8_t ok[sizeof(block)];
     std::memcpy(ok, block, sizeof(block));
     ok[1] = 's'; // подпись "MsPk"
@@ -422,16 +428,16 @@ void test_msp() {
 // первого байта потока; литералы "AB", три 'C', копия трёх байт на 5 назад,
 // конец, хвост 'Z' как есть.
 void test_lzs() {
-    const uint8_t code[]   = {0xCD, 0,    0,    0,    0xED, 0x73, 0,    0,    0x21, 0,    0,    0x11, 0,    0,    0x01, 0,    0,    0xD5, 0xED,
-                              0xB0, 0x21, 0,    0,    0x11, 0,    0,    0x01, 0,    0,    0xC9, 0xED, 0,    0x21, 0,    0,    0x11, 0,    0,
-                              0x06, 0,    0x7E, 0xCB, 0x7F, 0x20, 0x1D, 0xE6, 0,    0x47, 0xED, 0x6F, 0xC6, 0,    0x4F, 0x23, 0x7B, 0x96, 0x23,
-                              0xF9, 0x66, 0x6F, 0x7A, 0x98, 0x44, 0x67, 0x78, 0x06, 0,    0xED, 0xB0, 0x60, 0x69, 0x39, 0x18, 0xDF};
-    const uint8_t stream[] = {0x82, 'A', 'B', 0xC0, 'C', 0x00, 0x05, 0x80, 'Z'};
+    const uint8_t code[]   = {0xcd, 0,    0,    0,    0xed, 0x73, 0,    0,    0x21, 0,    0,    0x11, 0,    0,    0x01, 0,    0,    0xd5, 0xed,
+                              0xb0, 0x21, 0,    0,    0x11, 0,    0,    0x01, 0,    0,    0xc9, 0xed, 0,    0x21, 0,    0,    0x11, 0,    0,
+                              0x06, 0,    0x7e, 0xcb, 0x7f, 0x20, 0x1d, 0xe6, 0,    0x47, 0xed, 0x6f, 0xc6, 0,    0x4f, 0x23, 0x7b, 0x96, 0x23,
+                              0xf9, 0x66, 0x6f, 0x7a, 0x98, 0x44, 0x67, 0x78, 0x06, 0,    0xed, 0xb0, 0x60, 0x69, 0x39, 0x18, 0xdf};
+    const uint8_t stream[] = {0x82, 'A', 'B', 0xc0, 'C', 0x00, 0x05, 0x80, 'Z'};
     Bytes b(0x82, 0);
     std::memcpy(b.data(), code, sizeof(code));
     b[0x18] = 0x00, b[0x19] = 0x60; // куда переносится
-    b[0x1B] = sizeof(stream), b[0x1C] = 0;
-    b[0x1F] = 0xB0;                 // ldir
+    b[0x1b] = sizeof(stream), b[0x1c] = 0;
+    b[0x1f] = 0xb0;                 // ldir
     b[0x21] = 0x00, b[0x22] = 0x60; // первый байт потока
     b.insert(b.end(), stream, stream + sizeof(stream));
     static uint8_t out[soundsinth::chiptune::kUnpackMax];
@@ -455,11 +461,11 @@ Bytes pt2_module() {
     m[67]                 = 156; // орнамент 0
     m[99]                 = 133; // таблица паттернов = конец заголовка
     m[131]                = 0;
-    m[132]                = 0xFF;
+    m[132]                = 0xff;
     const uint8_t table[] = {139, 0, 146, 0, 146, 0};
-    const uint8_t a[]     = {0xE1, 0x80 + 48, 0x70, 0x70, 0x70, 0x70, 0x00};
+    const uint8_t a[]     = {0xe1, 0x80 + 48, 0x70, 0x70, 0x70, 0x70, 0x00};
     const uint8_t bc[]    = {0x24, 0x70}; // ячейка и пропуск 4 строк
-    const uint8_t smp[]   = {2, 0, 0x01, 0xF0, 0, 0x01, 0xF0, 0};
+    const uint8_t smp[]   = {2, 0, 0x01, 0xf0, 0, 0x01, 0xf0, 0};
     const uint8_t orn[]   = {1, 0, 0};
     std::memcpy(&m[133], table, sizeof(table));
     std::memcpy(&m[139], a, sizeof(a));
@@ -477,13 +483,13 @@ Bytes stc_module() {
     std::memcpy(&m[0], head, sizeof(head));
     m[27] = 1;
     for (uint32_t i = 0; i < 32; ++i) {
-        m[28 + 3 * i] = 0x0F; // громкость 15
+        m[28 + 3 * i] = 0x0f; // громкость 15
         m[29 + 3 * i] = 0x80; // шум выключен
     }
     const uint8_t pos[]   = {0, 1, 0};
-    const uint8_t table[] = {1, 170, 0, 177, 0, 177, 0, 0xFF};
-    const uint8_t a[]     = {0x61, 48, 0x81, 0x81, 0x81, 0x81, 0xFF};
-    const uint8_t bc[]    = {0xA5, 0x81}; // пропуск 4 строк и пустая ячейка
+    const uint8_t table[] = {1, 170, 0, 177, 0, 177, 0, 0xff};
+    const uint8_t a[]     = {0x61, 48, 0x81, 0x81, 0x81, 0x81, 0xff};
+    const uint8_t bc[]    = {0xa5, 0x81}; // пропуск 4 строк и пустая ячейка
     std::memcpy(&m[126], pos, sizeof(pos));
     std::memcpy(&m[162], table, sizeof(table));
     std::memcpy(&m[170], a, sizeof(a));
@@ -525,7 +531,7 @@ void test_pt2_stc() {
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
     for (const Bytes* m : {&p2, &st}) {
-        Bytes f(200, 0xC3);
+        Bytes f(200, 0xc3);
         f.insert(f.end(), m->begin(), m->end());
         soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         soundsinth::chiptune::Track t;
@@ -545,7 +551,7 @@ void test_pt2_stc() {
 Bytes st1_module() {
     Bytes m(3585, 0);
     for (uint32_t i = 0; i < 32; ++i) {
-        m[i]      = 0x0F;
+        m[i]      = 0x0f;
         m[32 + i] = 0x80;
     }
     for (uint32_t i = 0; i < 256; ++i) {
@@ -565,20 +571,20 @@ Bytes st1_module() {
 // 0x200; паттерн в 5 строк - C-4 в канале A.
 Bytes st3_module() {
     Bytes m(0x300, 0);
-    const uint8_t head[] = {3, 0xD0, 0x01, 0x90, 0x01, 0xC0, 0x01, 0x00, 0x02};
+    const uint8_t head[] = {3, 0xd0, 0x01, 0x90, 0x01, 0xc0, 0x01, 0x00, 0x02};
     std::memcpy(&m[0], head, sizeof(head));
     for (uint32_t i = 0; i < 32; ++i) {
-        m[0x100 + 2 + 4 * i + 2] = 0x8F; // шум выключен, громкость 15
+        m[0x100 + 2 + 4 * i + 2] = 0x8f; // шум выключен, громкость 15
     }
-    const uint8_t samples[] = {1, 0x00, 0x01}, orns[] = {1, 0xA0, 0x01}, pos[] = {1, 0, 0};
-    const uint8_t a[]     = {0x60, 48, 0x81, 0x81, 0x81, 0x81, 0xFF};
-    const uint8_t bc[]    = {0xA5, 0x81};
-    const uint8_t table[] = {0xE0, 0x01, 0xE8, 0x01, 0xE8, 0x01};
+    const uint8_t samples[] = {1, 0x00, 0x01}, orns[] = {1, 0xa0, 0x01}, pos[] = {1, 0, 0};
+    const uint8_t a[]     = {0x60, 48, 0x81, 0x81, 0x81, 0x81, 0xff};
+    const uint8_t bc[]    = {0xa5, 0x81};
+    const uint8_t table[] = {0xe0, 0x01, 0xe8, 0x01, 0xe8, 0x01};
     std::memcpy(&m[0x190], samples, sizeof(samples));
-    std::memcpy(&m[0x1C0], orns, sizeof(orns));
-    std::memcpy(&m[0x1D0], pos, sizeof(pos));
-    std::memcpy(&m[0x1E0], a, sizeof(a));
-    std::memcpy(&m[0x1E8], bc, sizeof(bc));
+    std::memcpy(&m[0x1c0], orns, sizeof(orns));
+    std::memcpy(&m[0x1d0], pos, sizeof(pos));
+    std::memcpy(&m[0x1e0], a, sizeof(a));
+    std::memcpy(&m[0x1e8], bc, sizeof(bc));
     std::memcpy(&m[0x200], table, sizeof(table));
     return m;
 }
@@ -613,7 +619,7 @@ void test_st1_st3() {
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
     for (const Bytes* m : {&s1, &s3}) {
-        Bytes f(200, 0xC3);
+        Bytes f(200, 0xc3);
         f.insert(f.end(), m->begin(), m->end());
         soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         soundsinth::chiptune::Track t;
@@ -638,11 +644,11 @@ Bytes pt1_module() {
     m[3]                  = 120;
     m[35]                 = 192;
     m[67]                 = 101;
-    const uint8_t pos[]   = {0, 0xFF};
+    const uint8_t pos[]   = {0, 0xff};
     const uint8_t table[] = {107, 0, 114, 0, 114, 0};
-    const uint8_t a[]     = {0x60, 48, 0x90, 0x90, 0x90, 0x90, 0xFF};
-    const uint8_t bc[]    = {0xB5, 0x90}; // пропуск 4 строк и пустая ячейка
-    const uint8_t smp[]   = {1, 0, 0x0F, 0x80, 0};
+    const uint8_t a[]     = {0x60, 48, 0x90, 0x90, 0x90, 0x90, 0xff};
+    const uint8_t bc[]    = {0xb5, 0x90}; // пропуск 4 строк и пустая ячейка
+    const uint8_t smp[]   = {1, 0, 0x0f, 0x80, 0};
     std::memcpy(&m[99], pos, sizeof(pos));
     std::memcpy(&m[101], table, sizeof(table));
     std::memcpy(&m[107], a, sizeof(a));
@@ -671,7 +677,7 @@ void test_pt1() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -705,8 +711,8 @@ Bytes gtr_module() {
         m[0x45 + 2 * i]     = 0x78; // 1400
         m[0x45 + 2 * i + 1] = 5;
     }
-    const uint8_t a[]   = {0x60, 48, 0xD0, 0xD0, 0xD0, 0xFF};
-    const uint8_t bc[]  = {0x83, 0xD0}; // пропуск 3 строк и пустая ячейка
+    const uint8_t a[]   = {0x60, 48, 0xd0, 0xd0, 0xd0, 0xff};
+    const uint8_t bc[]  = {0x83, 0xd0}; // пропуск 3 строк и пустая ячейка
     const uint8_t smp[] = {0, 4, 15, 0x40, 0, 0};
     std::memcpy(&m[300], a, sizeof(a));
     std::memcpy(&m[310], bc, sizeof(bc));
@@ -724,7 +730,7 @@ void test_gtr() {
     soundsinth::chiptune::ChipRegs r;
     a.frame(r);
     CHECK_EQ(r.r[0] | r.r[1] << 8, static_cast<int>(soundsinth::chiptune::kProTracker3St[48]));
-    CHECK_EQ(r.r[7], 0x3E); // A: шум выключен; B, C молчат - тон и шум выключены
+    CHECK_EQ(r.r[7], 0x3e); // A: шум выключен; B, C молчат - тон и шум выключены
     CHECK_EQ(r.r[8], 15);
     CHECK_EQ(r.r[6], 0);
     for (uint32_t i = 1; i < 12; ++i) {
@@ -735,7 +741,7 @@ void test_gtr() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -756,17 +762,17 @@ void test_gtr() {
 Bytes psm_module() {
     Bytes m(0x80, 0);
     const uint8_t head[] = {0x08, 0, 12, 0, 0x20, 0, 0x20, 0};
-    const uint8_t pos[]  = {0, 0, 0xFF, 0xFF};
-    const uint8_t smp[]  = {14, 0, 0, 0x20, 0x8F, 0, 0}; // таблица и сэмпл: 1 строка, петля на 0
-    const uint8_t pat[]  = {3, 0x77, 0, 0x7E, 0, 0x7E, 0};
-    const uint8_t a[]    = {0x9F, 0x00, 0x90, 0x90, 0x90, 0x90, 0xFC};
-    const uint8_t bc[]   = {0xBC, 0x90}; // пропуск 4 строк и пустая ячейка
+    const uint8_t pos[]  = {0, 0, 0xff, 0xff};
+    const uint8_t smp[]  = {14, 0, 0, 0x20, 0x8f, 0, 0}; // таблица и сэмпл: 1 строка, петля на 0
+    const uint8_t pat[]  = {3, 0x77, 0, 0x7e, 0, 0x7e, 0};
+    const uint8_t a[]    = {0x9f, 0x00, 0x90, 0x90, 0x90, 0x90, 0xfc};
+    const uint8_t bc[]   = {0xbc, 0x90}; // пропуск 4 строк и пустая ячейка
     std::memcpy(&m[0], head, sizeof(head));
     std::memcpy(&m[8], pos, sizeof(pos));
     std::memcpy(&m[12], smp, sizeof(smp));
     std::memcpy(&m[0x20], pat, sizeof(pat));
     std::memcpy(&m[0x77], a, sizeof(a));
-    std::memcpy(&m[0x7E], bc, sizeof(bc));
+    std::memcpy(&m[0x7e], bc, sizeof(bc));
     return m;
 }
 
@@ -790,7 +796,7 @@ void test_psm() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -810,17 +816,17 @@ void test_psm() {
 Bytes ftc_module() {
     Bytes m(257, 0);
     m[0x45] = 3;
-    m[0x4B] = 216;
+    m[0x4b] = 216;
     for (uint32_t i = 0; i < 32; ++i) {
         m[0x52 + 2 * i] = 240;
     }
     for (uint32_t i = 0; i < 33; ++i) {
         m[0x92 + 2 * i] = 248;
     }
-    const uint8_t pos[]   = {0, 0, 0xFF, 0};
-    const uint8_t table[] = {224, 0, 231, 0, 231, 0, 0xFF, 0xFF};
-    const uint8_t a[]     = {0x2F, 0x90, 0x40, 0x40, 0x40, 0x40, 0xFF};
-    const uint8_t smp[]   = {0, 0, 0, 0x40, 0, 0, 0x0F, 0}; // 1 строка: шум выключен, громкость 15
+    const uint8_t pos[]   = {0, 0, 0xff, 0};
+    const uint8_t table[] = {224, 0, 231, 0, 231, 0, 0xff, 0xff};
+    const uint8_t a[]     = {0x2f, 0x90, 0x40, 0x40, 0x40, 0x40, 0xff};
+    const uint8_t smp[]   = {0, 0, 0, 0x40, 0, 0, 0x0f, 0}; // 1 строка: шум выключен, громкость 15
     const uint8_t orn[]   = {2, 0, 0};                      // хранится 3 строки, играется 1
     std::memcpy(&m[212], pos, sizeof(pos));
     std::memcpy(&m[216], table, sizeof(table));
@@ -841,7 +847,7 @@ void test_ftc() {
     soundsinth::chiptune::ChipRegs r;
     a.frame(r);
     CHECK_EQ(r.r[0] | r.r[1] << 8, static_cast<int>(soundsinth::chiptune::kProTracker2[48]));
-    CHECK_EQ(r.r[7], 0x3E); // A: шум выключен; B, C молчат
+    CHECK_EQ(r.r[7], 0x3e); // A: шум выключен; B, C молчат
     CHECK_EQ(r.r[8], 15);
     CHECK(r.env);
     CHECK_EQ(r.r[13], 0);
@@ -853,7 +859,7 @@ void test_ftc() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -873,14 +879,14 @@ void test_ftc() {
 // 0x300 - модуль 0x310 байт.
 Bytes psc_module() {
     Bytes m(0x310, 0);
-    const uint8_t head[] = {0x54, 0, 0x00, 0x03, 3, 0x50, 0, 0x09, 0, 0x09, 0, 0x0B, 0, 0x0B, 0};
-    const uint8_t smp[]  = {0, 0, 0, 0x0F, 0x18, 0}; // петля на себя, огибающая выключена, шум выключен
-    const uint8_t a[]    = {0x66, 0x30, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0};
-    const uint8_t pos[]  = {0, 5, 0x60, 0, 0x67, 0, 0x67, 0, 0, 0xFF, 0, 0};
+    const uint8_t head[] = {0x54, 0, 0x00, 0x03, 3, 0x50, 0, 0x09, 0, 0x09, 0, 0x0b, 0, 0x0b, 0};
+    const uint8_t smp[]  = {0, 0, 0, 0x0f, 0x18, 0}; // петля на себя, огибающая выключена, шум выключен
+    const uint8_t a[]    = {0x66, 0x30, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0};
+    const uint8_t pos[]  = {0, 5, 0x60, 0, 0x67, 0, 0x67, 0, 0, 0xff, 0, 0};
     std::memcpy(&m[0x45], head, sizeof(head));
     std::memcpy(&m[0x55], smp, sizeof(smp));
     std::memcpy(&m[0x60], a, sizeof(a));
-    m[0x67] = 0xC4; // B и C: пустая ячейка и пропуск 4 строк
+    m[0x67] = 0xc4; // B и C: пустая ячейка и пропуск 4 строк
     std::memcpy(&m[0x300], pos, sizeof(pos));
     return m;
 }
@@ -905,7 +911,7 @@ void test_psc() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -922,20 +928,20 @@ void test_psc() {
 // 0x80 и счётчик всей серии по 7 бит). Темпы 3/3, позиция - паттерн 0 в 4
 // строки: C-4 громкостью 31 инструментом 1 в канале 0.
 Bytes tfe_module() {
-    Bytes img(0x3DD9 + 256u * 6u * 11u * 256u, 0);
+    Bytes img(0x3dd9 + 256u * 6u * 11u * 256u, 0);
     const char sign[] = "TFMfmtV2";
     std::memcpy(&img[0], sign, 8);
     img[8] = img[9]     = 3; // темпы
     img[10]             = 1; // чередование
-    img[0x0B]           = 1; // позиций
-    img[0x0D]           = 7; // даты: 2007-01-01
-    img[0x0E]           = 0x08;
-    img[0x0F]           = 7;
+    img[0x0b]           = 1; // позиций
+    img[0x0d]           = 7; // даты: 2007-01-01
+    img[0x0e]           = 0x08;
+    img[0x0f]           = 7;
     img[0x10]           = 0x08;
     img[0x1303]         = 7; // инструмент 1: алгоритм 7, все операторы несущие
-    img[0x3CD9]         = 4; // длина паттерна 0
-    const uint32_t row0 = 0x3DD9;
-    img[row0]           = static_cast<uint8_t>((48 + 12) ^ 0xFF); // нота
+    img[0x3cd9]         = 4; // длина паттерна 0
+    const uint32_t row0 = 0x3dd9;
+    img[row0]           = static_cast<uint8_t>((48 + 12) ^ 0xff); // нота
     img[row0 + 256]     = 31;                                     // громкость
     img[row0 + 512]     = 1;                                      // инструмент
     Bytes out(img.begin(), img.begin() + 8);
@@ -956,7 +962,7 @@ Bytes tfe_module() {
         }
         out.push_back(0x80);
         for (size_t n = run;; n >>= 7) {
-            out.push_back(static_cast<uint8_t>((n & 0x7F) | (n >> 7 == 0 ? 0x80 : 0)));
+            out.push_back(static_cast<uint8_t>((n & 0x7f) | (n >> 7 == 0 ? 0x80 : 0)));
             if (n >> 7 == 0) break;
         }
         p += run;
@@ -971,7 +977,7 @@ void test_tfe() {
     const Bytes m = tfe_module();
     CHECK(soundsinth::chiptune::Tfe::sniff(m.data(), static_cast<uint32_t>(m.size())));
     const uint32_t need = soundsinth::chiptune::Tfe::need(m.data(), static_cast<uint32_t>(m.size()));
-    CHECK_EQ(need, 0x3DD9u + 6u * 11u * 4u);
+    CHECK_EQ(need, 0x3dd9u + 6u * 11u * 4u);
     std::vector<uint8_t> buf(need);
     static soundsinth::chiptune::Tfe a;
     CHECK(a.open(m.data(), static_cast<uint32_t>(m.size()), buf.data(), need));
@@ -987,9 +993,9 @@ void test_tfe() {
     CHECK(w[0].chip == 0 && w[0].reg == 0x28 && w[0].val == 0x00); // key off
     bool key_on = false, hi = false, lo = false;
     for (const Write& x : w) {
-        key_on = key_on || (x.reg == 0x28 && x.val == 0xF0);
-        hi     = hi || (x.reg == 0xA4 && x.val == 4 * 8 + (707 >> 8)); // октава 4, F-number 707
-        lo     = lo || (x.reg == 0xA0 && x.val == (707 & 0xFF));
+        key_on = key_on || (x.reg == 0x28 && x.val == 0xf0);
+        hi     = hi || (x.reg == 0xa4 && x.val == 4 * 8 + (707 >> 8)); // октава 4, F-number 707
+        lo     = lo || (x.reg == 0xa0 && x.val == (707 & 0xff));
     }
     CHECK(key_on && hi && lo);
     for (uint32_t i = 1; i < 12; ++i) {
@@ -1052,12 +1058,12 @@ void test_lh5_corrupt() {
     auto canaries = [] {
         bool ok = true;
         for (uint32_t i = 0; i < 16; ++i) {
-            ok = ok && g.before[i] == 0xA5 && g.after[i] == 0xA5;
+            ok = ok && g.before[i] == 0xa5 && g.after[i] == 0xa5;
         }
         return ok;
     };
-    std::memset(g.before, 0xA5, sizeof(g.before));
-    std::memset(g.after, 0xA5, sizeof(g.after));
+    std::memset(g.before, 0xa5, sizeof(g.before));
+    std::memset(g.after, 0xa5, sizeof(g.after));
     // Блок из 1 команды; вспомогательное дерево - один символ 31; дерево
     // команд - 1 длина кодом этого дерева.
     Bytes bad;
@@ -1099,7 +1105,7 @@ void test_dump() {
     using soundsinth::chiptune::Dump;
     static Dump a;
     soundsinth::chiptune::ChipRegs r;
-    Bytes psg = {'P', 'S', 'G', 0x1A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0xFF, 0x00, 0x01, 0x0D, 0x08, 0xFE, 0x01, 0x01, 0x02, 0xFF, 0xFD};
+    Bytes psg = {'P', 'S', 'G', 0x1a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x10, 0xff, 0x00, 0x01, 0x0d, 0x08, 0xfe, 0x01, 0x01, 0x02, 0xff, 0xfd};
     CHECK(Dump::sniff(psg.data(), static_cast<uint32_t>(psg.size()), static_cast<uint32_t>(psg.size())));
     CHECK_EQ(Dump::need(psg.data(), static_cast<uint32_t>(psg.size())), 0u);
     CHECK(a.open(psg.data(), static_cast<uint32_t>(psg.size()), nullptr, 0, nullptr));
@@ -1118,14 +1124,14 @@ void test_dump() {
     Bytes ym = {'Y', 'M', '3', 'b'};
     for (uint32_t c = 0; c < 14; ++c) {
         for (uint32_t f = 0; f < 50; ++f) {
-            ym.push_back(static_cast<uint8_t>(c == 13 ? (f == 0 ? 0x0E : 0xFF) : c * 16 + f % 16));
+            ym.push_back(static_cast<uint8_t>(c == 13 ? (f == 0 ? 0x0e : 0xff) : c * 16 + f % 16));
         }
     }
     ym.insert(ym.end(), {0x07, 0, 0, 0}); // петля 7 в обратном порядке байт
     CHECK(a.open(ym.data(), static_cast<uint32_t>(ym.size()), nullptr, 0, nullptr));
     CHECK(a.kind() == Dump::Kind::Ym && a.frames() == 50);
     a.frame(r);
-    CHECK(r.r[2] == 0x20 && r.r[13] == 0x0E && r.env);
+    CHECK(r.r[2] == 0x20 && r.r[13] == 0x0e && r.env);
     for (uint32_t i = 1; i < 50; ++i) {
         a.frame(r);
         CHECK(!r.env);
@@ -1135,10 +1141,10 @@ void test_dump() {
     CHECK_EQ(r.r[4], 0x47u); // кадр 7
 
     constexpr uint32_t kFrames = 30;
-    Bytes vtx                  = {'a', 'y', 1, 0, 0, 0x58, 0x0F, 0x1B, 0x00, 50, 0, 0, kFrames * 14 % 256, kFrames * 14 / 256, 0, 0, 'T', 0, 'A', 0, 0, 0, 0};
+    Bytes vtx                  = {'a', 'y', 1, 0, 0, 0x58, 0x0f, 0x1b, 0x00, 50, 0, 0, kFrames * 14 % 256, kFrames * 14 / 256, 0, 0, 'T', 0, 'A', 0, 0, 0, 0};
     std::vector<std::pair<uint32_t, uint8_t>> runs;
     for (uint32_t c = 0; c < 14; ++c) {
-        runs.emplace_back(kFrames, static_cast<uint8_t>(c == 13 ? 0xFF : c + 1));
+        runs.emplace_back(kFrames, static_cast<uint8_t>(c == 13 ? 0xff : c + 1));
     }
     const Bytes packed = lh5_runs(runs);
     vtx.insert(vtx.end(), packed.begin(), packed.end());
@@ -1148,7 +1154,7 @@ void test_dump() {
     Bytes buf(need);
     static soundsinth::chiptune::Lh5Work work;
     CHECK(a.open(vtx.data(), static_cast<uint32_t>(vtx.size()), buf.data(), need, &work));
-    CHECK(a.kind() == Dump::Kind::Vtx && a.frames() == kFrames && a.clock() == 1773400 && a.ym() == 0);
+    CHECK(a.kind() == Dump::Kind::Vtx && a.frames() == kFrames && a.clock() == 1773400 && a.chip_type() == Dump::ChipType::Ay);
     char title[8];
     a.text(true, title, sizeof(title));
     CHECK(std::strcmp(title, "A") == 0);
@@ -1165,11 +1171,11 @@ void test_dump() {
         const uint32_t off           = 50u + static_cast<uint32_t>(data.size()) - 3u * c - 4u;
         ayc[3 + 3 * c]               = static_cast<uint8_t>(off);
         ayc[4 + 3 * c]               = static_cast<uint8_t>(off >> 8);
-        const std::vector<uint8_t> v = c == 0 ? std::vector<uint8_t>{0x41, 0x80, 0xFE, 0x00} : std::vector<uint8_t>{static_cast<uint8_t>(c), 0x00, 2, 3};
+        const std::vector<uint8_t> v = c == 0 ? std::vector<uint8_t>{0x41, 0x80, 0xfe, 0x00} : std::vector<uint8_t>{static_cast<uint8_t>(c), 0x00, 2, 3};
         data.insert(data.end(), v.begin(), v.end());
     }
-    for (uint32_t i = 0x2C; i < 50; ++i) {
-        ayc[i] = 0xFF;
+    for (uint32_t i = 0x2c; i < 50; ++i) {
+        ayc[i] = 0xff;
     }
     ayc.insert(ayc.end(), data.begin(), data.end());
     CHECK(Dump::sniff(ayc.data(), static_cast<uint32_t>(ayc.size()), static_cast<uint32_t>(ayc.size())));
@@ -1208,31 +1214,31 @@ Bytes ay_with_code(const uint8_t* code, uint32_t n) {
         d[at]     = static_cast<uint8_t>(v >> 8);
         d[at + 1] = static_cast<uint8_t>(v);
     };
-    p(0x0C, 0x14); // автор "A"
+    p(0x0c, 0x14); // автор "A"
     d[0x14] = 'A';
-    p(0x0E, 0x16); // комментарий ""
+    p(0x0e, 0x16); // комментарий ""
     p(0x12, 0x18); // таблица песен
     p(0x18, 0x30); // название "T"
     d[0x30] = 'T';
-    p(0x1A, 0x20); // данные песни
+    p(0x1a, 0x20); // данные песни
     be(0x24, 10);  // длина
-    p(0x2A, 0x34); // SP, INIT, PLAY
-    be(0x34, 0xF000);
+    p(0x2a, 0x34); // SP, INIT, PLAY
+    be(0x34, 0xf000);
     be(0x36, 0x8000);
     be(0x38, 0x8001);
-    p(0x2C, 0x3A); // блоки
-    be(0x3A, 0x8000);
-    be(0x3C, n);
-    p(0x3E, 0x48);
+    p(0x2c, 0x3a); // блоки
+    be(0x3a, 0x8000);
+    be(0x3c, n);
+    p(0x3e, 0x48);
     d.insert(d.end(), code, code + n);
     return d;
 }
 
 Bytes ay_module(bool ts = false) {
-    static const uint8_t beep[] = {0xC9, 0x01, 0xFD, 0xFF, 0x3E, 0x08, 0xED, 0x79, 0x06, 0xBF, 0x3E, 0x0F, 0xED,
-                                   0x79, 0x3E, 0x10, 0xD3, 0xFE, 0x06, 0x40, 0x10, 0xFE, 0xAF, 0xD3, 0xFE, 0xC9};
-    static const uint8_t two[]  = {0xC9, 0x01, 0xFD, 0xFF, 0x3E, 0xFE, 0xED, 0x79, 0x3E, 0x08, 0xED, 0x79, 0x06,
-                                   0xBF, 0x3E, 0x0F, 0xED, 0x79, 0x06, 0xFF, 0x3E, 0xFF, 0xED, 0x79, 0xC9};
+    static const uint8_t beep[] = {0xc9, 0x01, 0xfd, 0xff, 0x3e, 0x08, 0xed, 0x79, 0x06, 0xbf, 0x3e, 0x0f, 0xed,
+                                   0x79, 0x3e, 0x10, 0xd3, 0xfe, 0x06, 0x40, 0x10, 0xfe, 0xaf, 0xd3, 0xfe, 0xc9};
+    static const uint8_t two[]  = {0xc9, 0x01, 0xfd, 0xff, 0x3e, 0xfe, 0xed, 0x79, 0x3e, 0x08, 0xed, 0x79, 0x06,
+                                   0xbf, 0x3e, 0x0f, 0xed, 0x79, 0x06, 0xff, 0x3e, 0xff, 0xed, 0x79, 0xc9};
     return ts ? ay_with_code(two, sizeof(two)) : ay_with_code(beep, sizeof(beep));
 }
 
@@ -1241,13 +1247,13 @@ Bytes ay_module(bool ts = false) {
 Bytes ay_tone_module(uint32_t period) {
     const auto lo = static_cast<uint8_t>(period), hi = static_cast<uint8_t>(period >> 8);
     // reg, val: LD B,0xFF; LD A,reg; OUT (C),A; LD B,0xBF; LD A,val; OUT (C),A
-    const uint8_t pairs[4][2] = {{7, 0x3E}, {8, 15}, {0, lo}, {1, hi}};
-    std::vector<uint8_t> code = {0xC9, 0x0E, 0xFD};
+    const uint8_t pairs[4][2] = {{7, 0x3e}, {8, 15}, {0, lo}, {1, hi}};
+    std::vector<uint8_t> code = {0xc9, 0x0e, 0xfd};
     for (const auto& pr : pairs) {
-        const uint8_t one[] = {0x06, 0xFF, 0x3E, pr[0], 0xED, 0x79, 0x06, 0xBF, 0x3E, pr[1], 0xED, 0x79};
+        const uint8_t one[] = {0x06, 0xff, 0x3e, pr[0], 0xed, 0x79, 0x06, 0xbf, 0x3e, pr[1], 0xed, 0x79};
         code.insert(code.end(), one, one + sizeof(one));
     }
-    code.push_back(0xC9);
+    code.push_back(0xc9);
     return ay_with_code(code.data(), static_cast<uint32_t>(code.size()));
 }
 
@@ -1326,7 +1332,7 @@ void test_mym() {
             }
             put(1, 1);
             for (uint32_t row = 0; row < 128; ++row) {
-                const uint32_t v = r == 0 ? row : r == 7 ? 0x3E : 15;
+                const uint32_t v = r == 0 ? row : r == 7 ? 0x3e : 15;
                 if (r != 0 && row != 0) {
                     put(0, 1);
                     continue;
@@ -1350,7 +1356,7 @@ void test_mym() {
     bool ok = true;
     for (uint32_t row = 0; row < 200; ++row) {
         d.frame(r);
-        ok = ok && r.r[0] == row % 128 && r.r[7] == 0x3E && r.r[8] == 15;
+        ok = ok && r.r[0] == row % 128 && r.r[7] == 0x3e && r.r[8] == 15;
     }
     CHECK(ok);
 }
@@ -1452,12 +1458,12 @@ void test_ay_machine_by_tuning() {
 Bytes kss_module() {
     Bytes d(0x10, 0);
     std::memcpy(&d[0], "KSCC", 4);
-    const uint8_t code[] = {0xC9, 0x3E, 0x08, 0xD3, 0xA0, 0x3E, 0x0F, 0xD3, 0xA1, 0x3E, 0x01, 0x32, 0x8F, 0x98, 0xC9};
+    const uint8_t code[] = {0xc9, 0x3e, 0x08, 0xd3, 0xa0, 0x3e, 0x0f, 0xd3, 0xa1, 0x3e, 0x01, 0x32, 0x8f, 0x98, 0xc9};
     d[0x05]              = 0x40; // загрузка 0x4000
     d[0x06]              = sizeof(code);
     d[0x09]              = 0x40; // INIT 0x4000
-    d[0x0A]              = 0x01; // PLAY 0x4001
-    d[0x0B]              = 0x40;
+    d[0x0a]              = 0x01; // PLAY 0x4001
+    d[0x0b]              = 0x40;
     d.insert(d.end(), code, code + sizeof(code));
     return d;
 }
@@ -1472,13 +1478,13 @@ void test_kss() {
     CHECK(k.open_auto(m.data(), static_cast<uint32_t>(m.size()), mem.data()));
     CHECK_EQ(k.song(), 0u);
     Bytes seen;
-    const soundsinth::chiptune::KssSink sink{&seen, [](void* self, uint32_t, const uint8_t* bytes, uint32_t n) {
+    const soundsinth::chiptune::CmdSink sink{&seen, [](void* self, uint32_t, const uint8_t* bytes, uint32_t n) {
                                                  static_cast<Bytes*>(self)->insert(static_cast<Bytes*>(self)->end(), bytes, bytes + n);
                                              }};
     k.frame(sink);
     CHECK(seen.empty());
     k.frame(sink);
-    const Bytes want = {0xA0, 0x08, 0x0F, 0xD2, 0x03, 0x00, 0x01};
+    const Bytes want = {0xa0, 0x08, 0x0f, 0xd2, 0x03, 0x00, 0x01};
     CHECK(seen == want);
     CHECK(k.chips() == (soundsinth::chiptune::Kss::kAy | soundsinth::chiptune::Kss::kScc));
 
@@ -1501,11 +1507,11 @@ void test_kss() {
 Bytes sap_module() {
     const char head[] = "SAP\r\nNAME \"t\"\r\nAUTHOR \"a\"\r\nTYPE B\r\nSTEREO\r\nINIT 2000\r\nPLAYER 2020\r\nTIME 00:02.000\r\n";
     Bytes d(head, head + sizeof(head) - 1);
-    const uint8_t blk[] = {0xFF, 0xFF, 0x00, 0x20, 0x2F, 0x20};
+    const uint8_t blk[] = {0xff, 0xff, 0x00, 0x20, 0x2f, 0x20};
     d.insert(d.end(), blk, blk + sizeof(blk));
-    const uint8_t init[] = {0xF8, 0xA9, 0x19, 0x18, 0x69, 0x28, 0x8D, 0x02, 0xD2, 0x38, 0xA9, 0x40,
-                            0xE9, 0x01, 0x8D, 0x04, 0xD2, 0xD8, 0xA9, 0xA5, 0x8D, 0x08, 0xD2, 0x60};
-    const uint8_t play[] = {0xE6, 0x80, 0xA5, 0x80, 0x8D, 0x00, 0xD2, 0x8D, 0x11, 0xD2, 0x60};
+    const uint8_t init[] = {0xf8, 0xa9, 0x19, 0x18, 0x69, 0x28, 0x8d, 0x02, 0xd2, 0x38, 0xa9, 0x40,
+                            0xe9, 0x01, 0x8d, 0x04, 0xd2, 0xd8, 0xa9, 0xa5, 0x8d, 0x08, 0xd2, 0x60};
+    const uint8_t play[] = {0xe6, 0x80, 0xa5, 0x80, 0x8d, 0x00, 0xd2, 0x8d, 0x11, 0xd2, 0x60};
     Bytes code(48, 0);
     std::memcpy(code.data(), init, sizeof(init));
     std::memcpy(code.data() + 0x20, play, sizeof(play));
@@ -1526,22 +1532,22 @@ void test_sap() {
     CHECK(std::strcmp(s.name(), "t") == 0 && std::strcmp(s.author(), "a") == 0);
     CHECK_EQ(s.periods(), 99u); // 2 с * 1773447 / 35568
     Bytes seen;
-    const soundsinth::chiptune::SapSink sink{&seen, [](void* self, uint32_t, const uint8_t* bytes, uint32_t n) {
+    const soundsinth::chiptune::CmdSink sink{&seen, [](void* self, uint32_t, const uint8_t* bytes, uint32_t n) {
                                                  static_cast<Bytes*>(self)->insert(static_cast<Bytes*>(self)->end(), bytes, bytes + n);
                                              }};
     s.frame(sink);
     Bytes want;
     for (uint32_t chip = 0; chip < 2; ++chip) {
         for (uint32_t r = 0; r < 9; ++r) {
-            const uint8_t v = chip != 0 ? 0 : r == 2 ? 0x47 : r == 4 ? 0x39 : r == 8 ? 0xA5 : 0;
-            want.insert(want.end(), {0xBB, static_cast<uint8_t>(r | chip << 7), v});
+            const uint8_t v = chip != 0 ? 0 : r == 2 ? 0x47 : r == 4 ? 0x39 : r == 8 ? 0xa5 : 0;
+            want.insert(want.end(), {0xbb, static_cast<uint8_t>(r | chip << 7), v});
         }
     }
-    want.insert(want.end(), {0xBB, 0x00, 0x01, 0xBB, 0x81, 0x01});
+    want.insert(want.end(), {0xbb, 0x00, 0x01, 0xbb, 0x81, 0x01});
     CHECK(seen == want);
     seen.clear();
     s.frame(sink);
-    const Bytes want2 = {0xBB, 0x00, 0x02, 0xBB, 0x81, 0x02};
+    const Bytes want2 = {0xbb, 0x00, 0x02, 0xbb, 0x81, 0x02};
     CHECK(seen == want2);
 
     auto* mm = new soundsinth::memory::TrackMemory();
@@ -1561,17 +1567,17 @@ void test_sap() {
 // обработчик переключает громкость канала A (как SID-звук) и снимает
 // обслуживание в ISRA; PLAY пишет 0x55 в регистр 0 YM.
 Bytes sndh_module() {
-    Bytes d           = {0x60, 0x00, 0x00, 0x28, 0x4E, 0x75, 0x4E, 0x71, 0x60, 0x00, 0x00, 0x56};
+    Bytes d           = {0x60, 0x00, 0x00, 0x28, 0x4e, 0x75, 0x4e, 0x71, 0x60, 0x00, 0x00, 0x56};
     const char tags[] = "SNDHTITLt\0COMMc\0TC50\0\0##01HDNS";
     d.insert(d.end(), tags, tags + sizeof(tags) - 1);
     const uint8_t code[] = {// INIT: Xbtimer(0, 1, 64, обработчик)
-                            0x48, 0x7A, 0x00, 0x1A, 0x3F, 0x3C, 0x00, 0x40, 0x3F, 0x3C, 0x00, 0x01, 0x3F, 0x3C, 0x00, 0x00, 0x3F, 0x3C, 0x00, 0x1F, 0x4E, 0x4E,
-                            0x4F, 0xEF, 0x00, 0x0C, 0x4E, 0x75,
+                            0x48, 0x7a, 0x00, 0x1a, 0x3f, 0x3c, 0x00, 0x40, 0x3f, 0x3c, 0x00, 0x01, 0x3f, 0x3c, 0x00, 0x00, 0x3f, 0x3c, 0x00, 0x1f, 0x4e, 0x4e,
+                            0x4f, 0xef, 0x00, 0x0c, 0x4e, 0x75,
                             // обработчик: eori.b #15,$7000; reg 8 = $7000; bclr #5,$fffa0f; rte
-                            0x0A, 0x38, 0x00, 0x0F, 0x70, 0x00, 0x11, 0xFC, 0x00, 0x08, 0x88, 0x00, 0x11, 0xF8, 0x70, 0x00, 0x88, 0x02, 0x08, 0xB8, 0x00, 0x05,
-                            0xFA, 0x0F, 0x4E, 0x73,
+                            0x0a, 0x38, 0x00, 0x0f, 0x70, 0x00, 0x11, 0xfc, 0x00, 0x08, 0x88, 0x00, 0x11, 0xf8, 0x70, 0x00, 0x88, 0x02, 0x08, 0xb8, 0x00, 0x05,
+                            0xfa, 0x0f, 0x4e, 0x73,
                             // PLAY: lea $ffff8800,a0; move.b #0,(a0); move.b #$55,2(a0); rts
-                            0x41, 0xF8, 0x88, 0x00, 0x10, 0xBC, 0x00, 0x00, 0x11, 0x7C, 0x00, 0x55, 0x00, 0x02, 0x4E, 0x75};
+                            0x41, 0xf8, 0x88, 0x00, 0x10, 0xbc, 0x00, 0x00, 0x11, 0x7c, 0x00, 0x55, 0x00, 0x02, 0x4e, 0x75};
     d.insert(d.end(), code, code + sizeof(code));
     return d;
 }
@@ -1591,10 +1597,10 @@ void test_sndh() {
     struct Seen {
         uint32_t vol = 0, tone = 0, other = 0;
     } seen;
-    const soundsinth::chiptune::SndhSink sink{&seen, [](void* self, uint32_t, const uint8_t* b, uint32_t) {
-                                                  auto& c = *static_cast<Seen*>(self);
-                                                  (b[1] == 8 ? c.vol : b[1] == 0 && b[2] == 0x55 ? c.tone : c.other)++;
-                                              }};
+    const soundsinth::chiptune::CmdSink sink{&seen, [](void* self, uint32_t, const uint8_t* b, uint32_t) {
+                                                 auto& c = *static_cast<Seen*>(self);
+                                                 (b[1] == 8 ? c.vol : b[1] == 0 && b[2] == 0x55 ? c.tone : c.other)++;
+                                             }};
     s.frame(sink);
     CHECK_EQ(seen.tone, 1u);
     seen = Seen();
@@ -1630,14 +1636,14 @@ void test_sndh() {
 Bytes asc_module() {
     Bytes m(256, 0);
     const uint8_t head[] = {3, 0, 10, 0, 19, 0, 86, 0, 1, 0};
-    const uint8_t pat[]  = {6, 0, 8, 0, 8, 0, 0x30, 0xFF, 0x5D};
-    const uint8_t smp[]  = {0xE0, 0, 0xF8}; // петля на себя: громкость 15, шум выключен
+    const uint8_t pat[]  = {6, 0, 8, 0, 8, 0, 0x30, 0xff, 0x5d};
+    const uint8_t smp[]  = {0xe0, 0, 0xf8}; // петля на себя: громкость 15, шум выключен
     std::memcpy(&m[0], head, sizeof(head));
     std::memcpy(&m[10], pat, sizeof(pat));
     m[19] = 64;
     std::memcpy(&m[83], smp, sizeof(smp));
     m[86]  = 168;
-    m[254] = 0xE0;
+    m[254] = 0xe0;
     return m;
 }
 
@@ -1661,7 +1667,7 @@ void test_asc() {
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
-    Bytes f(200, 0xC3);
+    Bytes f(200, 0xc3);
     f.insert(f.end(), m.begin(), m.end());
     soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     soundsinth::chiptune::Track t;
@@ -1680,7 +1686,7 @@ void test_asc() {
 Bytes stp_module() {
     Bytes m(208, 0);
     const uint8_t head[] = {3, 28, 0, 140, 0, 146, 0, 178, 0, 1};
-    const uint8_t data[] = {0x61, 0x31, 0xE0, 0xE0, 0xE0, 0xE0, 0x00, 0x84, 0xE0, 0, 1, 0, 0, 1, 0x8F, 0, 0, 0};
+    const uint8_t data[] = {0x61, 0x31, 0xe0, 0xe0, 0xe0, 0xe0, 0x00, 0x84, 0xe0, 0, 1, 0, 0, 1, 0x8f, 0, 0, 0};
     const uint8_t pos[]  = {1, 0, 0, 0};
     const uint8_t pat[]  = {10, 0, 17, 0, 17, 0};
     std::memcpy(&m[0], head, sizeof(head));
@@ -1703,7 +1709,7 @@ void test_stp() {
     soundsinth::chiptune::ChipRegs r;
     a.frame(r);
     CHECK_EQ(r.r[0] | r.r[1] << 8, static_cast<int>(soundsinth::chiptune::kSoundTrackerPro[48]));
-    CHECK_EQ(r.r[7], 0x3E); // шум A выключен, B и C молчат с выключенными тоном и шумом
+    CHECK_EQ(r.r[7], 0x3e); // шум A выключен, B и C молчат с выключенными тоном и шумом
     CHECK_EQ(r.r[8], 15);
     CHECK_EQ(r.r[9], 0);
     for (uint32_t i = 1; i < 15; ++i) {
@@ -1718,18 +1724,18 @@ void test_stp() {
 // пропуск; позиция с 18 - паттерн 1 во всех каналах, темп 3; за ней конец.
 Bytes sqt_module() {
     Bytes m(256, 0);
-    const uint16_t head[] = {0x0100, 0x610A, 0x610E, 0x610E, 0x6112, 0x6112, 0x619E, 0x6100, 0x6120};
+    const uint16_t head[] = {0x0100, 0x610a, 0x610e, 0x610e, 0x6112, 0x6112, 0x619e, 0x6100, 0x6120};
     for (uint32_t i = 0; i < sizeof(head) / sizeof(head[0]); ++i) {
         m[2 * i]     = static_cast<uint8_t>(head[i]);
         m[2 * i + 1] = static_cast<uint8_t>(head[i] >> 8);
     }
     const uint8_t pos[] = {1, 0, 1, 0, 1, 0, 3};
-    const uint8_t pat[] = {11, 0x30, 0x82, 0xAA};
+    const uint8_t pat[] = {11, 0x30, 0x82, 0xaa};
     std::memcpy(&m[18], pos, sizeof(pos));
     std::memcpy(&m[32], pat, sizeof(pat));
     m[159] = 32; // петля на весь сэмпл
     for (uint32_t i = 0; i < 32; ++i) {
-        m[160 + 3 * i] = 0x0F; // громкость 15
+        m[160 + 3 * i] = 0x0f; // громкость 15
         m[161 + 3 * i] = 0x40; // тон включён, шум нет
     }
     return m;

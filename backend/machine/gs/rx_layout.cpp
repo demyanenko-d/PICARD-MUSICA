@@ -7,6 +7,7 @@ namespace machine::gs {
 namespace {
 
 using soundsinth::memory::kPsramPageBytes;
+using soundsinth::memory::psram_pages_for;
 
 // Заголовок ProTracker: 20 байт названия, затем 31 запись о сэмплах по 30
 // байт; длина сэмпла в словах - байты 22 и 23 записи, старшим вперёд.
@@ -19,7 +20,7 @@ constexpr uint32_t kTagAt = RxLayout::kHeaderBytes - 4u;
 constexpr uint8_t kPatternMax = 0x7fu;
 
 uint32_t page_up(uint32_t v) {
-    return (v + kPsramPageBytes - 1u) & ~(kPsramPageBytes - 1u);
+    return psram_pages_for(v) * kPsramPageBytes;
 }
 
 } // namespace

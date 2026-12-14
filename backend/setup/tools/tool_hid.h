@@ -21,11 +21,14 @@ public:
     explicit HidTool(ToolBufs& b) : b_(b) {}
     void open(ui::ToolScreen& scr) override;
     void key(ui::ToolScreen& scr, uint8_t k) override;
-    bool redraw(ui::ToolScreen& scr) override;
-    uint32_t redraw_ms() const override { return 100; }
+    void step(ui::ToolScreen& scr) override;
 
 private:
-    bool render(ui::ToolScreen& scr, bool only_new);
+    // Экран заново.
+    void draw(ui::ToolScreen& scr);
+    // Экран заново, если с прошлого кадра пришли отчёты или сменилось число
+    // интерфейсов; false - экран прежний.
+    bool redraw_if_new(ui::ToolScreen& scr);
     bool save();
     void line(FIL& f, bool& ok, const char* fmt, ...);
     void hex(FIL& f, bool& ok, const char* head, const uint8_t* p, uint32_t n);
@@ -33,7 +36,8 @@ private:
 
     ToolBufs& b_;
     HidView view_{};
-    uint32_t seen_ = 0; // сумма отчётов прошлой отрисовки
+    uint32_t drawn_ms_ = 0;
+    uint32_t seen_     = 0; // сумма отчётов прошлой отрисовки
     char line_[160];
     // Снимок интерфейсов для файла.
     platform::UsbHidItf itf_[kHidRows];

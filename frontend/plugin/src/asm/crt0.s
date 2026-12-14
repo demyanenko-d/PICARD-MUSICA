@@ -104,24 +104,16 @@ _wc_file_count::.dw 0       ; DE': кол-во объектов в панели 
         .area _GSINIT
 
 gsinit::
-        ; -- 1. Обнулить _DATA --
+        ; -- 1. Обнулить _DATA: в нём больше одного байта всегда - crt0 сам
+        ; кладёт туда 12 байт, проверки длины 0 и 1 не нужны --
         ld      bc, #l__DATA
-        ld      a, b
-        or      a, c
-        jr      z, 00001$       ; l__DATA == 0 -> нечего обнулять
-
         ld      hl, #s__DATA
         ld      (hl), #0        ; первый байт = 0
         dec     bc
-        ld      a, b
-        or      a, c
-        jr      z, 00001$       ; l__DATA == 1 -> уже готово
-
         ld      d, h
         ld      e, l
         inc     de              ; DE = s__DATA + 1
         ldir                    ; заполнить остаток нулями
-00001$:
 
         ; -- 2. Скопировать _INITIALIZER -> _INITIALIZED --
         ld      bc, #l__INITIALIZER

@@ -45,7 +45,7 @@ std::vector<int16_t> run(const std::vector<int32_t>& l, const std::vector<int32_
     soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_limiter(limiter);
-    bus.set_compressor(0x7FFFFFFF, 0);
+    bus.set_compressor(0x7fffffff, 0);
 
     std::vector<int16_t> out(l.size() * 2);
     uint32_t done = 0;
@@ -308,7 +308,7 @@ void test_bus_rounding() {
     soundsinth::audio::MixBus bus;
     bus.add_source(&s);
     bus.set_limiter(false);
-    bus.set_compressor(0x7FFFFFFF, 0);
+    bus.set_compressor(0x7fffffff, 0);
     int16_t out[14];
     bus.render(out, 7);
     for (uint32_t i = 0; i < 7; ++i)
@@ -327,7 +327,7 @@ void test_bus_counters_across_buffers() {
         soundsinth::audio::SoundSource s = src.as_source();
         soundsinth::audio::MixBus bus;
         bus.add_source(&s);
-        bus.set_compressor(0x7FFFFFFF, 0);
+        bus.set_compressor(0x7fffffff, 0);
         std::vector<int16_t> out(1200);
         bus.render(out.data(), 256);
         bus.render(out.data() + 512, 256);
@@ -343,7 +343,7 @@ void test_bus_counters_across_buffers() {
         soundsinth::audio::SoundSource s = src.as_source();
         soundsinth::audio::MixBus bus;
         bus.add_source(&s);
-        bus.set_compressor(0x7FFFFFFF, 0);
+        bus.set_compressor(0x7fffffff, 0);
         std::vector<int16_t> out(1200);
         bus.render(out.data(), 256);
         bus.render(out.data() + 512, 256);
@@ -362,7 +362,7 @@ void test_bus_counters_across_buffers() {
         soundsinth::audio::MixBus bus;
         bus.add_source(&s);
         bus.set_limiter(false);
-        bus.set_compressor(0x7FFFFFFF, 0);
+        bus.set_compressor(0x7fffffff, 0);
         std::vector<int16_t> out(1600);
         for (uint32_t done = 0; done < 800; done += 256) {
             const uint32_t n = 800 - done < 256 ? 800 - done : 256;
@@ -542,7 +542,7 @@ void test_highpass() {
         soundsinth::audio::SoundSource s = src.as_source();
         soundsinth::audio::MixBus bus;
         bus.add_source(&s);
-        bus.set_compressor(0x7FFFFFFF, 0);
+        bus.set_compressor(0x7fffffff, 0);
         bus.set_highpass_hz(hz, 44100);
         std::vector<int16_t> out(n * 2);
         for (uint32_t done = 0; done < n; done += SOUNDSINTH_AUDIO_BUFFER_FRAMES) {
@@ -581,7 +581,7 @@ void test_highpass() {
     soundsinth::audio::SoundSource sa = a.as_source(), sz = z.as_source();
     soundsinth::audio::MixBus bus;
     bus.add_source(&sa);
-    bus.set_compressor(0x7FFFFFFF, 0);
+    bus.set_compressor(0x7fffffff, 0);
     bus.set_highpass_hz(5, 44100);
     std::vector<int16_t> out(SOUNDSINTH_AUDIO_BUFFER_FRAMES * 2);
     for (uint32_t done = 0; done < n / 2; done += SOUNDSINTH_AUDIO_BUFFER_FRAMES)

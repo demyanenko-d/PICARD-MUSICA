@@ -3,40 +3,25 @@
 
 #include <cstring>
 
+#include "util/le_bytes.h"
+
+#include "core/midi/midi_codes.h"
+
 namespace machine::gs {
 namespace {
 
-// Длина события по статусному байту: сколько байт данных идёт следом.
-uint8_t data_bytes(uint8_t status) {
-    switch (status & 0xf0u) {
-        case 0xc0u: // Program Change
-        case 0xd0u: // Channel Pressure
-            return 1;
-        default:
-            return 2;
-    }
-}
+using namespace soundsinth::midi;
 
-constexpr uint8_t kMetaStatus     = 0xffu;
-constexpr uint8_t kMetaTrackName  = 0x03u;
-constexpr uint8_t kMetaTempo      = 0x51u;
-constexpr uint8_t kMetaEndOfTrack = 0x2fu;
-constexpr uint8_t kSysExStart     = 0xf0u;
-constexpr uint8_t kSysExCont      = 0xf7u;
-constexpr uint8_t kFrameEnd       = 0xffu;
+constexpr uint8_t kFrameEnd = 0xffu;
 
 // У мета-события и дампа тело с длиной, у остальных - байты данных.
 bool has_body(uint8_t status) {
-    return status == kMetaStatus || status == kSysExStart || status == kSysExCont;
+    return status == kMeta || status == kSysex || status == kSysexEnd;
 }
 
-uint32_t be24(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | p[2];
-}
+using util::be24;
 
-uint32_t be32(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
+using util::be32;
 
 } // namespace
 
@@ -57,14 +42,14 @@ bool MidiSched::read_varlen(uint32_t& pos, uint32_t end, uint32_t& out) const {
 uint8_t MidiSched::read_status(uint32_t& pos, uint32_t end, uint8_t& running) const {
     if (pos >= end) return 0;
     const uint8_t status = file_[pos];
-    if ((status & 0x80u) == 0) return running;
+    if ((status & kStatusBit) == 0) return running;
     ++pos;
-    if (status < 0xf0u) running = status;
+    if (status < kSysex) running = status;
     return status;
 }
 
 bool MidiSched::read_body(uint32_t& pos, uint32_t end, uint8_t status, uint8_t& type, uint32_t& len) const {
-    if (status == kMetaStatus) {
+    if (status == kMeta) {
         if (pos >= end) return false;
         type = file_[pos++];
     }
@@ -95,13 +80,13 @@ void MidiSched::scan_name(const Track& t, uint8_t* dst) const {
         const uint8_t status = read_status(pos, t.end, running);
         if (status == 0) return;
         if (!has_body(status)) {
-            pos += data_bytes(status);
+            pos += channel_data_bytes(status);
             continue;
         }
         uint8_t type = 0;
         uint32_t n   = 0;
         if (!read_body(pos, t.end, status, type, n)) return;
-        if (status == kMetaStatus && type == kMetaTrackName) {
+        if (status == kMeta && type == kMetaTrackName) {
             const uint32_t take = n < kMidiNameChars ? n : kMidiNameChars;
             for (uint32_t i = 0; i < take && pos + i < t.end; ++i) {
                 const uint8_t ch = file_[pos + i];
@@ -130,10 +115,10 @@ uint32_t MidiSched::scan_total_ticks() {
                 uint8_t type = 0;
                 uint32_t len = 0;
                 if (!read_body(pos, end, status, type, len)) break;
-                if (status == kMetaStatus && type == kMetaEndOfTrack) break;
+                if (status == kMeta && type == kMetaEndOfTrack) break;
                 pos += len;
             } else {
-                pos += data_bytes(status);
+                pos += channel_data_bytes(status);
             }
             uint32_t delta = 0;
             if (pos >= end || !read_varlen(pos, end, delta)) break;
@@ -283,7 +268,7 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
     uint8_t type = 0;
     uint32_t len = 0;
 
-    if (status == kMetaStatus) {
+    if (status == kMeta) {
         if (!read_body(t.pos, t.end, status, type, len)) {
             t.done = true;
             return true;
@@ -346,9 +331,9 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
     // Статус занимает байт порции: плеер на 52-м байте уходит в ветку
     // перегрузки. Не влезло - в следующий кадр: канальный статус помнит
     // running, системный #F1..#F6 явный всегда - курсор назад на него.
-    const uint8_t nd = data_bytes(status);
+    const uint8_t nd = channel_data_bytes(status);
     if (n + 1u + nd > kMidiFrameData) {
-        if (status >= 0xf0u) t.pos = at;
+        if (status >= kSysex) t.pos = at;
         return false;
     }
     // Статус пишем всегда, даже если в файле он опущен: плеер только
@@ -360,8 +345,8 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
         ++t.pos;
     }
     // Счёт звучащих клавиш для картинки нот; note on со скоростью 0 - снятие.
-    const uint8_t hi = status & 0xf0u;
-    if (hi == 0x90u) {
+    const uint8_t hi = status & kKindMask;
+    if (hi == kStatusNoteOn) {
         key_change(out[data_at], out[data_at + 1] != 0);
         // Строка дорожки загорается на несколько кадров.
         if (out[data_at + 1] != 0) {
@@ -374,7 +359,7 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
             const uint8_t h   = static_cast<uint8_t>((out[data_at + 1] & 0x7fu) >> 1);
             if (h > bars_[bar]) bars_[bar] = h;
         }
-    } else if (hi == 0x80u) {
+    } else if (hi == kStatusNoteOff) {
         key_change(out[data_at], false);
     }
     ++events_;

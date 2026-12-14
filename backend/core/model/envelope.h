@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Огибающая инструмента: точки, петля и удержание.
+
 #include <cstdint>
 
 namespace soundsinth::model {
@@ -45,7 +47,8 @@ static_assert(sizeof(void*) != 4 || sizeof(Envelope) == 106, "Envelope: 106 byte
 // Огибающая трекера (XM, IT) после разбора точек - к виду OpenMPT:
 // потерянный старший байт тика (так сохранял XI MPT 1.07) берётся у
 // предыдущей точки, первая точка - на тике 0, тики не убывают, значения
-// 0..64, номера петли и удержания - не дальше последней точки.
+// 0..kEnvelopeValueMax, номера петли и удержания - не дальше последней точки.
+inline constexpr int32_t kEnvelopeValueMax = 64;
 void sanitize_tracker_envelope(Envelope& env);
 
 } // namespace soundsinth::model

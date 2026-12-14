@@ -19,6 +19,7 @@
 #include "player/config/config_service.h"
 
 #include "setup/tools/tool_speed.h"
+#include "setup/tools/tools_view.h"
 
 namespace setup::tools {
 
@@ -42,14 +43,6 @@ bool write_text(FIL& f, const char* s) {
 // Частоты теста: опознания, нижняя и обычная рабочие.
 constexpr uint32_t kTestHz[] = {400000u, 12500000u, 25000000u};
 
-// Байты в строку шестнадцатеричными парами.
-void hex(char* out, uint32_t cap, const uint8_t* p, uint32_t n) {
-    out[0] = 0;
-    for (uint32_t i = 0; i < n && 3u * i + 3u < cap; ++i) {
-        std::snprintf(out + 3u * i, cap - 3u * i, "%02X ", p[i]);
-    }
-}
-
 // Сектор строками по 16 байт с текстом; повтор прошлой строки - "*",
 // последняя строка всегда.
 void dump_sector(uint32_t lba, const uint8_t* s) {
@@ -64,9 +57,9 @@ void dump_sector(uint32_t lba, const uint8_t* s) {
         skipped = false;
         char h[3 * 16 + 1];
         char a[16 + 1];
-        hex(h, sizeof(h), s + off, 16);
+        hex_text(h, sizeof(h), s + off, 16);
         for (uint32_t i = 0; i < 16u; ++i) {
-            a[i] = s[off + i] >= 0x20 && s[off + i] < 0x7f ? static_cast<char>(s[off + i]) : '.';
+            a[i] = player::config::ascii_printable(s[off + i]) ? static_cast<char>(s[off + i]) : '.';
         }
         a[16] = 0;
         debug_logf("cardtest:   %03" PRIX32 "  %s %s\n", off, h, a);
@@ -77,7 +70,7 @@ void dump_sector(uint32_t lba, const uint8_t* s) {
 void log_block(const char* what, const sd::SdProbeBlock& b, const uint8_t* data) {
     char head[3 * 8 + 1];
     if (b.token == sd::kTokenStartBlock) {
-        hex(head, sizeof(head), data, 8);
+        hex_text(head, sizeof(head), data, 8);
         debug_logf("cardtest:   %s: token FE after %u bytes, crc %s (card %04X, counted %04X), data %s\n", what, b.waited,
                    b.crc_card == b.crc_calc ? "ok" : "BAD", b.crc_card, b.crc_calc, head);
     } else if (b.token == sd::kIdleByte) {
@@ -112,7 +105,7 @@ bool probe(const char* what, uint8_t cmd, uint32_t lba, uint32_t count, uint8_t*
 
 } // namespace
 
-LogSaved log_save(uint8_t drive, FATFS& fs, FIL& f) {
+LogSaved tool_log_save(uint8_t drive, FATFS& fs, FIL& f) {
     LogSaved s{};
     s.done = true;
     if (!devices::storage::volume_attach(drive, &fs)) {
@@ -160,12 +153,12 @@ void tool_render_log_save(ToolScreen& scr, const LogSaved& s, uint8_t drive) {
     if (!h.attached) {
         scr.put(0, "NO LOG HISTORY: PSRAM FAILED", kToolYellow);
     } else {
-        scr.putf(0, kToolInk, "%-12s%" PRIu32 " KB", "LOG TEXT", h.text / 1024u);
-        scr.putf(1, kToolInk, "%-12s%" PRIu32 " KB", "PACKED", h.packed / 1024u);
-        scr.putf(2, kToolInk, "%-12s%" PRIu32 " BYTES", "LOST", h.lost);
+        scr.row(0, kToolInk, "LOG TEXT", "%" PRIu32 " KB", h.text / 1024u);
+        scr.row(1, kToolInk, "PACKED", "%" PRIu32 " KB", h.packed / 1024u);
+        scr.row(2, kToolInk, "LOST", "%" PRIu32 " BYTES", h.lost);
     }
     if (s.done) {
-        scr.row(4, s.ok ? kToolGreen : kToolYellow, s.ok ? "SAVED" : "NOT SAVED", "%s", s.ok ? s.name + 3 : s.why);
+        scr.row(4, s.ok ? kToolGreen : kToolYellow, s.ok ? "SAVED" : "NOT SAVED", "%s", s.ok ? s.shown_name() : s.why);
     }
     scr.put(kToolHintLine, drive == devices::storage::kVolumeUsb ? "ENTER: SAVE TO THE USB DISK." : "ENTER: SAVE TO THE CARD.", kToolCyan);
     scr.put(kToolHintLine + 1, "SEND THE FILE WITH YOUR", kToolCyan);
@@ -246,35 +239,35 @@ void CardTest::clock_step(uint32_t k, uint8_t* buf) {
 
 bool CardTest::step(FATFS& card_fs, uint8_t* buf) {
     if (!running() || platform::log_pending()) return false;
-    const uint32_t clocks_at = 2;
-    if (step_ == 0) {
+    if (step_ == kStepInit) {
         debug_logf("cardtest: ===== card test, firmware %s, card clock setting %" PRIu32 " kHz\n", SOUNDSINTH_VERSION_STR,
                    player::config::kSdSpeedHz[player::config::settings().sd_speed] / 1000u);
         health_  = sd::sd_card_health_mark();
         init_ok_ = sd::sd_card_init();
         sd::sd_card_log_handshake();
-    } else if (step_ == 1) {
+    } else if (step_ == kStepRegs) {
         if (init_ok_) {
             regs_ok_ = probe("CMD10 CID", sd::kCmd10, 0, 1, buf);
             char h[3 * 16 + 1];
-            hex(h, sizeof(h), buf, 16);
+            hex_text(h, sizeof(h), buf, 16);
             debug_logf("cardtest:   CID %s\n", h);
             regs_ok_ = probe("CMD9 CSD", sd::kCmd9, 0, 1, buf) && regs_ok_;
-            hex(h, sizeof(h), buf, 16);
+            hex_text(h, sizeof(h), buf, 16);
             debug_logf("cardtest:   CSD %s\n", h);
         }
-    } else if (step_ < clocks_at + kClocks * kClockSteps) {
-        if (init_ok_) clock_step(step_ - clocks_at, buf);
-    } else if (step_ == clocks_at + kClocks * kClockSteps) {
+    } else if (step_ < kStepSummary) {
+        if (init_ok_) clock_step(step_ - kStepClocks, buf);
+    } else if (step_ == kStepSummary) {
         (void)sd::sd_card_set_speed(player::config::kSdSpeedHz[player::config::settings().sd_speed]);
         const bool ok = init_ok_ && sd::sd_card_read_sector(0, buf);
         debug_logf("cardtest: ---- driver read of sector 0 at the set clock: %s\n", ok ? "ok" : "FAILED");
         sd::sd_card_log_health_since(health_);
+        static_assert(kClocks == 3, "the summary line names three clocks");
         debug_logf("cardtest: ===== reads ok: %u, %u, %u of %u at 400 kHz, 12.5 MHz, 25 MHz\n", reads_ok_[0], reads_ok_[1], reads_ok_[2],
                    static_cast<unsigned>(kLbas + 1u));
-    } else if (step_ == clocks_at + kClocks * kClockSteps + 1) {
+    } else if (step_ == kStepLayout) {
         if (init_ok_) layout_step(card_fs, buf);
-    } else if (step_ == clocks_at + kClocks * kClockSteps + 2) {
+    } else if (step_ == kStepDump) {
         // Сектор за шаг: дамп - 32 строки, кольцо строк мало.
         if (dumped_ < dumps_) {
             const uint32_t lba = dump_[dumped_++];
@@ -291,7 +284,7 @@ bool CardTest::step(FATFS& card_fs, uint8_t* buf) {
 }
 
 void CardTest::save(FATFS& usb_fs, FIL& f) {
-    saved_ = log_save(devices::storage::kVolumeUsb, usb_fs, f);
+    saved_ = tool_log_save(devices::storage::kVolumeUsb, usb_fs, f);
 }
 
 void CardTest::render(ToolScreen& scr) const {
@@ -302,15 +295,18 @@ void CardTest::render(ToolScreen& scr) const {
     if (running()) {
         scr.row(0, kToolInk, "CARD TEST", "STEP %u OF %u", static_cast<unsigned>(step_ + 1u), static_cast<unsigned>(kSteps));
     } else {
+        const bool ok   = !stopped_ && init_ok_ && regs_ok_ && reads;
         const char* why = stopped_ ? "STOPPED" : !init_ok_ ? "INIT FAILED" : !regs_ok_ ? "BAD CID OR CSD" : !reads ? "READ ERRORS" : "OK";
-        scr.row(0, why[0] == 'O' ? kToolGreen : kToolYellow, "CARD TEST", "%s", why);
+        scr.row(0, ok ? kToolGreen : kToolYellow, "CARD TEST", "%s", why);
     }
     // Чтения на 400 кГц, 12.5 и 25 МГц: сколько из kLbas + 1 прошло.
-    if (step_ > 2 && init_ok_) {
+    if (step_ > kStepClocks && init_ok_) {
+        static_assert(kClocks == 3, "the READS line shows three clocks");
         scr.row(1, reads ? kToolGreen : kToolYellow, "READS", "%u %u %u OF %u", reads_ok_[0], reads_ok_[1], reads_ok_[2], static_cast<unsigned>(kLbas + 1u));
     }
     if (saved_.done) {
-        scr.row(kToolBodyLines - 1u, saved_.ok ? kToolGreen : kToolYellow, saved_.ok ? "SAVED" : "NOT SAVED", "%s", saved_.ok ? saved_.name + 3 : saved_.why);
+        scr.row(kToolBodyLines - 1u, saved_.ok ? kToolGreen : kToolYellow, saved_.ok ? "SAVED" : "NOT SAVED", "%s",
+                saved_.ok ? saved_.shown_name() : saved_.why);
     }
 }
 
@@ -323,7 +319,7 @@ void LogSaveTool::open(ToolScreen& scr) {
 
 void LogSaveTool::key(ToolScreen& scr, uint8_t k) {
     if (k != kToolKeyEnter) return;
-    saved_ = log_save(drive_, drive_ == devices::storage::kVolumeUsb ? b_.usb_fs : b_.fs, b_.file);
+    saved_ = tool_log_save(drive_, drive_ == devices::storage::kVolumeUsb ? b_.usb_fs : b_.fs, b_.file);
     tool_render_log_save(scr, saved_, drive_);
     scr.publish();
 }

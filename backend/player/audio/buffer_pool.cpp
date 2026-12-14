@@ -2,13 +2,11 @@
 #include "player/audio/buffer_pool.h"
 
 #include "platform/hot_path.h"
+#include "util/single_writer.h"
+
 #include "player/base/config.h"
 
 namespace player::audio {
-
-// Стек задачи живых источников - потолок роли в платформе.
-static_assert(SOUNDSINTH_LIVE_TASK_STACK_WORDS == platform::kOsTaskStackWords[static_cast<uint32_t>(platform::TaskRole::Live)],
-              "stack size key and the platform stack ceiling disagree");
 
 BufferPool::BufferPool()
     : free_queue_(platform::os_queue_create(kBufferCount))
@@ -18,7 +16,8 @@ BufferPool::BufferPool()
     for (uint32_t i = 0; i < kBufferCount; ++i) {
         platform::os_queue_send(free_queue_, &storage_[i * kFramesPerBuffer * 2]);
     }
-    // Хвост обнуляется здесь: пул строится размещающим new повторно.
+    // Хвост обнуляется здесь: пул строится размещающим new повторно, а на ПК
+    // он локальная переменная (ports/pc/app/main.cpp) - не в обнулённой .bss.
     for (uint32_t i = kBufferCount * kFramesPerBuffer * 2; i < (kBufferCount + 1) * kFramesPerBuffer * 2; ++i) {
         storage_[i] = 0;
     }
@@ -50,11 +49,10 @@ void BufferPool::drain_rendered() {
     }
 }
 
-void BufferPool::start_finish(Finish fn, void* ctx) {
-    finish_ctx_ = ctx;
-    finish_     = fn;
-    platform::os_task_create_static(platform::TaskRole::Live, &finish_task, this, "live_task", SOUNDSINTH_LIVE_TASK_STACK_WORDS,
-                                    SOUNDSINTH_RENDER_TASK_PRIORITY + 1u);
+void BufferPool::start_finish(Finish fn, void* user) {
+    finish_user_ = user;
+    finish_      = fn;
+    platform::os_task_create_static(platform::TaskRole::Live, &finish_task, this, "live_task", SOUNDSINTH_RENDER_TASK_PRIORITY + 1u);
 }
 
 void BufferPool::finish_task(void* arg) {
@@ -64,18 +62,18 @@ void BufferPool::finish_task(void* arg) {
         platform::os_sem_wait(p.slot_free_);
         // Метка - до приёма: прерывание между приёмом и меткой взяло бы
         // следующий буфер мимо этой задачи, и этот ушёл бы на вывод после него.
-        p.holding_.store(true);
+        p.holding_.store(true, std::memory_order_seq_cst);
         auto* const buf = static_cast<int16_t*>(platform::os_queue_receive(p.rendered_queue_));
         // Буфер ушёл мимо: источники отстали бы от вывода на буфер навсегда.
         // Догоняются на один, больше опоздание и не бывает.
         const uint32_t missed = p.missed_.load(std::memory_order_relaxed);
         if (missed != seen) {
             seen = missed;
-            p.finish_(p.finish_ctx_, nullptr, kFramesPerBuffer);
+            p.finish_(p.finish_user_, nullptr, kFramesPerBuffer);
         }
-        p.finish_(p.finish_ctx_, buf, kFramesPerBuffer);
+        p.finish_(p.finish_user_, buf, kFramesPerBuffer);
         platform::os_queue_send(p.final_queue_, buf);
-        p.holding_.store(false);
+        p.holding_.store(false, std::memory_order_seq_cst);
     }
 }
 
@@ -88,11 +86,11 @@ const int16_t* SOUNDSINTH_HOT_PATH(BufferPool::try_begin_read_from_isr)() {
     // Слот пуст. Задача живых источников держит буфер - ждать её; не держит,
     // а готовый есть - её не пускали на ядро: буфер уходит без живых
     // источников.
-    if (finish_ != nullptr && holding_.load()) return nullptr;
+    if (finish_ != nullptr && holding_.load(std::memory_order_seq_cst)) return nullptr;
     if (!platform::os_queue_try_receive_from_isr(rendered_queue_, &item)) {
         return nullptr;
     }
-    if (finish_ != nullptr) missed_.store(missed_.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
+    if (finish_ != nullptr) util::single_writer_add(missed_, 1u);
     return static_cast<const int16_t*>(item);
 }
 

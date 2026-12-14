@@ -22,7 +22,7 @@ namespace player::hal {
 
 // Настроить и запустить вывод. Зовётся один раз за работу: смену трека
 // закрывает audio_out_set_silent.
-void audio_out_start(player::audio::BufferPool& pool, uint32_t sample_rate_hz);
+void audio_out_start(audio::BufferPool& pool, uint32_t sample_rate_hz);
 
 // Тишина вместо зацикленных буферов, когда трек снят. Можно звать до
 // audio_out_start.

@@ -10,12 +10,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class X1010 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-
     void init(uint32_t clock, ReadFn read, void* ctx);
     void write(uint32_t reg, uint8_t data);
     void next(int32_t& l, int32_t& r);
@@ -23,11 +23,13 @@ public:
     uint32_t heard() const;
 
 private:
-    uint8_t reg_[0x2000] = {};
-    uint32_t smp_[16] = {}, env_[16] = {};
-    uint32_t clock_ = 0;
-    ReadFn read_    = nullptr;
-    void* ctx_      = nullptr;
+    uint8_t reg_[0x2000]                = {};
+    static constexpr uint32_t kChannels = 16;
+    uint32_t smp_[kChannels]            = {};
+    uint32_t env_[kChannels]            = {};
+    uint32_t clock_                     = 0;
+    ReadFn read_                        = nullptr;
+    void* ctx_                          = nullptr;
 };
 
 } // namespace soundsinth::chips

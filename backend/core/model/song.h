@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Промежуточное представление, в которое загрузчики MOD/S3M/XM/IT/.mid
+// переводят файл. Движок работает с ним, не зная формата; различия
+// форматов выражены данными (quirks, flow_mode), а не ветками кода.
+//
+// Структура целиком (массивы Instrument и SampleDescriptor, keymap,
+// огибающие) живёт в резидентной арене. PCM сюда не входит: SampleDescriptor
+// хранит смещение в файле и параметры, данные доставляет загрузчик
+// сэмплов.
+// Паттерны - сжатыми блоками в PSRAM.
+
 #include <cstdint>
+
+#include "util/hex.h"
 
 #include "core/config.h"
 #include "core/model/effect.h"
@@ -11,14 +23,14 @@
 namespace soundsinth::model {
 
 // Специальные значения PatternCell::note (вместо номера ноты 0..119).
-inline constexpr uint8_t kNoteNone = 0xFF;
-inline constexpr uint8_t kNoteOff = 0xFE; // отпускание ноты (XM нота 97, IT "===", S3M "^^"): с огибающей громкости - release, без неё - остановка голоса
-inline constexpr uint8_t kNoteFade = 0xFD; // IT note fade ("~~~")
-inline constexpr uint8_t kNoteCut  = 0xFC; // мгновенная остановка голоса без release и fadeout
+inline constexpr uint8_t kNoteNone = 0xffu;
+inline constexpr uint8_t kNoteOff = 0xfeu; // отпускание ноты (XM нота 97, IT "===", S3M "^^"): с огибающей громкости - release, без неё - остановка голоса
+inline constexpr uint8_t kNoteFade = 0xfdu; // IT note fade ("~~~")
+inline constexpr uint8_t kNoteCut  = 0xfcu; // мгновенная остановка голоса без release и fadeout
 
 // Нота запускает голос и требует сэмпла; специальные значения выше - нет.
 static_assert(kNoteCut < kNoteFade && kNoteFade < kNoteOff && kNoteOff < kNoteNone, "special note values start at kNoteCut");
-inline constexpr bool is_real_note(uint8_t note) {
+inline constexpr bool note_is_real(uint8_t note) {
     return note < kNoteCut;
 }
 
@@ -59,7 +71,7 @@ inline constexpr uint16_t kMaxPatternRows = 256;
 struct Pattern {
     uint16_t row_count                       = 0;
     uint8_t channel_count                    = 0;
-    static constexpr uint32_t kInvalidOffset = 0xFFFFFFFFu;
+    static constexpr uint32_t kInvalidOffset = 0xffffffffu;
     uint32_t psram_offset                    = kInvalidOffset; // невалиден, пока упаковщик не записал паттерн
 };
 static_assert(sizeof(Pattern) == 8, "Pattern: 8 bytes");
@@ -68,18 +80,9 @@ enum class FrequencyModel : uint8_t { Amiga, Linear };
 
 // Специальные значения Song::order[i], аналог маркеров S3M/IT 0xFE/0xFF.
 // У MOD/XM таких маркеров нет, представление общее для всех форматов.
-inline constexpr uint16_t kOrderEnd  = 0xFFFF; // конец списка воспроизведения
-inline constexpr uint16_t kOrderSkip = 0xFFFE; // пропустить позицию (не паттерн, не воспроизводится)
+inline constexpr uint16_t kOrderEnd  = 0xffffu; // конец списка воспроизведения
+inline constexpr uint16_t kOrderSkip = 0xfffeu; // пропустить позицию (не паттерн, не воспроизводится)
 
-// Промежуточное представление, в которое загрузчики MOD/S3M/XM/IT/.mid
-// переводят файл. Движок работает с ним, не зная формата; различия
-// форматов выражены данными (quirks, flow_mode), а не ветками кода.
-//
-// Структура целиком (массивы Instrument и SampleDescriptor, keymap,
-// огибающие) живёт в резидентной арене. PCM сюда не входит: SampleDescriptor
-// хранит смещение в файле и параметры, данные доставляет загрузчик
-// сэмплов.
-// Паттерны - сжатыми блоками в PSRAM.
 struct Song {
     // Времена огибающих и затухания заданы в реальном времени (.mid): загрузчик
     // перевёл миллисекунды банка в тики по default_tempo, и при смене темпа
@@ -169,9 +172,8 @@ struct Song {
     // игры. Дескрипторы паттернов (8 байт) остаются, по ним идёт позиция.
     // nullptr - строки из PSRAM. Зовётся из тика: строки по порядку, назад -
     // только перемоткой.
-    using RowFetch       = void (*)(void* user, uint16_t pattern_idx, uint16_t row, PatternCell* out, uint8_t channels);
-    RowFetch row_fetch   = nullptr;
-    void* row_fetch_user = nullptr;
+    using RowFetch     = void (*)(uint16_t pattern_idx, uint16_t row, PatternCell* out, uint8_t channels);
+    RowFetch row_fetch = nullptr;
 
     // Закон панорамирования. Linear - сумма усилений 1 (IT, MOD, S3M).
     // Ft2Sqrt - сумма квадратов 1, вправо до конца не доводит, слева 1/16,
@@ -254,6 +256,8 @@ struct Song {
         }
         return nullptr;
     }
+    // Координаты обычной петли двигаются вместе с loop_* при прореживании и развороте.
+    SusRelease* sus_release_find(uint16_t sample_index) { return const_cast<SusRelease*>(static_cast<const Song*>(this)->sus_release_find(sample_index)); }
 
     // --- Инструменты ---
     Instrument* instruments   = nullptr; // в арене, ровно instrument_count элементов
@@ -270,7 +274,20 @@ struct Song {
 };
 // Размеры считаны под 32-битный указатель платы; 32-битная сборка для ПК
 // обязана давать те же числа, иначе её замеры арены врут.
-static_assert(sizeof(void*) != 4 || sizeof(Song) == 312, "Song: 312 bytes with a 32-bit pointer");
+static_assert(sizeof(void*) != 4 || sizeof(Song) == 304, "Song: 304 bytes with a 32-bit pointer");
+
+// Версия нибблами через точку, с пробелом впереди (0x214 -> " 2.14"), в out
+// не короче 6 байт; число записанных символов.
+inline uint32_t format_bcd_version(uint16_t version, char* out) {
+    uint32_t k = 0;
+    out[k++]   = ' ';
+    if (version >> 12) out[k++] = util::hex_digit(version >> 12);
+    out[k++] = util::hex_digit(version >> 8);
+    out[k++] = '.';
+    out[k++] = util::hex_digit(version >> 4);
+    out[k++] = util::hex_digit(version);
+    return k;
+}
 
 // Song::program: name и версия нибблами через точку (0x214 -> "2.14"), 0 -
 // без версии. Хвост name после len и пробелы в конце отбрасываются.
@@ -284,14 +301,8 @@ inline void set_program(Song& song, const char* name, uint32_t len, uint16_t ver
         --n;
     }
     if (version != 0) {
-        const char* hex = "0123456789ABCDEF";
-        char v[6]       = {' '};
-        uint32_t k      = 1;
-        if (version >> 12) v[k++] = hex[version >> 12];
-        v[k++] = hex[(version >> 8) & 0xfu];
-        v[k++] = '.';
-        v[k++] = hex[(version >> 4) & 0xfu];
-        v[k++] = hex[version & 0xfu];
+        char v[6];
+        const uint32_t k = format_bcd_version(version, v);
         for (uint32_t i = 0; i < k && n < kMax; ++i) {
             song.program[n++] = v[i];
         }
@@ -314,14 +325,14 @@ inline bool channel_is_muted(const Song& song, uint8_t ch) {
 //
 // Здесь, а не в движке: тем же правилом предзагрузка выбирает сэмплы.
 //
-// out_unmapped (необязательный) - почему не нашлось: true - инструменту
-// нечего дать на эту ноту (нет инструмента, нота вне keymap, kNoSample);
-// false - сэмпл назван, но индекс за пределами песни. Форматы реагируют
-// по-разному (kQuirkCutOnUnmappedNote, kQuirkCutOnEmptySample).
-inline bool resolve_sample_index(const Song& song, uint16_t instrument_1based, uint8_t note, uint16_t* out_index, uint8_t* out_note,
-                                 bool* out_unmapped = nullptr) {
-    if (out_unmapped != nullptr) *out_unmapped = true;
-    if (instrument_1based == 0 || instrument_1based > song.instrument_count) return false;
+// Почему не нашлось: Unmapped - инструменту нечего дать на эту ноту (нет
+// инструмента, нота вне keymap, kNoSample); OutOfRange - сэмпл назван, но
+// индекс за пределами песни. Форматы реагируют по-разному
+// (kQuirkCutOnUnmappedNote, kQuirkCutOnEmptySample).
+enum class SampleLookup : uint8_t { Found, Unmapped, OutOfRange };
+
+inline SampleLookup resolve_sample_index(const Song& song, uint16_t instrument_1based, uint8_t note, uint16_t* out_index, uint8_t* out_note) {
+    if (instrument_1based == 0 || instrument_1based > song.instrument_count) return SampleLookup::Unmapped;
     const Instrument& ins = song.instruments[instrument_1based - 1];
     uint16_t idx          = ins.default_sample_index;
     uint8_t resolved_note = note;
@@ -336,12 +347,11 @@ inline bool resolve_sample_index(const Song& song, uint16_t instrument_1based, u
             resolved_note = keymap_range_note(*range, note);
         }
     }
-    if (idx == kNoSample) return false;                 // размечено как "сэмпла нет"
-    if (out_unmapped != nullptr) *out_unmapped = false; // сэмпл назван, дальше вопрос в его пригодности
-    if (idx >= song.sample_count) return false;
+    if (idx == kNoSample) return SampleLookup::Unmapped; // размечено как "сэмпла нет"
+    if (idx >= song.sample_count) return SampleLookup::OutOfRange;
     *out_index = idx;
     *out_note  = resolved_note;
-    return true;
+    return SampleLookup::Found;
 }
 
 } // namespace soundsinth::model

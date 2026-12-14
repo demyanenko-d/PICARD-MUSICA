@@ -8,13 +8,13 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
 class Ftc {
 public:
-    static constexpr uint32_t kMaxSize = 0x3A00; // дальше ZXTune не смотрит
+    static constexpr uint32_t kMaxSize = 0x3a00; // дальше ZXTune не смотрит
     // Строк паттерна: 64 и пропуск до 31 строки за последней.
     static constexpr uint32_t kMaxRows = 64 + 32;
 
@@ -26,8 +26,9 @@ public:
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Название после "Module: "; пустая строка - его нет.
-    void title(char* out, uint32_t cap) const;
-    uint32_t minor_version() const { return minor_; }
+    void text(bool author, char* out, uint32_t cap) const;
+    // Версия в BCD: 1.xy.
+    uint16_t version() const { return bcd_version(1, minor_ / 10u, minor_ % 10u); }
 
 private:
     // Сэмпл (строка 5 байт) или орнамент (2 байта): строки, длина
@@ -66,7 +67,7 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns, bool* broken, uint32_t* end) const;
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
     bool object(uint32_t word, uint32_t line_bytes, Object& o, uint32_t& end) const;
     void enter(uint32_t pos);
@@ -85,7 +86,7 @@ private:
 
     uint32_t pos_          = 0;
     uint32_t line_         = 0;
-    uint32_t quirk_        = 0;
+    uint32_t tick_         = 0;
     uint32_t tempo_        = 3;
     uint32_t loops_        = 0;
     int32_t transposition_ = 0;

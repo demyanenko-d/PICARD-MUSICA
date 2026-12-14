@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include "util/service.h"
+
 namespace soundsinth::audio {
 struct StreamTrack;
 }
@@ -82,6 +84,8 @@ inline void set_playback_paused(bool on) {
 // полная громкость и AUTO_VOLUME из настроек. До выключения платы, в
 // настройки не пишется. Ставит Core1, исполняет цепочка звука.
 extern std::atomic<uint8_t> g_user_volume;
+inline constexpr uint8_t kUserVolumeStepMask = 0x07; // шаг 1..7
+inline constexpr uint8_t kUserVolumeAutoBit  = 0x08; // авторегулировка
 // Авторегулировка на шине сейчас включена - хосту признаком позиции.
 extern std::atomic<bool> g_auto_volume_on;
 // Потоку трека (MP3) нечего играть: данные файла не приходят, часы стоят.
@@ -153,7 +157,12 @@ extern std::atomic<bool> g_load_in_progress;
 // g_engine_alive, потом чтение g_load_in_progress. Либо Core0 увидит
 // запрет и не соберёт движок, либо здесь увидим живой движок и дождёмся
 // сноса.
-void track_load_begin(void (*service)(void*), void* user);
+void track_load_begin(util::ServiceFn service, void* user);
+
+// Признаки транспорта прошлого трека - с нуля: конец песни, доиграл, пауза
+// (новый трек её не наследует), перемотка. Зовут начало загрузки и живой
+// сеанс.
+void reset_transport();
 void track_load_end();
 
 // Один шаг того же рукопожатия, без ожидания: запретить сборку и, если

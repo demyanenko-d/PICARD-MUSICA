@@ -12,8 +12,8 @@
 namespace setup {
 
 // Память меню: три копии настроек и сетка кадра. Начало арены, взятое
-// при входе в конфигуратор.
-uint32_t config_term_mem_bytes();
+// при входе в конфигуратор; sizeof проверяется в config_term_service.cpp.
+inline constexpr uint32_t kTermMemBytes = 21504;
 
 // Память меню при входе в конфигуратор; nullptr - меню нет, ПЗУ сообщит,
 // что плата не отвечает.

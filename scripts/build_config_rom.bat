@@ -21,19 +21,23 @@ if not exist obj mkdir obj
 set FW=..\z80_fw
 set ASFLAGS=-plosgff
 
-echo [1/4] Assembling the framework...
+echo [1/5] Terminal layout from the board header...
+node "%~dp0tools\mkcdefs.js" ..\..\backend\setup\ui\config_term.h obj\config_term.inc TM Term
+if errorlevel 1 ( echo FAIL config_term.inc && exit /b 1 )
+
+echo [2/5] Assembling the framework...
 for %%F in (scr kbd font) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %FW%\%%F.s >nul
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
 
-echo [2/4] Assembling the configurator...
+echo [3/5] Assembling the configurator...
 for %%F in (crt0 menu) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %%F.s
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
 
-echo [3/4] Linking...
+echo [4/5] Linking...
 REM Vectors live inside _CODE with assembler-computed padding. Pinned areas
 REM are laid out in the linker's own order and _GSINIT lands on top of the
 REM code. The font sits in the last two kilobytes of the image.
@@ -45,7 +49,7 @@ sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x0000 --data-loc 0x6000 ^
     -o obj\config_rom.ihx
 if errorlevel 1 ( echo FAIL link && exit /b 1 )
 
-echo [4/4] Packing the image...
+echo [5/5] Packing the image...
 makebin -s 65536 obj\config_rom.ihx obj\config_rom.full
 if errorlevel 1 ( echo FAIL makebin && exit /b 1 )
 REM Without the map on purpose: it would also count _DATA at 0x6000, which

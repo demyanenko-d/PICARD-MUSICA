@@ -25,15 +25,32 @@
 
 SD_DEVS .equ    3
 
-;; Порт данных платы, то же число, что BUS_PORT_DAT клиента шины: чтение
-;; сектора идёт в порт мимо клиента, а заголовок Си ассемблер не берёт.
-BUS_DAT .equ    0x67
+        .include "fw_ports.inc"
 
 ;; _sd_type после _sd_init: 0 - карта не поднята; CT_BLOCK - аргумент чтения
 ;; номер сектора; SDSC (байтовая адресация) - поднята, но читать её
 ;; sd_cmd_lba не умеет.
 CT_BLOCK .equ   0x08
 CT_BYTE  .equ   0x04
+
+;; Коды команд SD: 0x40 + номер.
+CMD0    .equ    0x40
+CMD8    .equ    0x48
+CMD12   .equ    0x4C
+CMD17   .equ    0x51
+CMD18   .equ    0x52
+CMD41   .equ    0x69
+CMD55   .equ    0x77
+CMD58   .equ    0x7A
+;; Сроки: опросов ответа R1, байтов 0xFF на пробуждение (пачкой), попыток
+;; ACMD41, опросов токена данных и занятости после CMD12.
+SD_R1_POLLS     .equ    10
+SD_WAKE_BYTES   .equ    250
+SD_ACMD41_TRIES .equ    0x8000
+SD_TOKEN_POLLS  .equ    0x4000
+;; Строка sd_devs: порт данных, порт выбора, выбрать, снять выбор - в
+;; порядке ячеек sd_dat, sd_ctl, sd_sel, sd_desel.
+SD_DEV_ROW      .equ    4
 
         .area   _DATA
 ;; Устройство, с которым работают все вызовы. Ноль после запуска -
@@ -105,7 +122,7 @@ sd_use_load:
         add     hl, bc
         add     hl, bc
         ld      de, #sd_dat
-        ld      bc, #4
+        ld      bc, #SD_DEV_ROW
         ldir
         ret
 
@@ -173,9 +190,9 @@ sd_cmd_arg:
         ;; В режиме SPI CRC проверяется только у CMD0 и CMD8, остальным -
         ;; заглушка.
         ld      a, e
-        cp      #0x40           ; CMD0
+        cp      #CMD0
         jr      z, sd_crc_cmd0
-        cp      #0x48           ; CMD8
+        cp      #CMD8
         jr      z, sd_crc_cmd8
         ld      a, #0x01
         jr      sd_crc_out
@@ -187,7 +204,7 @@ sd_crc_cmd8:
 sd_crc_out:
         out     (c), a
 
-        ld      b, #10
+        ld      b, #SD_R1_POLLS
 sd_cmd_wait:
         in      a, (c)
         bit     7, a
@@ -225,14 +242,14 @@ _sd_init::
 
         ld      a, (sd_desel)   ; снять выбор
         call    sd_ctl_out
-        ld      b, #250         ; 0xFF пачкой, чтобы карта проснулась
+        ld      b, #SD_WAKE_BYTES   ; 0xFF пачкой, чтобы карта проснулась
         call    sd_skip
-        ld      b, #250
+        ld      b, #SD_WAKE_BYTES
         call    sd_skip
 
         ;; CMD0 - уйти в простой. Ответ обязан быть ровно 0x01.
         call    sd_arg_zero
-        ld      e, #0x40
+        ld      e, #CMD0
         call    sd_cmd
         jr      c, sd_init_fail
         cp      #0x01
@@ -244,7 +261,7 @@ _sd_init::
         ld      (hl), #0x01
         inc     hl
         ld      (hl), #0xAA
-        ld      e, #0x48
+        ld      e, #CMD8
         call    sd_cmd
         jr      c, sd_init_fail
         cp      #0x01
@@ -262,18 +279,18 @@ _sd_init::
 
         ;; ACMD41 с битом HCS, пока карта не выйдет из простоя. Счётчик
         ;; попыток - на стеке: E занят командой, HL - аргументом.
-        ld      hl, #0x8000     ; с запасом, но не вечно
+        ld      hl, #SD_ACMD41_TRIES ; с запасом, но не вечно
 sd_init_acmd:
         push    hl
         call    sd_arg_zero
-        ld      e, #0x77        ; CMD55
+        ld      e, #CMD55
         call    sd_cmd
         jr      c, sd_init_fail_pop
 
         call    sd_arg_zero
         ld      hl, #sd_arg
         ld      (hl), #0x40     ; бит 30 = HCS: "умею блочную адресацию"
-        ld      e, #0x69        ; CMD41
+        ld      e, #CMD41
         call    sd_cmd
         pop     hl
         jr      c, sd_init_fail
@@ -288,7 +305,7 @@ sd_init_acmd:
 sd_init_ready:
         ;; CMD58 - прочитать OCR и узнать, блочная адресация или байтовая.
         call    sd_arg_zero
-        ld      e, #0x7A
+        ld      e, #CMD58
         call    sd_cmd
         jr      c, sd_init_fail
         or      a
@@ -319,9 +336,6 @@ sd_init_fail:
         ret
 
 ;; -- Чтение сектора --
-;;
-;; Вход:  DEHL = номер сектора (DE старшее слово), IX = куда 512 байт
-;; Выход: CY=0 успех, IX += 512. Портит A, BC, DE, HL.
 
 ;; Команда чтения C (CMD17, CMD18) с номером сектора DEHL. CY=0 - карта
 ;; команду приняла (R1 = 0). Без блочной адресации команда не идёт. На
@@ -351,7 +365,7 @@ sd_cmd_lba:
 ;; Дождаться токена данных: пока карта думает, она шлёт 0xFF. CY=0 -
 ;; пришёл 0xFE, за ним 512 байт; иной байт или тишина - CY=1.
 sd_wait_token:
-        ld      de, #0x4000
+        ld      de, #SD_TOKEN_POLLS
 sd_token_loop:
         in      a, (c)
         cp      #0xFE
@@ -369,7 +383,7 @@ sd_token_loop:
 ;; CMD17 и токен. После CY=0 карта отдаёт ровно 512 байт; при отказе шина
 ;; уже отпущена.
 sd_read_start:
-        ld      c, #0x51        ; CMD17
+        ld      c, #CMD17
         call    sd_cmd_lba
         call    nc, sd_wait_token
         ret     nc
@@ -386,6 +400,9 @@ sd_read_finish:
         or      a
         ret
 
+;; Прочитать сектор в память.
+;; Вход:  DEHL = номер сектора (DE старшее слово), IX = куда 512 байт
+;; Выход: CY=0 успех, IX += 512. Портит A, BC, DE, HL.
 _sd_read_sector::
         call    sd_read_start
         ret     c
@@ -418,14 +435,14 @@ _sd_read_sector_to_port::
 
 sd_pump512:
         ld      b, #8           ; 8 витков по 64 байта = 512
-sd_rsp_loop:
+sd_pump_loop:
         .rept   64
         in      a, (c)
         out     (BUS_DAT), a
         .endm
         ;; Не djnz: тело витка 256 байт, дальше его дальности.
         dec     b
-        jp      nz, sd_rsp_loop
+        jp      nz, sd_pump_loop
         ret
 
 ;; -- Многосекторное чтение прямо в порт (CMD18) --
@@ -440,7 +457,7 @@ sd_rsp_loop:
 ;; Счётчик секторов - в sd_left: B занят счётчиком витков sd_pump512, C -
 ;; портом, DE - ожиданием токена.
 _sd_read_multi_to_port::
-        ld      c, #0x52        ; CMD18
+        ld      c, #CMD18
         call    sd_cmd_lba
         jp      c, sd_read_fail
         ld      a, (_sd_multi_count)
@@ -469,9 +486,9 @@ sd_multi_stop_fail:
 ;; Остановить поток и дождаться, пока карта отпустит линию.
 sd_multi_stop:
         call    sd_arg_zero
-        ld      e, #0x4C        ; CMD12
+        ld      e, #CMD12
         call    sd_cmd
-        ld      de, #0x4000
+        ld      de, #SD_TOKEN_POLLS
 sd_multi_busy:
         in      a, (c)
         cp      #0xFF

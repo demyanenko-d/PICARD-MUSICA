@@ -3,6 +3,10 @@
 
 #include <cctype>
 #include <cstring>
+#include <iterator>
+#include <type_traits>
+
+#include "util/le_bytes.h"
 
 namespace soundsinth::chiptune {
 
@@ -11,17 +15,19 @@ namespace {
 constexpr uint32_t kHeader     = 201; // байт до списка позиций
 constexpr uint32_t kSingleMode = 0x20;
 constexpr uint32_t kMinSize    = 200;
+// Поля заголовка: таблица частот, темп, позиция петли, начала таблиц
+// паттернов, сэмплов (32 слова) и орнаментов (16 слов).
+constexpr uint32_t kFreqTableAt = 99;
+constexpr uint32_t kTempoAt     = 100;
+constexpr uint32_t kLoopAt      = 102;
+constexpr uint32_t kPatternsAt  = 103;
+constexpr uint32_t kSamplesAt   = 105;
+constexpr uint32_t kOrnsAt      = 169;
 
-uint16_t le16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
-
-int32_t clamp(int32_t v, int32_t lo, int32_t hi) {
-    return v < lo ? lo : v > hi ? hi : v;
-}
+using util::le16;
 
 // Виды команд ячейки.
-enum Cmd : uint8_t { Gliss, GlissNote, SampleOffset, OrnamentOffset, Vibrate, SlideEnv, EnvelopeOff, Envelope, NoiseBase };
+enum class Cmd : uint8_t { Gliss, GlissNote, SampleOffset, OrnamentOffset, Vibrate, SlideEnv, EnvelopeOff, Envelope, NoiseBase };
 
 // Строка сэмпла; по умолчанию - тишина с выключенными тоном, шумом и
 // огибающей.
@@ -40,15 +46,15 @@ struct SampleLine {
 SampleLine sample_line(const uint8_t* p) {
     SampleLine l;
     const uint8_t a = p[0], b = p[1];
-    const uint8_t o = static_cast<uint8_t>((a & 62u) >> 1);
+    const uint8_t o = static_cast<uint8_t>((a & 0x3eu) >> 1);
     l.env_mask      = (a & 1u) != 0;
-    l.noe           = static_cast<int8_t>((o & 16u) != 0 ? (o | 0xF0u) : o);
-    l.vol_slide     = (a & 128u) != 0 ? ((a & 64u) != 0 ? 1 : -1) : 0;
-    l.level         = b & 15u;
-    l.tone_mask     = (b & 16u) != 0;
-    l.keep_noe      = (b & 32u) != 0;
-    l.keep_tone     = (b & 64u) != 0;
-    l.noise_mask    = (b & 128u) != 0;
+    l.noe           = static_cast<int8_t>((o & 0x10u) != 0 ? (o | 0xf0u) : o);
+    l.vol_slide     = (a & 0x80u) != 0 ? ((a & 0x40u) != 0 ? 1 : -1) : 0;
+    l.level         = b & 0x0fu;
+    l.tone_mask     = (b & 0x10u) != 0;
+    l.keep_noe      = (b & 0x20u) != 0;
+    l.keep_tone     = (b & 0x40u) != 0;
+    l.noise_mask    = (b & 0x80u) != 0;
     l.tone          = static_cast<int16_t>(le16(p + 2));
     return l;
 }
@@ -59,7 +65,7 @@ SampleLine sample_line(const uint8_t* p) {
 // скорость строки (-1 - кода 9 нет).
 struct Pt3::Cell {
     struct Command {
-        uint8_t type;
+        Cmd type;
         int32_t p1, p2;
     };
     int32_t note   = -1;
@@ -70,8 +76,9 @@ struct Pt3::Cell {
     int16_t tempo  = -1;
     uint32_t count = 0;
     Command cmd[9];
+    static_assert(std::extent_v<decltype(cmd)> >= static_cast<uint32_t>(Cmd::NoiseBase) + 1u, "a cell holds one command of each kind");
 
-    void drop(uint8_t type) {
+    void drop(Cmd type) {
         uint32_t w = 0;
         for (uint32_t i = 0; i < count; ++i) {
             if (cmd[i].type != type) cmd[w++] = cmd[i];
@@ -79,11 +86,11 @@ struct Pt3::Cell {
         count = w;
     }
     // Повтор вида заменяет прежнюю команду и встаёт в конец.
-    void put(uint8_t type, int32_t p1 = 0, int32_t p2 = 0) {
+    void put(Cmd type, int32_t p1 = 0, int32_t p2 = 0) {
         drop(type);
         cmd[count++] = {type, p1, p2};
     }
-    bool has(uint8_t type) const {
+    bool has(Cmd type) const {
         for (uint32_t i = 0; i < count; ++i) {
             if (cmd[i].type == type) return true;
         }
@@ -100,25 +107,25 @@ bool Pt3::Slider::update() {
     return true;
 }
 
-bool Pt3::sniff(const uint8_t* d, uint32_t size) {
+bool Pt3::sniff(const uint8_t* data, uint32_t size) {
     if (size > kMaxSize) size = kMaxSize;
-    if (size < kMinSize + 3u || d[100] == 0 || d[104] > 1) return false;
+    if (size < kMinSize + 3u || data[kTempoAt] == 0 || data[kPatternsAt + 1] > 1) return false;
     for (uint32_t i = 0; i < 32; ++i) {
-        if (d[106 + 2 * i] > 0xBF) return false;
+        if (data[kSamplesAt + 1 + 2 * i] > 0xbf) return false;
     }
     for (uint32_t i = 0; i < 16; ++i) {
-        if (d[170 + 2 * i] > 0xD9) return false;
+        if (data[kOrnsAt + 1 + 2 * i] > 0xd9) return false;
     }
     // Позиции кратны 3 и кончаются 0xFF, их от 1 до 255.
     const uint32_t lim = size < kHeader + 256u ? size : kHeader + 256u;
     uint32_t n         = 0;
-    while (kHeader + n < lim && d[kHeader + n] != 0xFF) {
-        if (d[kHeader + n] % 3u != 0) return false;
+    while (kHeader + n < lim && data[kHeader + n] != 0xff) {
+        if (data[kHeader + n] % 3u != 0) return false;
         ++n;
     }
     if (kHeader + n >= lim || n == 0) return false;
     const uint32_t header = kHeader + n + 1u;
-    return le16(d + 103) == header && header <= size;
+    return le16(data + kPatternsAt) == header && header <= size;
 }
 
 Pt3::Object Pt3::object(uint32_t offset, uint32_t line_bytes) const {
@@ -140,46 +147,55 @@ Pt3::Object Pt3::object(uint32_t offset, uint32_t line_bytes) const {
 uint32_t Pt3::decode(uint32_t at, Cell& cell, uint32_t& period) const {
     uint8_t codes[32];
     uint32_t ncodes = 0;
+    // Огибающая формы type, период - два байта за кодом.
+    auto envelope = [&](uint32_t type) {
+        const uint32_t tone  = static_cast<uint32_t>(byte(at) << 8 | byte(at + 1));
+        at                  += 2;
+        cell.drop(Cmd::EnvelopeOff);
+        cell.put(Cmd::Envelope, static_cast<int32_t>(type), static_cast<int32_t>(tone));
+    };
+    // Сэмпл байтом за кодом: нечётный или от 64 - сэмпл 0.
+    auto sample = [&]() {
+        const uint32_t s = byte(at++);
+        cell.sample      = static_cast<int8_t>(s < 64 && (s & 1u) == 0 ? s / 2u : 0u);
+    };
     while (at < size_) {
         const uint32_t cmd = data_[at++];
         if (cmd < 0x10) {
-            if (ncodes < sizeof(codes)) codes[ncodes++] = static_cast<uint8_t>(cmd);
-        } else if (cmd < 0x20 || (cmd >= 0xB2 && cmd <= 0xBF) || cmd >= 0xF0) {
-            if (cmd >= 0x11 && cmd <= 0xBF) {
-                const uint32_t type  = cmd - (cmd >= 0xB2 ? 0xB1u : 0x10u);
-                const uint32_t tone  = static_cast<uint32_t>(byte(at) << 8 | byte(at + 1));
-                at                  += 2;
-                cell.drop(EnvelopeOff);
-                cell.put(Envelope, static_cast<int32_t>(type), static_cast<int32_t>(tone));
-            } else {
-                cell.put(EnvelopeOff);
-            }
-            if (cmd >= 0xF0) cell.orn = static_cast<int8_t>(cmd - 0xF0);
-            if (cmd < 0xB2 || cmd > 0xBF) {
-                const uint32_t s = byte(at++);
-                cell.sample      = static_cast<int8_t>(s < 64 && (s & 1u) == 0 ? s / 2u : 0u);
-            }
+            if (ncodes < std::size(codes)) codes[ncodes++] = static_cast<uint8_t>(cmd);
+        } else if (cmd == 0x10) {
+            cell.put(Cmd::EnvelopeOff);
+            sample();
+        } else if (cmd < 0x20) {
+            envelope(cmd - 0x10);
+            sample();
         } else if (cmd < 0x40) {
-            cell.put(NoiseBase, static_cast<int32_t>(cmd - 0x20));
+            cell.put(Cmd::NoiseBase, static_cast<int32_t>(cmd - 0x20));
         } else if (cmd < 0x50) {
             cell.orn = static_cast<int8_t>(cmd - 0x40);
-        } else if (cmd < 0xB0) {
+        } else if (cmd < 0xb0) {
             cell.enabled = 1;
             cell.note    = static_cast<int32_t>(cmd - 0x50);
             break;
-        } else if (cmd == 0xB0) {
-            cell.put(EnvelopeOff);
-        } else if (cmd == 0xB1) {
+        } else if (cmd == 0xb0) {
+            cell.put(Cmd::EnvelopeOff);
+        } else if (cmd == 0xb1) {
             period = static_cast<uint8_t>(byte(at++) - 1u);
-        } else if (cmd == 0xC0) {
+        } else if (cmd < 0xc0) {
+            envelope(cmd - 0xb1);
+        } else if (cmd == 0xc0) {
             cell.enabled = 0;
             break;
-        } else if (cmd < 0xD0) {
-            cell.volume = static_cast<int8_t>(cmd - 0xC0);
-        } else if (cmd == 0xD0) {
+        } else if (cmd < 0xd0) {
+            cell.volume = static_cast<int8_t>(cmd - 0xc0);
+        } else if (cmd == 0xd0) {
             break;
-        } else if (cmd < 0xF0) {
-            cell.sample = static_cast<int8_t>(cmd - 0xD0);
+        } else if (cmd < 0xf0) {
+            cell.sample = static_cast<int8_t>(cmd - 0xd0);
+        } else {
+            cell.put(Cmd::EnvelopeOff);
+            cell.orn = static_cast<int8_t>(cmd - 0xf0);
+            sample();
         }
     }
     // Аргументы эффектов - за ячейкой, начиная с последнего кода.
@@ -189,31 +205,31 @@ uint32_t Pt3::decode(uint32_t at, Cell& cell, uint32_t& period) const {
                 const uint32_t p  = byte(at);
                 const int32_t s   = static_cast<int16_t>(byte(at + 1) | byte(at + 2) << 8);
                 at               += 3;
-                cell.put(Gliss, static_cast<int32_t>(p), s);
+                cell.put(Cmd::Gliss, static_cast<int32_t>(p), s);
                 break;
             }
             case 2: { // предел портаменто отбрасывается, как в ZXTune
                 const uint32_t p  = byte(at);
                 const int32_t s   = static_cast<int16_t>(byte(at + 3) | byte(at + 4) << 8);
                 at               += 5;
-                cell.put(GlissNote, static_cast<int32_t>(p), s);
+                cell.put(Cmd::GlissNote, static_cast<int32_t>(p), s);
                 break;
             }
             case 3:
-                cell.put(SampleOffset, byte(at++));
+                cell.put(Cmd::SampleOffset, byte(at++));
                 break;
             case 4:
-                cell.put(OrnamentOffset, byte(at++));
+                cell.put(Cmd::OrnamentOffset, byte(at++));
                 break;
             case 5:
-                cell.put(Vibrate, byte(at), byte(at + 1));
+                cell.put(Cmd::Vibrate, byte(at), byte(at + 1));
                 at += 2;
                 break;
             case 8: {
                 const uint32_t p  = byte(at);
                 const int32_t s   = static_cast<int16_t>(byte(at + 1) | byte(at + 2) << 8);
                 at               += 3;
-                cell.put(SlideEnv, static_cast<int32_t>(p), s);
+                cell.put(Cmd::SlideEnv, static_cast<int32_t>(p), s);
                 break;
             }
             case 9:
@@ -230,7 +246,7 @@ uint32_t Pt3::decode(uint32_t at, Cell& cell, uint32_t& period) const {
 // пропускает период строк (код 0xB1). Конец - канал A ждёт ячейку и видит
 // 0x00, либо ждущий канал за концом данных. -1 - смещение канала вне данных,
 // иначе строк в паттерне.
-int32_t Pt3::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns) const {
+int32_t Pt3::scan(uint32_t pattern, Rows& rows, ScanUse* use) const {
     const uint32_t entry = pat_off_ + pattern * 6u;
     if (entry + 6u > size_) return -1;
     uint32_t at[3], period[3] = {}, counter[3] = {};
@@ -266,8 +282,8 @@ int32_t Pt3::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t
             at[c] = decode(at[c], cell, period[c]);
             // Скорость - свойство строки: последняя по каналам ячейка с кодом 9.
             if (cell.tempo >= 0) rows.tempo[line] = static_cast<uint8_t>(cell.tempo);
-            if (used_samples != nullptr && cell.sample >= 0) *used_samples |= 1u << cell.sample;
-            if (used_orns != nullptr && cell.orn >= 0) *used_orns |= 1u << cell.orn;
+            if (use != nullptr && cell.sample >= 0) use->samples |= 1u << cell.sample;
+            if (use != nullptr && cell.orn >= 0) use->orns |= 1u << cell.orn;
             counter[c] = period[c];
         }
     }
@@ -280,16 +296,16 @@ bool Pt3::open(const uint8_t* data, uint32_t size) {
     if (!sniff(data, size)) return false;
     data_     = data;
     size_     = size < kMaxSize ? size : kMaxSize;
-    version_  = std::isdigit(data[13]) != 0 ? data[13] - '0' : 6u; // нет цифры - версия 6, как у ZXTune
-    tempo0_   = data[100];
-    loop_pos_ = data[102];
-    pat_off_  = le16(data + 103);
-    while (data[kHeader + positions_] != 0xFF) {
+    version_  = std::isdigit(data[kVersionAt]) != 0 ? data[kVersionAt] - '0' : 6u; // нет цифры - версия 6, как у ZXTune
+    tempo0_   = data[kTempoAt];
+    loop_pos_ = data[kLoopAt];
+    pat_off_  = le16(data + kPatternsAt);
+    while (data[kHeader + positions_] != 0xff) {
         ++positions_;
     }
 
     const bool old = version_ <= 3;
-    switch (data[99]) {
+    switch (data[kFreqTableAt]) {
         case 1:
             table_ = &kProTracker3St;
             break;
@@ -313,7 +329,7 @@ bool Pt3::open(const uint8_t* data, uint32_t size) {
     for (uint32_t i = 0; i < positions_; ++i) {
         const uint32_t p = data[kHeader + i] / 3u;
         if (p >= kMaxPatterns) return false;
-        used[p >> 5] |= 1u << (p & 31u);
+        used[p >> 5] |= 1u << (p & 0x1fu);
         max_pat       = p > max_pat ? p : max_pat;
     }
     // TurboSound по полю Mode: второй чип на паттерне Mode - 1 - p.
@@ -322,20 +338,20 @@ bool Pt3::open(const uint8_t* data, uint32_t size) {
         ts_base_          = mode;
         const uint32_t m0 = max_pat;
         for (uint32_t p = 0; p <= m0; ++p) {
-            if ((used[p >> 5] & (1u << (p & 31u))) == 0) continue;
+            if ((used[p >> 5] & (1u << (p & 0x1fu))) == 0) continue;
             const uint32_t q = mode - 1u - p;
             if (q >= kMaxPatterns) return false;
-            used[q >> 5] |= 1u << (q & 31u);
+            used[q >> 5] |= 1u << (q & 0x1fu);
             max_pat       = q > max_pat ? q : max_pat;
         }
     }
     min_cell_ = pat_off_ + max_pat * 6u;
 
-    uint32_t used_samples = 1u << 1, used_orns = 1u << 0;
+    ScanUse use{1u << 1, 1u << 0};
     bool any_lines = false;
     for (uint32_t p = 0; p < kMaxPatterns; ++p) {
-        if ((used[p >> 5] & (1u << (p & 31u))) == 0) continue;
-        const int32_t lines = scan(p, rows_[0], &used_samples, &used_orns);
+        if ((used[p >> 5] & (1u << (p & 0x1fu))) == 0) continue;
+        const int32_t lines = scan(p, rows_[0], &use);
         if (lines < 0) return false;
         any_lines = any_lines || lines >= 1;
     }
@@ -345,13 +361,13 @@ bool Pt3::open(const uint8_t* data, uint32_t size) {
     // обязан разобраться.
     bool any_sample = false;
     for (uint32_t i = 0; i < 32; ++i) {
-        if ((used_samples & (1u << i)) == 0) continue;
-        samples_[i] = object(le16(data + 105 + 2 * i), 4);
+        if ((use.samples & (1u << i)) == 0) continue;
+        samples_[i] = object(le16(data + kSamplesAt + 2 * i), 4);
         any_sample  = any_sample || samples_[i].lines != nullptr;
     }
     if (!any_sample) return false;
     for (uint32_t i = 0; i < 16; ++i) {
-        if ((used_orns & (1u << i)) != 0) orns_[i] = object(le16(data + 169 + 2 * i), 1);
+        if ((use.orns & (1u << i)) != 0) orns_[i] = object(le16(data + kOrnsAt + 2 * i), 1);
     }
 
     tempo_ = tempo0_;
@@ -363,12 +379,11 @@ bool Pt3::open(const uint8_t* data, uint32_t size) {
 void Pt3::enter(uint32_t pos) {
     pos_             = pos;
     const uint32_t p = data_[kHeader + pos] / 3u;
-    scan(p, rows_[0], nullptr, nullptr);
-    if (ts_base_ != 0) scan(ts_base_ - 1u - p, rows_[1], nullptr, nullptr);
-    line_  = 0;
-    quirk_ = 0;
+    scan(p, rows_[0], nullptr);
+    if (ts_base_ != 0) scan(ts_base_ - 1u - p, rows_[1], nullptr);
+    line_ = 0;
+    tick_ = 0;
     load_tempo();
-    if (pos == loop_pos_ && loop_temp_ == 0) loop_temp_ = tempo_;
 }
 
 // Скорость новой строки: у TurboSound - второго чипа, если там задана.
@@ -382,24 +397,33 @@ void Pt3::frame(ChipRegs out[2]) {
     const uint32_t n = chips();
     for (uint32_t i = 0; i < n; ++i) {
         chips_[i].regs.env = false;
-        if (quirk_ == 0) new_line(chips_[i], rows_[i]);
+        if (tick_ == 0) new_line(chips_[i], rows_[i]);
         synth(chips_[i]);
         out[i] = chips_[i].regs;
     }
-    if (++quirk_ < tempo_) return;
+    if (++tick_ < tempo_) return;
     ++line_;
-    quirk_ = 0;
+    tick_ = 0;
     load_tempo();
     if (line_ < rows_[0].size && (ts_base_ == 0 || line_ < rows_[1].size)) return;
     if (pos_ + 1u < positions_) {
         enter(pos_ + 1u);
         return;
     }
-    // Петля: скорость - та, что была на первом входе в позицию петли.
+    // Петля. Повтор с позиции 0 - это перезапуск трека: каналы, регистры и
+    // скорость как при старте, иначе состояние конца трека (включённая
+    // огибающая, сэмплы) звучит во втором круге. Повтор с середины - как в
+    // плеерах на Z80 (ProTracker 3.67, VTII): только переход, каналы и
+    // текущая скорость остаются.
     ++loops_;
-    const uint32_t saved = loop_temp_;
-    enter(loop_pos_ < positions_ ? loop_pos_ : 0u);
-    if (saved != 0) tempo_ = saved;
+    const uint32_t loop = loop_pos_ < positions_ ? loop_pos_ : 0u;
+    if (loop == 0) {
+        for (Chip& c : chips_) {
+            c = Chip{};
+        }
+        tempo_ = tempo0_;
+    }
+    enter(loop);
 }
 
 void Pt3::new_line(Chip& chip, const Rows& rows) {
@@ -419,17 +443,20 @@ void Pt3::new_line(Chip& chip, const Rows& rows) {
 void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
     const int32_t prev_slide = c.tone.value;
     if (cell.enabled >= 0) {
-        c.pos_sample = c.pos_orn = 0;
-        c.vol_slide = c.env_sliding = c.noise_sliding = 0;
-        c.tone.counter                                = 0;
-        c.tone.value                                  = 0;
-        c.tone_acc                                    = 0;
-        c.vib_counter                                 = 0;
-        c.enabled                                     = cell.enabled != 0;
+        c.pos_sample    = 0;
+        c.pos_orn       = 0;
+        c.vol_slide     = 0;
+        c.env_sliding   = 0;
+        c.noise_sliding = 0;
+        c.tone.counter  = 0;
+        c.tone.value    = 0;
+        c.tone_acc      = 0;
+        c.vib_counter   = 0;
+        c.enabled       = cell.enabled != 0;
     }
     if (cell.note >= 0) {
         // Нота ячейки - цель портаменто; звучащая остаётся источником.
-        if (cell.has(GlissNote)) {
+        if (cell.has(Cmd::GlissNote)) {
             if (c.target < 0) c.prev_note = c.note;
         } else {
             c.prev_note = cell.note;
@@ -445,14 +472,14 @@ void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
     for (uint32_t i = 0; i < cell.count; ++i) {
         const Cell::Command& k = cell.cmd[i];
         switch (k.type) {
-            case Gliss:
+            case Cmd::Gliss:
                 c.tone.period = c.tone.counter = static_cast<uint32_t>(k.p1);
                 c.tone.delta                   = k.p2;
                 c.target                       = -1;
                 c.vib_counter                  = 0;
                 if (c.tone.counter == 0 && version_ >= 7) ++c.tone.counter;
                 break;
-            case GlissNote:
+            case Cmd::GlissNote:
                 c.vib_counter = 0;
                 c.tone.period = c.tone.counter = static_cast<uint32_t>(k.p1);
                 c.tone.delta                   = k.p2 < 0 ? -k.p2 : k.p2;
@@ -461,36 +488,36 @@ void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
                 if (version_ >= 6) c.tone.value = prev_slide;
                 if (c.slide_delta - c.tone.value < 0) c.tone.delta = -c.tone.delta;
                 break;
-            case SampleOffset:
+            case Cmd::SampleOffset:
                 c.pos_sample = static_cast<uint32_t>(k.p1);
                 break;
-            case OrnamentOffset:
+            case Cmd::OrnamentOffset:
                 c.pos_orn = static_cast<uint32_t>(k.p1);
                 break;
-            case Vibrate:
+            case Cmd::Vibrate:
                 c.vib_counter = c.vib_on = static_cast<uint32_t>(k.p1);
                 c.vib_off                = static_cast<uint32_t>(k.p2);
                 c.tone.value             = 0;
                 c.tone.counter           = 0;
                 break;
-            case SlideEnv:
+            case Cmd::SlideEnv:
                 chip.env_slider.period = chip.env_slider.counter = static_cast<uint32_t>(k.p1);
                 chip.env_slider.delta                            = k.p2;
                 break;
-            case Envelope:
-                chip.regs.r[13]         = static_cast<uint8_t>(k.p1);
-                chip.regs.env           = true;
-                chip.env_base           = static_cast<uint16_t>(k.p2);
-                c.envelope              = true;
-                chip.env_slider.counter = 0;
-                chip.env_slider.value   = 0;
-                c.pos_orn               = 0;
+            case Cmd::Envelope:
+                chip.regs.r[kAyRegEnvShape] = static_cast<uint8_t>(k.p1);
+                chip.regs.env               = true;
+                chip.env_base               = static_cast<uint16_t>(k.p2);
+                c.envelope                  = true;
+                chip.env_slider.counter     = 0;
+                chip.env_slider.value       = 0;
+                c.pos_orn                   = 0;
                 break;
-            case EnvelopeOff:
+            case Cmd::EnvelopeOff:
                 c.envelope = false;
                 c.pos_orn  = 0;
                 break;
-            case NoiseBase:
+            case Cmd::NoiseBase:
                 chip.noise_base = static_cast<uint32_t>(k.p1);
                 break;
             default:
@@ -502,8 +529,8 @@ void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
 // Кадр чипа: R7 с нуля, громкости, шум и период огибающей - каждый кадр, тон -
 // у включённых каналов.
 void Pt3::synth(Chip& chip) {
-    int32_t env_addon = 0;
-    chip.regs.r[7]    = 0;
+    int32_t env_addon        = 0;
+    chip.regs.r[kAyRegMixer] = 0;
     for (uint32_t i = 0; i < 3; ++i) {
         synth_channel(chip, i, env_addon);
         Chan& c = chip.ch[i];
@@ -514,10 +541,9 @@ void Pt3::synth(Chip& chip) {
             c.vib_counter = c.enabled ? c.vib_on : c.vib_off;
         }
     }
-    chip.regs.r[6]     = static_cast<uint8_t>((chip.noise_base + chip.noise_addon) & 31u);
-    const uint32_t env = static_cast<uint32_t>(env_addon + chip.env_slider.value) + chip.env_base;
-    chip.regs.r[11]    = static_cast<uint8_t>(env & 0xFFu);
-    chip.regs.r[12]    = static_cast<uint8_t>((env >> 8) & 0xFFu);
+    chip.regs.r[kAyRegNoise] = static_cast<uint8_t>((chip.noise_base + chip.noise_addon) & 0x1fu);
+    const uint32_t env       = static_cast<uint32_t>(env_addon + chip.env_slider.value) + chip.env_base;
+    chip.regs.set_env_period(env);
     chip.env_slider.update();
 }
 
@@ -525,32 +551,31 @@ void Pt3::synth_channel(Chip& chip, uint32_t index, int32_t& env_addon) {
     Chan& c       = chip.ch[index];
     uint8_t* regs = chip.regs.r;
     if (!c.enabled) {
-        regs[8 + index] = 0;
+        regs[kAyRegVolumeA + index] = 0;
         return;
     }
     const Object& smp = samples_[c.sample];
     const Object& orn = orns_[c.orn];
     SampleLine line;
     if (c.pos_sample < smp.size && c.pos_sample < smp.parsed) line = sample_line(smp.lines + 4u * (c.pos_sample % 64u));
-    const int32_t orn_shift = c.pos_orn < orn.size && c.pos_orn < orn.parsed ? static_cast<int8_t>(orn.lines[c.pos_orn & 0xFFu]) : 0;
+    const int32_t orn_shift = c.pos_orn < orn.size && c.pos_orn < orn.parsed ? static_cast<int8_t>(orn.lines[c.pos_orn & 0xffu]) : 0;
 
     const int32_t tone_addon = line.tone + c.tone_acc;
     if (line.keep_tone) c.tone_acc = tone_addon;
-    const uint32_t tone = static_cast<uint32_t>(note_period(*table_, c.prev_note + orn_shift) + c.tone.value + tone_addon) & 0xFFFu;
-    regs[2 * index]     = static_cast<uint8_t>(tone & 0xFFu);
-    regs[2 * index + 1] = static_cast<uint8_t>(tone >> 8);
-    if (line.tone_mask) regs[7] |= static_cast<uint8_t>(1u << index);
+    const uint32_t tone = static_cast<uint32_t>(note_period(*table_, c.prev_note + orn_shift) + c.tone.value + tone_addon) & 0xfffu;
+    chip.regs.set_tone(index, tone);
+    if (line.tone_mask) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
 
-    c.vol_slide          = clamp(c.vol_slide + line.vol_slide, -15, 15);
-    const uint32_t level = static_cast<uint32_t>(clamp(c.vol_slide + static_cast<int32_t>(line.level), 0, 15));
-    regs[8 + index]      = version_ <= 4 ? kPt3Volume34[c.volume * 16u + level] : pt3_volume35(c.volume, level);
-    if (c.envelope && !line.env_mask) regs[8 + index] |= 0x10u;
+    c.vol_slide                 = clamp(c.vol_slide + line.vol_slide, -15, 15);
+    const uint32_t level        = static_cast<uint32_t>(clamp(c.vol_slide + static_cast<int32_t>(line.level), 0, 15));
+    regs[kAyRegVolumeA + index] = version_ <= 4 ? kPt3Volume34[c.volume * 16u + level] : pt3_volume35(c.volume, level);
+    if (c.envelope && !line.env_mask) regs[kAyRegVolumeA + index] |= kAyVolumeEnvelope;
 
     if (line.noise_mask) {
         const int32_t a = line.noe + c.env_sliding;
         if (line.keep_noe) c.env_sliding = a;
-        env_addon += a;
-        regs[7]   |= static_cast<uint8_t>(8u << index);
+        env_addon         += a;
+        regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << index);
     } else {
         chip.noise_addon = static_cast<uint32_t>(line.noe + c.noise_sliding);
         if (line.keep_noe) c.noise_sliding = static_cast<int32_t>(chip.noise_addon);
@@ -571,8 +596,11 @@ void Pt3::synth_channel(Chip& chip, uint32_t index, int32_t& env_addon) {
 // Поля заголовка: при " by " между ними - название и автор по 32 байта, иначе
 // название - все 68 байт.
 void Pt3::text(bool author, char* out, uint32_t cap) const {
+    if (cap == 0) return;
     out[0] = '\0';
-    if (data_ == nullptr || cap == 0) return;
+    if (data_ == nullptr) return;
+    // Поле 62..65 со словом "by": есть - название 30..61, автор 66..97; нет -
+    // название 30..97, автора нет.
     auto trimmed = [](const uint8_t* p, uint32_t n, uint32_t& from) {
         from = 0;
         while (from < n && (p[from] == ' ' || p[from] == 0)) {
@@ -583,19 +611,11 @@ void Pt3::text(bool author, char* out, uint32_t cap) const {
         }
         return n - from;
     };
-    uint32_t from      = 0;
-    const uint32_t by  = trimmed(data_ + 62, 4, from);
-    const bool has_by  = by == 2 && (data_[62 + from] | 0x20) == 'b' && (data_[63 + from] | 0x20) == 'y';
-    const uint8_t* src = data_ + (author ? 66 : 30);
-    uint32_t n         = author ? 32u : has_by ? 32u : 68u;
+    uint32_t from     = 0;
+    const uint32_t by = trimmed(data_ + 62, 4, from);
+    const bool has_by = by == 2 && (data_[62 + from] | 0x20) == 'b' && (data_[63 + from] | 0x20) == 'y';
     if (author && !has_by) return;
-    n = trimmed(src, n, from);
-    if (n > cap - 1u) n = cap - 1u;
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint8_t ch = src[from + i];
-        out[i]           = static_cast<char>(ch < 0x20 ? '?' : ch);
-    }
-    out[n] = '\0';
+    ascii_field(data_ + (author ? 66 : 30), author || has_by ? 32u : 68u, out, cap);
 }
 
 } // namespace soundsinth::chiptune

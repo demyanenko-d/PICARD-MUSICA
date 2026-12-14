@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "i2s_sink.h"
+#include "audio/i2s_sink.h"
 
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
@@ -7,13 +7,14 @@
 #include "hardware/irq.h"
 #include "hardware/pio.h"
 #include "pico.h"
-#include "pico/time.h"
 
 #include "FreeRTOS.h" // configMAX_SYSCALL_INTERRUPT_PRIORITY
 
+#include "platform/mono_time.h"
+
 #include "player/state/playback.h"
 
-#include "audio_pins.h"
+#include "firmware_config.h"
 #include "hw_config.h"
 #include "i2s_pio.pio.h"
 
@@ -24,7 +25,14 @@ namespace {
 using player::audio::BufferPool;
 
 // Стерео-кадр - 32-битное слово буфера: два полуслова, два элемента FIFO.
-constexpr uint32_t kBlockWords = BufferPool::kFramesPerBuffer;
+// DMA пишет по полуслову на канал.
+constexpr uint32_t kBlockWords     = BufferPool::kFramesPerBuffer;
+constexpr uint32_t kBlockHalfwords = kBlockWords * 2u;
+// 16 бит x 2 канала, 2 такта автомата на бит.
+constexpr uint32_t kPioClocksPerFrame = 64;
+// Делитель PIO в 1/256: sys * 256 / (rate * 64) = sys * kDivPerHz / rate.
+constexpr uint32_t kDivPerHz = 256u / kPioClocksPerFrame;
+static_assert(256u % kPioClocksPerFrame == 0, "the divider scale is whole");
 
 struct I2sSinkState {
     BufferPool* pool        = nullptr;
@@ -38,8 +46,8 @@ struct I2sSinkState {
     uint dma_dreq           = 0;
 
     // Каналы берёт dma_init, до неё ISR не работает.
-    int dma_ping = 0;
-    int dma_pong = 0;
+    uint dma_ping = 0;
+    uint dma_pong = 0;
 
     // Буферы в каналах DMA; nullptr - канал играет тишину.
     const int16_t* volatile ping_data = nullptr;
@@ -78,9 +86,6 @@ uint32_t s_silence_word = 0;
 dma_channel_config_t s_cfg_data[2];
 dma_channel_config_t s_cfg_silence[2];
 
-#ifndef SOUNDSINTH_RP2350_I2S_PHASE_TEST
-#define SOUNDSINTH_RP2350_I2S_PHASE_TEST 0
-#endif
 #if SOUNDSINTH_RP2350_I2S_PHASE_TEST
 // Узор для замера сборки кадра: вместо музыки знак меняется через два
 // отсчёта (11 кГц), одинаково в обоих каналах. Смотреть двумя щупами на
@@ -109,7 +114,7 @@ void fill_phase_test() {
 // held - буфер, который канал играл до сих пор (ping_data/pong_data
 // вызывающего), обновляется по ссылке.
 //
-// inline не для связи: без него GCC зовёт функцию из dma_irq_handler
+// inline не для связи: без него GCC зовёт функцию из dma_irq_isr
 // вызовом, а не встраивает (образ на 56 байт меньше, код ISR другой).
 inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, const int16_t* volatile& held, uint32_t side) {
     const void* addr;
@@ -143,7 +148,7 @@ inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, cons
         // одиночной заминки мягче щелчка в ноль.
         ++s.underrun;
         if (player::state::g_background_loading.load(std::memory_order_relaxed)) ++s.underrun_bg;
-        addr = held ? static_cast<const void*>(held) : static_cast<const void*>(&s_silence_word);
+        addr = held;
     }
 #if SOUNDSINTH_RP2350_I2S_PHASE_TEST
     addr = s_phase_test; // ключ замера: круговорот буферов выше сохранён
@@ -154,18 +159,18 @@ inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, cons
     const bool silence = addr == static_cast<const void*>(&s_silence_word);
     dma_channel_set_config(chan, silence ? &s_cfg_silence[side] : &s_cfg_data[side], false);
     dma_channel_set_read_addr(chan, addr, false);
-    dma_channel_set_trans_count(chan, kBlockWords * 2u, false); // по полуслову на канал
+    dma_channel_set_trans_count(chan, kBlockHalfwords, false);
 }
 
-void __not_in_flash_func(dma_irq_handler)() {
+void __not_in_flash_func(dma_irq_isr)() {
     I2sSinkState& s = s_state;
 
-    const bool ping_done = dma_irqn_get_channel_status(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, s.dma_ping);
-    const bool pong_done = dma_irqn_get_channel_status(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, s.dma_pong);
+    const bool ping_done = dma_irqn_get_channel_status(rp2350::hostlink::kDmaIrqIndexAudio, s.dma_ping);
+    const bool pong_done = dma_irqn_get_channel_status(rp2350::hostlink::kDmaIrqIndexAudio, s.dma_pong);
     if (!ping_done && !pong_done) return;
 
     if (ping_done) {
-        dma_irqn_acknowledge_channel(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, s.dma_ping);
+        dma_irqn_acknowledge_channel(rp2350::hostlink::kDmaIrqIndexAudio, s.dma_ping);
         if (!dma_channel_is_busy(s.dma_ping)) {
             refill_channel(s, s.dma_ping, s.ping_data, 0);
         } else {
@@ -173,7 +178,7 @@ void __not_in_flash_func(dma_irq_handler)() {
         }
     }
     if (pong_done) {
-        dma_irqn_acknowledge_channel(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, s.dma_pong);
+        dma_irqn_acknowledge_channel(rp2350::hostlink::kDmaIrqIndexAudio, s.dma_pong);
         if (!dma_channel_is_busy(s.dma_pong)) {
             refill_channel(s, s.dma_pong, s.pong_data, 1);
         } else {
@@ -187,34 +192,41 @@ void __not_in_flash_func(dma_irq_handler)() {
 // Делитель PIO в 1/256 под s.sample_rate_hz; заодно фактическая частота.
 uint32_t clock_div256(I2sSinkState& s) {
     const uint64_t sys_hz = clock_get_hz(clk_sys);
-    const uint32_t div256 = static_cast<uint32_t>((sys_hz * 4u + s.sample_rate_hz / 2u) / s.sample_rate_hz);
-    s.rate_mhz            = sys_hz * 4000u / div256;
+    const uint32_t div256 = static_cast<uint32_t>((sys_hz * kDivPerHz + s.sample_rate_hz / 2u) / s.sample_rate_hz);
+    s.rate_mhz            = sys_hz * kDivPerHz * 1000u / div256;
     return div256;
 }
 
+// Целая и дробная (1/256) части делителя.
+uint32_t div_int(uint32_t div256) {
+    return div256 >> 8;
+}
+uint8_t div_frac(uint32_t div256) {
+    return static_cast<uint8_t>(div256 & 0xffu);
+}
+
 void hw_init_i2s(I2sSinkState& s) {
-    // База GPIO 16 уже стоит (i2s_sink_set_block_base на старте платы).
-    s.pio = rp2350::hostlink::PIO_AUDIO;
+    // База kI2sGpioBase уже стоит (i2s_sink_set_block_base на старте платы).
+    s.pio = rp2350::hostlink::kPioAudio;
 
     s.pio_offset = pio_add_program(s.pio, &i2s_out_program);
     s.sm         = pio_claim_unused_sm(s.pio, true);
 
     pio_sm_config cfg = i2s_out_program_get_default_config(s.pio_offset);
-    sm_config_set_out_pins(&cfg, kI2sData, 1);
-    sm_config_set_sideset_pins(&cfg, kI2sBck); // BCK - бит 0, WS - бит 1
+    sm_config_set_out_pins(&cfg, rp2350::hostlink::kPinI2sData, 1);
+    sm_config_set_sideset_pins(&cfg, rp2350::hostlink::kPinI2sBck); // BCK - бит 0, WS - бит 1
     // Сдвиг влево (I2S - старшим битом вперёд), autopull, порог 16: автомат
     // берёт по одному каналу за раз, и порядок слов в кадре задаёт порядок
     // полуслов в памяти, а не половины 32-битного слова.
     sm_config_set_out_shift(&cfg, false, true, 16);
     sm_config_set_fifo_join(&cfg, PIO_FIFO_JOIN_TX);
 
-    // 16 бит x 2 канала, 2 такта автомата на бит -> 64 такта на стерео-кадр.
-    // Делитель в 1/256 - ближайший: sys * 256 / (rate * 64). Частоту, которая
-    // из него выходит, берут часы живых устройств.
+    // Делитель - ближайший; частоту, которая из него выходит, берут часы
+    // живых устройств.
     const uint32_t div256 = clock_div256(s);
-    sm_config_set_clkdiv_int_frac8(&cfg, div256 >> 8, static_cast<uint8_t>(div256 & 0xffu));
+    sm_config_set_clkdiv_int_frac8(&cfg, div_int(div256), div_frac(div256));
 
-    static constexpr uint kI2sPins[3] = {kI2sData, kI2sBck, kI2sWs};
+    static constexpr uint kI2sPins[3] = {rp2350::hostlink::kPinI2sData, rp2350::hostlink::kPinI2sBck, rp2350::hostlink::kPinI2sWs};
     for (uint pin : kI2sPins) {
         pio_gpio_init(s.pio, pin);
     }
@@ -227,8 +239,8 @@ void hw_init_i2s(I2sSinkState& s) {
         gpio_set_drive_strength(pin, GPIO_DRIVE_STRENGTH_8MA);
         gpio_set_slew_rate(pin, GPIO_SLEW_RATE_FAST);
     }
-    pio_sm_set_consecutive_pindirs(s.pio, s.sm, kI2sBck, 2, true); // BCK+WS - выходы
-    pio_sm_set_consecutive_pindirs(s.pio, s.sm, kI2sData, 1, true);
+    pio_sm_set_consecutive_pindirs(s.pio, s.sm, rp2350::hostlink::kPinI2sBck, 2, true); // BCK+WS - выходы
+    pio_sm_set_consecutive_pindirs(s.pio, s.sm, rp2350::hostlink::kPinI2sData, 1, true);
 
     pio_sm_init(s.pio, s.sm, s.pio_offset, &cfg);
 
@@ -252,11 +264,11 @@ void hw_start_i2s(I2sSinkState& s) {
 // --- DMA ---
 
 // Каналы заряжены тишиной и не запущены, их IRQ подтверждены; прерывание
-// линии DMA_IRQ_INDEX_AUDIO включает вызывающий после этого - раньше завершений нет, и
+// линии kDmaIrqIndexAudio включает вызывающий после этого - раньше завершений нет, и
 // проверки "запущен ли синк" в ISR не нужно.
 void dma_init(I2sSinkState& s) {
-    s.dma_ping = dma_claim_unused_channel(true);
-    s.dma_pong = dma_claim_unused_channel(true);
+    s.dma_ping = static_cast<uint>(dma_claim_unused_channel(true));
+    s.dma_pong = static_cast<uint>(dma_claim_unused_channel(true));
 
     for (uint i = 0; i < 2; ++i) {
         const uint ch   = (i == 0) ? s.dma_ping : s.dma_pong;
@@ -287,17 +299,17 @@ void dma_init(I2sSinkState& s) {
 
         // Заряжены тишиной - значит и настройкой без приращения.
         dc = s_cfg_silence[i];
-        dma_channel_configure(ch, &dc, s.dma_dest, &s_silence_word, kBlockWords * 2u, false);
-        dma_irqn_acknowledge_channel(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, ch);
-        dma_irqn_set_channel_enabled(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO, ch, true);
+        dma_channel_configure(ch, &dc, s.dma_dest, &s_silence_word, kBlockHalfwords, false);
+        dma_irqn_acknowledge_channel(rp2350::hostlink::kDmaIrqIndexAudio, ch);
+        dma_irqn_set_channel_enabled(rp2350::hostlink::kDmaIrqIndexAudio, ch, true);
     }
 
-    irq_set_exclusive_handler(DMA_IRQ_NUM(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO), dma_irq_handler);
+    irq_set_exclusive_handler(DMA_IRQ_NUM(rp2350::hostlink::kDmaIrqIndexAudio), dma_irq_isr);
     // Наивысший приоритет, совместимый с *FromISR: SysTick/PendSV FreeRTOS
     // (0xF0) этот IRQ не вытесняют. Значение из общей карты ресурсов: звук
     // ниже шинных.
-    static_assert(rp2350::hostlink::IRQ_PRIO_RELAXED == configMAX_SYSCALL_INTERRUPT_PRIORITY, "IRQ_PRIO_RELAXED must match the scheduler BASEPRI threshold");
-    irq_set_priority(DMA_IRQ_NUM(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO), rp2350::hostlink::IRQ_PRIO_RELAXED);
+    static_assert(rp2350::hostlink::kIrqPrioRelaxed == configMAX_SYSCALL_INTERRUPT_PRIORITY, "kIrqPrioRelaxed must match the scheduler BASEPRI threshold");
+    irq_set_priority(DMA_IRQ_NUM(rp2350::hostlink::kDmaIrqIndexAudio), rp2350::hostlink::kIrqPrioRelaxed);
 }
 
 } // namespace
@@ -307,7 +319,7 @@ void i2s_sink_set_rate(uint32_t sample_rate_hz) {
     if (s.pio == nullptr || sample_rate_hz == 0 || sample_rate_hz == s.sample_rate_hz) return;
     s.sample_rate_hz      = sample_rate_hz;
     const uint32_t div256 = clock_div256(s);
-    pio_sm_set_clkdiv_int_frac8(s.pio, s.sm, div256 >> 8, static_cast<uint8_t>(div256 & 0xffu));
+    pio_sm_set_clkdiv_int_frac8(s.pio, s.sm, div_int(div256), div_frac(div256));
 }
 
 uint64_t i2s_sink_rate_mhz() {
@@ -337,8 +349,7 @@ void i2s_sink_set_silent(bool silent) {
 }
 
 void i2s_sink_set_block_base() {
-    // RP2350B: GPIO 44-46 > 31, нужна база GPIO 16.
-    pio_set_gpio_base(rp2350::hostlink::PIO_AUDIO, 16);
+    pio_set_gpio_base(rp2350::hostlink::kPioAudio, rp2350::hostlink::kI2sGpioBase);
 }
 
 void i2s_sink_start(BufferPool& pool, uint32_t sample_rate_hz) {
@@ -352,13 +363,13 @@ void i2s_sink_start(BufferPool& pool, uint32_t sample_rate_hz) {
     hw_init_i2s(s);
     dma_init(s);
     hw_start_i2s(s);
-    irq_set_enabled(DMA_IRQ_NUM(rp2350::hostlink::DMA_IRQ_INDEX_AUDIO), true);
+    irq_set_enabled(DMA_IRQ_NUM(rp2350::hostlink::kDmaIrqIndexAudio), true);
     // Буферы подхватит DMA IRQ на первом завершении блока тишины.
     dma_channel_start(s.dma_ping);
     // 2 мс после старта DMA: BCK тактирует тишиной. Без неё тон, поданный
     // сразу после старта DMA, хрипит. За 2 мс DMA первый блок не
     // заканчивает, IRQ не срабатывает.
-    busy_wait_us_32(2000);
+    platform::busy_wait(2000);
 }
 
 } // namespace rp2350::audio

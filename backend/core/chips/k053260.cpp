@@ -29,7 +29,8 @@ uint32_t K053260::delta_of(uint32_t rate) const {
 
 void K053260::generate(int16_t* l, int16_t* r, uint32_t n) {
     for (uint32_t j = 0; j < n; j++) {
-        int32_t dl = 0, dr = 0;
+        int32_t acc_pan     = 0; // доля по pan
+        int32_t acc_inv_pan = 0; // доля по 8 - pan
         for (Channel& c : ch_) {
             if (!c.play) continue;
             const uint32_t delta = c.ppcm ? c.delta / 2u : c.delta;
@@ -57,25 +58,25 @@ void K053260::generate(int16_t* l, int16_t* r, uint32_t n) {
             }
             c.pos += delta;
             if ((mode_ & 2u) != 0) {
-                dl += (d * static_cast<int32_t>(c.volume * c.pan)) >> 2;
-                dr += (d * static_cast<int32_t>(c.volume * (8u - c.pan))) >> 2;
+                acc_pan     += (d * static_cast<int32_t>(c.volume * c.pan)) >> 2;
+                acc_inv_pan += (d * static_cast<int32_t>(c.volume * (8u - c.pan))) >> 2;
             }
         }
-        dl   = dl > 0x8000 ? 0x8000 : dl < -0x8000 ? -0x8000 : dl;
-        dr   = dr > 0x8000 ? 0x8000 : dr < -0x8000 ? -0x8000 : dr;
-        l[j] = static_cast<int16_t>(dr / 2);
-        r[j] = static_cast<int16_t>(dl / 2);
+        acc_pan     = acc_pan > 0x8000 ? 0x8000 : acc_pan < -0x8000 ? -0x8000 : acc_pan;
+        acc_inv_pan = acc_inv_pan > 0x8000 ? 0x8000 : acc_inv_pan < -0x8000 ? -0x8000 : acc_inv_pan;
+        l[j]        = static_cast<int16_t>(acc_inv_pan / 2);
+        r[j]        = static_cast<int16_t>(acc_pan / 2);
     }
 }
 
-void K053260::write(uint8_t reg, uint8_t v) {
+void K053260::write(uint8_t reg, uint8_t data) {
     if (reg > 0x2f) return;
     if (reg == 0x28) {
-        const uint8_t t = static_cast<uint8_t>(regs_[reg] ^ v);
+        const uint8_t t = static_cast<uint8_t>(regs_[reg] ^ data);
         for (uint32_t i = 0; i < 4; i++) {
             if ((t & (1u << i)) == 0) continue;
             Channel& c = ch_[i];
-            if ((v & (1u << i)) == 0) {
+            if ((data & (1u << i)) == 0) {
                 c.play = false;
                 continue;
             }
@@ -92,39 +93,39 @@ void K053260::write(uint8_t reg, uint8_t v) {
                 c.size = rom - static_cast<uint32_t>(start);
             }
         }
-        regs_[reg] = v;
+        regs_[reg] = data;
         return;
     }
-    regs_[reg] = v;
+    regs_[reg] = data;
     if (reg < 8) return;
     if (reg < 0x28) {
         Channel& c = ch_[(reg - 8u) / 8u];
         switch ((reg - 8u) & 7u) {
             case 0:
-                c.rate  = (c.rate & 0x0f00u) | v;
+                c.rate  = (c.rate & 0x0f00u) | data;
                 c.delta = delta_of(c.rate);
                 break;
             case 1:
-                c.rate  = (c.rate & 0x00ffu) | ((v & 0x0fu) << 8);
+                c.rate  = (c.rate & 0x00ffu) | ((data & 0x0fu) << 8);
                 c.delta = delta_of(c.rate);
                 break;
             case 2:
-                c.size = (c.size & 0xff00u) | v;
+                c.size = (c.size & 0xff00u) | data;
                 break;
             case 3:
-                c.size = (c.size & 0x00ffu) | (static_cast<uint32_t>(v) << 8);
+                c.size = (c.size & 0x00ffu) | (static_cast<uint32_t>(data) << 8);
                 break;
             case 4:
-                c.start = (c.start & 0xff00u) | v;
+                c.start = (c.start & 0xff00u) | data;
                 break;
             case 5:
-                c.start = (c.start & 0x00ffu) | (static_cast<uint32_t>(v) << 8);
+                c.start = (c.start & 0x00ffu) | (static_cast<uint32_t>(data) << 8);
                 break;
             case 6:
-                c.bank = v;
+                c.bank = data;
                 break;
             default:
-                c.volume = ((v & 0x7fu) << 1) | (v & 1u);
+                c.volume = ((data & 0x7fu) << 1) | (data & 1u);
                 break;
         }
         return;
@@ -132,20 +133,20 @@ void K053260::write(uint8_t reg, uint8_t v) {
     switch (reg) {
         case 0x2a:
             for (uint32_t i = 0; i < 4; i++) {
-                ch_[i].loop = (v & (1u << i)) != 0;
-                ch_[i].ppcm = (v & (1u << (i + 4u))) != 0;
+                ch_[i].loop = (data & (1u << i)) != 0;
+                ch_[i].ppcm = (data & (1u << (i + 4u))) != 0;
             }
             break;
         case 0x2c:
-            ch_[0].pan = v & 7u;
-            ch_[1].pan = (v >> 3) & 7u;
+            ch_[0].pan = data & 7u;
+            ch_[1].pan = (data >> 3) & 7u;
             break;
         case 0x2d:
-            ch_[2].pan = v & 7u;
-            ch_[3].pan = (v >> 3) & 7u;
+            ch_[2].pan = data & 7u;
+            ch_[3].pan = (data >> 3) & 7u;
             break;
         case 0x2f:
-            mode_ = v & 7u;
+            mode_ = data & 7u;
             break;
         default:
             break;

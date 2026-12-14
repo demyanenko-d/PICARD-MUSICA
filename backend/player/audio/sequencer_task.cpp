@@ -5,11 +5,6 @@
 
 namespace player::audio {
 
-// Память стека задаёт потолок роли в платформе, ключ только передаётся в
-// заведение задачи: разойдутся - ужатие ключом не освободит ни байта.
-static_assert(SOUNDSINTH_SEQUENCER_TASK_STACK_WORDS == platform::kOsTaskStackWords[static_cast<uint32_t>(platform::TaskRole::Sequencer)],
-              "stack size key and the platform stack ceiling disagree");
-
 namespace {
 
 // Задача и её семафоры - одни на всю работу прошивки.
@@ -23,7 +18,7 @@ SequencerTask::SequencerTask(soundsinth::engine::TrackerEngine& engine) : engine
     if (!s_task.created()) {
         s_go   = platform::os_sem_create(0, 1);
         s_done = platform::os_sem_create(0, 1);
-        s_task.create<SequencerTask>(platform::TaskRole::Sequencer, "sequencer_task", SOUNDSINTH_SEQUENCER_TASK_STACK_WORDS, SOUNDSINTH_RENDER_TASK_PRIORITY);
+        s_task.create<SequencerTask>(platform::TaskRole::Sequencer, "sequencer_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
     }
     // Тик с прошлого трека не переносится: остаток обернулся бы пропущенным
     // тиком. Сбрасывается здесь, а не в задаче: задача сейчас заведомо стоит
@@ -41,12 +36,12 @@ SequencerTask::~SequencerTask() {
     }
 }
 
-void SequencerTask::run_tick(void*) {
+void SequencerTask::run_tick([[maybe_unused]] void* user) {
     platform::os_sem_post(s_go);
     platform::os_sem_wait(s_done);
 }
 
-void SequencerTask::stop(void (*on_slow)(uint32_t waited_ms)) {
+void SequencerTask::stop(StopWaitFn on_slow) {
     s_task.request_stop();
     platform::os_sem_post(s_go); // разбудить, если ждёт тика
     s_task.wait_stopped(on_slow);
@@ -63,7 +58,6 @@ void SequencerTask::run() {
         ++ticks_;
         platform::os_sem_post(s_done);
     }
-    stack_unused_bytes_ = platform::os_task_stack_unused_bytes();
 }
 
 } // namespace player::audio

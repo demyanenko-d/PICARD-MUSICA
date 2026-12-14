@@ -4,14 +4,14 @@
 // выставленное в ожидание через NVIC. Вызываемое с пути шины - в .bdi_code
 // (банки BDI в SRAM), не во флеше.
 
+#include "devices/hal/bus_worker.h"
+
 #include "hardware/irq.h"
 #include "hardware/sync.h"
 #include "hardware/structs/nvic.h"
 #include "hardware/timer.h"
 
 #include "platform/compiler.h"
-
-#include "devices/hal/bus_worker.h"
 
 #include "hw_config.h"
 
@@ -63,7 +63,7 @@ void devices::hal::bus_worker_init(void (*fn)()) {
     s_alarm = static_cast<uint>(hardware_alarm_claim_unused(true));
     s_irq   = timer_hardware_alarm_get_irq_num(timer_hw, s_alarm);
     irq_set_exclusive_handler(s_irq, bus_worker_isr);
-    irq_set_priority(s_irq, rp2350::hostlink::IRQ_PRIO_BDI);
+    irq_set_priority(s_irq, rp2350::hostlink::kIrqPrioBdi);
     hw_set_bits(&timer_hw->inte, 1u << s_alarm);
     irq_set_enabled(s_irq, true);
 }

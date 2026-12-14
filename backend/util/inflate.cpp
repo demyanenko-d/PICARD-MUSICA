@@ -3,16 +3,40 @@
 
 #include <initializer_list>
 
+#include "util/le_bytes.h"
+
 namespace util {
 
 namespace {
 
 constexpr int kMaxBits             = 15;
-constexpr int kLitCodes            = 288;
-constexpr int kDistCodes           = 30;
+constexpr int kLitCodes            = kInflateLitCodes;
+constexpr int kDistCodes           = kInflateDistCodes;
 constexpr uint32_t kServiceSymbols = 4096;
 
-enum InflatePhase : uint8_t { kHeader, kCodes, kStored, kDone, kBad };
+// RFC 1951: конец блока, первый символ длины и их число, предел литералов
+// и длин в динамическом блоке, коды кода длин (16 - повтор прошлой длины,
+// 17 и 18 - нули), типы блока.
+constexpr int kEndOfBlock        = 256;
+constexpr int kFirstLenSym       = 257;
+constexpr int kLenSyms           = 29;
+constexpr int kMaxLitLens        = 286;
+constexpr int kCodeLenCodes      = 19;
+constexpr int kRepeatPrev        = 16;
+constexpr int kRepeatZero3       = 17;
+constexpr uint32_t kBlockFixed   = 1;
+constexpr uint32_t kBlockDynamic = 2;
+constexpr uint32_t kBlockBad     = 3;
+
+// RFC 1952: заголовок gzip, флаги, хвост (CRC32 и длина).
+constexpr size_t kGzipHeadBytes    = 10;
+constexpr size_t kGzipTailBytes    = 8;
+constexpr uint8_t kGzipFlagHcrc    = 0x02;
+constexpr uint8_t kGzipFlagExtra   = 0x04;
+constexpr uint8_t kGzipFlagName    = 0x08;
+constexpr uint8_t kGzipFlagComment = 0x10;
+
+using P = InflatePhase;
 
 struct Stream {
     const uint8_t* src;
@@ -98,11 +122,11 @@ int decode(Stream& s, const InflateCode& c) {
 }
 
 // clang-format off
-constexpr uint16_t kLenBase[29]   = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
-constexpr uint8_t kLenExtra[29]   = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
-constexpr uint16_t kDistBase[30]  = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
-constexpr uint8_t kDistExtra[30]  = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
-constexpr uint8_t kLengthOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+constexpr uint16_t kLenBase[kLenSyms]   = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+constexpr uint8_t kLenExtra[kLenSyms]   = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+constexpr uint16_t kDistBase[kDistCodes]  = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+constexpr uint8_t kDistExtra[kDistCodes]  = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+constexpr uint8_t kLengthOrder[kCodeLenCodes] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 // clang-format on
 
 void fixed(Inflater& z) {
@@ -117,68 +141,138 @@ void fixed(Inflater& z) {
     build(z.dist, lengths, kDistCodes);
 }
 
-// false - таблица испорчена; при cut вызывающий откатывается к заголовку блока.
-bool dynamic(Inflater& z, Stream& s) {
+// Итог разбора единицы: готова, вход кончился посреди неё (вызывающий
+// откатывается к её началу), поток испорчен.
+enum class Parse : uint8_t { Ok, Cut, Bad };
+
+// Таблица динамического блока.
+Parse dynamic(Inflater& z, Stream& s) {
     uint8_t* const lengths = z.work->lengths;
-    const int nlen = static_cast<int>(s.take(5)) + 257, ndist = static_cast<int>(s.take(5)) + 1, ncode = static_cast<int>(s.take(4)) + 4;
-    if (s.cut) return true;
-    if (nlen > 286 || ndist > kDistCodes) return false;
-    for (int i = 0; i < 19; i++) {
+    const int nlen         = static_cast<int>(s.take(5)) + kFirstLenSym;
+    const int ndist        = static_cast<int>(s.take(5)) + 1;
+    const int ncode        = static_cast<int>(s.take(4)) + 4;
+    if (s.cut) return Parse::Cut;
+    if (nlen > kMaxLitLens || ndist > kDistCodes) return Parse::Bad;
+    for (int i = 0; i < kCodeLenCodes; i++) {
         lengths[kLengthOrder[i]] = i < ncode ? static_cast<uint8_t>(s.take(3)) : uint8_t{0};
     }
-    if (s.cut) return true;
+    if (s.cut) return Parse::Cut;
     // Код длин кодов - в таблице литералов, пока она не нужна.
-    if (!build(z.lit, lengths, 19)) return false;
+    if (!build(z.lit, lengths, kCodeLenCodes)) return Parse::Bad;
     for (int i = 0; i < nlen + ndist;) {
         const int sym = decode(s, z.lit);
-        if (s.cut) return true;
-        if (sym < 0) return false;
-        if (sym < 16) {
+        if (s.cut) return Parse::Cut;
+        if (sym < 0) return Parse::Bad;
+        if (sym < kRepeatPrev) {
             lengths[i++] = static_cast<uint8_t>(sym);
             continue;
         }
-        if (sym == 16 && i == 0) return false;
-        const uint8_t value = sym == 16 ? lengths[i - 1] : uint8_t{0};
-        int repeat          = sym == 16 ? 3 + static_cast<int>(s.take(2)) : sym == 17 ? 3 + static_cast<int>(s.take(3)) : 11 + static_cast<int>(s.take(7));
-        if (s.cut) return true;
-        if (i + repeat > nlen + ndist) return false;
+        if (sym == kRepeatPrev && i == 0) return Parse::Bad;
+        const uint8_t value = sym == kRepeatPrev ? lengths[i - 1] : uint8_t{0};
+        int repeat          = sym == kRepeatPrev    ? 3 + static_cast<int>(s.take(2))
+                              : sym == kRepeatZero3 ? 3 + static_cast<int>(s.take(3))
+                                                    : 11 + static_cast<int>(s.take(7));
+        if (s.cut) return Parse::Cut;
+        if (i + repeat > nlen + ndist) return Parse::Bad;
         for (; repeat != 0; repeat--) {
             lengths[i++] = value;
         }
     }
-    return lengths[256] != 0 && build(z.lit, lengths, nlen) && build(z.dist, lengths + nlen, ndist);
+    return lengths[kEndOfBlock] != 0 && build(z.lit, lengths, nlen) && build(z.dist, lengths + nlen, ndist) ? Parse::Ok : Parse::Bad;
 }
 
 // Заголовок блока целиком: тип, у динамического - таблица, у хранимого -
-// длина. false - поток испорчен; cut - откат к началу заголовка.
-bool header(Inflater& z, Stream& s) {
+// длина.
+Parse header(Inflater& z, Stream& s) {
     z.last              = s.take(1) != 0;
     const uint32_t type = s.take(2);
-    if (s.cut) return true;
-    if (type == 3) return false;
-    if (type == 1) {
+    if (s.cut) return Parse::Cut;
+    if (type == kBlockBad) return Parse::Bad;
+    if (type == kBlockFixed) {
         fixed(z);
-        z.phase = kCodes;
-        return true;
+        z.phase = P::Codes;
+        return Parse::Ok;
     }
-    if (type == 2) {
-        if (!dynamic(z, s)) return false;
-        if (!s.cut) z.phase = kCodes;
-        return true;
+    if (type == kBlockDynamic) {
+        const Parse r = dynamic(z, s);
+        if (r == Parse::Ok) z.phase = P::Codes;
+        return r;
     }
     // Хранимый: до границы байта, длина и её дополнение.
     s.bits  = 0;
     s.nbits = 0;
-    if (s.len - s.at < 4) {
-        s.cut = true;
-        return true;
-    }
-    const uint32_t n = static_cast<uint32_t>(s.src[s.at] | (s.src[s.at + 1] << 8));
-    if (n != (~static_cast<uint32_t>(s.src[s.at + 2] | (s.src[s.at + 3] << 8)) & 0xffffu)) return false;
+    if (s.len - s.at < 4) return Parse::Cut;
+    const uint32_t n = le16(s.src + s.at);
+    if (n != (~static_cast<uint32_t>(le16(s.src + s.at + 2)) & 0xffffu)) return Parse::Bad;
     s.at          += 4;
     z.stored_left  = n;
-    z.phase        = kStored;
-    return true;
+    z.phase        = P::Stored;
+    return Parse::Ok;
+}
+
+// Заголовок с откатом: вход кончился посреди него - разбор встанет к его
+// началу.
+Parse run_header(Inflater& z, Stream& s) {
+    const Mark m  = mark(s);
+    const Parse r = header(z, s);
+    if (r == Parse::Cut) {
+        back(s, m);
+        z.phase = P::Header;
+    }
+    return r;
+}
+
+// Хранимый блок: байты как есть, сколько есть во входе.
+Parse run_stored(Inflater& z, Stream& s) {
+    const size_t have = s.len - s.at;
+    const size_t n    = z.stored_left < have ? z.stored_left : have;
+    if (n > z.cap - z.out) return Parse::Bad;
+    for (size_t i = 0; i < n; i++) {
+        z.dst[z.out++] = s.src[s.at++];
+    }
+    z.stored_left -= static_cast<uint32_t>(n);
+    if (z.stored_left != 0) return Parse::Cut;
+    z.phase = z.last ? P::Done : P::Header;
+    return Parse::Ok;
+}
+
+// Блок кодов: символ или пара длина-расстояние - единица разбора; до
+// конца блока или входа. until - символов до вызова service.
+Parse run_codes(Inflater& z, Stream& s, ServiceFn service, void* user, uint32_t& until) {
+    for (;;) {
+        if (service != nullptr && --until == 0) {
+            until = kServiceSymbols;
+            service(user);
+        }
+        const Mark m  = mark(s);
+        const int sym = decode(s, z.lit);
+        if (s.cut) {
+            back(s, m);
+            return Parse::Cut;
+        }
+        if (sym < 0) return Parse::Bad;
+        if (sym < kEndOfBlock) {
+            if (z.out == z.cap) return Parse::Bad;
+            z.dst[z.out++] = static_cast<uint8_t>(sym);
+            continue;
+        }
+        if (sym == kEndOfBlock) {
+            z.phase = z.last ? P::Done : P::Header;
+            return Parse::Ok;
+        }
+        if (sym >= kFirstLenSym + kLenSyms) return Parse::Bad;
+        const size_t n = kLenBase[sym - kFirstLenSym] + s.take(kLenExtra[sym - kFirstLenSym]);
+        const int d    = decode(s, z.dist);
+        const size_t b = (d < 0 || d >= kDistCodes) ? 0 : kDistBase[d] + s.take(kDistExtra[d]);
+        if (s.cut) {
+            back(s, m);
+            return Parse::Cut;
+        }
+        if (d < 0 || d >= kDistCodes || b > z.out || n > z.cap - z.out) return Parse::Bad;
+        for (size_t i = 0; i < n; i++, z.out++) {
+            z.dst[z.out] = z.dst[z.out - b];
+        }
+    }
 }
 
 } // namespace
@@ -192,110 +286,68 @@ void inflater_init(Inflater& z, uint8_t* dst, size_t dst_cap, InflateWork& work)
     z.dist.symbol = work.dist_symbol;
 }
 
-InflateStatus inflate_run(Inflater& z, const uint8_t* src, size_t len, void (*service)(void*), void* user) {
+InflateStatus inflate_run(Inflater& z, const uint8_t* src, size_t len, ServiceFn service, void* user) {
     Stream s{src, len, z.at, z.bits, z.nbits, false};
     uint32_t until = kServiceSymbols;
     auto keep      = [&](InflateStatus st) {
         z.at    = s.at;
         z.bits  = s.bits;
         z.nbits = s.nbits;
-        if (st == InflateStatus::Bad) z.phase = kBad;
+        if (st == InflateStatus::Bad) z.phase = P::Bad;
         return st;
     };
     for (;;) {
-        if (z.phase == kDone) return keep(InflateStatus::Done);
-        if (z.phase == kBad) return keep(InflateStatus::Bad);
-        if (z.phase == kHeader) {
-            const Mark m = mark(s);
-            if (!header(z, s)) return keep(InflateStatus::Bad);
-            if (s.cut) {
-                back(s, m);
-                z.phase = kHeader;
-                return keep(InflateStatus::More);
-            }
-            continue;
-        }
-        if (z.phase == kStored) {
-            const size_t have = s.len - s.at;
-            const size_t n    = z.stored_left < have ? z.stored_left : have;
-            if (n > z.cap - z.out) return keep(InflateStatus::Bad);
-            for (size_t i = 0; i < n; i++) {
-                z.dst[z.out++] = s.src[s.at++];
-            }
-            z.stored_left -= static_cast<uint32_t>(n);
-            if (z.stored_left != 0) return keep(InflateStatus::More);
-            z.phase = z.last ? kDone : kHeader;
-            continue;
-        }
-        // Коды: символ или пара длина-расстояние - единица разбора.
-        for (;;) {
-            if (service != nullptr && --until == 0) {
-                until = kServiceSymbols;
-                service(user);
-            }
-            const Mark m  = mark(s);
-            const int sym = decode(s, z.lit);
-            if (s.cut) {
-                back(s, m);
-                return keep(InflateStatus::More);
-            }
-            if (sym < 0) return keep(InflateStatus::Bad);
-            if (sym < 256) {
-                if (z.out == z.cap) return keep(InflateStatus::Bad);
-                z.dst[z.out++] = static_cast<uint8_t>(sym);
-                continue;
-            }
-            if (sym == 256) {
-                z.phase = z.last ? kDone : kHeader;
+        Parse r = Parse::Ok;
+        switch (z.phase) {
+            case P::Done:
+                return keep(InflateStatus::Done);
+            case P::Bad:
+                return keep(InflateStatus::Bad);
+            case P::Header:
+                r = run_header(z, s);
                 break;
-            }
-            if (sym >= 257 + 29) return keep(InflateStatus::Bad);
-            const size_t n = kLenBase[sym - 257] + s.take(kLenExtra[sym - 257]);
-            const int d    = decode(s, z.dist);
-            const size_t b = (d < 0 || d >= kDistCodes) ? 0 : kDistBase[d] + s.take(kDistExtra[d]);
-            if (s.cut) {
-                back(s, m);
-                return keep(InflateStatus::More);
-            }
-            if (d < 0 || d >= kDistCodes || b > z.out || n > z.cap - z.out) return keep(InflateStatus::Bad);
-            for (size_t i = 0; i < n; i++, z.out++) {
-                z.dst[z.out] = z.dst[z.out - b];
-            }
+            case P::Stored:
+                r = run_stored(z, s);
+                break;
+            case P::Codes:
+                r = run_codes(z, s, service, user, until);
+                break;
         }
+        if (r == Parse::Cut) return keep(InflateStatus::More);
+        if (r == Parse::Bad) return keep(InflateStatus::Bad);
     }
 }
 
-size_t inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_cap, InflateWork& work, void (*service)(void*), void* user) {
+size_t inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_cap, InflateWork& work, ServiceFn service, void* user) {
     Inflater z;
     inflater_init(z, dst, dst_cap, work);
     return inflate_run(z, src, src_len, service, user) == InflateStatus::Done ? z.out : 0;
 }
 
 bool gzip_header(const uint8_t* src, size_t len, size_t& data_at) {
-    if (len < 10 || src[0] != 0x1f || src[1] != 0x8b || src[2] != 8) return false;
+    if (len < kGzipHeadBytes || src[0] != 0x1f || src[1] != 0x8b || src[2] != 8) return false;
     const uint8_t flags = src[3];
-    size_t at           = 10;
-    if ((flags & 0x04u) != 0) { // дополнительное поле
+    size_t at           = kGzipHeadBytes;
+    if ((flags & kGzipFlagExtra) != 0) {
         if (at + 2 > len) return false;
-        at += 2u + static_cast<size_t>(src[at] | (src[at + 1] << 8));
+        at += 2u + le16(src + at);
     }
-    for (const uint8_t text : {uint8_t{0x08}, uint8_t{0x10}}) { // имя, комментарий
+    for (const uint8_t text : {kGzipFlagName, kGzipFlagComment}) {
         if ((flags & text) == 0) continue;
         while (at < len && src[at] != 0) {
             at++;
         }
         at++;
     }
-    if ((flags & 0x02u) != 0) at += 2; // сумма заголовка
+    if ((flags & kGzipFlagHcrc) != 0) at += 2;
     if (at > len) return false;
     data_at = at;
     return true;
 }
 
 bool gzip_parse(const uint8_t* src, size_t len, size_t& data_at, uint32_t& out_len) {
-    if (len < 18 || !gzip_header(src, len, data_at) || data_at + 8 > len) return false;
-    out_len = static_cast<uint32_t>(src[len - 4]) | (static_cast<uint32_t>(src[len - 3]) << 8) | (static_cast<uint32_t>(src[len - 2]) << 16) |
-              (static_cast<uint32_t>(src[len - 1]) << 24);
+    if (len < kGzipHeadBytes + kGzipTailBytes || !gzip_header(src, len, data_at) || data_at + kGzipTailBytes > len) return false;
+    out_len = le32(src + len - 4);
     return true;
 }
 

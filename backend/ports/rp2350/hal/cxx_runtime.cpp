@@ -16,3 +16,14 @@ namespace std {
 }
 
 } // namespace std
+
+// Кучи в прошивке нет. Слабый _sbrk SDK подменён: любое выделение newlib
+// (malloc, new) тянет _sbrk, а с ним ссылку на несуществующее имя - и
+// образ не компонуется. Пока _sbrk никто не зовёт, секция выбрасывается
+// вместе со ссылкой.
+extern "C" void heap_is_not_allowed_in_firmware();
+extern "C" void* _sbrk(int incr);
+extern "C" void* _sbrk(int /*incr*/) {
+    heap_is_not_allowed_in_firmware();
+    return nullptr;
+}

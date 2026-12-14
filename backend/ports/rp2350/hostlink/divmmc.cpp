@@ -36,7 +36,7 @@ namespace {
 // Таблица страниц хранит базу >> 8, значит требуется выравнивание на 256,
 // а не на размер банка: внутри банка страницы по 256 байт и так ложатся по
 // границе.
-constexpr uint32_t kBanks = PAGE_TAB_BANKS;
+constexpr uint32_t kBanks = kPageTabBanks;
 // Начало региона 1 (ОЗУ DivMMC, 0x2000-0x3FFF).
 constexpr uint16_t kRegion1Base = 0x2000;
 static_assert((kBanks & (kBanks - 1u)) == 0, "the bank number is masked out of port 0xE3");
@@ -203,8 +203,8 @@ constexpr uint32_t variant_of(bool on, bool mapram, uint32_t bank) {
     if (!on) return 2u * bank + 1u;
     return 2u * (mapram ? kBanks + bank : bank);
 }
-static_assert(variant_of(true, true, kBanks - 1u) < PAGE_TAB_VARIANTS, "the variant layout");
-static_assert(variant_of(false, false, kBanks - 1u) < PAGE_TAB_VARIANTS, "the variant layout");
+static_assert(variant_of(true, true, kBanks - 1u) < kPageTabVariants, "the variant layout");
+static_assert(variant_of(false, false, kBanks - 1u) < kPageTabVariants, "the variant layout");
 // Нечётные варианты старше 2 * kBanks - дыры с картами трапов: выбор такого
 // отдал бы детектору чужие слова как записи страниц.
 static_assert(!pagetab_is_hole(variant_of(false, false, kBanks - 1u)) && !pagetab_is_hole(variant_of(true, true, kBanks - 1u)),

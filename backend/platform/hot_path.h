@@ -6,6 +6,10 @@
 // обработка шины Z80 на Core1. Прошивка задаёт SOUNDSINTH_RP2350_HOT_PATH,
 // на ПК макрос пустой.
 
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE && !SOUNDSINTH_RP2350_HOT_PATH
+#error "firmware build without SOUNDSINTH_RP2350_HOT_PATH: the sound path would run from flash"
+#endif
+
 #if SOUNDSINTH_RP2350_HOT_PATH
 #include "pico.h" // pico/platform.h напрямую не включается (#error), только через pico.h
 #define SOUNDSINTH_HOT_PATH(func_name) __not_in_flash_func(func_name)

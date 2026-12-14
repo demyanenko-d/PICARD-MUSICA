@@ -2,9 +2,9 @@
 // Счётчики кэша XIP: CTR_ACC и CTR_HIT, запись обнуляет. Обращения между
 // чтением и обнулением теряются - единицы на миллионы.
 
-#include "hardware/structs/xip_ctrl.h"
-
 #include "player/hal/flash_cache.h"
+
+#include "hardware/structs/xip_ctrl.h"
 
 namespace {
 uint64_t s_acc = 0;

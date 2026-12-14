@@ -43,7 +43,7 @@ public:
 
     uint32_t t  = 0;
     uint16_t pc = 0;
-    uint8_t a = 0, x = 0, y = 0, s = 0xFF, p = kI | kU;
+    uint8_t a = 0, x = 0, y = 0, s = 0xff, p = kI | kU;
     bool jammed = false;
 
 private:
@@ -54,6 +54,14 @@ private:
     uint16_t fetch16();
     void push(uint8_t v) { mem[0x100u | s--] = v; }
     uint8_t pull() { return mem[0x100u | ++s]; }
+    void push16(uint16_t v) {
+        push(static_cast<uint8_t>(v >> 8));
+        push(static_cast<uint8_t>(v));
+    }
+    uint16_t pull16() {
+        const uint8_t lo = pull();
+        return static_cast<uint16_t>(lo | pull() << 8);
+    }
     void nz(uint8_t v) { p = static_cast<uint8_t>((p & ~(kN | kZ)) | (v & kN) | (v == 0 ? kZ : 0)); }
     void interrupt(uint16_t vector, bool brk);
     void step();

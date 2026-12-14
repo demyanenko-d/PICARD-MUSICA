@@ -4,6 +4,7 @@
 #include <cstdlib> // std::abs
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 #include "platform/clock.h"
 #include "platform/log.h"
@@ -35,6 +36,7 @@ struct PlayScratch {
 };
 static_assert(alignof(PlayScratch) <= 8, "the scratch buffer is aligned to 8");
 static_assert(sizeof(PlayScratch) <= memory::kPlayScratchBytes, "the reverb with its bus does not fit its scratch");
+static_assert(std::is_trivially_destructible_v<PlayScratch>, "the scratch is reused without destroying it");
 
 // Q0.16 (65536 = 1.0) - без float на каждый голос и каждый отсчёт.
 // uint64_t в промежуточном умножении: громкость канала Q0.16 на общую в
@@ -252,6 +254,19 @@ void update_render_load(uint32_t& load_ewma_q8, uint32_t render_t0_us, uint32_t 
     smooth_load(load_ewma_q8, static_cast<uint32_t>((static_cast<uint64_t>(dt_us) * kQ8One * kSampleRateHz) / (static_cast<uint64_t>(n_frames) * 1000000u)));
 }
 
+// Сведение ModPlug Tracker (Song::mix_levels): поверх обычной цепочки -
+// ослабление по числу каналов и на три бита более глубокое итоговое
+// ослабление (4 бита против 1), вместе PreAmpTable[каналов/2] / 64, таблица
+// как в OpenMPT. Предусилитель плеера при умолчании (128) сокращается.
+uint32_t modplug_master_gain_q16(uint8_t channel_count) {
+    static constexpr uint8_t kPreAmpTable[16] = {
+        0x60, 0x60, 0x60, 0x70, 0x80, 0x88, 0x90, 0x98, 0xa0, 0xa4, 0xa8, 0xac, 0xb0, 0xb4, 0xb8, 0xbc,
+    };
+    uint8_t nchn = channel_count == 0 ? 1 : channel_count;
+    if (nchn > 31) nchn = 31; // 1..31, как в OpenMPT
+    return (64u << kQ16Bits) / kPreAmpTable[nchn / 2u];
+}
+
 } // namespace
 
 TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackMemory& mem, uint8_t mod_pan_percent, bool mod_steps, uint16_t start_order)
@@ -267,10 +282,11 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
     envelope_db_ = (song.quirks & soundsinth::model::kQuirkEnvelopeDecibel) != 0;
     // MOD узнаётся по аппаратной панораме Amiga: её ставит только загрузчик MOD.
     // Глубина разводки и лесенка Paula - только у него.
-    const bool is_mod     = (song.quirks & soundsinth::model::kQuirkModHardwarePanning) != 0;
-    const bool gs         = (song.quirks & soundsinth::model::kQuirkGsModule) != 0;
-    const uint8_t mod_pan = is_mod && mod_pan_percent < 100 ? mod_pan_percent : 100;
-    voice_quirks_         = song.quirks | ((is_mod && mod_steps) || gs ? soundsinth::model::kQuirkPaulaSteps : soundsinth::model::QuirkFlags{0});
+    const bool is_mod      = (song.quirks & soundsinth::model::kQuirkModHardwarePanning) != 0;
+    const bool gs          = (song.quirks & soundsinth::model::kQuirkGsModule) != 0;
+    const uint8_t mod_pan  = is_mod && mod_pan_percent < 100 ? mod_pan_percent : 100;
+    const bool paula_steps = (is_mod && mod_steps) || gs;
+    voice_quirks_          = song.quirks | (paula_steps ? soundsinth::model::kQuirkPaulaSteps : soundsinth::model::QuirkFlags{0});
     filter_prepare(song.filter_units_per_octave);
     // Ревербератор и хорус - в буфере сценариев: от сборки движка до его сноса туда
     // никто не пишет (загрузка ждёт сноса, сэмплы .mid идут из банка мимо него).
@@ -324,20 +340,7 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
     channels_init(song_, channels_, mod_pan);
     sequencer_init(song_, mem_.psram, ps_, &TrackerEngine::row_callback, this, start_order);
 
-    // Сведение ModPlug Tracker (Song::mix_levels): поверх обычной цепочки -
-    // ослабление по числу каналов и на три бита более глубокое итоговое
-    // ослабление (4 бита против 1), вместе PreAmpTable[каналов/2] / 64, таблица
-    // как в OpenMPT. Предусилитель плеера при умолчании (128) сокращается.
-    if (song_.mix_levels == soundsinth::model::Song::MixLevels::Original) {
-        static constexpr uint8_t kPreAmpTable[16] = {
-            0x60, 0x60, 0x60, 0x70, 0x80, 0x88, 0x90, 0x98, 0xA0, 0xA4, 0xA8, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC,
-        };
-        uint8_t nchn = channel_count_ == 0 ? 1 : channel_count_;
-        if (nchn > 31) nchn = 31; // 1..31, как в OpenMPT
-        master_gain_q16_ = (64u << kQ16Bits) / kPreAmpTable[nchn / 2u];
-    } else {
-        master_gain_q16_ = kQ16One;
-    }
+    master_gain_q16_ = song_.mix_levels == soundsinth::model::Song::MixLevels::Original ? modplug_master_gain_q16(channel_count_) : kQ16One;
     // Строку 0 уже прочитал sequencer_init, её тик 0 отыгрывает первый
     // advance_tick() (first_tick_pending_).
 }
@@ -543,13 +546,20 @@ void TrackerEngine::advance_tick() {
     }
 }
 
-SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint32_t global_vol_q24) {
-    int32_t gain_l = 0, gain_r = 0;
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::voice_gains(uint8_t idx, uint32_t global_vol_q24, int32_t& gain_l, int32_t& gain_r) const {
+    gain_l = 0;
+    gain_r = 0;
     compute_mix_gains(channels_[idx], global_vol_q24, song_.pan_law, envelope_db_, &gain_l, &gain_r);
     if (channel_muted(idx)) {
         gain_l = 0;
         gain_r = 0;
     }
+}
+
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint32_t global_vol_q24) {
+    int32_t gain_l = 0;
+    int32_t gain_r = 0;
+    voice_gains(idx, global_vol_q24, gain_l, gain_r);
     link_.set_gains_ramp(idx, gain_l, gain_r);
 
     // Коэффициенты фильтра - раз в тик, рядом с громкостями: входы (срез,
@@ -564,7 +574,7 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint3
     const bool keep_open = memo != kFilterMemoNoteTrigger && !song_.filter_sf2_response && link_.filter_on(idx);
     const uint32_t key   = static_cast<uint32_t>(fcs.filter_cutoff) | (static_cast<uint32_t>(fcs.filter_resonance) << 8) |
                          (static_cast<uint32_t>(static_cast<uint16_t>(fcs.filter_env_modifier)) << 16);
-    if (fcs.filter_cutoff >= 127 && fcs.filter_resonance == 0 && fcs.filter_envelope == nullptr) {
+    if (fcs.filter_cutoff >= kFilterCutoffOpen && fcs.filter_resonance == 0 && fcs.filter_envelope == nullptr) {
         if (!keep_open) link_.filter_off(idx); // самый частый случай - не считаем
         memo = kFilterMemoNone;                // мимо filter_compute - запомненному верить нельзя
     } else if (memo != key) {
@@ -583,7 +593,7 @@ void TrackerEngine::rebuild_active_indices() {
     link_.list_clear();
     for (uint8_t ch = 0; ch < channel_count_; ++ch) {
         if (link_.playing(ch)) {
-            push_active(ch);
+            link_.list_push(ch);
         }
     }
     // global_volume и sample_preamp меняются не чаще тика. Сдвиг на kMixFracBits - в
@@ -595,12 +605,9 @@ void TrackerEngine::rebuild_active_indices() {
 
     // Хвосты NNA - на остаток потолка SOUNDSINTH_MAX_VOICES, лишние гасятся.
     arbiter_.list_tails([&](uint8_t idx) {
-        int32_t gain_l = 0, gain_r = 0;
-        compute_mix_gains(channels_[idx], global_vol_q24, song_.pan_law, envelope_db_, &gain_l, &gain_r);
-        if (channel_muted(idx)) {
-            gain_l = 0;
-            gain_r = 0;
-        }
+        int32_t gain_l = 0;
+        int32_t gain_r = 0;
+        voice_gains(idx, global_vol_q24, gain_l, gain_r);
         link_.set_gains(idx, gain_l, gain_r);
     });
 
@@ -694,8 +701,7 @@ void TrackerEngine::trigger_voice(uint8_t ch, uint32_t start_offset, bool note) 
 }
 
 void TrackerEngine::sync_voices_after_dispatch() {
-    const uint8_t limit = channel_count_ < SOUNDSINTH_MAX_CHANNELS ? channel_count_ : SOUNDSINTH_MAX_CHANNELS;
-    for (uint8_t ch = 0; ch < limit; ++ch) {
+    for (uint8_t ch = 0; ch < channel_count_; ++ch) { // прижат к SOUNDSINTH_MAX_CHANNELS в конструкторе
         ChannelState& cs = channels_[ch];
         if (cs.triggered_this_row) {
             // Потребляется сразу: из-за NoteDelay метод зовётся каждый тик, и иначе
@@ -833,13 +839,12 @@ void TrackerEngine::render_add(void* self_ptr, int32_t* mix_l, int32_t* mix_r, u
     // не хватить, и трек тогда играет сухим.
     const bool want_reverb = self->reverb_bus_ != nullptr;
     const bool want_chorus = self->chorus_bus_ != nullptr;
-    const uint32_t clear   = n_frames < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? n_frames : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
-    if (want_reverb) std::memset(self->reverb_bus_, 0, clear * sizeof(int32_t));
-    if (want_chorus) std::memset(self->chorus_bus_, 0, clear * sizeof(int32_t));
-    const uint32_t render_t0_us = platform::time_us();
     // Шина рассчитана на один блок; тесты зовут render_add напрямую с
     // произвольным n_frames, выходить за буфер нельзя.
-    const uint32_t reverb_frames = n_frames < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? n_frames : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
+    const uint32_t bus_frames = n_frames < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? n_frames : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
+    if (want_reverb) std::memset(self->reverb_bus_, 0, bus_frames * sizeof(int32_t));
+    if (want_chorus) std::memset(self->chorus_bus_, 0, bus_frames * sizeof(int32_t));
+    const uint32_t render_t0_us = platform::time_us();
     // Неполная группа прореживания ревербератора бывает только в последнем
     // блоке: иначе выход зависит от разбиения на блоки.
     static_assert(SOUNDSINTH_AUDIO_BUFFER_FRAMES % kReverbRateDiv == 0, "the block is a multiple of kReverbRateDiv");
@@ -867,7 +872,7 @@ void TrackerEngine::render_add(void* self_ptr, int32_t* mix_l, int32_t* mix_r, u
         self->link_.flush();
 
         const uint32_t voice_loop_t0_us = platform::time_us();
-        self->mixer_.mix(self->mem_.psram, mix_l, mix_r, i, batch, reverb_frames);
+        self->mixer_.mix(self->mem_.psram, mix_l, mix_r, i, batch, bus_frames);
         // Раз на батч, а не на голос-отсчёт: иначе таймер искажал бы то, что
         // измеряет.
         self->voice_loop_total_us_ += platform::time_us() - voice_loop_t0_us;
@@ -899,10 +904,10 @@ void TrackerEngine::render_add(void* self_ptr, int32_t* mix_l, int32_t* mix_r, u
     // Реверберация - после всех голосов, одним проходом на блок: ревербератор
     // один на движок.
     if (want_reverb) {
-        reverb_process(*self->reverb_, self->reverb_bus_, mix_l, mix_r, reverb_frames);
+        reverb_process(*self->reverb_, self->reverb_bus_, mix_l, mix_r, bus_frames);
     }
     if (want_chorus) {
-        chorus_process(*self->chorus_, self->chorus_bus_, mix_l, mix_r, reverb_frames);
+        chorus_process(*self->chorus_, self->chorus_bus_, mix_l, mix_r, bus_frames);
     }
 
     self->render_total_us_ += platform::time_us() - render_t0_us;

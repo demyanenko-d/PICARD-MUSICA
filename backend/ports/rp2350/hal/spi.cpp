@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Шина SPI под карту: выводы платы и блок SPI1.
 
+#include "devices/hal/spi.h"
+
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
 
 #include "platform/hot_path.h"
 
-#include "devices/hal/spi.h"
+#include "hw_config.h"
 
 namespace {
 
-// Подключение по таблице функций pico-sdk (io_bank0.h):
-//   GPIO40 SPI1_RX   - вывод 7 карты, DAT0 (MISO)
-//   GPIO41 SPI1_SS_N - вывод 2, CD/DAT3 (CS), ведётся как обычный GPIO
-//   GPIO42 SPI1_SCLK - вывод 5, CLK
-//   GPIO43 SPI1_TX   - вывод 3, CMD (MOSI)
-constexpr uint kPinMiso = 40;
-constexpr uint kPinCs   = 41;
-constexpr uint kPinSck  = 42;
-constexpr uint kPinMosi = 43;
+// Выводы карты - kPinSd* в hw_config.h.
+constexpr uint kPinMiso = rp2350::hostlink::kPinSdMiso;
+constexpr uint kPinCs   = rp2350::hostlink::kPinSdCs;
+constexpr uint kPinSck  = rp2350::hostlink::kPinSdSck;
+constexpr uint kPinMosi = rp2350::hostlink::kPinSdMosi;
 
 spi_inst_t* const kSpi = spi1;
 

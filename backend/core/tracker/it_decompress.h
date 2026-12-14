@@ -30,8 +30,8 @@ struct DecompressState {
     uint32_t bit_buf  = 0;
     int32_t bit_num   = 0;
     bool ok           = true;
-    bool is16bit      = false;
-    bool is215        = false; // вариант сжатия IT 2.15
+    bool is_16bit     = false;
+    bool is_215       = false; // вариант сжатия IT 2.15
     int32_t mem1      = 0;
     int32_t mem2      = 0;
     int32_t width     = 0;

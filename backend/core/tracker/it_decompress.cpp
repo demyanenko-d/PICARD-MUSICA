@@ -36,12 +36,12 @@ int32_t change_width(int32_t cur_width, int32_t width) {
 } // namespace
 
 uint32_t decompress_step(DecompressState& state, const uint8_t* bitstream, uint32_t bitstream_bytes, uint32_t max_samples, int16_t* out) {
-    const bool is16bit      = state.is16bit;
-    const bool is215        = state.is215;
-    const int32_t fetch_a   = is16bit ? 4 : 3;
-    const int32_t lower_b   = is16bit ? -8 : -4;
-    const int32_t upper_b   = is16bit ? 7 : 3;
-    const int32_t def_width = is16bit ? 17 : 9;
+    const bool is_16bit     = state.is_16bit;
+    const bool is_215       = state.is_215;
+    const int32_t fetch_a   = is_16bit ? 4 : 3;
+    const int32_t lower_b   = is_16bit ? -8 : -4;
+    const int32_t upper_b   = is_16bit ? 7 : 3;
+    const int32_t def_width = is_16bit ? 17 : 9;
 
     if (state.width == 0) {
         // Свежий блок, как в ITDecompression::ITDecompression: mem1 = mem2 = 0
@@ -57,11 +57,11 @@ uint32_t decompress_step(DecompressState& state, const uint8_t* bitstream, uint3
         if (v & top_bit) v -= (top_bit << 1); // знаковое расширение N-битного значения
         state.mem1           += v;
         state.mem2           += state.mem1;
-        const int32_t result  = is215 ? state.mem2 : state.mem1;
-        if (is16bit) {
-            out[written] = static_cast<int16_t>(static_cast<uint32_t>(result) & 0xFFFFu);
+        const int32_t result  = is_215 ? state.mem2 : state.mem1;
+        if (is_16bit) {
+            out[written] = static_cast<int16_t>(static_cast<uint32_t>(result) & 0xffffu);
         } else {
-            out[written] = static_cast<int8_t>(static_cast<uint32_t>(result) & 0xFFu); // сырой диапазон, без *256
+            out[written] = static_cast<int8_t>(static_cast<uint32_t>(result) & 0xffu); // сырой диапазон, без *256
         }
         ++written;
     };

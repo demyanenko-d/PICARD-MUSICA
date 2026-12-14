@@ -125,7 +125,7 @@ void test_sequential_loads_with_poison_fill() {
             std::printf("  [%zu] %s: load() failed: %s\n", i, entry.path, error ? error : "(no message)");
         }
         CHECK(ok);
-        CHECK(!mem.psram.free_list_broken); // ни одна цепочка не возвращена дважды
+        CHECK(!soundsinth::memory::psram_free_list_broken(mem.psram)); // ни одна цепочка не возвращена дважды
         // Повтор файла: песня и байты сэмплов - те же, что у загрузки в свежую
         // память, иначе от прошлых треков что-то перешло.
         bool repeat = false;
@@ -211,7 +211,7 @@ void test_board_path_loads_with_reserve_flip() {
             std::printf("  [%zu] %s: run_session_load failed: %s\n", i, entry.path, result.error ? result.error : "(no message)");
         }
         CHECK(ok);
-        CHECK(!mem.psram.free_list_broken);
+        CHECK(!soundsinth::memory::psram_free_list_broken(mem.psram));
         if (!ok) continue;
         ++loaded;
 

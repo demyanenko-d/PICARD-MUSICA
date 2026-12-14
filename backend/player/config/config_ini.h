@@ -39,6 +39,6 @@ uint32_t ini_render(const Settings& s, char* out, uint32_t cap);
 // Запас на файл целиком. Умолчания занимают около шести килобайт, почти
 // всё - комментарии. Не влезший файл не сохраняется вовсе, поэтому запас
 // держится с ростом числа настроек.
-inline constexpr uint32_t kIniMaxBytes = 8192;
+inline constexpr uint32_t kIniBytesMax = 8192;
 
 } // namespace player::config

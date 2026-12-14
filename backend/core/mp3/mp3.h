@@ -19,9 +19,11 @@
 
 #include "minimp3.h"
 
+#include "core/sample_rate.h"
+
 namespace soundsinth::mp3 {
 
-inline constexpr uint32_t kRate = 44100;
+inline constexpr uint32_t kRate = kSampleRateHz;
 // Кольцо: около 25 с при 320 кбит/с. Степень двойки.
 inline constexpr uint32_t kRingBytes = 1u << 20;
 static_assert((kRingBytes & (kRingBytes - 1u)) == 0, "the ring size is a power of two");

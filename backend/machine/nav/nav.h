@@ -10,22 +10,31 @@
 #include <cstring>
 #include <initializer_list>
 
-#include "devices/bdi/bdi.h" // PsramTakeFn
 #include "machine/nav/nav_page.h"
 #include "machine/nav/nav_run.h"
 
 namespace machine::nav {
 
-inline constexpr int kVolSd     = 0;
-inline constexpr int kVolUsb    = 1;
-inline constexpr int kVolWifi   = 2;
-inline constexpr int kVolumes   = 3;
-inline constexpr int kRecent    = 10;
-inline constexpr int kPathBytes = 192;
-inline constexpr int kNameBytes = 96; // длинное имя носителя целиком: по обрезанному файл не открыть
-inline constexpr char kUp[]     = "..";
+inline constexpr uint8_t kVolSd   = 0;
+inline constexpr uint8_t kVolUsb  = 1;
+inline constexpr uint8_t kVolWifi = 2;
+inline constexpr uint8_t kVolumes = 3;
+inline constexpr int kRecent      = 10;
+inline constexpr int kPathBytes   = 192;
+inline constexpr int kNameBytes   = 96; // длинное имя носителя целиком: по обрезанному файл не открыть
+inline constexpr char kUp[]       = "..";
 
 enum class Kind : uint8_t { Volume, Recent, Dir, Image, RecentImage, File, Entry };
+
+// Строчная CP866 - в прописную: латиница, а..п (A0..AF -> 80..8F), р..я
+// (E0..EF -> 90..9F), ё (F1 -> F0).
+inline uint8_t fold(uint8_t c) {
+    if (c >= 'a' && c <= 'z') return static_cast<uint8_t>(c - 32);
+    if (c >= 0xa0 && c <= 0xaf) return static_cast<uint8_t>(c - 0x20);
+    if (c >= 0xe0 && c <= 0xef) return static_cast<uint8_t>(c - 0x50);
+    if (c == 0xf1) return 0xf0;
+    return c;
+}
 
 // Части подряд в dst ёмкостью cap с нулём; длинное обрезается.
 inline void cut(char* dst, size_t cap, std::initializer_list<const char*> parts) {
@@ -53,6 +62,11 @@ struct Item {
     uint32_t size;         // File: длина, байт
 };
 
+// Пункт без имени и без отметки; имя заполняет вызывающий.
+constexpr Item make_item(Kind kind, uint8_t vol, bool enabled, uint32_t size = 0) {
+    return Item{kind, vol, enabled, {}, false, size};
+}
+
 struct Place {
     uint8_t vol;
     char path[kPathBytes]; // "/" или "/GAMES/DIZZY"; у образа - путь к файлу
@@ -69,8 +83,8 @@ struct Memory {
 // Носитель: present - доступен; list - каталог path тома vol: каталоги и
 // файлы в out (не больше cap), возврат - число или -1 при отказе.
 struct Media {
-    bool (*present)(int vol);
-    int (*list)(int vol, const char* path, Item* out, int cap);
+    bool (*present)(uint8_t vol);
+    int (*list)(uint8_t vol, const char* path, Item* out, int cap);
 };
 
 enum class Pick : uint8_t { None, Moved, Image, Program, Basic };
@@ -85,11 +99,11 @@ struct Board {
     const char* (*drive_name)(int drive);
     // Диск из отмеченных файлов каталога nv.where() - в дисковод. Ответ -
     // page::Result; при NoFile и Fragments bad - пункт файла.
-    uint8_t (*mount_set)(int drive, const Navigator& nv, int& bad);
+    page::Result (*mount_set)(int drive, const Navigator& nv, int& bad);
     // Байт page::kFlags.
     uint8_t (*flags)();
     // EXT BDI: включить или выключить эмулятор - page::Reset, Wait или Fail.
-    uint8_t (*emulator)(bool on);
+    page::Result (*switch_emulator)(bool on);
     // Запуск: len байт файла с at в dst. Ответ - длина файла, -1 - отказ;
     // len 0 - только длина.
     int32_t (*read)(const Place& file, uint32_t at, uint8_t* dst, uint32_t len);
@@ -100,12 +114,6 @@ struct Board {
 };
 
 using ReadFn = int32_t (*)(const Place& file, uint32_t at, uint8_t* dst, uint32_t len);
-
-// Подъём на плате: место под навигатор в PSRAM (при загрузке, после
-// bdi_reserve). false - PSRAM не хватило.
-bool nav_reserve(devices::bdi::PsramTakeFn take);
-// Цикл Core1: запрос со страницы обмена, пока Beta Disk поднят.
-void nav_poll();
 
 // Запрос со страницы обмена, если он новый: исполнить и
 // перерисовать страницу; picked - выбранный образ между Enter и Mount.
@@ -129,8 +137,11 @@ public:
     // Каталог образа image (TRD, SCL), запуск из него - в режиме read_only.
     // false - не прочитан, список прежний.
     bool show_files(const Place& image, bool read_only, ReadFn read);
-    // Каталог образа: пункт boot или единственной программы; 0 - программ
-    // несколько, -1 - нет ни одной.
+    // Каталог образа: пункт boot или единственной программы (пункт 0 - "..",
+    // программа не бывает нулевой); kAutorunSeveral - программ несколько,
+    // kAutorunNone - нет ни одной.
+    static constexpr int kAutorunNone    = -1;
+    static constexpr int kAutorunSeveral = 0;
     int autorun() const;
     // Каталог образа: в списке остаются только программы - выбор, что
     // запустить; после запуска - список, откуда вошли.
@@ -142,7 +153,7 @@ public:
     void remember(const Place& image);
     // Отметка файла i: поставить или снять. Ответ - page::Result: Ok,
     // отказ TooLong, TooMany, NoRoom; не файл - Fail.
-    uint8_t mark(int i);
+    page::Result mark(int i);
     void unmark();
     int marked() const { return marked_; }
     // Место отмеченных на диске, секторов.

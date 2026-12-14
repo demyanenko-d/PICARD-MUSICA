@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Флаги квирков воспроизведения и режимы переходов Pattern Loop/Break/Jump.
+
 #include <cstdint>
 
 namespace soundsinth::model {
@@ -189,6 +191,9 @@ enum QuirkBit : QuirkFlags {
     // задаёт quirks заново на каждой загрузке.
     kQuirkGsModule = 1ull << 47, // модуль GS
 };
+// Следующий свободный бит: новый квирк - этим номером, затем число +1.
+inline constexpr uint32_t kQuirkNextFreeBit = 48;
+static_assert(kQuirkGsModule == 1ull << (kQuirkNextFreeBit - 1), "kQuirkNextFreeBit follows the last quirk");
 
 // Отдельный набор под Pattern Loop/Break/Jump: не бит на трекер, а
 // комбинация примитивов, которая менялась между версиями одного трекера
@@ -199,6 +204,7 @@ enum FlowModeBit : FlowModeFlags {
     kFlowLoopGlobalTarget = 1u << 0, // цель и счётчик лупа общие на все каналы (ST3, IT < 1.04)
     // Конец лупа сдвигает цель на следующую строку (ST3, IT >= 2.10); движок не читает.
     kFlowLoopEndAdvancesRow = 1u << 1,
+    // Бит 2 свободен: номера не сдвигаются, значения могут лежать в файлах.
     // Position Jump на строке сработавшего лупа побеждает луп (IT >= 2.00, как
     // у OpenMPT). Без флага сработавший луп отменяет break/jump той же строки;
     // Pattern Break без Position Jump лупу проигрывает и с флагом.

@@ -22,7 +22,8 @@
 
 IRQ_TABLE .equ  0xB600
 IRQ_FILL  .equ  0xB7
-IRQ_JUMP  .equ  0xB7B7
+IRQ_JUMP  .equ  IRQ_FILL * 0x101
+IRQ_TABLE_LEN .equ 257 ; вектор читается и с байта 0xFF
 
         .area   _DATA
 
@@ -41,7 +42,7 @@ _fw_irq_init::
         ld      hl, #IRQ_TABLE
         ld      (hl), #IRQ_FILL
         ld      de, #IRQ_TABLE+1
-        ld      bc, #256
+        ld      bc, #IRQ_TABLE_LEN-1
         ldir
 
         ld      a, #0xC3        ; JP nn

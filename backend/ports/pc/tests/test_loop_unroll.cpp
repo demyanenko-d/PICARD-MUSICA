@@ -311,7 +311,7 @@ void test_resident_pages_matches_packer() {
                     const uint32_t stored = dec ? (n + 1) / 2 : n; // после прореживания
                     if (unroll && stored < 16) continue;
                     memory::psram_reset_track(psram);
-                    (void)memory::psram_freeze_pattern_zone(psram);
+                    (void)memory::psram_freeze_track_data(psram);
                     const uint32_t free0 = memory::psram_free_page_count(psram);
                     codec::SamplePacker p(psram, e, dec != 0);
                     uint32_t expect_len = stored;

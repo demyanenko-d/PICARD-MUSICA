@@ -63,4 +63,44 @@ inline constexpr uint32_t kGptCount      = 80;
 inline constexpr uint32_t kGptEntryBytes = 84;
 inline constexpr uint32_t kGptEntryFirst = 32;
 
+// Запись каталога, 32 байта: имя 8.3, атрибуты, регистр имени, время и
+// дата создания, доступа и записи, кластер (старшая и младшая половины),
+// размер.
+inline constexpr uint32_t kDirEntryBytes = 32;
+inline constexpr uint32_t kDirNameBytes  = 11;
+inline constexpr uint32_t kDirAttr       = 11;
+inline constexpr uint32_t kDirCase       = 12;
+inline constexpr uint32_t kDirCrtDate    = 16;
+inline constexpr uint32_t kDirAccDate    = 18;
+inline constexpr uint32_t kDirClusterHi  = 20;
+inline constexpr uint32_t kDirWrtDate    = 24;
+inline constexpr uint32_t kDirClusterLo  = 26;
+inline constexpr uint32_t kDirSize       = 28;
+inline constexpr uint8_t kAttrVolume     = 0x08;
+inline constexpr uint8_t kAttrDir        = 0x10;
+inline constexpr uint8_t kAttrLongName   = 0x0f;
+// Запись длинного имени: номер части (kLfnLast у последней), сумма имени
+// 8.3, 13 знаков UTF-16 по kLfnChars.
+inline constexpr uint32_t kLfnChecksum = 13;
+inline constexpr uint8_t kLfnLast      = 0x40;
+inline constexpr uint32_t kLfnChars    = 13;
+// Разряды kDirCase: строчные имя и расширение (NT).
+inline constexpr uint8_t kCaseLowerName = 0x08;
+inline constexpr uint8_t kCaseLowerExt  = 0x10;
+// Первый байт имени: 0xE5 - запись удалена, настоящий 0xE5 пишется 0x05.
+inline constexpr uint8_t kDirDeleted   = 0xe5;
+inline constexpr uint8_t kDirEscapedE5 = 0x05;
+
+// Значения в FAT: 28 разрядов у FAT32 (старшие 4 - резерв), 16 у FAT16.
+// Плохой кластер, начало конца цепочки (EOC - от него и выше), конец
+// цепочки, который пишет плата; в записи 1 - признак чистого тома.
+inline constexpr uint32_t kFat32Mask   = 0x0fffffffu;
+inline constexpr uint32_t kFat32Bad    = 0x0ffffff7u;
+inline constexpr uint32_t kFat32Eoc    = 0x0ffffff8u;
+inline constexpr uint32_t kFat32EocMax = 0x0fffffffu;
+inline constexpr uint32_t kFat32Clean  = 0x08000000u;
+inline constexpr uint32_t kFat16Bad    = 0xfff7u;
+inline constexpr uint32_t kFat16Eoc    = 0xfff8u;
+inline constexpr uint32_t kFat16Clean  = 0x8000u;
+
 } // namespace devices::storage

@@ -16,8 +16,12 @@
 
         .include "page.inc"
 
+SCR_ATTRS       .equ    0x5800  ; атрибуты экрана
+SCR_COLS        .equ    32
+SCR_ROWS        .equ    24
+
 ;; Цвета: чернила | бумага << 3 | яркость 0x40.
-A_N             .equ    0x0F    ; светло-серый по синему
+A_NORMAL        .equ    0x0F    ; светло-серый по синему
 A_DEAD          .equ    0x57    ; плата молчит: белый по красному, ярко
 
         .area   _CODE
@@ -27,7 +31,8 @@ A_DEAD          .equ    0x57    ; плата молчит: белый по кр�
 
 ;; Из кадрового прерывания: строка заголовка каждый кадр то жёлтым, то
 ;; зелёным. Только атрибуты, 32 байта.
-TITLE_CELLS     .equ    32
+TITLE_CELLS     .equ    SCR_COLS
+TITLE_ATTR_BASE .equ    4 | 0x08 ; чернила 4 (или 6 через кадр) по синей бумаге
 TITLE_X         .equ    0       ; вся строка заголовка
 cfg_frame::
         ld      a, (title_on)
@@ -35,11 +40,11 @@ cfg_frame::
         ret     z
         ;; Чернила 6 и 4 по очереди по синей бумаге; без яркости: она
         ;; светлит и бумагу.
-        ld      a, (rnd)
+        ld      a, (title_phase)
         xor     #2
-        ld      (rnd), a
-        add     a, #4 | 0x08
-        ld      hl, #0x5800 + TITLE_X
+        ld      (title_phase), a
+        add     a, #TITLE_ATTR_BASE
+        ld      hl, #SCR_ATTRS + TITLE_X
         ld      b, #TITLE_CELLS
 tf_loop:
         ld      (hl), a
@@ -51,7 +56,7 @@ _main:
         ;; Бордюр синий, под цвет экрана; биты звука и MIC - нули.
         ld      a, #1
         out     (#0xFE), a
-        ld      a, #A_N
+        ld      a, #A_NORMAL
         call    _fw_scr_cls
         ld      a, #4
         ld      l, #10
@@ -88,26 +93,27 @@ main_dead:
 ;; Терминал: экран рисует плата, здесь вывод изменённых отрезков и
 ;; пересылка нажатий.
 
-;; Страница терминала: метка 'PTRM', версия 1. Z - она. B не трогает.
+;; Страница терминала: метка TM_MAGIC ('PTRM') и версия TM_VERSION. Z - она.
+;; B не трогает.
 term_probe:
         ld      hl, (PAGE)
-        ld      de, #0x5450             ; 'PT'
+        ld      de, #TM_MAGIC & 0xFFFF  ; 'PT'
         or      a
         sbc     hl, de
         ret     nz
         ld      hl, (PAGE + 2)
-        ld      de, #0x4D52             ; 'RM'
+        ld      de, #TM_MAGIC >> 16     ; 'RM'
         or      a
         sbc     hl, de
         ret     nz
         ld      hl, (PAGE + 4)
-        ld      de, #1
+        ld      de, #TM_VERSION
         or      a
         sbc     hl, de
         ret
 
 term_main:
-        ld      a, #A_N
+        ld      a, #A_NORMAL
         call    _fw_scr_cls
         ld      hl, #s_title    ; курсор после очистки в (0, 0)
         call    _fw_scr_puts
@@ -128,44 +134,44 @@ tm_keys:
 tm_frame:
         ;; Кадр выложен - вывести и отметить показанным: до этого плата
         ;; сетку не трогает.
-        ld      a, (PAGE + TM_UPD)
-        ld      hl, #PAGE + TM_SHOWN
+        ld      a, (PAGE + TM_UPD_AT)
+        ld      hl, #PAGE + TM_SHOWN_AT
         cp      (hl)
         jr      z, tm_loop
         ld      (tm_upd), a
         call    term_draw
         ld      a, (tm_upd)
-        ld      (PAGE + TM_SHOWN), a
+        ld      (PAGE + TM_SHOWN_AT), a
         jr      tm_loop
 
 ;; Нажатие A плате; кольцо полно - нажатие теряется.
 term_push:
         ld      c, a
-        ld      a, (PAGE + TM_ACK)
+        ld      a, (PAGE + TM_ACK_AT)
         ld      b, a
-        ld      a, (PAGE + TM_REQ)
+        ld      a, (PAGE + TM_REQ_AT)
         sub     b
         cp      #TM_KEY_SLOTS
         ret     nc
-        ld      a, (PAGE + TM_REQ)
+        ld      a, (PAGE + TM_REQ_AT)
         and     #TM_KEY_SLOTS - 1
         ld      e, a
         ld      d, #0
-        ld      hl, #PAGE + TM_KEYS
+        ld      hl, #PAGE + TM_KEYS_AT
         add     hl, de
         ld      (hl), c
-        ld      hl, #PAGE + TM_REQ
+        ld      hl, #PAGE + TM_REQ_AT
         inc     (hl)
         ret
 
 term_draw:
-        ld      a, (PAGE + TM_COUNT)
+        ld      a, (PAGE + TM_COUNT_AT)
         cp      #TM_ALL
         jr      z, td_all
         or      a
         ret     z
         ld      b, a
-        ld      ix, #PAGE + TM_SPANS
+        ld      ix, #PAGE + TM_SPANS_AT
 td_span:
         push    bc
         ld      l, 0(ix)
@@ -183,13 +189,13 @@ td_all:
 ta_row:
         push    hl
         ld      h, #0
-        ld      b, #32
+        ld      b, #SCR_COLS
         ld      a, #1
         call    draw_span
         pop     hl
         inc     l
         ld      a, l
-        cp      #24
+        cp      #SCR_ROWS
         jr      nz, ta_row
         ret
 
@@ -215,7 +221,7 @@ draw_span:
         ld      hl, #TM_ATTRS
         add     hl, de
         push    hl
-        ld      hl, #0x5800
+        ld      hl, #SCR_ATTRS
         add     hl, de
         ex      de, hl
         pop     hl
@@ -294,5 +300,5 @@ s_dead2:        .asciz  "POWER OFF AND ON TO RETRY"
 
         .area   _DATA
 title_on:       .ds     1       ; надпись переливается: меню на экране
-rnd:            .ds     1       ; чётность кадра заголовка
+title_phase:    .ds     1       ; 0 или 2: чернила заголовка этого кадра 4 или 6
 tm_upd:         .ds     1       ; кадр терминала, который выводится

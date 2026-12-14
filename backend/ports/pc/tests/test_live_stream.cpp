@@ -302,16 +302,16 @@ void test_live_requests_ring() {
 void test_live_memory_handshake() {
     std::printf("test_live_memory_handshake\n");
     player::live::session_end();
-    player::live::request_track_memory();
-    CHECK(player::live::wants_track_memory());
+    player::live::track_memory_request();
+    CHECK(player::live::track_memory_requested());
     player::live::session_end();
-    player::live::grant_track_memory();
+    player::live::track_memory_grant();
     CHECK(!player::live::track_memory_granted());
 
-    player::live::request_track_memory();
-    player::live::grant_track_memory();
+    player::live::track_memory_request();
+    player::live::track_memory_grant();
     CHECK(player::live::track_memory_granted());
-    CHECK(!player::live::wants_track_memory());
+    CHECK(!player::live::track_memory_requested());
     player::live::session_end();
     CHECK(!player::live::track_memory_granted());
 }
@@ -466,7 +466,7 @@ void test_live_pcm_short_frees_record() {
     rows(300); // пианино замолчало больше секунды назад
     CHECK(stats().find("samples from flash 1 (repeats") != std::string::npos);
     while (memory::psram_free_page_count(psram) > 0)
-        (void)memory::psram_alloc_page(psram);
+        (void)memory::psram_take_page(psram);
 
     feed({0x99, 42, 100}); // хэт: сэмпл короче фортепианного
     rows(10);

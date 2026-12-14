@@ -168,7 +168,7 @@ void test_sysex_effect_params() {
     CHECK(sysex_effect_param(gs_macro_hall2, sizeof gs_macro_hall2, p, v));
     CHECK_EQ(p, 1u);
     CHECK_EQ(v, 72u);
-    const uint8_t gs_chorus[] = {0x41, 0x10, 0x42, 0x12, 0x40, 0x01, 0x3A, 127, 0x00};
+    const uint8_t gs_chorus[] = {0x41, 0x10, 0x42, 0x12, 0x40, 0x01, 0x3a, 127, 0x00};
     CHECK(sysex_effect_param(gs_chorus, sizeof gs_chorus, p, v));
     CHECK_EQ(p, 2u);
     CHECK_EQ(v, 127u);

@@ -60,6 +60,20 @@ void soundsinth_enum_state(uint8_t *daddr, uint8_t *stage, uint32_t *since_ms);
 // state << 24 at that moment (hcd_rp2040.c).
 extern volatile uint32_t soundsinth_hcd_rx_last;
 
+// hcd_rp2040.c: control transfers cut by the deadline, root port connections
+// by speed and disconnections, RX timeouts (all and those the SIE retried),
+// the last control request cut short (usbh.c): ctrl_cut_req = daddr << 24 |
+// bmRequestType << 16 | bRequest << 8 | ep_addr of the stage, ctrl_cut_value
+// = wValue | wIndex << 16.
+extern volatile uint32_t soundsinth_hcd_ctrl_timeouts;
+extern volatile uint32_t soundsinth_hcd_conn_low;
+extern volatile uint32_t soundsinth_hcd_conn_full;
+extern volatile uint32_t soundsinth_hcd_disconn;
+extern volatile uint32_t soundsinth_hcd_rx_timeouts;
+extern volatile uint32_t soundsinth_hcd_rx_timeouts_kept;
+extern volatile uint32_t soundsinth_hcd_ctrl_cut_req;
+extern volatile uint32_t soundsinth_hcd_ctrl_cut_value;
+
 // HID: interrupt IN transfers that did not succeed or brought 0 bytes, and
 // the last failed one; failed report descriptor requests, the last of them,
 // and interfaces mounted without a descriptor after all tries; stalled

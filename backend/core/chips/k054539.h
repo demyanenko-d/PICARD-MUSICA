@@ -12,12 +12,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class K054539 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-
     // flags - байт 0x95 заголовка VGM: разряд 1 - без реверберации, 2 -
     // начало запоминается до нажатия.
     void init(uint32_t clock, uint8_t flags, ReadFn read, void* ctx);
@@ -28,23 +28,25 @@ public:
     uint32_t heard() const;
 
 private:
-    void make_tables();
+    static constexpr uint32_t kChannels = 8;
 
-    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
-    float vol_[256] = {};
-    float pan_[15]  = {};
     struct Channel {
         uint32_t pos = 0, pfrac = 0;
         int32_t val = 0, pval = 0;
     };
+    void make_tables();
     uint8_t rom(uint32_t addr) const { return read_(ctx_, addr); }
     bool reg_update() const { return (regs_[0x22f] & 0x80u) == 0; }
 
-    uint8_t regs_[0x230]    = {};
-    uint8_t latch_[8][3]    = {};
-    int16_t reverb_[0x2000] = {};
-    uint32_t reverb_pos_ = 0, cur_ptr_ = 0;
-    Channel ch_[8];
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    float vol_[256]              = {};
+    float pan_[15]               = {};
+    uint8_t regs_[0x230]         = {};
+    uint8_t latch_[kChannels][3] = {};
+    int16_t reverb_[0x2000]      = {};
+    uint32_t reverb_pos_         = 0;
+    uint32_t cur_ptr_            = 0;
+    Channel ch_[kChannels];
     uint32_t clock_ = 0;
     uint8_t flags_  = 0;
     ReadFn read_    = nullptr;

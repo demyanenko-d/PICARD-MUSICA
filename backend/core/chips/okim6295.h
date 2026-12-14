@@ -12,12 +12,15 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
+#include "core/chips/oki_adpcm.h"
+
 namespace soundsinth::chips {
 
 class Okim6295 {
 public:
     // Байт ПЗУ по адресу; вне образа - ноль.
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
 
     // clock - вход, разряд 31 - вывод 7.
     void init(uint32_t clock, ReadFn read, void* ctx);
@@ -28,8 +31,6 @@ public:
     uint32_t heard() const;
 
 private:
-    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
-    int16_t diff_[49 * 16] = {};
     struct Voice {
         bool playing  = false;
         uint32_t base = 0, sample = 0, count = 0;
@@ -37,8 +38,14 @@ private:
         int32_t volume = 0;
     };
     uint8_t rom(uint32_t offset) const;
+    // Адрес из таблицы фраз: 18 разрядов из трёх байт с старшего.
+    uint32_t rom24(uint32_t at) const {
+        return ((static_cast<uint32_t>(rom(at)) << 16) | (static_cast<uint32_t>(rom(at + 1u)) << 8) | rom(at + 2u)) & 0x3ffffu;
+    }
     void command(uint8_t data);
 
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    int16_t diff_[kOkiDiffs] = {};
     Voice v_[4];
     int32_t command_     = -1;
     uint32_t bank_       = 0;

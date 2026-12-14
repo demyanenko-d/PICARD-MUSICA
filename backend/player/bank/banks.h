@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 namespace player::bank {
 
 // Открыть оба банка и подключить файловый к загрузчику сеанса. Флеш-банк
@@ -20,6 +22,6 @@ void banks_open(const uint8_t* flash_blob, uint32_t flash_bytes);
 
 // Обслуживание машины на долгом чтении банка с карты (секунды): звать до
 // banks_open. nullptr - нечего обслуживать.
-void banks_set_service(void (*service)());
+void banks_set_service(util::ServiceFn service, void* user);
 
 } // namespace player::bank

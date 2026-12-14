@@ -61,7 +61,7 @@ uint32_t get32(const uint8_t* p) {
 }
 
 void boot(uint8_t* b, uint32_t spc, uint32_t reserved, uint32_t root_ents) {
-    b[0] = 0xEB;
+    b[0] = 0xeb;
     b[1] = 0x58;
     b[2] = 0x90;
     put16(b + 11, 512);
@@ -70,7 +70,7 @@ void boot(uint8_t* b, uint32_t spc, uint32_t reserved, uint32_t root_ents) {
     b[16] = 2;
     put16(b + 17, root_ents);
     b[510] = 0x55;
-    b[511] = 0xAA;
+    b[511] = 0xaa;
 }
 
 constexpr uint32_t kPart     = 2048;
@@ -82,10 +82,10 @@ constexpr uint32_t kRsvd     = 32;
 // ссылка; FSINFO врёт о свободном месте.
 void make_fat32(Image& img, bool clean) {
     uint8_t* mbr = img.at(0);
-    mbr[446 + 4] = 0x0C;
+    mbr[446 + 4] = 0x0c;
     put32(mbr + 446 + 8, kPart);
     mbr[510] = 0x55;
-    mbr[511] = 0xAA;
+    mbr[511] = 0xaa;
 
     uint8_t* b = img.at(kPart);
     boot(b, 8, kRsvd, 0);
@@ -99,16 +99,16 @@ void make_fat32(Image& img, bool clean) {
     put32(fsi + 484, 0x61417272u);
     put32(fsi + 488, 12345);
     put32(fsi + 492, 3);
-    put32(fsi + 508, 0xAA550000u);
+    put32(fsi + 508, 0xaa550000u);
 
     for (uint32_t copy = 0; copy < 2; ++copy) {
         uint8_t* fat = img.at(kPart + kRsvd + copy * kFatSize);
-        put32(fat + 0, 0x0FFFFFF8u);
-        put32(fat + 4, clean ? 0x0FFFFFFFu : 0x07FFFFFFu);
-        put32(fat + 8, 0x0FFFFFFFu);  // 2: корень
+        put32(fat + 0, 0x0ffffff8u);
+        put32(fat + 4, clean ? 0x0fffffffu : 0x07ffffffu);
+        put32(fat + 8, 0x0fffffffu);  // 2: корень
         put32(fat + 12, 4);           // 3 -> 4
-        put32(fat + 16, 0x0FFFFFFFu); // 4: конец
-        put32(fat + 20, 0x0FFFFFF7u); // 5: плохой
+        put32(fat + 16, 0x0fffffffu); // 4: конец
+        put32(fat + 20, 0x0ffffff7u); // 5: плохой
         put32(fat + 24, 0x00500000u); // 6: за пределами тома
     }
     // Копии расходятся в одном секторе.
@@ -182,7 +182,7 @@ void test_fat32_hint_before_used_run() {
         put32(img.at(kPart + 1) + 492, 200);
         for (uint32_t copy = 0; copy < 2; ++copy) {
             for (uint32_t k = 200; k < 200 + used; ++k) {
-                put32(img.at(kPart + kRsvd + copy * kFatSize + k / 128u) + (k % 128u) * 4u, 0x0FFFFFFFu);
+                put32(img.at(kPart + kRsvd + copy * kFatSize + k / 128u) + (k % 128u) * 4u, 0x0fffffffu);
             }
         }
         const devices::hal::SectorIo io = io_of(img);
@@ -224,9 +224,9 @@ void test_fat16_superfloppy() {
     std::memcpy(b + 43, "SMALL      ", 11);
     for (uint32_t copy = 0; copy < 2; ++copy) {
         uint8_t* fat = img.at(1 + copy * fat_size);
-        put16(fat + 0, 0xFFF8u);
-        put16(fat + 2, 0x7FFFu); // том не закрыт
-        put16(fat + 4, 0xFFFFu);
+        put16(fat + 0, 0xfff8u);
+        put16(fat + 2, 0x7fffu); // том не закрыт
+        put16(fat + 4, 0xffffu);
     }
     const devices::hal::SectorIo io = io_of(img);
     uint8_t sector[512];
@@ -263,7 +263,7 @@ void test_find_volume() {
         table[446 + i * 16 + 4] = type;
         put32(table + 446 + i * 16 + 8, lba);
         table[510] = 0x55;
-        table[511] = 0xAA;
+        table[511] = 0xaa;
     };
     {
         Image img;
@@ -273,7 +273,7 @@ void test_find_volume() {
     {
         Image img;
         entry(img.at(0), 0, 0x83, 100); // чужой раздел
-        entry(img.at(0), 1, 0x0C, 4096);
+        entry(img.at(0), 1, 0x0c, 4096);
         boot(img.at(4096), 8, 32, 0);
         CHECK_EQ(find_fat_volume(&img_read, &img, sector), 4096u);
     }
@@ -281,21 +281,21 @@ void test_find_volume() {
         // Расширенный с 1000: первая EBR - логический NTFS, вторая (с
         // 1000 + 5000) - логический FAT со смещением 63 от неё.
         Image img;
-        entry(img.at(0), 0, 0x0F, 1000);
+        entry(img.at(0), 0, 0x0f, 1000);
         entry(img.at(1000), 0, 0x07, 63);
         entry(img.at(1000), 1, 0x05, 5000);
         uint8_t* ntfs = img.at(1063);
         boot(ntfs, 8, 0, 0);
         ntfs[16] = 0;
-        entry(img.at(6000), 0, 0x0C, 63);
+        entry(img.at(6000), 0, 0x0c, 63);
         boot(img.at(6063), 8, 32, 0);
         CHECK_EQ(find_fat_volume(&img_read, &img, sector), 6063u);
     }
     {
         // GPT: таблица с LBA 2, запись 1 - "основные данные" с 34000.
-        static const uint8_t kBasic[16] = {0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7};
+        static const uint8_t kBasic[16] = {0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7};
         Image img;
-        entry(img.at(0), 0, 0xEE, 1);
+        entry(img.at(0), 0, 0xee, 1);
         uint8_t* h = img.at(1);
         std::memcpy(h, "EFI PART", 8);
         put32(h + 72, 2);

@@ -18,48 +18,55 @@ static_assert(sizeof(kPokeyFir) / sizeof(kPokeyFir[0]) == PokeyHwOut::kTaps);
 
 // Память DMC 0x8000-0xFFFF; запись, ушедшая за 0xFFFF, продолжается с 0x8000.
 uint8_t nes_read(void* ctx, uint32_t addr) {
-    Nes& n            = *static_cast<Nes*>(ctx);
+    NesApuUnit& n     = *static_cast<NesApuUnit*>(ctx);
     const RomBlock* b = n.blocks.rom_find(kNesRam, n.spec.second, addr, n.last);
     const uint32_t a  = b != nullptr ? addr : addr + 0x8000u;
     if (b == nullptr) b = n.blocks.rom_find(kNesRam, n.spec.second, a, n.last);
     return b != nullptr ? n.blocks.data[b->at + (a - b->start)] : uint8_t{0};
 }
 
+// Чип со стерео в 32 разрядах на частоте выхода (HuC6280, WonderSwan):
+// отсчёты прямо в сумму шины.
+template <class Chip>
+void wide_add(Unit& u, Chip& chip, int32_t* l, int32_t* r, uint32_t n) {
+    int32_t* const sl = u.sc->wide[0];
+    int32_t* const sr = u.sc->wide[1];
+    chip.generate(sl, sr, n);
+    for (uint32_t i = 0; i < n; i++) {
+        l[i] += sl[i] * u.gain;
+        r[i] += sr[i] * u.gain;
+    }
+}
+
 } // namespace
 
-Nes::Nes(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
+NesApuUnit::NesApuUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
     chip.init(spec.clock, spec.ym, &nes_read, this);
     set_span(*this, 4);
 }
 
-void Nes::run(int32_t* l, int32_t* r, uint32_t n) {
+void NesApuUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     box1_run(*this, box, [](void* c, int16_t* o, uint32_t k) { static_cast<NesApu*>(c)->generate(o, k); }, &chip, l, r, n);
 }
 
-void Huc::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Huc6280Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     run_to(*this, at);
     chip.write(a & 0x0fu, b);
 }
 
-void Huc::run(int32_t* l, int32_t* r, uint32_t n) {
-    int32_t* const sl = sc->wide[0];
-    int32_t* const sr = sc->wide[1];
-    chip.generate(sl, sr, n);
-    for (uint32_t i = 0; i < n; i++) {
-        l[i] += sl[i] * gain;
-        r[i] += sr[i] * gain;
-    }
+void Huc6280Unit::run(int32_t* l, int32_t* r, uint32_t n) {
+    wide_add(*this, chip, l, r, n);
 }
 
-void Dmg::run(int32_t* l, int32_t* r, uint32_t n) {
+void DmgUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     box2_run(*this, box, [](void* c, int16_t* a, int16_t* b, uint32_t k) { static_cast<GbApu*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 
-void VirtualBoy::run(int32_t* l, int32_t* r, uint32_t n) {
+void VsuUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     lerp_run(*this, lerp, chip.rate(), chip, l, r, n);
 }
 
-void Wonder::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
+void WonderSwanUnit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
     run_to(*this, at);
     if (cmd == 0xc6) {
         chip.ram((static_cast<uint32_t>(a & 0x7fu) << 8) | b, d);
@@ -68,18 +75,12 @@ void Wonder::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
     }
 }
 
-void Wonder::run(int32_t* l, int32_t* r, uint32_t n) {
-    int32_t* const sl = sc->wide[0];
-    int32_t* const sr = sc->wide[1];
-    chip.generate(sl, sr, n);
-    for (uint32_t i = 0; i < n; i++) {
-        l[i] += sl[i] * gain;
-        r[i] += sr[i] * gain;
-    }
+void WonderSwanUnit::run(int32_t* l, int32_t* r, uint32_t n) {
+    wide_add(*this, chip, l, r, n);
 }
 
 template <class C>
-AtariT<C>::AtariT(const Unit& u, const Blocks&) : Unit(u) {
+PokeyBaseUnit<C>::PokeyBaseUnit(const Unit& u, const Blocks&) : Unit(u) {
     chip.init();
     // Такты записей - как у VGMPlay. Он выполняет команды момента k перед
     // отсчётом k - 1, а первый отсчёт чипа выдаёт без хода времени. Поэтому
@@ -92,7 +93,7 @@ AtariT<C>::AtariT(const Unit& u, const Blocks&) : Unit(u) {
 // Время - в 1/44100 такта: отсчёт выхода - ровно clock таких долей, без
 // накопления ошибки (фаза шума зависит от такта записи).
 template <class C>
-void AtariT<C>::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void PokeyBaseUnit<C>::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     run_to(*this, at);
     // Как у VGMPlay, запись действует со следующей границы такта: начатый
     // такт доигрывает со старым уровнем.
@@ -111,7 +112,7 @@ void AtariT<C>::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
 }
 
 template <class C>
-int64_t AtariT<C>::take(uint32_t need) {
+int64_t PokeyBaseUnit<C>::take(uint32_t need) {
     int64_t acc = 0;
     while (need != 0) {
         if (hold != 0) {
@@ -136,7 +137,7 @@ int64_t AtariT<C>::take(uint32_t need) {
 }
 
 template <class C>
-void AtariT<C>::run(int32_t* l, int32_t* r, uint32_t n) {
+void PokeyBaseUnit<C>::run(int32_t* l, int32_t* r, uint32_t n) {
     if (spec.clock == 0) return; // чип с нулевой частотой не заводится
     for (uint32_t i = 0; i < n; i++) {
         int32_t v = 0;
@@ -167,7 +168,7 @@ void AtariT<C>::run(int32_t* l, int32_t* r, uint32_t n) {
     }
 }
 
-template struct AtariT<Pokey>;
-template struct AtariT<PokeyHw>;
+template struct PokeyBaseUnit<Pokey>;
+template struct PokeyBaseUnit<PokeyHw>;
 
 } // namespace soundsinth::vgm

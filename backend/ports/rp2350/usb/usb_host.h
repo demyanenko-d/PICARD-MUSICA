@@ -15,6 +15,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 namespace rp2350::usb {
 
 // Поднять стек. Звать с Core1 после того, как поднята шина: прерывание
@@ -32,19 +34,18 @@ void host_task();
 // Отдать время обслуживанию шины один раз, из ожидания обмена с флешкой: без
 // этого кооперативная часть цикла Core1 на время ожидания стоит.
 void yield_to_bus();
-void set_wait_service(void (*fn)(void*), void* user);
 
 // Строка о состоянии хоста в журнал. Звать из задачи логгера.
 void host_log_health();
 
 // Карты полей интерфейсов HID - блок на Core0 до host_init (PSRAM, в
 // конфигураторе - арена). Без него хост не поднимается.
-uint32_t maps_bytes();
+inline constexpr uint32_t kMapsBytes = 2048;
 void maps_attach(void* mem);
 
 // Память утилиты USB HID TEST (копии дескрипторов и отчётов): даётся только
 // при загрузке в setup, рабочей прошивке не нужна. nullptr - без утилиты.
-uint32_t hid_diag_bytes();
+inline constexpr uint32_t kHidDiagBytes = 2560;
 void hid_diag_attach(void* mem);
 
 } // namespace rp2350::usb

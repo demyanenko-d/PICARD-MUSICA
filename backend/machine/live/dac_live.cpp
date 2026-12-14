@@ -26,6 +26,7 @@ volatile uint8_t g_dac_on = 0;
 namespace {
 
 using soundsinth::chips::blep_add;
+using soundsinth::chips::blep_shift;
 using soundsinth::chips::kBlepPhases;
 using soundsinth::chips::kBlepTaps;
 
@@ -128,8 +129,7 @@ void render_add(void*, int32_t* mix_l, int32_t* mix_r, uint32_t n) {
                 out[i] += acc;
             }
             s_acc[side] = acc;
-            std::memmove(row, row + k, kBlepTaps * sizeof(int32_t));
-            std::memset(row + kBlepTaps, 0, k * sizeof(int32_t));
+            blep_shift(row, k);
         }
         s_pos += static_cast<uint64_t>(k) * kBlepPhases;
         if (s_busy != 0) --s_busy;

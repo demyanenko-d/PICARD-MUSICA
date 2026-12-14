@@ -8,7 +8,8 @@
 namespace setup::pages {
 
 inline constexpr MenuItemDesc kGamepadItems[] = {
-    SOUNDSINTH_BACK,
+    kBackItem,
+    kBlankItem,
     {T::Field, "USB_GAMEPAD", 0, "USB GAMEPAD", "USB GAMEPAD AS KEMPSTON JOYSTICK."},
     {T::Tool, nullptr, tool(ui::ToolId::PadMap), "GAMEPAD PROFILES", "BUTTONS AND STICKS TO KEMPSTON OR KEYS, 3 PROFILES, FILES. WIN+F4..F9 SWITCH."},
 };

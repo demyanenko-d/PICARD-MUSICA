@@ -21,17 +21,12 @@ if(SOUNDSINTH_WITH_CHIPTUNE AND NOT SOUNDSINTH_WITH_VGM)
     message(FATAL_ERROR "SOUNDSINTH_WITH_CHIPTUNE needs SOUNDSINTH_WITH_VGM: chip modules play as VGM logs")
 endif()
 
-# Общие свойства модуля ядра. Без исключений и RTTI: в коде их нет, на МК они
-# стоят unwind-таблиц и type_info. Ключи только для C++; у MSVC /GR- снимает
-# лишь RTTI.
+# Общие свойства модуля ядра.
 set(SOUNDSINTH_CORE_TARGETS "")
 function(soundsinth_core_module name)
     add_library(${name} STATIC ${ARGN})
     target_compile_features(${name} PUBLIC cxx_std_17)
-    target_compile_options(${name} PRIVATE
-        $<$<CXX_COMPILER_ID:MSVC>:/GR->
-        $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-    )
+    soundsinth_no_exceptions(${name})
     set(SOUNDSINTH_CORE_TARGETS ${SOUNDSINTH_CORE_TARGETS} ${name} PARENT_SCOPE)
 endfunction()
 
@@ -179,6 +174,7 @@ soundsinth_core_module(soundsinth_chiptune
     chiptune/tfm.cpp
     chiptune/unpack.cpp
     chiptune/chiptune_track.cpp
+    chiptune/chiptune_emu.cpp
 )
 target_link_libraries(soundsinth_chiptune PUBLIC soundsinth_vgm)
 # Плееры трекеров и записей регистров работают только при загрузке (модуль

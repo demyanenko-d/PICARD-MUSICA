@@ -20,8 +20,9 @@
         .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _plat_track_meta_b
         .globl  _ui_frame
 
+        .include "../z80_fw/fw_ports.inc"
+
 UI_PAGE .equ    1
-PORT    .equ    0x7FFD
 
         .area   _DATA
 far_a:          .ds 1           ; A вызова и возврата
@@ -68,10 +69,10 @@ ui_far:
         ld      (far_a), a
         ld      a, (_fat_port_shadow)
         ld      (far_old), a
-        and     #0xF8
+        and     #0xFF - P7FFD_PAGE_MASK
         or      #UI_PAGE
         push    bc
-        ld      bc, #PORT
+        ld      bc, #PORT_7FFD
         ld      (_fat_port_shadow), a
         out     (c), a
         pop     bc
@@ -87,7 +88,7 @@ ui_far:
 far_back:
         ld      (far_a), a
         ld      a, (far_old)
-        ld      bc, #PORT
+        ld      bc, #PORT_7FFD
         ld      (_fat_port_shadow), a
         out     (c), a
         ld      a, (far_a)
@@ -102,13 +103,13 @@ far_back:
 _ui_frame_isr::
         ld      a, (_fat_port_shadow)
         push    af
-        and     #0xF8
+        and     #0xFF - P7FFD_PAGE_MASK
         or      #UI_PAGE
-        ld      bc, #PORT
+        ld      bc, #PORT_7FFD
         out     (c), a
         call    _ui_frame
         pop     af
-        ld      bc, #PORT
+        ld      bc, #PORT_7FFD
         out     (c), a
         ret
 
@@ -117,7 +118,7 @@ _ui_frame_isr::
 ;; 0xC000 загрузка положила в страницу 0: он идет через место ниже 0xC000,
 ;; уже переписанное. Окно - назад в страницу 0.
 _ui_bank_load::
-        ld      a, #0x10 | UI_PAGE
+        ld      a, #P7FFD_ROM48 | UI_PAGE
         call    bank_out
         ld      hl, #0xC000
         ld      de, #s__DATA
@@ -148,22 +149,22 @@ _ui_bank_load::
         jr      z, 00002$
         push    de
         push    bc
-        ld      a, #0x10
+        ld      a, #P7FFD_ROM48
         call    bank_out
         ld      hl, #0xC000
         ld      de, #s__DATA
         ldir
-        ld      a, #0x10 | UI_PAGE
+        ld      a, #P7FFD_ROM48 | UI_PAGE
         call    bank_out
         pop     bc
         pop     de
         ld      hl, #s__DATA
         ldir
 00002$:
-        ld      a, #0x10
+        ld      a, #P7FFD_ROM48
 bank_out:
         push    bc
-        ld      bc, #PORT
+        ld      bc, #PORT_7FFD
         out     (c), a
         pop     bc
         ret

@@ -22,12 +22,6 @@
 #define SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET  (888u * 1024u)
 #define SOUNDSINTH_ROM_SLOT_BYTES          (64u * 1024u)
 
-// Имя в корне карты. Формат 8.3, чтобы файл был виден и без поддержки
-// длинных имён.
-#ifndef SOUNDSINTH_BANK_SD_PATH
-#define SOUNDSINTH_BANK_SD_PATH "/midi.ssb"
-#endif
-
 // --- Шина и устройства ---
 
 // Порты шины Z80: состояние и команды, данные. Совпадают с
@@ -62,4 +56,11 @@
 // Включать на время разбора падения.
 #ifndef SOUNDSINTH_DIVMMC_TRACE
 #define SOUNDSINTH_DIVMMC_TRACE 0
+#endif
+
+// Замер сборки кадра I2S: вместо музыки на выход идёт узор, круговорот
+// буферов сохранён (как смотреть - у s_phase_test в audio/i2s_sink.cpp).
+// Выключен по умолчанию.
+#ifndef SOUNDSINTH_RP2350_I2S_PHASE_TEST
+#define SOUNDSINTH_RP2350_I2S_PHASE_TEST 0
 #endif

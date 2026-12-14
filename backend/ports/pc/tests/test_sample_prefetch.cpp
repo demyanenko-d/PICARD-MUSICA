@@ -76,7 +76,7 @@ Reference build_reference(const Song& song, memory::PsramStore& psram) {
 
         std::set<uint16_t> here;
         PatternCell row[64];
-        const codec::PatternReader reader(memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        const codec::PatternReader reader(memory::psram_track_ptr(psram, pat.psram_offset), pat.row_count, pat.channel_count);
         const uint8_t channels = std::min<uint8_t>(pat.channel_count, 64);
         for (uint16_t r = 0; r < pat.row_count; ++r) {
             reader.read_row(r, row);
@@ -85,7 +85,7 @@ Reference build_reference(const Song& song, memory::PsramStore& psram) {
                 if (!is_real_note_ref(row[ch].note)) continue;
                 uint16_t idx = 0;
                 uint8_t note = row[ch].note;
-                if (!soundsinth::model::resolve_sample_index(song, last_instrument[ch], row[ch].note, &idx, &note)) {
+                if (soundsinth::model::resolve_sample_index(song, last_instrument[ch], row[ch].note, &idx, &note) != soundsinth::model::SampleLookup::Found) {
                     continue;
                 }
                 if (song.samples[idx].length_samples == 0) continue;

@@ -5,13 +5,13 @@
 // кончается раньше, банк начинается выше: ни та, ни другая заливка сюда не
 // пишет, и настройки их переживают.
 
+#include "platform/config_flash.h"
+
 #include <cstring>
 
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "pico.h"
-
-#include "platform/config_flash.h"
 
 #include "player/config/config_store.h"
 
@@ -20,8 +20,8 @@
 
 namespace {
 
-constexpr uint32_t kPageBytes = player::config::kPageBytes;
-constexpr uint32_t kPages     = player::config::kPageCount;
+constexpr uint32_t kPageBytes = player::config::kStoreBlockBytes;
+constexpr uint32_t kPages     = player::config::kStoreBlockCount;
 
 static_assert(kPageBytes == FLASH_SECTOR_SIZE, "the settings block is exactly one erase granule");
 static_assert(platform::kRomSectorBytes == FLASH_SECTOR_SIZE, "ROM areas are written by erase granules");
@@ -33,12 +33,20 @@ static_assert(kBaseOffset % FLASH_SECTOR_SIZE == 0, "blocks are aligned to the g
 // Области ПЗУ по порядку RomArea; оглавление - гранулой ниже нижней (ударные YM2608).
 constexpr uint32_t kAreaOffset[platform::kRomAreas] = {SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET, SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET,
                                                        SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET + SOUNDSINTH_ROM_SLOT_BYTES, SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET};
+constexpr uint32_t area_offset(platform::RomArea a) {
+    return kAreaOffset[static_cast<uint32_t>(a)];
+}
+static_assert(area_offset(platform::RomArea::Divmmc) == SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET &&
+                  area_offset(platform::RomArea::Slot1) == SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET &&
+                  area_offset(platform::RomArea::Slot2) == SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET + SOUNDSINTH_ROM_SLOT_BYTES &&
+                  area_offset(platform::RomArea::Rhythm) == SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET,
+              "kAreaOffset follows the order of RomArea");
 static_assert(SOUNDSINTH_ROM_INDEX_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0 && SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0 &&
                   SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0 && SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET % FLASH_SECTOR_SIZE == 0,
               "ROM areas are aligned to the granule");
 static_assert(SOUNDSINTH_ROM_INDEX_FLASH_OFFSET + FLASH_SECTOR_SIZE <= SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET &&
-                  SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET + platform::kRomAreaBytes[3] <= SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET &&
-                  SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET + platform::kRomAreaBytes[0] <= SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET,
+                  SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET + platform::rom_area_bytes(platform::RomArea::Rhythm) <= SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET &&
+                  SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET + platform::rom_area_bytes(platform::RomArea::Divmmc) <= SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET,
               "the index, the rhythm ROM, the DivMMC ROM and the slots go up in this order");
 static_assert(SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET + platform::kRomSlots * SOUNDSINTH_ROM_SLOT_BYTES <= kBaseOffset, "the ROM slots are below the settings");
 
@@ -86,12 +94,12 @@ bool platform::config_flash_write(uint32_t slot, const uint8_t* page, uint32_t b
 // Области ПЗУ: та же запись, что у блоков настроек, и в то же окно загрузки.
 const uint8_t* platform::rom_area_view(RomArea a) {
     if (a >= RomArea::Count) return nullptr;
-    return reinterpret_cast<const uint8_t*>(XIP_BASE + kAreaOffset[static_cast<uint32_t>(a)]);
+    return reinterpret_cast<const uint8_t*>(XIP_BASE + area_offset(a));
 }
 
 bool platform::rom_area_write(RomArea a, uint32_t sector, const uint8_t* data) {
     if (a >= RomArea::Count || sector >= rom_area_bytes(a) / kRomSectorBytes || data == nullptr) return false;
-    return sector_write(kAreaOffset[static_cast<uint32_t>(a)] + sector * kRomSectorBytes, data);
+    return sector_write(area_offset(a) + sector * kRomSectorBytes, data);
 }
 
 const uint8_t* platform::rom_index_view() {

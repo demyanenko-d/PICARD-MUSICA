@@ -3,12 +3,13 @@
 
 namespace soundsinth::vgm {
 
-const uint8_t* g_rhythm_rom = nullptr;
-
 SOUNDSINTH_NOINLINE void set_span(Unit& u, uint32_t divider) {
-    const uint64_t span = (static_cast<uint64_t>(u.spec.clock) << 16) / (static_cast<uint64_t>(divider) * kRate);
-    u.span              = span > ((kBatch - 2u) << 16) ? (kBatch - 2u) << 16 : (span != 0 ? static_cast<uint32_t>(span) : 1u);
-    u.recip             = (uint64_t{1} << 43) / u.span;
+    constexpr uint64_t kMaxSpan = (kBatch - 2u) << 16;
+    uint64_t span               = (static_cast<uint64_t>(u.spec.clock) << 16) / (static_cast<uint64_t>(divider) * kRate);
+    if (span > kMaxSpan) span = kMaxSpan;
+    if (span == 0) span = 1;
+    u.span  = static_cast<uint32_t>(span);
+    u.recip = (uint64_t{1} << (kRecipShift + kMeanFracBits)) / u.span;
 }
 
 void ay_end(AyChip& chip, Unit& u, int32_t gain, uint32_t n) {
@@ -37,7 +38,7 @@ void box2_run(Unit& u, Box<2>& box, Gen2 gen, void* chip, int32_t* l, int32_t* r
         gen(chip, out[0], out[1], k);
         return 3u;
     };
-    stereo_run(make, [](uint32_t c) { return c == 0 ? 1u : 2u; }, box, out, 2, u.span, u.recip, u.gain, l, r, n);
+    stereo_run(make, [](uint32_t c) { return c == 0 ? kSideLeft : kSideRight; }, box, out, 2, u.span, u.recip, u.gain, l, r, n);
 }
 
 // Чип со стерео в 32 разрядах на частоте выше выхода: в усреднитель - без
@@ -59,8 +60,8 @@ void wide2_run(Unit& u, Box<2>& box, GenW gen, void* chip, int32_t* l, int32_t* 
                 cur[1] = narrow(u.sc->wide[1][k]);
                 k++;
             });
-            l[i] += static_cast<int32_t>(static_cast<int64_t>(box_mean8(acc[0], u.recip)) * u.gain / 8);
-            r[i] += static_cast<int32_t>(static_cast<int64_t>(box_mean8(acc[1], u.recip)) * u.gain / 8);
+            l[i] += box_out_wide(acc[0], u.recip, u.gain);
+            r[i] += box_out_wide(acc[1], u.recip, u.gain);
         }
     }
 }

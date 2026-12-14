@@ -14,7 +14,8 @@ inline constexpr uint8_t preset(player::config::Preset p) {
 }
 
 inline constexpr MenuItemDesc kPresetItems[] = {
-    SOUNDSINTH_BACK,
+    kBackItem,
+    kBlankItem,
     {T::Preset, nullptr, preset(player::config::Preset::MusicaOnly), "MUSICA ONLY",
      "AS A NEW BOARD: GS, DISKS, CARDS, KEYBOARD, MOUSE, GAMEPAD, WI-FI AND CHIPS OFF."},
     {T::Preset, nullptr, preset(player::config::Preset::DivMmc), "DIVMMC", "DIVMMC ON SD CARD 1, RESET SIGNAL, USB KEYBOARD, MOUSE AND GAMEPAD."},

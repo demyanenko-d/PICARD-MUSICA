@@ -28,7 +28,16 @@ bool strings(const uint8_t* d, uint32_t size, uint32_t& at, TfmText& t) {
     return cstring(d, size, at, kTitleMax, &t.title) && cstring(d, size, at, kTitleMax, &t.author) && cstring(d, size, at, kCommentMax, nullptr);
 }
 
-enum TfdCode : uint8_t { kFrame = 0xFF, kFrames = 0xFE, kChip1 = 0xFD, kChip0 = 0xFC, kEnd = 0xFB, kLoop = 0xFA };
+enum TfdCode : uint8_t { kFrame = 0xff, kFrames = 0xfe, kChip1 = 0xfd, kChip0 = 0xfc, kEnd = 0xfb, kLoop = 0xfa };
+
+// Частота канала c (0..5) чипу c / 3: старший байт в 0xA4 + канал, затем
+// младший в 0xA0 + канал.
+void put_freq(const TfmSink* sink, uint32_t c, uint32_t freq) {
+    if (sink == nullptr) return;
+    const uint32_t chip = c < 3 ? 0u : 1u;
+    sink->put(chip, static_cast<uint8_t>(0xa4 + c % 3u), static_cast<uint8_t>(freq >> 8));
+    sink->put(chip, static_cast<uint8_t>(0xa0 + c % 3u), static_cast<uint8_t>(freq & 0xffu));
+}
 
 } // namespace
 
@@ -142,18 +151,17 @@ uint32_t Tfc::frame_data(uint32_t at, uint32_t c, State& s, const TfmSink* sink)
         if (sink != nullptr) sink->put(chip, reg, val);
     };
     const uint8_t d = byte(at++);
-    if ((d & 0xC0u) != 0) put(0x28, key);
+    if ((d & 0xc0u) != 0) put(0x28, key);
     if ((d & 0x01u) != 0) {
         s.freq  = static_cast<uint32_t>(byte(at) << 8 | byte(at + 1));
         at     += 2;
-        put(static_cast<uint8_t>(0xA4 + c % 3u), static_cast<uint8_t>(s.freq >> 8));
-        put(static_cast<uint8_t>(0xA0 + c % 3u), static_cast<uint8_t>(s.freq & 0xFFu));
+        put_freq(sink, c, s.freq);
     }
-    for (uint32_t n = (d & 0x3Eu) >> 1; n != 0; --n) {
+    for (uint32_t n = (d & 0x3eu) >> 1; n != 0; --n) {
         const uint8_t reg = byte(at++);
         put(reg, byte(at++));
     }
-    if ((d & 0x80u) != 0) put(0x28, static_cast<uint8_t>(0xF0u | key));
+    if ((d & 0x80u) != 0) put(0x28, static_cast<uint8_t>(0xf0u | key));
     return at;
 }
 
@@ -177,7 +185,7 @@ void Tfc::channel_frame(uint32_t c, Chan& ch, const TfmSink* sink) {
     }
     for (uint32_t guard = 0;; ++guard) {
         const uint8_t cmd = byte(s.at++);
-        if (cmd == 0x7F) {
+        if (cmd == 0x7f) {
             if (ch.size == 0) ch.size = s.frame;
             if (!ch.has_loop || ch.loop.frame >= s.frame || guard > 1024) {
                 ch.ended = true;
@@ -186,12 +194,12 @@ void Tfc::channel_frame(uint32_t c, Chan& ch, const TfmSink* sink) {
             s = ch.loop;
             continue;
         }
-        if (cmd == 0x7E) {
+        if (cmd == 0x7e) {
             ch.loop     = s;
             ch.has_loop = true;
             continue;
         }
-        if (cmd == 0xD0) {
+        if (cmd == 0xd0) {
             if (s.repeat != 0 || s.ret != 0) bad_ = true; // вложенный повтор - ZXTune такой файл отвергает
             s.repeat           = byte(s.at++);
             const int32_t off  = static_cast<int16_t>(byte(s.at) << 8 | byte(s.at + 1));
@@ -204,23 +212,19 @@ void Tfc::channel_frame(uint32_t c, Chan& ch, const TfmSink* sink) {
         break;
     }
     const uint8_t cmd = byte(s.at++);
-    if (cmd == 0xBF) {
+    if (cmd == 0xbf) {
         const int32_t off  = static_cast<int16_t>(byte(s.at) << 8 | byte(s.at + 1));
         s.at              += 2;
         frame_data(static_cast<uint32_t>(static_cast<int32_t>(s.at) + off), c, s, sink);
-    } else if (cmd == 0xFF) {
+    } else if (cmd == 0xff) {
         const uint32_t o = byte(s.at++);
         frame_data(s.at - 256u + o, c, s, sink);
-    } else if (cmd >= 0xE0) {
+    } else if (cmd >= 0xe0) {
         s.skip = 255u - cmd; // этот кадр и ещё 255 - cmd пустых
-    } else if (cmd >= 0xC0) {
+    } else if (cmd >= 0xc0) {
         // Сдвиг младшего байта частоты без переноса.
-        s.freq              = (s.freq & 0xFF00u) | ((s.freq + cmd + 0x30u) & 0xFFu);
-        const uint32_t chip = c < 3 ? 0u : 1u;
-        if (sink != nullptr) {
-            sink->put(chip, static_cast<uint8_t>(0xA4 + c % 3u), static_cast<uint8_t>(s.freq >> 8));
-            sink->put(chip, static_cast<uint8_t>(0xA0 + c % 3u), static_cast<uint8_t>(s.freq & 0xFFu));
-        }
+        s.freq = (s.freq & 0xff00u) | ((s.freq + cmd + 0x30u) & 0xffu);
+        put_freq(sink, c, s.freq);
     } else {
         s.at = frame_data(s.at - 1u, c, s, sink);
     }

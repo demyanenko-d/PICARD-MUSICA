@@ -13,12 +13,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class C352 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-
     // mute_rear - выходы зада не слышны (разряд 31 частоты в VGM).
     void init(bool mute_rear, ReadFn read, void* ctx);
     void write(uint32_t reg, uint16_t data);

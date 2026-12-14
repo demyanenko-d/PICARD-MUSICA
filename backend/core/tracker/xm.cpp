@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "util/le_bytes.h"
+
 #include "core/tracker/load_stats.h"
 #include "core/codec/loop_unroll.h"
 #include "core/tracker/pack_file_pcm.h"
@@ -14,19 +16,18 @@ namespace soundsinth::tracker::xm {
 
 namespace {
 
-using soundsinth::model::Effect;
-using soundsinth::model::Envelope;
-using soundsinth::model::EnvelopePoint;
-using soundsinth::model::Instrument;
-using soundsinth::model::KeymapRange;
-using soundsinth::model::Pattern;
-using soundsinth::model::PatternCell;
-using soundsinth::model::SampleDescriptor;
-using soundsinth::model::SampleEncoding;
-using soundsinth::model::SlideRate;
-using soundsinth::model::Song;
-using soundsinth::model::VolumeColumnType;
-using tracker::BinaryReader;
+using model::Effect;
+using model::Envelope;
+using model::EnvelopePoint;
+using model::Instrument;
+using model::KeymapRange;
+using model::Pattern;
+using model::PatternCell;
+using model::SampleDescriptor;
+using model::SampleEncoding;
+using model::SlideRate;
+using model::Song;
+using model::VolumeColumnType;
 
 constexpr uint32_t kFileHeaderOffset     = 60; // за sig[17]+songName[20]+eof(1)+trackerName[20]+version(2)
 constexpr uint32_t kFileHeaderFixedBytes = 20; // headerSize(4) + orders..tempo (8 полей по 2 байта)
@@ -34,7 +35,7 @@ constexpr uint32_t kFileHeaderFixedBytes = 20; // headerSize(4) + orders..tempo 
 // пишет до 64 в том же 16-битном поле, встречаются файлы с 34-64
 // каналами. PatternPacker рассчитан на маску до 64 каналов.
 constexpr uint8_t kMaxChannels = 64;
-static_assert(kMaxChannels <= soundsinth::model::kMaxPatternChannels, "the packer row mask is 64 channels");
+static_assert(kMaxChannels <= model::kMaxPatternChannels, "the packer row mask is 64 channels");
 constexpr uint32_t kInstrumentHeaderMinBytes = 29; // size(4)+name(22)+type(1)+numSamples(2)
 // За 29 байтами - sampleHeaderSize (4 байта), за ним XMInstrument: без
 // пропуска флаги огибающих и keymap сдвинуты.
@@ -53,7 +54,7 @@ constexpr uint8_t fx(char c) {
     return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'A' + 10);
 }
 
-void decode_effect(uint8_t command, uint8_t param, soundsinth::model::EffectCommand& out) {
+void decode_effect(uint8_t command, uint8_t param, model::EffectCommand& out) {
     switch (command) {
         case fx('0'):
             out.type  = Effect::Arpeggio;
@@ -159,30 +160,30 @@ void decode_effect(uint8_t command, uint8_t param, soundsinth::model::EffectComm
                     out.type  = Effect::Retrigger;
                     out.param = sub_param;
                     break;
-                case 0xA:
+                case 0xa:
                     out.type  = Effect::VolumeSlide;
                     out.rate  = SlideRate::Fine;
                     out.param = static_cast<uint8_t>(sub_param << 4);
                     break;
-                case 0xB:
+                case 0xb:
                     out.type  = Effect::VolumeSlide;
                     out.rate  = SlideRate::Fine;
                     out.param = sub_param;
                     break;
-                case 0xC:
+                case 0xc:
                     out.type  = Effect::NoteCut;
                     out.param = sub_param;
                     break;
-                case 0xD:
+                case 0xd:
                     out.type  = Effect::NoteDelay;
                     out.param = sub_param;
                     break;
-                case 0xE:
+                case 0xe:
                     out.type  = Effect::PatternDelay;
                     out.param = sub_param;
                     break;
                 default:
-                    ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+                    ++g_tracker_load_stats.effect_cells_dropped;
                     break; // EFx не разбирается
             }
             break;
@@ -234,7 +235,7 @@ void decode_effect(uint8_t command, uint8_t param, soundsinth::model::EffectComm
                 out.rate  = SlideRate::ExtraFine;
                 out.param = sub_param;
             } else {
-                ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+                ++g_tracker_load_stats.effect_cells_dropped;
             }
             break;
         }
@@ -247,13 +248,13 @@ void decode_effect(uint8_t command, uint8_t param, soundsinth::model::EffectComm
             out.param = param;
             break;
         default:
-            ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+            ++g_tracker_load_stats.effect_cells_dropped;
             break; // I, J, M, N, O, Q, S, U, V, W - в FT2 не задействованы, Effect::None
     }
 }
 
 // Колонка громкости XM, как у OpenMPT.
-void decode_volume(uint8_t vol, soundsinth::model::VolumeColumnCommand& out) {
+void decode_volume(uint8_t vol, model::VolumeColumnCommand& out) {
     if (vol >= 0x10 && vol <= 0x50) {
         out.type  = VolumeColumnType::SetVolume;
         out.param = static_cast<uint8_t>(vol - 0x10);
@@ -309,9 +310,9 @@ void decode_volume(uint8_t vol, soundsinth::model::VolumeColumnCommand& out) {
 }
 
 uint8_t decode_note(uint8_t raw) {
-    if (raw == 97) return soundsinth::model::kNoteOff;
+    if (raw == 97) return model::kNoteOff;
     if (raw >= 1 && raw <= 96) return static_cast<uint8_t>(raw - 1);
-    return soundsinth::model::kNoteNone;
+    return model::kNoteNone;
 }
 
 struct RawSampleHdr {
@@ -348,19 +349,15 @@ uint32_t sample_data_bytes(uint32_t length_bytes, bool adpcm) {
     return adpcm ? 16u + (length_bytes + 1u) / 2u : length_bytes;
 }
 
-uint16_t get_u16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
-uint32_t get_u32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
+using util::le16;
+using util::le32;
 
 // Заголовок сэмпла XMSample: поля по смещениям 0, 4, 8, 12..17, имя - 18..39.
 RawSampleHdr parse_sample_header(const uint8_t (&h)[kSampleHeaderBytes]) {
     RawSampleHdr rs{};
-    rs.length_bytes     = get_u32(h + 0);
-    rs.loop_start_bytes = get_u32(h + 4);
-    rs.loop_len_bytes   = get_u32(h + 8);
+    rs.length_bytes     = le32(h + 0);
+    rs.loop_start_bytes = le32(h + 4);
+    rs.loop_len_bytes   = le32(h + 8);
     rs.vol              = h[12];
     rs.finetune         = static_cast<int8_t>(h[13]);
     rs.flags            = h[14];
@@ -373,15 +370,15 @@ RawSampleHdr parse_sample_header(const uint8_t (&h)[kSampleHeaderBytes]) {
 // Дескриптор из заголовка сэмпла. ft2_finetune_precision - младшие три бита
 // finetune отброшены, как у FT2.
 void fill_sample_descriptor(const RawSampleHdr& rs, bool ft2_finetune_precision, SampleDescriptor& sd) {
-    const bool is16bit = (rs.flags & kSample16Bit) != 0;
+    const bool is_16bit = (rs.flags & kSample16Bit) != 0;
     // Стерео (0x20): в файле левый канал, за ним правый, у каждого дельты с
     // нуля. Звучит левый, как у IT и S3M: длина и границы петли пополам.
     const uint32_t channel_div    = (rs.flags & kSampleStereo) != 0 ? 2u : 1u;
-    const uint32_t length_samples = (is16bit ? rs.length_bytes / 2 : rs.length_bytes) / channel_div;
-    const uint32_t loop_start     = is16bit ? rs.loop_start_bytes / 2 : rs.loop_start_bytes;
-    const uint32_t loop_len       = is16bit ? rs.loop_len_bytes / 2 : rs.loop_len_bytes;
+    const uint32_t length_samples = (is_16bit ? rs.length_bytes / 2 : rs.length_bytes) / channel_div;
+    const uint32_t loop_start     = is_16bit ? rs.loop_start_bytes / 2 : rs.loop_start_bytes;
+    const uint32_t loop_len       = is_16bit ? rs.loop_len_bytes / 2 : rs.loop_len_bytes;
 
-    sd.encoding       = is16bit ? SampleEncoding::XmDelta16 : SampleEncoding::XmDelta8;
+    sd.encoding       = is_16bit ? SampleEncoding::XmDelta16 : SampleEncoding::XmDelta8;
     sd.channels       = 1;
     sd.length_samples = length_samples;
     sd.loop_start     = loop_start / channel_div;
@@ -509,14 +506,14 @@ TrackerRules tracker_rules(const char (&name)[kTrackerNameBytes]) {
 
 } // namespace
 
-bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** error_out, bool metadata_only) {
+bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** reason_out, bool metadata_only) {
     auto fail = [&](const char* msg) {
-        if (error_out) *error_out = msg;
+        if (reason_out) *reason_out = msg;
         memory::scratch_release_all(mem.scratch); // при отказе буфер сценария возвращается арене
         return false;
     };
 
-    soundsinth::tracker::g_tracker_load_stats = soundsinth::tracker::TrackerLoadStats{};
+    g_tracker_load_stats = TrackerLoadStats{};
     BinaryReader r(src);
 
     // Заголовок файла (XMFileHeader) - сигнатура, затем остаток до таблицы
@@ -530,26 +527,26 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     std::memcpy(out.title, hdr + 17, 20);
     char tracker_name[kTrackerNameBytes];
     std::memcpy(tracker_name, hdr + 38, kTrackerNameBytes);
-    soundsinth::model::set_program(out, tracker_name, kTrackerNameBytes);
+    model::set_program(out, tracker_name, kTrackerNameBytes);
 
-    const uint16_t xm_version = get_u16(hdr + 58);
+    const uint16_t xm_version = le16(hdr + 58);
     if (xm_version < 0x0104) return fail("old XM 1.02/1.03 (8-byte pattern header) are not supported");
     out.format_version               = xm_version;
-    const uint32_t header_size       = get_u32(hdr + 60);
-    const uint16_t order_count       = get_u16(hdr + 64);
-    const uint16_t restart_raw       = get_u16(hdr + 66); // restartPos: с какой позиции order играть после конца
-    const uint16_t channel_count_raw = get_u16(hdr + 68);
-    const uint16_t pattern_count     = get_u16(hdr + 70);
-    const uint16_t instrument_count  = get_u16(hdr + 72);
-    const uint16_t header_flags      = get_u16(hdr + 74);
-    const uint16_t speed_raw         = get_u16(hdr + 76);
-    const uint16_t tempo_raw         = get_u16(hdr + 78);
+    const uint32_t header_size       = le32(hdr + 60);
+    const uint16_t order_count       = le16(hdr + 64);
+    const uint16_t restart_raw       = le16(hdr + 66); // restartPos: с какой позиции order играть после конца
+    const uint16_t channel_count_raw = le16(hdr + 68);
+    const uint16_t pattern_count     = le16(hdr + 70);
+    const uint16_t instrument_count  = le16(hdr + 72);
+    const uint16_t header_flags      = le16(hdr + 74);
+    const uint16_t speed_raw         = le16(hdr + 76);
+    const uint16_t tempo_raw         = le16(hdr + 78);
     if (channel_count_raw == 0 || channel_count_raw > kMaxChannels) return fail("channel count outside the supported range");
     if (order_count > 256 || pattern_count > 256 || instrument_count > 255) return fail("header outside sane limits (not XM?)");
     const uint8_t channel_count = static_cast<uint8_t>(channel_count_raw);
 
     const TrackerRules tracker        = tracker_rules(tracker_name);
-    out.pan_law                       = tracker.ft2_pan ? soundsinth::model::Song::PanLaw::Ft2Sqrt : soundsinth::model::Song::PanLaw::Linear;
+    out.pan_law                       = tracker.ft2_pan ? model::Song::PanLaw::Ft2Sqrt : model::Song::PanLaw::Linear;
     const bool ft2_finetune_precision = tracker.ft2_finetune_precision;
 
     const uint32_t order_table_bytes   = (header_size > kFileHeaderFixedBytes) ? (header_size - kFileHeaderFixedBytes) : 0;
@@ -560,21 +557,20 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     // --- Резидентные метаданные ---
     out.channel_count         = channel_count;
-    out.default_speed         = (speed_raw == 0) ? soundsinth::model::kDefaultSpeed : speed_raw;
-    out.default_tempo         = (tempo_raw < soundsinth::model::kMinTempo) ? soundsinth::model::kDefaultTempo : tempo_raw;
+    out.default_speed         = (speed_raw == 0) ? model::kDefaultSpeed : speed_raw;
+    out.default_tempo         = (tempo_raw < model::kMinTempo) ? model::kDefaultTempo : tempo_raw;
     out.default_global_volume = 128; // у XM нет поля глобальной громкости в заголовке
     // Поля preamp у XM нет: 48, умолчание OpenMPT.
     out.sample_preamp   = 48;
-    out.frequency_model = (header_flags & 0x01u) ? soundsinth::model::FrequencyModel::Linear : soundsinth::model::FrequencyModel::Amiga;
-    out.quirks          = soundsinth::model::kQuirkXmVolColumnBeforeEffect; // свойство формата XM, от трекера не зависит
+    out.frequency_model = (header_flags & 0x01u) ? model::FrequencyModel::Linear : model::FrequencyModel::Amiga;
+    out.quirks          = model::kQuirkXmVolColumnBeforeEffect; // свойство формата XM, от трекера не зависит
     // FT2 обрывает канал в обоих случаях: сэмпл пустой и инструмент не даёт
     // сэмпла на эту ноту.
-    out.quirks |= soundsinth::model::kQuirkCutOnEmptySample | soundsinth::model::kQuirkCutOnUnmappedNote | soundsinth::model::kQuirkGlissandoNearest;
+    out.quirks |= model::kQuirkCutOnEmptySample | model::kQuirkCutOnUnmappedNote | model::kQuirkGlissandoNearest;
     if (tracker.ft2) {
-        out.quirks |= soundsinth::model::kQuirkXmFt2ArpeggioTable | soundsinth::model::kQuirkXmFt2SeparatePortaMemory |
-                      soundsinth::model::kQuirkXmFt2OffsetMemoryOnActivate | soundsinth::model::kQuirkXmFt2PanEnvelopeSustainBug |
-                      soundsinth::model::kQuirkXmFt2E60RowClobber | soundsinth::model::kQuirkXmFt2TremoloUsesVibratoPos |
-                      soundsinth::model::kQuirkXmFt2ZeroTremorStaysZero;
+        out.quirks |= model::kQuirkXmFt2ArpeggioTable | model::kQuirkXmFt2SeparatePortaMemory | model::kQuirkXmFt2OffsetMemoryOnActivate |
+                      model::kQuirkXmFt2PanEnvelopeSustainBug | model::kQuirkXmFt2E60RowClobber | model::kQuirkXmFt2TremoloUsesVibratoPos |
+                      model::kQuirkXmFt2ZeroTremorStaysZero;
     }
     // Позиция повтора за концом order - 0, как у libxmp: иначе следующая
     // позиция не находится, песня обрывается.
@@ -587,7 +583,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         for (uint32_t i = 0; i < order_count; ++i) {
             const uint8_t b = (i < order_bytes_to_read) ? order_bytes[i] : 0;
             // Своих маркеров skip/end у XM нет: номер вне диапазона - пропуск позиции, позиция не теряется.
-            order[i] = (b < pattern_count) ? b : soundsinth::model::kOrderSkip;
+            order[i] = (b < pattern_count) ? b : model::kOrderSkip;
         }
         out.order = order;
     }
@@ -621,7 +617,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         const uint16_t packed_data_size = r.u16();
         if (!r.ok()) return fail("file truncated inside the pattern header");
         if (pat_header_len < 9) return fail("pattern header shorter than expected (should not happen for version >= 0x0104)");
-        if (row_count == 0 || row_count > soundsinth::model::kMaxPatternRows) return fail("pattern row count outside the XM specification range (1..256)");
+        if (row_count == 0 || row_count > model::kMaxPatternRows) return fail("pattern row count outside the XM specification range (1..256)");
 
         const uint32_t data_start = pos + pat_header_len;
         if (!r.seek(data_start)) return fail("file truncated inside pattern data");
@@ -642,7 +638,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
         const uint32_t offset = packer.finish(mem.psram);
         memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPatternAllocFailed) return fail("PSRAM pattern area overflowed");
+        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
         patterns[p].row_count     = row_count;
         patterns[p].channel_count = channel_count;
         patterns[p].psram_offset  = offset;
@@ -653,7 +649,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     // Паттерны упакованы: зона сэмплов сдвигается вплотную к ним. Паттерн
     // после этого вызова лёг бы поверх сэмплов.
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
 
     // --- Инструменты и сэмплы (после всех паттернов), один проход ---
     // Общего числа сэмплов в файле нет: заголовки сэмплов собираются в
@@ -681,7 +677,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         if (num_samples == 0) {
             // Инструмент без сэмплов - не "сэмпл 0", иначе его ноты
             // играли бы первый сэмпл файла.
-            ins.default_sample_index  = soundsinth::model::kNoSample;
+            ins.default_sample_index  = model::kNoSample;
             ins.note_to_sample_ranges = nullptr;
             inst_start                = sample_headers_pos;
             continue;
@@ -723,7 +719,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
             vib_sweep                    = r.u8();
             vib_depth                    = r.u8();
             vib_rate                     = r.u8();
-            if (vib_depth != 0 && vib_rate != 0) ++soundsinth::tracker::g_tracker_load_stats.autovibrato;
+            if (vib_depth != 0 && vib_rate != 0) ++g_tracker_load_stats.autovibrato;
             const uint16_t vol_fade = r.u16();
             if (!r.ok()) return fail("file truncated inside the extended instrument header");
 
@@ -752,7 +748,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
                 for (uint32_t pt = 0; pt < e.point_count; ++pt) {
                     e.points[pt] = EnvelopePoint{raw[pt * 2], static_cast<int16_t>(raw[pt * 2 + 1])};
                 }
-                soundsinth::model::sanitize_tracker_envelope(e);
+                model::sanitize_tracker_envelope(e);
                 return env;
             };
             // Включённая огибающая без точек - как выключенная (у OpenMPT и libxmp):
@@ -816,7 +812,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
             };
             uint32_t range_count = 0;
             uint16_t prev_idx    = 0xffff;
-            for (uint32_t n = 0; n < soundsinth::model::kNoteMapSize; ++n) {
+            for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
                 const uint16_t idx = sample_for_note(n);
                 if (n == 0 || idx != prev_idx) ++range_count;
                 prev_idx = idx;
@@ -825,7 +821,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
             if (!ranges) return fail("resident memory overflowed (keymap)");
             uint32_t out_idx = 0;
             prev_idx         = 0xffff;
-            for (uint32_t n = 0; n < soundsinth::model::kNoteMapSize; ++n) {
+            for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
                 const uint16_t idx = sample_for_note(n);
                 if (n == 0 || idx != prev_idx) {
                     ranges[out_idx].start_note   = static_cast<uint8_t>(n);
@@ -866,32 +862,32 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     // ping-pong петель решаются по всем сэмплам сразу.
     const uint32_t free_pages = memory::psram_free_page_count(mem.psram);
     soundsinth::codec::choose_resident_encoding(out, free_pages);
-    soundsinth::codec::unroll_pingpong_loops(out, free_pages, soundsinth::model::LoopUnroll::Xm);
-    soundsinth::tracker::count_nonresident_samples(out);
-    soundsinth::tracker::note_source_end(out);
+    soundsinth::codec::unroll_pingpong_loops(out, free_pages, model::LoopUnroll::Xm);
+    count_nonresident_samples(out);
+    note_source_end(out);
     // metadata_only: PCM вытянет load_sample_pcm() позже, по одному.
     if (metadata_only) return true;
     for (uint32_t i = 0; i < total_samples; ++i) {
         const SampleDescriptor& sd = out.samples[i];
-        if (!soundsinth::model::sample_is_resident(sd)) continue;
+        if (!model::sample_is_resident(sd)) continue;
         // Свой reader на сэмпл: обрыв одного сэмпла не гасит остальные.
         BinaryReader sample_reader(src);
         const char* reason = nullptr;
-        if (!soundsinth::tracker::pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
-            soundsinth::tracker::note_sample_failed(static_cast<uint16_t>(i), reason);
+        if (!pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
+            note_sample_failed(static_cast<uint16_t>(i), reason);
         }
     }
 
     return true;
 }
 
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const soundsinth::model::Song& song, uint16_t sample_index, const char** reason_out) {
+bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
     if (sample_index >= song.sample_count) {
         if (reason_out) *reason_out = "sample number outside the song";
         return false;
     }
     BinaryReader r(src);
-    return soundsinth::tracker::pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
+    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::xm

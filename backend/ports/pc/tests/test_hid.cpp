@@ -85,52 +85,52 @@ void keyboard_tests() {
     keyboard_reset();
 
     // Ничего не нажато - любая выборка отвечает поднятыми разрядами.
-    CHECK_EQ(kbd_read(0xFE), 0xFF);
-    CHECK_EQ(kbd_read(0x00), 0xFF);
-    CHECK_EQ(kbd_read(0x7F), 0xFF);
+    CHECK_EQ(kbd_read(0xfe), 0xff);
+    CHECK_EQ(kbd_read(0x00), 0xff);
+    CHECK_EQ(kbd_read(0x7f), 0xff);
 
     // CAPS SHIFT - полустрока A8, разряд 0.
     keyboard_set_key(0, 0, true);
-    CHECK_EQ(kbd_read(0xFE), 0xFE); // A8 опущен - клавиша видна
-    CHECK_EQ(kbd_read(0xFD), 0xFF); // выбрана другая полустрока
-    CHECK_EQ(kbd_read(0x00), 0xFE); // все полустроки разом
+    CHECK_EQ(kbd_read(0xfe), 0xfe); // A8 опущен - клавиша видна
+    CHECK_EQ(kbd_read(0xfd), 0xff); // выбрана другая полустрока
+    CHECK_EQ(kbd_read(0x00), 0xfe); // все полустроки разом
 
     // Разряды 5..7 не гаснут ни при какой нажатой клавише.
     keyboard_set_key(0, 4, true);
-    CHECK_EQ(static_cast<uint8_t>(kbd_read(0xFE) & kKeyboardIdleMask), kKeyboardIdleMask);
-    CHECK_EQ(kbd_read(0xFE), 0xEE);
+    CHECK_EQ(static_cast<uint8_t>(kbd_read(0xfe) & kKeyboardIdleMask), kKeyboardIdleMask);
+    CHECK_EQ(kbd_read(0xfe), 0xee);
 
     // Объединение: клавиши из разных полустрок складываются И.
     keyboard_reset();
     keyboard_set_key(3, 0, true);   // "1", полустрока A11
     keyboard_set_key(4, 0, true);   // "0", полустрока A12
-    CHECK_EQ(kbd_read(0xF7), 0xFE); // только A11
-    CHECK_EQ(kbd_read(0xEF), 0xFE); // только A12
-    CHECK_EQ(kbd_read(0xE7), 0xFE); // обе сразу, клавиши в одном разряде
-    CHECK_EQ(kbd_read(0xFB), 0xFF); // ни одной из них
+    CHECK_EQ(kbd_read(0xf7), 0xfe); // только A11
+    CHECK_EQ(kbd_read(0xef), 0xfe); // только A12
+    CHECK_EQ(kbd_read(0xe7), 0xfe); // обе сразу, клавиши в одном разряде
+    CHECK_EQ(kbd_read(0xfb), 0xff); // ни одной из них
 
     keyboard_set_key(3, 1, true); // "2"
-    CHECK_EQ(kbd_read(0xF7), 0xFC);
-    CHECK_EQ(kbd_read(0xE7), 0xFC); // "0" в разряде 0 уже опущен
+    CHECK_EQ(kbd_read(0xf7), 0xfc);
+    CHECK_EQ(kbd_read(0xe7), 0xfc); // "0" в разряде 0 уже опущен
 
     // Отпускание возвращает разряд.
     keyboard_set_key(3, 0, false);
     keyboard_set_key(3, 1, false);
-    CHECK_EQ(kbd_read(0xF7), 0xFF);
+    CHECK_EQ(kbd_read(0xf7), 0xff);
 
     // Матрица целиком: старшие разряды строк дописываются сами.
-    const uint8_t rows[kKeyboardRows] = {0x1E, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x0F};
+    const uint8_t rows[kKeyboardRows] = {0x1e, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x0f};
     keyboard_set_rows(rows);
-    CHECK_EQ(kbd_read(0xFE), 0xFE);
-    CHECK_EQ(kbd_read(0x7F), 0xEF);
-    CHECK_EQ(kbd_read(0x7E), 0xEE);
+    CHECK_EQ(kbd_read(0xfe), 0xfe);
+    CHECK_EQ(kbd_read(0x7f), 0xef);
+    CHECK_EQ(kbd_read(0x7e), 0xee);
 
     keyboard_reset();
-    CHECK_EQ(kbd_read(0x7E), 0xFF);
+    CHECK_EQ(kbd_read(0x7e), 0xff);
 
     // Страница выровнена на 256: склейщик дописывает младший байт адреса, а
     // не складывает, и страница со сдвигом отвечала бы чужими байтами.
-    CHECK_EQ(reinterpret_cast<uintptr_t>(keyboard_page()) & 0xFFu, 0u);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(keyboard_page()) & 0xffu, 0u);
 }
 
 void mouse_tests() {
@@ -141,8 +141,8 @@ void mouse_tests() {
     CHECK_EQ(mouse_page()[kMouseHiButtons], kMouseButtonsIdle);
 
     // Незанятые сочетания старшего байта отвечают как неподведённая шина.
-    CHECK_EQ(mouse_page()[0x00], 0xFF);
-    CHECK_EQ(mouse_page()[0xFC], 0xFF);
+    CHECK_EQ(mouse_page()[0x00], 0xff);
+    CHECK_EQ(mouse_page()[0xfc], 0xff);
 
     mouse_move(5, -3);
     CHECK_EQ(mouse_page()[kMouseHiX], 5);
@@ -155,33 +155,33 @@ void mouse_tests() {
 
     // Разряды: 0 левая, 1 правая, 2 средняя; ноль - нажата.
     mouse_set_buttons(static_cast<uint8_t>(kMouseButtonsIdle & ~kMouseButtonLeft));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFE);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xfe);
     // Кнопки лежат отдельно от координат.
     CHECK_EQ(mouse_page()[kMouseHiX], 251);
 
     mouse_set_buttons(static_cast<uint8_t>(kMouseButtonsIdle & ~kMouseButtonRight));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFD);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xfd);
 
     mouse_set_buttons(kMouseButtonsIdle);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFF);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xff);
 
     // Колесо - старшая половина байта. До первого щелчка она в единицах,
     // поэтому шаг вверх её обнуляет.
     mouse_wheel(1);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x0F);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x0f);
     mouse_wheel(-1);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFF);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xff);
     mouse_wheel(-1);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xEF);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xef);
     // Нажатие и щелчок не затирают друг друга.
     mouse_set_buttons(static_cast<uint8_t>(kMouseButtonsIdle & ~kMouseButtonMiddle));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xEB);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xeb);
     mouse_wheel(1);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFB);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xfb);
     mouse_set_buttons(kMouseButtonsIdle);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xFF);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0xff);
 
-    CHECK_EQ(reinterpret_cast<uintptr_t>(mouse_page()) & 0xFFu, 0u);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(mouse_page()) & 0xffu, 0u);
 }
 
 void joystick_tests() {
@@ -211,10 +211,10 @@ void joystick_tests() {
 const uint8_t kMouseWithId[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x02,       // Usage (Mouse)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x01,       //   Report ID (1)
     0x09, 0x01,       //   Usage (Pointer)
-    0xA1, 0x00,       //   Collection (Physical)
+    0xa1, 0x00,       //   Collection (Physical)
     0x05, 0x09,       //     Usage Page (Button)
     0x19, 0x01, 0x29, 0x03,
     0x15, 0x00, 0x25, 0x01,
@@ -224,11 +224,11 @@ const uint8_t kMouseWithId[] = {
     0x81, 0x01,       //     Input (Constant) - добивка до байта
     0x05, 0x01,       //     Usage Page (Generic Desktop)
     0x09, 0x30, 0x09, 0x31,
-    0x15, 0x81, 0x25, 0x7F,
+    0x15, 0x81, 0x25, 0x7f,
     0x75, 0x08, 0x95, 0x02,
     0x81, 0x06,       //     Input - X и Y по байту со знаком
-    0xC0,
-    0xC0
+    0xc0,
+    0xc0
 };
 
 // Геймпад: оси 0..255, шляпка на восемь положений, восемь кнопок.
@@ -237,14 +237,14 @@ const uint8_t kMouseWithId[] = {
 const uint8_t kGamepad[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x05,       // Usage (Game Pad)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x09, 0x01,       //   Usage (Pointer)
-    0xA1, 0x00,       //   Collection (Physical)
+    0xa1, 0x00,       //   Collection (Physical)
     0x09, 0x30, 0x09, 0x31,
-    0x15, 0x00, 0x26, 0xFF, 0x00,
+    0x15, 0x00, 0x26, 0xff, 0x00,
     0x75, 0x08, 0x95, 0x02,
     0x81, 0x02,       //     Input - X и Y, 0..255
-    0xC0,
+    0xc0,
     0x09, 0x39,       //   Usage (Hat switch)
     0x15, 0x00, 0x25, 0x07,
     0x75, 0x04, 0x95, 0x01,
@@ -256,7 +256,7 @@ const uint8_t kGamepad[] = {
     0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08,
     0x81, 0x02,       //   Input - восемь кнопок
-    0xC0
+    0xc0
 };
 // clang-format on
 
@@ -272,34 +272,34 @@ void usb_map_tests() {
 
     // A - полустрока A9, разряд 0.
     kbd_report(0, 0x04);
-    CHECK_EQ(keyboard_page()[0xFD], 0xFE);
-    CHECK_EQ(keyboard_page()[0xFE], 0xFF);
+    CHECK_EQ(keyboard_page()[0xfd], 0xfe);
+    CHECK_EQ(keyboard_page()[0xfe], 0xff);
 
     // Отпускание приходит отчётом без кода.
     kbd_report(0);
-    CHECK_EQ(keyboard_page()[0xFD], 0xFF);
+    CHECK_EQ(keyboard_page()[0xfd], 0xff);
 
     // Shift - это CAPS SHIFT, полустрока A8.
     kbd_report(0x02);
-    CHECK_EQ(keyboard_page()[0xFE], 0xFE);
+    CHECK_EQ(keyboard_page()[0xfe], 0xfe);
     // Ctrl - SYMBOL SHIFT, полустрока A15 разряд 1.
     kbd_report(0x01);
-    CHECK_EQ(keyboard_page()[0x7F], 0xFD);
+    CHECK_EQ(keyboard_page()[0x7f], 0xfd);
 
     // Стрелка влево - CAPS SHIFT и 5.
     kbd_report(0, 0x50);
-    CHECK_EQ(keyboard_page()[0xFE], 0xFE);
-    CHECK_EQ(keyboard_page()[0xF7], 0xEF);
-    CHECK_EQ(keyboard_page()[0xF6], 0xEE);
+    CHECK_EQ(keyboard_page()[0xfe], 0xfe);
+    CHECK_EQ(keyboard_page()[0xf7], 0xef);
+    CHECK_EQ(keyboard_page()[0xf6], 0xee);
 
     // Больше шести клавиш: матрица не отдаётся, состояние прежнее.
     const ReportMap none;
     const uint8_t rollover[8] = {0, 0, 1, 1, 1, 1, 1, 1};
     usb_map_keyboard(none, rollover, sizeof(rollover));
-    CHECK_EQ(keyboard_page()[0xFE], 0xFE);
+    CHECK_EQ(keyboard_page()[0xfe], 0xfe);
 
     kbd_report(0);
-    CHECK_EQ(keyboard_page()[0x00], 0xFF);
+    CHECK_EQ(keyboard_page()[0x00], 0xff);
 }
 
 // Стрелки джойстиком занимают порт 0x1F. На машине со своим Kempston два
@@ -315,7 +315,7 @@ void key_mode_takes_port_without_gamepad() {
     // Пульт выключен настройкой: Win+F2 всё равно отдаёт стрелки портом
     // Kempston - режим для того и нужен, когда пульта нет.
     joystick_set_allowed(false);
-    kbd_report(0x08, 0x3B); // Win+F2
+    kbd_report(0x08, 0x3b); // Win+F2
     kbd_report(0);
     CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
     kbd_report(0, 0x52); // стрелка вверх
@@ -326,7 +326,7 @@ void key_mode_takes_port_without_gamepad() {
 
     // Обычный режим - порт отпускается, пульта нет.
     usb_map_set_key_mode(KeyMode::Normal);
-    CHECK_EQ(test_z80_port_read_value(kJoystickPort), 0xFF);
+    CHECK_EQ(test_z80_port_read_value(kJoystickPort), 0xff);
     joystick_set_allowed(true);
     joystick_reset();
 }
@@ -338,9 +338,9 @@ void key_mode_drops_on_any_reset() {
     usb_map_keyboard_release_all();
     usb_map_set_key_mode(KeyMode::Normal);
     kbd_report(0);
-    const uint8_t combos[3][2] = {{0x00, 0x45}, {0x05, 0x4C}, {0x08, 0x45}}; // F12, Ctrl+Alt+Del, Win+F12
+    const uint8_t combos[3][2] = {{0x00, 0x45}, {0x05, 0x4c}, {0x08, 0x45}}; // F12, Ctrl+Alt+Del, Win+F12
     for (const auto& c : combos) {
-        kbd_report(0x08, 0x3B); // Win+F2
+        kbd_report(0x08, 0x3b); // Win+F2
         kbd_report(0);
         CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
         kbd_report(c[0], c[1]);
@@ -361,7 +361,7 @@ void mouse_boot_tests() {
     mouse_reset();
     const uint8_t m[4] = {0x01, 5, 3, 0};
     usb_map_mouse(map, m, sizeof(m));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonLeft));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonLeft));
     CHECK_EQ(mouse_page()[kMouseHiX], 5);
     CHECK_EQ(mouse_page()[kMouseHiY], 253); // Y у Kempston растёт вверх
 }
@@ -411,28 +411,28 @@ void mouse_pace_tests() {
 // тетраде не задеваются, отчёт мультимедиа (номер 2) мышь не трогает.
 void mouse_wheel_report_tests() {
     static const uint8_t kDesc[] = {
-        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05,
-        0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08,
-        0x95, 0x03, 0x81, 0x06, 0x05, 0x0C, 0x0A, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02, 0x15,
-        0x00, 0x26, 0x3C, 0x04, 0x19, 0x00, 0x2A, 0x3C, 0x04, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xC0, 0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x03,
-        0x05, 0x01, 0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x06, 0x75, 0x01, 0x95, 0x05, 0x81, 0x01, 0xC0,
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05,
+        0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08,
+        0x95, 0x03, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x02, 0x15,
+        0x00, 0x26, 0x3c, 0x04, 0x19, 0x00, 0x2a, 0x3c, 0x04, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x03,
+        0x05, 0x01, 0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x06, 0x75, 0x01, 0x95, 0x05, 0x81, 0x01, 0xc0,
     };
     ReportMap map;
     CHECK(report_map_build(kDesc, sizeof(kDesc), map));
     usb_map_set_mouse(MouseTuning{4, false});
     mouse_reset();
     const uint8_t up[6]   = {0x01, 0x00, 0x00, 0x00, 0x01, 0x00};
-    const uint8_t down[6] = {0x01, 0x00, 0x00, 0x00, 0xFF, 0x00};
+    const uint8_t down[6] = {0x01, 0x00, 0x00, 0x00, 0xff, 0x00};
     const uint8_t five[6] = {0x01, 0x01, 0x00, 0x00, 0x05, 0x00};
-    const uint8_t vol[3]  = {0x02, 0xE9, 0x00};
+    const uint8_t vol[3]  = {0x02, 0xe9, 0x00};
     usb_map_mouse(map, up, sizeof(up));
     CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0x00); // 0xF0 + 0x10
     usb_map_mouse(map, down, sizeof(down));
-    CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0xF0);
+    CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0xf0);
     usb_map_mouse(map, five, sizeof(five));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4E);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4e);
     usb_map_mouse(map, vol, sizeof(vol));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4E);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4e);
     CHECK_EQ(mouse_page()[kMouseHiX], 0);
 }
 
@@ -466,8 +466,8 @@ void mouse_absolute_tests() {
     map.field(Axis::X)   = x;
     map.field(Axis::Y)   = y;
     map.absolute         = 3;
-    const uint8_t at1[5] = {0x00, 0x80, 0x3E, 0x00, 0x40}; // 16000, 16384
-    const uint8_t at2[5] = {0x00, 0x00, 0x3F, 0x00, 0x40}; // 16128, 16384
+    const uint8_t at1[5] = {0x00, 0x80, 0x3e, 0x00, 0x40}; // 16000, 16384
+    const uint8_t at2[5] = {0x00, 0x00, 0x3f, 0x00, 0x40}; // 16128, 16384
     usb_map_mouse(map, at1, sizeof(at1));
     CHECK_EQ(mouse_page()[kMouseHiX], 0);
     usb_map_mouse(map, at2, sizeof(at2));
@@ -491,7 +491,7 @@ void mouse_absolute_tests() {
     usb_map_mouse_attached();
     mouse_reset();
     const uint8_t left_edge[5]  = {0x00, 0x00, 0x00, 0x00, 0x40};
-    const uint8_t right_edge[5] = {0x00, 0xFF, 0x7F, 0x00, 0x40};
+    const uint8_t right_edge[5] = {0x00, 0xff, 0x7f, 0x00, 0x40};
     usb_map_mouse(map, left_edge, sizeof(left_edge));
     for (int i = 0; i < 20; ++i) {
         g_test_time_us += 20000u;
@@ -500,7 +500,7 @@ void mouse_absolute_tests() {
     std::printf("  absolute edge to edge at speed 8: x %u\n", mouse_page()[kMouseHiX]);
     CHECK_EQ(mouse_page()[kMouseHiX], 255);
     // Вне Logical Max (Null State) - не положение: курсор стоит.
-    const uint8_t null_state[5]  = {0x00, 0xFF, 0xFF, 0x00, 0x40};
+    const uint8_t null_state[5]  = {0x00, 0xff, 0xff, 0x00, 0x40};
     g_test_time_us              += 20000u;
     usb_map_mouse(map, null_state, sizeof(null_state));
     CHECK_EQ(mouse_page()[kMouseHiX], 255);
@@ -547,7 +547,7 @@ void mouse_tuning_tests() {
     usb_map_set_mouse(MouseTuning{2, false});
     mouse_reset();
     const uint8_t right1[4] = {0x00, 1, 0, 0};
-    const uint8_t left1[4]  = {0x00, 0xFF, 0, 0};
+    const uint8_t left1[4]  = {0x00, 0xff, 0, 0};
     for (int i = 0; i < 8; ++i) {
         usb_map_mouse(map, right1, sizeof(right1));
         usb_map_mouse(map, left1, sizeof(left1));
@@ -559,13 +559,13 @@ void mouse_tuning_tests() {
     mouse_reset();
     const uint8_t left[4] = {0x01, 0, 0, 0};
     usb_map_mouse(map, left, sizeof(left));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonRight));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonRight));
 
     // Средняя остаётся средней при любой перестановке.
     mouse_reset();
     const uint8_t middle[4] = {0x04, 0, 0, 0};
     usb_map_mouse(map, middle, sizeof(middle));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonMiddle));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonMiddle));
 
     usb_map_set_mouse(MouseTuning{});
 }
@@ -605,7 +605,7 @@ void mouse_autoswap_tests() {
     // Обмен виден машине: нажата левая - гаснет правая.
     usb_map_mouse(map, none, sizeof(none));
     usb_map_mouse(map, left, sizeof(left));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonRight));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonRight));
 
     // Отпустили и зажали снова - обмен обратно.
     usb_map_mouse(map, none, sizeof(none));
@@ -656,12 +656,12 @@ void mouse_autoswap_tests() {
 void mouse_cut_descriptor_tests() {
     static uint8_t buf[70000]; // за обрывом - нули: старый разбор шёл до 64 КБ
     const uint8_t head[] = {
-        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, // Desktop, Mouse, Pointer
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, // Desktop, Mouse, Pointer
         0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, // кнопки 1..3
         0x95, 0x03, 0x75, 0x01, 0x81, 0x02,                         // Input 3 бита
         0x95,                                                       // оборван здесь
     };
-    const uint8_t tail[] = {0x01, 0x05, 0x01, 0x09, 0x30, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0};
+    const uint8_t tail[] = {0x01, 0x05, 0x01, 0x09, 0x30, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0};
     std::memcpy(buf, head, sizeof(head));
     std::memcpy(buf + sizeof(head), tail, sizeof(tail));
     ReportMap map;
@@ -681,15 +681,15 @@ void mouse_parser_ceiling_tests() {
         for (uint8_t v : b)
             d[n++] = v;
     };
-    put({0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02}); // Consumer, отчёт 2
+    put({0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x02}); // Consumer, отчёт 2
     for (uint8_t i = 0; i < 17; ++i)
-        put({0x09, static_cast<uint8_t>(0xB0 + i)});
-    put({0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x11, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xC0});
+        put({0x09, static_cast<uint8_t>(0xb0 + i)});
+    put({0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x11, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xc0});
     for (uint8_t i = 0; i < 10; ++i)
-        put({0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0xC0}); // вендорские коллекции
-    put({0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00});
+        put({0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0xc0}); // вендорские коллекции
+    put({0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00});
     put({0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x05, 0x81, 0x01});
-    put({0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, 0xC0, 0xC0});
+    put({0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06, 0xc0, 0xc0});
     ReportMap map;
     const bool ok = report_map_build(d, n, map);
     std::printf("  mouse after a long consumer item and 10 collections: built %d, code %u, buttons %u, wheel %d\n", ok ? 1 : 0, report_map_last_error(),
@@ -704,19 +704,19 @@ void mouse_parser_ceiling_tests() {
 // берёт. Клавиатура перед мышью остаётся клавиатурой.
 void mouse_collection_choice_tests() {
     const uint8_t mouse_tail[] = {
-        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, // Mouse, отчёт 2
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, // Mouse, отчёт 2
         0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x05, 0x81,
-        0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xC0, 0xC0,
+        0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
     };
-    const uint8_t consumer[] = {0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x09, 0xE9, 0x15, 0x00, 0x25,
-                                0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xC0};
+    const uint8_t consumer[] = {0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x09, 0xe9, 0x15, 0x00, 0x25,
+                                0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xc0};
     const uint8_t touchpad[] = {
-        0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, // Digitizer Touch Pad, отчёт 1
+        0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x01, // Digitizer Touch Pad, отчёт 1
         0x05, 0x09, 0x09, 0x01, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01,
-        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xC0,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x0f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xc0,
     };
-    const uint8_t keyboard[] = {0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29,
-                                0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0};
+    const uint8_t keyboard[] = {0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29,
+                                0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xc0};
     uint8_t d[256];
     const auto join = [&d](const uint8_t* a, size_t na, const uint8_t* b, size_t nb) {
         std::memcpy(d, a, na);
@@ -738,7 +738,7 @@ void mouse_collection_choice_tests() {
     mouse_reset();
     const uint8_t touch[] = {0x01, 0x01, 0x00, 0x08, 0x00, 0x08};
     usb_map_mouse(map, touch, sizeof(touch)); // отчёт тачпада - не мышь
-    const uint8_t move[] = {0x02, 0x01, 0x05, 0xFB};
+    const uint8_t move[] = {0x02, 0x01, 0x05, 0xfb};
     usb_map_mouse(map, move, sizeof(move));
     std::printf("  touchpad before the mouse: x %u, y %u, buttons %02X\n", mouse_page()[kMouseHiX], mouse_page()[kMouseHiY], mouse_page()[kMouseHiButtons]);
     CHECK_EQ(mouse_page()[kMouseHiX], 5u);
@@ -800,19 +800,19 @@ void mouse_report_id_tests() {
 
     mouse_reset();
     // Настоящий отчёт: номер 1, нажата вторая кнопка, X = +5, Y = -3.
-    const uint8_t r[6] = {0x01, 0x02, 0x05, 0xFD, 0x00, 0x00};
+    const uint8_t r[6] = {0x01, 0x02, 0x05, 0xfd, 0x00, 0x00};
     usb_map_mouse(map, r, sizeof(r));
     CHECK_EQ(mouse_page()[kMouseHiX], 5);
     CHECK_EQ(mouse_page()[kMouseHiY], 3); // -(-3) = +3
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonRight));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonRight));
 
     // Отчёт с ЧУЖИМ номером не должен трогать состояние вовсе - именно на
     // этом ломалась мышь на плате.
-    const uint8_t alien[6] = {0x02, 0x7F, 0x7F, 0x7F, 0x00, 0x00};
+    const uint8_t alien[6] = {0x02, 0x7f, 0x7f, 0x7f, 0x00, 0x00};
     usb_map_mouse(map, alien, sizeof(alien));
     CHECK_EQ(mouse_page()[kMouseHiX], 5);
     CHECK_EQ(mouse_page()[kMouseHiY], 3);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonRight));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonRight));
 }
 
 // clang-format off
@@ -820,22 +820,22 @@ void mouse_report_id_tests() {
 // Мышь с осями по 16 разрядов без номеров отчёта (многие игровые). Хост
 // переводит её в загрузочный протокол, и принявшая шлёт короткий отчёт.
 const uint8_t kMouse16[] = {
-    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00,
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
     0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
     0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31,
-    0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
-    0xC0, 0xC0
+    0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
+    0xc0, 0xc0
 };
 
 // Пульт, у которого назначений кнопок четыре, а разрядов восемь: хвост -
 // поля Data со страницей Button без назначения. В покое они единицы.
 const uint8_t kPadButtonTail[] = {
-    0x05, 0x01, 0x09, 0x04, 0xA1, 0x01,
-    0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
+    0x05, 0x01, 0x09, 0x04, 0xa1, 0x01,
+    0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x02, 0x81, 0x02,
     0x05, 0x09, 0x19, 0x01, 0x29, 0x04, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
-    0xC0
+    0xc0
 };
 // clang-format on
 
@@ -852,18 +852,18 @@ void boot_protocol_tests() {
     // Загрузочная раскладка: кнопки, dx, dy, колесо.
     const ReportMap& boot = kBootMouseMap;
     mouse_reset();
-    const uint8_t r[4] = {0x01, 0x05, 0xFE, 0x00};
+    const uint8_t r[4] = {0x01, 0x05, 0xfe, 0x00};
     usb_map_mouse(boot, r, sizeof(r));
     CHECK_EQ(mouse_page()[kMouseHiX], 5);
     CHECK_EQ(mouse_page()[kMouseHiY], 2);
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonLeft));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonLeft));
 
     // Короткий отчёт под картой дескриптора: оси не читаются, а кнопки
     // обязаны дойти - "отчёт мой" решает номер, а не прочитанная ось.
     mouse_reset();
     const uint8_t only_buttons[1] = {0x02};
     usb_map_mouse(wide, only_buttons, sizeof(only_buttons));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xFF & ~kMouseButtonRight));
+    CHECK_EQ(mouse_page()[kMouseHiButtons], static_cast<uint8_t>(0xff & ~kMouseButtonRight));
 
     // Верхняя коллекция: по ней берётся роль интерфейса без протокола.
     uint16_t page  = 0;
@@ -894,7 +894,7 @@ void boot_protocol_tests() {
     CHECK(report_map_build(kPadButtonTail, sizeof(kPadButtonTail), pad));
     CHECK_EQ(static_cast<int>(pad.button_count), 4);
     joystick_reset();
-    const uint8_t idle[3] = {0x80, 0x80, 0xF0};
+    const uint8_t idle[3] = {0x80, 0x80, 0xf0};
     pad_gamepad(0, pad, idle, sizeof(idle));
     CHECK_EQ(joystick_state(), 0);
 }
@@ -929,7 +929,7 @@ void gamepad_tests() {
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyLeft | kJoyUp));
 
     // Вниз и огонь первой кнопкой.
-    const uint8_t fire[4] = {0x80, 0xFF, 0x08, 0x01};
+    const uint8_t fire[4] = {0x80, 0xff, 0x08, 0x01};
     pad_gamepad(0, map, fire, sizeof(fire));
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyDown | kJoyFire));
 
@@ -1108,10 +1108,10 @@ void gamepad_mouse_tests() {
 const uint8_t kKeyboardWithId[] = {
     0x05, 0x01,       // Usage Page (Generic Desktop)
     0x09, 0x06,       // Usage (Keyboard)
-    0xA1, 0x01,       // Collection (Application)
+    0xa1, 0x01,       // Collection (Application)
     0x85, 0x02,       //   Report ID (2)
     0x05, 0x07,       //   Usage Page (Keyboard)
-    0x19, 0xE0, 0x29, 0xE7,
+    0x19, 0xe0, 0x29, 0xe7,
     0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08,
     0x81, 0x02,       //   Input - восемь модификаторов по разряду
@@ -1122,7 +1122,7 @@ const uint8_t kKeyboardWithId[] = {
     0x05, 0x07,
     0x19, 0x00, 0x29, 0x65,
     0x81, 0x00,       //   Input (Data, Array) - шесть слотов кодов
-    0xC0
+    0xc0
 };
 // clang-format on
 
@@ -1137,9 +1137,9 @@ void keyboard_descriptor_tests() {
     CHECK_EQ(static_cast<int>(k.modifier_count), 8);
     // Модификаторы идут разрядами 0..7 с назначениями 0xE0..0xE7.
     CHECK_EQ(static_cast<int>(k.modifier[0].bit_offset), 0);
-    CHECK_EQ(static_cast<int>(k.modifier_usage[0]), 0xE0);
-    CHECK_EQ(static_cast<int>(k.modifier_usage[1]), 0xE1);
-    CHECK_EQ(static_cast<int>(k.modifier_usage[7]), 0xE7);
+    CHECK_EQ(static_cast<int>(k.modifier_usage[0]), 0xe0);
+    CHECK_EQ(static_cast<int>(k.modifier_usage[1]), 0xe1);
+    CHECK_EQ(static_cast<int>(k.modifier_usage[7]), 0xe7);
     // Массив: шесть слотов по байту, за модификаторами и байтом запаса.
     CHECK_EQ(static_cast<int>(k.slot_count), 6);
     CHECK_EQ(static_cast<int>(k.slot_bit_size), 8);
@@ -1149,25 +1149,25 @@ void keyboard_descriptor_tests() {
     keyboard_reset();
     const uint8_t r[8] = {0x02, 0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00};
     usb_map_keyboard(map, r, sizeof(r));
-    CHECK_EQ(keyboard_page()[0xFE], 0xFE); // CAPS SHIFT в полустроке A8
-    CHECK_EQ(keyboard_page()[0xFD], 0xFE); // A в полустроке A9
+    CHECK_EQ(keyboard_page()[0xfe], 0xfe); // CAPS SHIFT в полустроке A8
+    CHECK_EQ(keyboard_page()[0xfd], 0xfe); // A в полустроке A9
 
     // Отчёт с чужим номером состояние не трогает.
     const uint8_t alien[8] = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     usb_map_keyboard(map, alien, sizeof(alien));
-    CHECK_EQ(keyboard_page()[0xFE], 0xFE);
-    CHECK_EQ(keyboard_page()[0xFD], 0xFE);
+    CHECK_EQ(keyboard_page()[0xfe], 0xfe);
+    CHECK_EQ(keyboard_page()[0xfd], 0xfe);
 
     // Отпускание: тот же отчёт без кодов и модификаторов.
     const uint8_t up[8] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     usb_map_keyboard(map, up, sizeof(up));
-    CHECK_EQ(keyboard_page()[0x00], 0xFF);
+    CHECK_EQ(keyboard_page()[0x00], 0xff);
 
     // Больше клавиш, чем отдаёт массив: признак переполнения, состояние
     // прежнее.
     const uint8_t rollover[8] = {0x02, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01};
     usb_map_keyboard(map, rollover, sizeof(rollover));
-    CHECK_EQ(keyboard_page()[0x00], 0xFF);
+    CHECK_EQ(keyboard_page()[0x00], 0xff);
 }
 
 // Загрузочный отчёт короче восьми байт отвергается целиком: матрица и
@@ -1179,17 +1179,17 @@ void keyboard_boot_short_tests() {
     const ReportMap none;
 
     kbd_report(0, 0x04); // A
-    CHECK_EQ(kbd_read(0xFD), 0xFE);
+    CHECK_EQ(kbd_read(0xfd), 0xfe);
     // Семь байт без клавиш: отпускания нет.
     const uint8_t up7[7] = {0, 0, 0, 0, 0, 0, 0};
     usb_map_keyboard(none, up7, sizeof(up7));
-    CHECK_EQ(kbd_read(0xFD), 0xFE);
+    CHECK_EQ(kbd_read(0xfd), 0xfe);
     kbd_report(0);
 
     // Три байта с кодом B: нажатия нет.
     const uint8_t b3[3] = {0, 0, 0x05};
     usb_map_keyboard(none, b3, sizeof(b3));
-    CHECK_EQ(kbd_read(0x7F), 0xFF);
+    CHECK_EQ(kbd_read(0x7f), 0xff);
 
     // F11 в коротком отчёте сигнала не подаёт.
     const int nmi0       = s_nmi_requests;
@@ -1206,7 +1206,7 @@ void keyboard_boot_short_tests() {
     CHECK(report_map_build(kKeyboardWithId, sizeof(kKeyboardWithId), map));
     const uint8_t r4[4] = {0x02, 0x00, 0x00, 0x05}; // номер, модификаторы, запас, B
     usb_map_keyboard(map, r4, sizeof(r4));
-    CHECK_EQ(kbd_read(0x7F), 0xEF);
+    CHECK_EQ(kbd_read(0x7f), 0xef);
     kbd_report(0);
 }
 
@@ -1243,29 +1243,29 @@ void modifier_role_tests() {
 
     // Shift+2 - это "@", то есть SYMBOL SHIFT и 2. CAPS SHIFT при этом не
     // нажат: знак уже набран, добавлять к нему регистр нечего.
-    kbd_report(0x02, 0x1F);
-    CHECK_EQ(kbd_read(0x7F), 0xFD); // SYMBOL SHIFT
-    CHECK_EQ(kbd_read(0xF7), 0xFD); // 2
-    CHECK_EQ(kbd_read(0xFE), 0xFF); // CAPS SHIFT свободен
+    kbd_report(0x02, 0x1f);
+    CHECK_EQ(kbd_read(0x7f), 0xfd); // SYMBOL SHIFT
+    CHECK_EQ(kbd_read(0xf7), 0xfd); // 2
+    CHECK_EQ(kbd_read(0xfe), 0xff); // CAPS SHIFT свободен
 
     // У буквы верхней записи нет, и тот же Shift становится CAPS SHIFT.
     kbd_report(0x02, 0x04);
-    CHECK_EQ(kbd_read(0xFE), 0xFE); // CAPS SHIFT
-    CHECK_EQ(kbd_read(0xFD), 0xFE); // A
-    CHECK_EQ(kbd_read(0x7F), 0xFF); // SYMBOL SHIFT свободен
+    CHECK_EQ(kbd_read(0xfe), 0xfe); // CAPS SHIFT
+    CHECK_EQ(kbd_read(0xfd), 0xfe); // A
+    CHECK_EQ(kbd_read(0x7f), 0xff); // SYMBOL SHIFT свободен
 
     // Правый Shift по умолчанию просто CAPS SHIFT: верхний знак он не
     // выбирает, поэтому выходит цифра, а не "@".
-    kbd_report(0x20, 0x1F);
-    CHECK_EQ(kbd_read(0xFE), 0xFE); // CAPS SHIFT
-    CHECK_EQ(kbd_read(0xF7), 0xFD); // 2
-    CHECK_EQ(kbd_read(0x7F), 0xFF); // SYMBOL SHIFT свободен
+    kbd_report(0x20, 0x1f);
+    CHECK_EQ(kbd_read(0xfe), 0xfe); // CAPS SHIFT
+    CHECK_EQ(kbd_read(0xf7), 0xfd); // 2
+    CHECK_EQ(kbd_read(0x7f), 0xff); // SYMBOL SHIFT свободен
 
     // Alt по умолчанию машине не отдан вовсе.
-    kbd_report(0x04, 0x1F);
-    CHECK_EQ(kbd_read(0xFE), 0xFF);
-    CHECK_EQ(kbd_read(0x7F), 0xFF);
-    CHECK_EQ(kbd_read(0xF7), 0xFD);
+    kbd_report(0x04, 0x1f);
+    CHECK_EQ(kbd_read(0xfe), 0xff);
+    CHECK_EQ(kbd_read(0x7f), 0xff);
+    CHECK_EQ(kbd_read(0xf7), 0xfd);
 
     // Настройка меняет роль, раскладка при этом та же.
     ModifierRoles roles = usb_map_default_modifiers();
@@ -1274,16 +1274,16 @@ void modifier_role_tests() {
     usb_map_set_modifiers(roles);
     CHECK_EQ(static_cast<int>(usb_map_modifiers().right_shift), static_cast<int>(ModRole::SymbolShift));
 
-    kbd_report(0x20, 0x1F);
-    CHECK_EQ(kbd_read(0x7F), 0xFD); // SYMBOL SHIFT
-    CHECK_EQ(kbd_read(0xFE), 0xFF); // CAPS SHIFT свободен
+    kbd_report(0x20, 0x1f);
+    CHECK_EQ(kbd_read(0x7f), 0xfd); // SYMBOL SHIFT
+    CHECK_EQ(kbd_read(0xfe), 0xff); // CAPS SHIFT свободен
 
     kbd_report(0x04);
-    CHECK_EQ(kbd_read(0xFE), 0xFE); // CAPS SHIFT
+    CHECK_EQ(kbd_read(0xfe), 0xfe); // CAPS SHIFT
 
     usb_map_set_modifiers(usb_map_default_modifiers());
     kbd_report(0);
-    CHECK_EQ(kbd_read(0xFE), 0xFF);
+    CHECK_EQ(kbd_read(0xfe), 0xff);
 }
 
 // Быстрый режим управления: Win+F1 обычный, Win+F2 - стрелки, Enter и
@@ -1297,13 +1297,13 @@ void key_mode_tests() {
 
     // Обычный режим: стрелка вверх - это CAPS SHIFT и "7".
     kbd_report(0, 0x52);
-    CHECK_EQ(kbd_read(0xFE), 0xFE); // CAPS SHIFT
-    CHECK_EQ(kbd_read(0xEF), 0xF7); // "7"
+    CHECK_EQ(kbd_read(0xfe), 0xfe); // CAPS SHIFT
+    CHECK_EQ(kbd_read(0xef), 0xf7); // "7"
     CHECK_EQ(joystick_state(), 0);
     kbd_report(0);
 
     // Win+F5 - второй профиль первого пульта, Win+F9 - третий второго.
-    kbd_report(0x08, 0x3E);
+    kbd_report(0x08, 0x3e);
     kbd_report(0);
     kbd_report(0x08, 0x42);
     kbd_report(0);
@@ -1313,28 +1313,28 @@ void key_mode_tests() {
     pad_slot_select(1, 0);
 
     // Win+F2 - переключились.
-    kbd_report(0x08, 0x3B);
+    kbd_report(0x08, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
     kbd_report(0);
 
     // Теперь стрелка вверх - только джойстик, в матрице тихо.
     kbd_report(0, 0x52);
     CHECK_EQ(joystick_state(), kJoyUp);
-    CHECK_EQ(kbd_read(0xFE), 0xFF);
-    CHECK_EQ(kbd_read(0xEF), 0xFF);
+    CHECK_EQ(kbd_read(0xfe), 0xff);
+    CHECK_EQ(kbd_read(0xef), 0xff);
 
     // Enter и пробел - огонь, и тоже мимо матрицы. Вместе со стрелкой:
     // направление и огонь разом игры и ждут.
     kbd_report(0, 0x50, 0x28);
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyLeft | kJoyFire));
-    CHECK_EQ(kbd_read(0xBF), 0xFF); // ENTER
-    kbd_report(0, 0x2C);
+    CHECK_EQ(kbd_read(0xbf), 0xff); // ENTER
+    kbd_report(0, 0x2c);
     CHECK_EQ(joystick_state(), kJoyFire);
-    CHECK_EQ(kbd_read(0x7F), 0xFF); // пробел
+    CHECK_EQ(kbd_read(0x7f), 0xff); // пробел
 
     // Прочие клавиши в этом режиме работают как всегда.
     kbd_report(0, 0x04); // "A"
-    CHECK_EQ(kbd_read(0xFD), 0xFE);
+    CHECK_EQ(kbd_read(0xfd), 0xfe);
     CHECK_EQ(joystick_state(), 0);
 
     // NMI (F11), как и сброс, возвращает обычный режим: после него машина
@@ -1347,27 +1347,27 @@ void key_mode_tests() {
     kbd_report(0);
 
     // Снова Win+F2, затем Win+F1 - обратно, и стрелка снова клавиша.
-    kbd_report(0x08, 0x3B);
+    kbd_report(0x08, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
     kbd_report(0);
-    kbd_report(0x08, 0x3A);
+    kbd_report(0x08, 0x3a);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
     kbd_report(0);
     kbd_report(0, 0x52);
-    CHECK_EQ(kbd_read(0xFE), 0xFE);
+    CHECK_EQ(kbd_read(0xfe), 0xfe);
     CHECK_EQ(joystick_state(), 0);
     kbd_report(0);
 
     // Одиночные F1 и F2 режим не трогают: без Win это обычные клавиши,
     // которых в матрице нет.
-    kbd_report(0, 0x3B);
+    kbd_report(0, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
     kbd_report(0);
 
     // Геймпад и клавиатура складываются, а не гасят друг друга.
     usb_map_set_key_mode(KeyMode::KempstonArrows);
     joystick_set_pad(0, kJoyFire);
-    kbd_report(0, 0x4F); // стрелка вправо
+    kbd_report(0, 0x4f); // стрелка вправо
     CHECK_EQ(joystick_state(), static_cast<uint8_t>(kJoyRight | kJoyFire));
     kbd_report(0);
     CHECK_EQ(joystick_state(), kJoyFire); // отпустили стрелку - огонь остался
@@ -1387,10 +1387,10 @@ void key_mode_tests() {
     usb_map_set_joy_keys(keys);
     kbd_report(0, 0x14); // Q
     CHECK_EQ(joystick_state(), kJoyUp);
-    CHECK_EQ(kbd_read(0xFB), 0xFF);
+    CHECK_EQ(kbd_read(0xfb), 0xff);
     kbd_report(0, 0x28); // Enter больше не огонь - он клавиша
     CHECK_EQ(joystick_state(), 0);
-    CHECK_EQ(kbd_read(0xBF), 0xFE);
+    CHECK_EQ(kbd_read(0xbf), 0xfe);
     // Пятиразрядный Kempston второй огонь не отдаёт, восьмиразрядный -
     // разрядом 5.
     kbd_report(0, 0x1d); // Z
@@ -1474,9 +1474,9 @@ void signal_key_tests() {
 
     // Ни та, ни другая в матрице не отзывается ничем.
     kbd_report(0, 0x44, 0x45);
-    const uint8_t halfrows[8] = {0xFE, 0xFD, 0xFB, 0xF7, 0xEF, 0xDF, 0xBF, 0x7F};
+    const uint8_t halfrows[8] = {0xfe, 0xfd, 0xfb, 0xf7, 0xef, 0xdf, 0xbf, 0x7f};
     for (uint8_t hi : halfrows)
-        CHECK_EQ(kbd_read(hi), 0xFF);
+        CHECK_EQ(kbd_read(hi), 0xff);
 
     // Устройство выдернули с зажатой клавишей: подключённое снова, оно
     // шлёт её же - сигнала быть не должно, пока не отпустят.
@@ -1490,23 +1490,23 @@ void signal_key_tests() {
 
     // Полный сброс - только всей тройкой.
     const int hard0 = s_hard_requests;
-    kbd_report(0x01, 0x4C); // Ctrl+Delete
+    kbd_report(0x01, 0x4c); // Ctrl+Delete
     CHECK_EQ(s_hard_requests - hard0, 0);
-    CHECK_EQ(kbd_read(0xEF), 0xFD); // Delete прошёл в матрицу: CS+9
+    CHECK_EQ(kbd_read(0xef), 0xfd); // Delete прошёл в матрицу: CS+9
     kbd_report(0);
-    kbd_report(0x05, 0x4C); // Ctrl+Alt+Delete
+    kbd_report(0x05, 0x4c); // Ctrl+Alt+Delete
     CHECK_EQ(s_hard_requests - hard0, 1);
     // Delete в матрицу не идёт: ни CAPS SHIFT, ни "9".
-    CHECK_EQ(kbd_read(0xFE), 0xFF);
-    CHECK_EQ(kbd_read(0xEF), 0xFF);
+    CHECK_EQ(kbd_read(0xfe), 0xff);
+    CHECK_EQ(kbd_read(0xef), 0xff);
     // Ctrl при этом остаётся обычной клавишей - SYMBOL SHIFT.
-    CHECK_EQ(kbd_read(0x7F), 0xFD);
+    CHECK_EQ(kbd_read(0x7f), 0xfd);
     // Держат - повтора нет. Удержание отчётов не порождает вовсе, поэтому
     // и срок тут проверять не на чем: сигнал идёт по нажатию.
-    kbd_report(0x05, 0x4C);
+    kbd_report(0x05, 0x4c);
     CHECK_EQ(s_hard_requests - hard0, 1);
     kbd_report(0);
-    kbd_report(0x05, 0x4C);
+    kbd_report(0x05, 0x4c);
     CHECK_EQ(s_hard_requests - hard0, 2);
     kbd_report(0);
 
@@ -1545,12 +1545,12 @@ void signal_key_tests() {
 
     // Win+F3 - дисководы A и B местами, по нажатию; F3 без Win - нет.
     const int swap0 = s_drive_swaps;
-    kbd_report(0x08, 0x3C);
+    kbd_report(0x08, 0x3c);
     CHECK_EQ(s_drive_swaps - swap0, 1);
-    kbd_report(0x08, 0x3C);
+    kbd_report(0x08, 0x3c);
     CHECK_EQ(s_drive_swaps - swap0, 1);
     kbd_report(0);
-    kbd_report(0, 0x3C);
+    kbd_report(0, 0x3c);
     CHECK_EQ(s_drive_swaps - swap0, 1);
     kbd_report(0);
 }
@@ -1581,36 +1581,36 @@ void signal_edge_tests() {
     kbd_report(0);
 
     // Тройку держат, Alt отпустили и нажали снова: полный сброс второй раз.
-    kbd_report(0x05, 0x4C);
-    kbd_report(0x01, 0x4C);
-    kbd_report(0x05, 0x4C);
+    kbd_report(0x05, 0x4c);
+    kbd_report(0x01, 0x4c);
+    kbd_report(0x05, 0x4c);
     CHECK_EQ(s_hard_requests - hard0, 2);
     kbd_report(0);
 
     // Тройка зажата к подключению: сигнала нет; отпустили Delete - взведено,
     // нажали снова - сброс.
     usb_map_keyboard_release_all();
-    kbd_report(0x05, 0x4C);
+    kbd_report(0x05, 0x4c);
     CHECK_EQ(s_hard_requests - hard0, 2);
     kbd_report(0x05);
-    kbd_report(0x05, 0x4C);
+    kbd_report(0x05, 0x4c);
     CHECK_EQ(s_hard_requests - hard0, 3);
     kbd_report(0);
 
     // Win+F2 зажаты к подключению: режим прежний, сочетание сработает со
     // следующего нажатия.
     usb_map_keyboard_release_all();
-    kbd_report(0x08, 0x3B);
+    kbd_report(0x08, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
-    kbd_report(0x08, 0x3B);
+    kbd_report(0x08, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
     kbd_report(0x08);
-    kbd_report(0x08, 0x3B);
+    kbd_report(0x08, 0x3b);
     CHECK(usb_map_key_mode() == KeyMode::KempstonArrows);
     // F2, к которой потом добавили Win: тоже фронт сочетания.
     kbd_report(0);
-    kbd_report(0, 0x3A);
-    kbd_report(0x80, 0x3A);
+    kbd_report(0, 0x3a);
+    kbd_report(0x80, 0x3a);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
     kbd_report(0);
 
@@ -1619,7 +1619,7 @@ void signal_edge_tests() {
     usb_map_keyboard_release_all();
     const int nmi0 = s_nmi_requests;
     kbd_report(0, 0x44);
-    kbd_report(0x08, 0x3B, 0x44);
+    kbd_report(0x08, 0x3b, 0x44);
     CHECK_EQ(s_nmi_requests - nmi0, 0);
     CHECK(usb_map_key_mode() == KeyMode::Normal);
     kbd_report(0);
@@ -1656,7 +1656,7 @@ void report_map_error_tests() {
     desc[n++]  = 0x01; // Usage Page (Generic Desktop)
     desc[n++]  = 0x09;
     desc[n++]  = 0x02; // Usage (Mouse)
-    desc[n++]  = 0xA1;
+    desc[n++]  = 0xa1;
     desc[n++]  = 0x01; // Collection (Application)
     for (uint8_t id = 1; id <= kIds + 1u; ++id) {
         desc[n++] = 0x85;
@@ -1676,7 +1676,7 @@ void report_map_error_tests() {
         desc[n++] = 0x81;
         desc[n++] = 0x02; // Input (Data, Variable, Absolute)
     }
-    desc[n++] = 0xC0; // End Collection
+    desc[n++] = 0xc0; // End Collection
     CHECK(!report_map_build(desc, n, map));
     CHECK_EQ(report_map_last_error(), 7u); // HID_PARSE_InsufficientReportIDItems
     std::printf("  %u report numbers: code %u\n", kIds + 1u, report_map_last_error());
@@ -1686,7 +1686,7 @@ void report_map_error_tests() {
     const uint16_t ceiling = static_cast<uint16_t>(n - 1u - 16u);
     uint8_t ok16[512];
     std::memcpy(ok16, desc, ceiling);
-    ok16[ceiling] = 0xC0;
+    ok16[ceiling] = 0xc0;
     CHECK(report_map_build(ok16, static_cast<uint16_t>(ceiling + 1u), map));
     // Код 8 - HID_PARSE_NoUnfilteredReportItems: отбор разбирает
     // поле на месте и всегда отвечает "не класть", поэтому удачный разбор в
@@ -1761,7 +1761,7 @@ void keymap_sweep_tests() {
         kbd_report(0, static_cast<uint8_t>(code));
         bool any = false;
         for (uint32_t p = 0; p < 256; ++p) {
-            if (keyboard_page()[p] != 0xFF) any = true;
+            if (keyboard_page()[p] != 0xff) any = true;
         }
         if (any) {
             ++mapped;
@@ -1782,9 +1782,9 @@ void keymap_sweep_tests() {
     // Поимённо: A есть, F1 нет.
     const uint32_t before_a = usb_map_unmapped_presses();
     kbd_report(0, 0x04);
-    CHECK_EQ(keyboard_page()[0xFD], 0xFE);
+    CHECK_EQ(keyboard_page()[0xfd], 0xfe);
     CHECK_EQ(usb_map_unmapped_presses(), before_a);
-    kbd_report(0, 0x3A); // F1
+    kbd_report(0, 0x3a); // F1
     CHECK_EQ(usb_map_unmapped_presses(), before_a + 1u);
 
     // Обход мог взвести сигнальные клавиши: состояние снимается целиком.

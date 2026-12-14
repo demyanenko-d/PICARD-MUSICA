@@ -8,7 +8,8 @@
 namespace setup::pages {
 
 inline constexpr MenuItemDesc kMouseItems[] = {
-    SOUNDSINTH_BACK,
+    kBackItem,
+    kBlankItem,
     {T::Field, "USB_MOUSE", 0, "USB MOUSE", "USB MOUSE AS KEMPSTON MOUSE."},
     {T::Field, "MOUSE_SPEED", 0, "SPEED", "IN QUARTERS: 4 IS ONE TO ONE, 8 IS TWICE AS FAST."},
     {T::Field, "MOUSE_SWAP_BUTTONS", 0, "SWAP BUTTONS", "SWAP THE LEFT AND RIGHT BUTTONS."},

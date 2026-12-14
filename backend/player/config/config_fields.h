@@ -18,8 +18,8 @@
 
 namespace player::config {
 
-enum class Kind : uint8_t { Flag, Number, Media, Layout, Mod, DiskSys, Key, Rom, SdSpeed, AyStereo, AyEmulation, PsramClock, PsramRx, Dac };
-inline constexpr uint32_t kKindCount = 14;
+enum class Kind : uint8_t { Flag, Number, Media, Layout, Mod, DiskSys, Key, Rom, SdSpeed, AyStereo, AyEmulation, PsramClock, PsramRx, Dac, Count };
+inline constexpr uint32_t kKindCount = static_cast<uint32_t>(Kind::Count);
 
 // Именованные значения: одна таблица на разбор и на запись, поэтому
 // написанное платой она прочитает обратно.
@@ -28,30 +28,40 @@ struct Named {
     uint8_t value;
 };
 
+// Таблица имён 1:1 с перечислением: по имени на значение.
+template <class E, size_t N>
+constexpr bool names_cover(const Named (&)[N]) {
+    return N == static_cast<size_t>(E::Count);
+}
+
 inline constexpr Named kMediaNames[] = {
     {"NONE", static_cast<uint8_t>(Media::None)},
     {"SD", static_cast<uint8_t>(Media::Sd)},
     {"USB", static_cast<uint8_t>(Media::Usb)},
 };
+static_assert(names_cover<Media>(kMediaNames), "a name per medium");
 
 inline constexpr Named kLayoutNames[] = {
-    {"NONE", static_cast<uint8_t>(config::Layout::None)},
-    {"PICARD", static_cast<uint8_t>(config::Layout::Picard)},
+    {"NONE", static_cast<uint8_t>(Layout::None)},
+    {"PICARD", static_cast<uint8_t>(Layout::Picard)},
 };
+static_assert(names_cover<Layout>(kLayoutNames), "a name per layout");
 
 inline constexpr Named kDiskSysNames[] = {
-    {"NONE", static_cast<uint8_t>(config::DiskSys::None)},
-    {"DIVMMC", static_cast<uint8_t>(config::DiskSys::DivMmc)},
-    {"TRDOS", static_cast<uint8_t>(config::DiskSys::TrDos)},
-    {"TRDOS_EXT", static_cast<uint8_t>(config::DiskSys::TrDosExt)},
+    {"NONE", static_cast<uint8_t>(DiskSys::None)},
+    {"DIVMMC", static_cast<uint8_t>(DiskSys::DivMmc)},
+    {"TRDOS", static_cast<uint8_t>(DiskSys::TrDos)},
+    {"TRDOS_EXT", static_cast<uint8_t>(DiskSys::TrDosExt)},
 };
+static_assert(names_cover<DiskSys>(kDiskSysNames), "a name per disk system");
 
 // Имена в файле. В конфигураторе вместо SLOT1 и SLOT2 - имена зашитых файлов.
 inline constexpr Named kRomNames[] = {
-    {"BOARD", static_cast<uint8_t>(config::RomSource::Board)},
-    {"SLOT1", static_cast<uint8_t>(config::RomSource::Slot1)},
-    {"SLOT2", static_cast<uint8_t>(config::RomSource::Slot2)},
+    {"BOARD", static_cast<uint8_t>(RomSource::Board)},
+    {"SLOT1", static_cast<uint8_t>(RomSource::Slot1)},
+    {"SLOT2", static_cast<uint8_t>(RomSource::Slot2)},
 };
+static_assert(names_cover<RomSource>(kRomNames), "a name per ROM source");
 
 // Частота карты в МГц, номера - в kSdSpeedHz.
 inline constexpr Named kSdSpeedNames[] = {
@@ -69,32 +79,36 @@ inline constexpr Named kPsramRxNames[] = {
 static_assert(std::size(kPsramRxNames) == kPsramRxMax + 1u, "a name per PSRAM sample delay");
 
 inline constexpr Named kAyStereoNames[] = {
-    {"ACB", static_cast<uint8_t>(config::AyStereo::Acb)},
-    {"ABC", static_cast<uint8_t>(config::AyStereo::Abc)},
-    {"MONO", static_cast<uint8_t>(config::AyStereo::Mono)},
+    {"ACB", static_cast<uint8_t>(AyStereo::Acb)},
+    {"ABC", static_cast<uint8_t>(AyStereo::Abc)},
+    {"MONO", static_cast<uint8_t>(AyStereo::Mono)},
 };
+static_assert(names_cover<AyStereo>(kAyStereoNames), "a name per AY stereo layout");
 
 inline constexpr Named kDacNames[] = {
-    {"NONE", static_cast<uint8_t>(config::Dac::None)},
-    {"COVOX", static_cast<uint8_t>(config::Dac::Covox)},
-    {"SOUNDRIVE", static_cast<uint8_t>(config::Dac::Soundrive)},
-    {"COVOX+SD", static_cast<uint8_t>(config::Dac::Both)},
+    {"NONE", static_cast<uint8_t>(Dac::None)},
+    {"COVOX", static_cast<uint8_t>(Dac::Covox)},
+    {"SOUNDRIVE", static_cast<uint8_t>(Dac::Soundrive)},
+    {"COVOX+SD", static_cast<uint8_t>(Dac::Both)},
 };
+static_assert(names_cover<Dac>(kDacNames), "a name per DAC choice");
 
 // Пробелы в имени при разборе файла не значат: значение читается без них.
 inline constexpr Named kAyEmulationNames[] = {
-    {"NONE", static_cast<uint8_t>(config::AyEmulation::None)},
-    {"AY8910", static_cast<uint8_t>(config::AyEmulation::Ay8910)},
-    {"YM2149", static_cast<uint8_t>(config::AyEmulation::Ym2149)},
-    {"TS 2xYM2149", static_cast<uint8_t>(config::AyEmulation::TsYm2149)},
-    {"TSFM 2xYM2203", static_cast<uint8_t>(config::AyEmulation::TsfmYm2203)},
+    {"NONE", static_cast<uint8_t>(AyEmulation::None)},
+    {"AY8910", static_cast<uint8_t>(AyEmulation::Ay8910)},
+    {"YM2149", static_cast<uint8_t>(AyEmulation::Ym2149)},
+    {"TS 2xYM2149", static_cast<uint8_t>(AyEmulation::TsYm2149)},
+    {"TSFM 2xYM2203", static_cast<uint8_t>(AyEmulation::TsfmYm2203)},
 };
+static_assert(names_cover<AyEmulation>(kAyEmulationNames), "a name per AY emulation");
 
 inline constexpr Named kModNames[] = {
     {"NONE", static_cast<uint8_t>(ModRole::None)},
     {"CAPS", static_cast<uint8_t>(ModRole::CapsShift)},
     {"SYMBOL", static_cast<uint8_t>(ModRole::SymbolShift)},
 };
+static_assert(names_cover<ModRole>(kModNames), "a name per modifier role");
 
 // Клавиши, которые привязываются к действиям джойстика: коды HID от
 // kKeyCodeMin до kKeyCodeMax без Esc и забоя. NONE - клавиши нет.
@@ -176,8 +190,7 @@ inline constexpr KeyDesc kKeys[] = {
      "trigger on the DOS_N signal; TRDOS_EXT is the same for a machine with its own Beta Disk: DOS_N comes from the machine trigger, "
      "the board drives come on when an image is mounted and go off with Disable emulator in the image navigator (NMI) and a machine "
      "reset; the machine WD1793 still executes the write commands, so take the floppies out of the machine drives; allowed: NONE, "
-     "DIVMMC, TRDOS or "
-     "TRDOS_EXT",
+     "DIVMMC, TRDOS or TRDOS_EXT",
      "Memory and disks"},
     {"DIVMMC_CARD1", &Settings::divmmc_card1, Kind::Media, 0, 0,
      "DivMMC card 1 on ports E7h/EBh and where it takes its sectors from, with any DISKSYS; NONE turns it off; with DISKSYS=DIVMMC "
@@ -256,6 +269,8 @@ inline constexpr KeyDesc kKeys[] = {
 };
 
 inline constexpr uint32_t kKeyCount = std::size(kKeys);
+// Привязки клавиш джойстика пишутся в файл сразу за этим полем.
+inline constexpr uint8_t Settings::*kJoyKeysAfterField = &Settings::joy_8bit;
 
 // Поля привязок в странице конфигуратора идут за ключами таблицы: по
 // клавише действия на поле, действие за действием.

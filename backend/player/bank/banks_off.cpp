@@ -11,6 +11,6 @@ void banks_open(const uint8_t*, uint32_t) {
     debug_log("boot: no MIDI in this build, instrument banks are not opened\n");
 }
 
-void banks_set_service(void (*)()) {}
+void banks_set_service(util::ServiceFn, void*) {}
 
 } // namespace player::bank

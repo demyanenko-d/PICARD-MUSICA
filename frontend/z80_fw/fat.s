@@ -39,8 +39,33 @@
         .globl  fat_page_enter
         .globl  fat_page_leave
 
-;; Сколько отрезков держит страница: (16384 - 2 на заголовок) / 6.
-FAT_EXT_MAX .equ 2730
+        .include "fw_ports.inc"
+
+;; Сколько отрезков держит страница.
+FAT_EXT_MAX .equ (0x4000 - 2) / EXT_LEN
+
+;; Поля загрузочного сектора (BPB), MBR и записи каталога FAT.
+BPB_BPS     .equ 11      ; байт в секторе
+BPB_SPC     .equ 13      ; секторов в кластере
+BPB_RSVD    .equ 14      ; зарезервированных секторов
+BPB_NFATS   .equ 16      ; копий FAT
+BPB_FATSZ16 .equ 22
+BPB_FATSZ32 .equ 36
+BPB_ROOT    .equ 44      ; первый кластер корня FAT32
+MBR_SIG     .equ 510     ; 0x55 0xAA
+MBR_PART    .equ 0x1BE   ; таблица разделов
+PART_TYPE   .equ 4
+PART_LBA    .equ 8
+PART_LEN    .equ 16      ; запись раздела
+DE_LEN      .equ 32      ; запись каталога
+DE_ATTR     .equ 11
+DE_CLUS_HI  .equ 20
+DE_CLUS_LO  .equ 26
+DE_SIZE     .equ 28
+DE_DELETED  .equ 0xE5
+ATTR_LFN    .equ 0x0F
+LFN_CHKSUM  .equ 13      ; сумма имени 8.3 в записи длинного имени
+LFN_MAX     .equ 20      ; частей длинного имени
 
         .area   _DATA
 
@@ -50,9 +75,9 @@ _fat_sec_buf::                  ; рабочий сектор: BPB и катал
 ;; Отдельный буфер под сектор FAT: иначе обход цепочки затирал бы сектор
 ;; каталога, по которому идём. Кэшируется - в секторе 128 записей, почти
 ;; вся ходьба по цепочке обходится без карты.
-fat_fat_buf:     .ds  512
-fat_fat_lba:     .ds  4
-fat_fat_valid:   .ds  1
+fat_tab_buf:     .ds  512
+fat_tab_lba:     .ds  4
+fat_tab_valid:   .ds  1
 
 _fat_spc::       .ds  1         ; секторов в кластере
 _fat_spc_shift:: .ds  1         ; его же log2 - умножение делаем сдвигами
@@ -91,6 +116,9 @@ _fat_ent_attr::  .ds  1
 _fat_ent_clus::  .ds  4
 _fat_ent_size::  .ds  4
 _fat_ent_name::  .ds  261
+        .ifne   _fat_ent_name - _fat_ent_attr - FAT_ENT_HDR
+        .error  1       ; поля записи разошлись с FAT_ENT_HDR (fw_ports.inc)
+        .endif
 
 fat_lfn_sum:     .ds  1         ; контрольная сумма из записей имени
 fat_lfn_seq:     .ds  1         ; какую по счёту запись ждём (считаем вниз)
@@ -113,69 +141,69 @@ _fat_ext_overflow:: .ds  1      ; 1 - файл раздроблен сильне
 ;; значения по регистрам.
 
 ;; (HL) += (DE)
-fat_add32::
+m32_add::
         ld      b, #4
         or      a               ; сбросить перенос
-fat_add32_l:
+m32_add_l:
         ld      a, (de)
         adc     a, (hl)
         ld      (hl), a
         inc     hl
         inc     de
-        djnz    fat_add32_l
+        djnz    m32_add_l
         ret
 
 ;; (HL) -= 2: номер кластера отсчитывается от двух.
-sub32_2:
+m32_sub_a:
         ld      a, (hl)
         sub     #2
         ld      (hl), a
         inc     hl
         ret     nc              ; заёма нет - старшие байты не трогаем
         ld      b, #3
-sub32_2_borrow:
+m32_sub_a_l:
         ld      a, (hl)
         sbc     a, #0
         ld      (hl), a
         inc     hl
         ret     nc
-        djnz    sub32_2_borrow
+        djnz    m32_sub_a_l
         ret
 
 ;; (HL) <<= 1
-shl32:
+m32_shl:
         or      a
         ld      b, #4
-shl32_l:
+m32_shl_l:
         rl      (hl)
         inc     hl
-        djnz    shl32_l
+        djnz    m32_shl_l
         ret
 
 ;; Скопировать 4 байта из (DE) в (HL)
-fat_copy4::
+m32_copy::
         ld      b, #4
-fat_copy4_l:
+m32_copy_l:
         ld      a, (de)
         ld      (hl), a
         inc     hl
         inc     de
-        djnz    fat_copy4_l
+        djnz    m32_copy_l
         ret
 
 ;; Обнулить 4 байта по (HL).
-fat_zero4::
+m32_zero::
         xor     a
         ld      b, #4
-fat_zero4_l:
+m32_zero_l:
         ld      (hl), a
         inc     hl
-        djnz    fat_zero4_l
+        djnz    m32_zero_l
         ret
 
 ;; Вход: HL -> 32-битное число в памяти. Выход: DEHL = оно же - в том виде,
 ;; в каком его ждёт _sd_read_sector.
-fat_load_dehl::
+m32_load_dehl::
         inc     hl
         inc     hl
         inc     hl
@@ -190,15 +218,15 @@ fat_load_dehl::
         ret
 
 ;; (HL) <<= A, HL сохраняется. A = _fat_spc_shift - кластеры в секторы.
-fat_shl_n::
+m32_shl_n::
         or      a
         ret     z
-fat_shl_n_l:
+m32_shl_n_l:
         push    hl
-        call    shl32
+        call    m32_shl
         pop     hl
         dec     a
-        jr      nz, fat_shl_n_l
+        jr      nz, m32_shl_n_l
         ret
 
 ;; -- Монтирование --
@@ -208,9 +236,9 @@ fat_shl_n_l:
 _fat_mount::
         ;; Сектор FAT в кэше принадлежит прежнему тому.
         xor     a
-        ld      (fat_fat_valid), a
+        ld      (fat_tab_valid), a
         ld      hl, #fat_part_base
-        call    fat_zero4
+        call    m32_zero
 
         ld      de, #0
         ld      hl, #0
@@ -222,21 +250,21 @@ _fat_mount::
         jp      nc, fat_mount_parse
 
         ;; Не BPB - ищем таблицу разделов; без подписи 0x55AA её нет.
-        ld      a, (_fat_sec_buf + 510)
+        ld      a, (_fat_sec_buf + MBR_SIG)
         cp      #0x55
         jp      nz, fat_mount_fail
-        ld      a, (_fat_sec_buf + 511)
+        ld      a, (_fat_sec_buf + MBR_SIG + 1)
         cp      #0xAA
         jp      nz, fat_mount_fail
 
-        ld      hl, #_fat_sec_buf + 0x1BE
+        ld      hl, #_fat_sec_buf + MBR_PART
         ld      (fat_part_ptr), hl
         ld      a, #4
         ld      (fat_part_left), a
 
 fat_part_try:
         ld      hl, (fat_part_ptr)
-        ld      bc, #4
+        ld      bc, #PART_TYPE
         add     hl, bc
         ld      a, (hl)                 ; тип раздела
         or      a
@@ -244,11 +272,11 @@ fat_part_try:
 
         ;; Начальный сектор раздела лежит по +8, младшим байтом вперёд.
         ld      hl, (fat_part_ptr)
-        ld      bc, #8
+        ld      bc, #PART_LBA
         add     hl, bc
         ex      de, hl
         ld      hl, #fat_part_base
-        call    fat_copy4
+        call    m32_copy
 
         ld      a, (fat_part_base+0)
         ld      hl, #fat_part_base+1
@@ -260,7 +288,7 @@ fat_part_try:
         jr      z, fat_part_next        ; раздел с нулевого сектора не бывает
 
         ld      hl, #fat_part_base
-        call    fat_load_dehl
+        call    m32_load_dehl
         ld      ix, #_fat_sec_buf
         call    _sd_read_sector
         jr      c, fat_part_next
@@ -269,7 +297,7 @@ fat_part_try:
 
 fat_part_next:
         ld      hl, (fat_part_ptr)
-        ld      bc, #16
+        ld      bc, #PART_LEN
         add     hl, bc
         ld      (fat_part_ptr), hl
         ld      hl, #fat_part_left
@@ -284,7 +312,7 @@ fat_part_next:
 fat_mount_parse:
         ;; Секторов в кластере обязана быть степень двойки: умножаем
         ;; сдвигами. Заодно считаем log2.
-        ld      a, (_fat_sec_buf + 13)
+        ld      a, (_fat_sec_buf + BPB_SPC)
         ld      (_fat_spc), a
         ld      b, a
         dec     a
@@ -304,10 +332,10 @@ fat_spc_done:
 
         ;; fat_start = начало раздела + reserved
         ld      hl, #_fat_start
-        ld      a, (_fat_sec_buf + 14)
+        ld      a, (_fat_sec_buf + BPB_RSVD)
         ld      (hl), a
         inc     hl
-        ld      a, (_fat_sec_buf + 15)
+        ld      a, (_fat_sec_buf + BPB_RSVD + 1)
         ld      (hl), a
         inc     hl
         xor     a
@@ -319,28 +347,28 @@ fat_spc_done:
         ;; считается от fat_start.
         ld      hl, #_fat_start
         ld      de, #fat_part_base
-        call    fat_add32
+        call    m32_add
 
         ;; data_start = fat_start + num_fats * fat_size32
         ld      hl, #_fat_data_start
         ld      de, #_fat_start
-        call    fat_copy4
+        call    m32_copy
 
-        ld      a, (_fat_sec_buf + 16)  ; сколько копий FAT
+        ld      a, (_fat_sec_buf + BPB_NFATS)  ; сколько копий FAT
         or      a
         jp      z, fat_mount_fail
         ld      c, a
 fat_add_fat:
         ld      hl, #_fat_data_start
-        ld      de, #_fat_sec_buf + 36  ; FATsz32 лежит младшим байтом вперёд
-        call    fat_add32
+        ld      de, #_fat_sec_buf + BPB_FATSZ32  ; FATsz32 лежит младшим байтом вперёд
+        call    m32_add
         dec     c
         jr      nz, fat_add_fat
 
         ;; Корневой кластер.
         ld      hl, #_fat_root_clus
-        ld      de, #_fat_sec_buf + 44
-        call    fat_copy4
+        ld      de, #_fat_sec_buf + BPB_ROOT
+        call    m32_copy
 
         or      a                       ; CY=0
         ret
@@ -354,21 +382,21 @@ fat_mount_fail:
 ;; Проверяем четыре поля сразу: у таблицы разделов на этом месте начало
 ;; загрузочного кода, одно совпадение там набраться может, четыре - нет.
 fat_check_bpb:
-        ld      a, (_fat_sec_buf + 510)         ; подпись
+        ld      a, (_fat_sec_buf + MBR_SIG)         ; подпись
         cp      #0x55
         jr      nz, fat_bpb_no
-        ld      a, (_fat_sec_buf + 511)
+        ld      a, (_fat_sec_buf + MBR_SIG + 1)
         cp      #0xAA
         jr      nz, fat_bpb_no
 
-        ld      a, (_fat_sec_buf + 11)          ; байт на сектор = 512
+        ld      a, (_fat_sec_buf + BPB_BPS)          ; байт на сектор = 512
         or      a
         jr      nz, fat_bpb_no
-        ld      a, (_fat_sec_buf + 12)
+        ld      a, (_fat_sec_buf + BPB_BPS + 1)
         cp      #0x02
         jr      nz, fat_bpb_no
 
-        ld      a, (_fat_sec_buf + 13)          ; секторов в кластере
+        ld      a, (_fat_sec_buf + BPB_SPC)          ; секторов в кластере
         or      a
         jr      z, fat_bpb_no
         ld      b, a
@@ -376,20 +404,20 @@ fat_check_bpb:
         and     b
         jr      nz, fat_bpb_no                  ; обязана быть степень двойки
 
-        ld      a, (_fat_sec_buf + 16)          ; копий FAT
+        ld      a, (_fat_sec_buf + BPB_NFATS)          ; копий FAT
         or      a
         jr      z, fat_bpb_no
 
         ;; FATsz16 ноль: у FAT12/16 он не ноль, а на месте FATsz32 у них
         ;; номер диска и подпись 0x29.
-        ld      a, (_fat_sec_buf + 22)
-        ld      hl, #_fat_sec_buf + 23
+        ld      a, (_fat_sec_buf + BPB_FATSZ16)
+        ld      hl, #_fat_sec_buf + BPB_FATSZ16 + 1
         or      (hl)
         jr      nz, fat_bpb_no
 
         ;; FATsz32 не ноль.
-        ld      a, (_fat_sec_buf + 36)
-        ld      hl, #_fat_sec_buf + 37
+        ld      a, (_fat_sec_buf + BPB_FATSZ32)
+        ld      hl, #_fat_sec_buf + BPB_FATSZ32 + 1
         or      (hl)
         inc     hl
         or      (hl)
@@ -411,6 +439,7 @@ fat_bpb_no:
 _fat_clus_to_lba::
         ld      a, (_fat_spc_shift)
         ld      bc, #_fat_data_start
+        ;; переходим к fat_clus_to_lba_with ниже
 
 ;; То же с параметрами тома в регистрах: A - log2 секторов в кластере, BC -
 ;; где лежит номер первого сектора данных. Открытый файл помнит свои:
@@ -420,14 +449,14 @@ fat_clus_to_lba_with::
         push    af
         ld      hl, #_fat_lba
         ld      de, #_fat_clus
-        call    fat_copy4
+        call    m32_copy
         ld      hl, #_fat_lba
-        call    sub32_2
+        call    m32_sub_a
         pop     af
         ld      hl, #_fat_lba
-        call    fat_shl_n
+        call    m32_shl_n
         pop     de
-        jp      fat_add32
+        jp      m32_add
 
 ;; -- Следующий кластер цепочки --
 ;;
@@ -435,9 +464,10 @@ fat_clus_to_lba_with::
 ;; CY=1 - цепочка кончилась или карта не ответила (что именно, говорит
 ;; fat_io_err).
 _fat_next_clus::
-        call    fbe_load_fat
+        call    fat_entry_ptr
         jr      c, fnc_io_err
         ld      de, #_fat_clus
+        ;; переходим к fat_take_entry ниже
 
 ;; Запись FAT из (HL) в (DE). Старшие четыре бита в FAT32 зарезервированы
 ;; и гасятся, иначе сравнение с меткой конца не сойдётся.
@@ -480,7 +510,7 @@ fte_more:
 fnc_io_err:
         ld      a, #1
         ld      (fat_io_err), a
-        ret                     ; CY=1 от fbe_load_fat
+        ret                     ; CY=1 от fat_entry_ptr
 
 ;; -- Открыть каталог --
 ;;
@@ -488,25 +518,25 @@ fnc_io_err:
 _fat_dir_open::
         ld      hl, #fat_dir_clus
         ld      de, #_fat_clus
-        call    fat_copy4
+        call    m32_copy
         xor     a
         ld      (fat_dir_sec), a
         ld      (fat_lfn_ok), a
         ld      (fat_io_err), a
-        jp      fat_dir_load
+        jp      fat_dir_read_sec
 
 ;; То же для корня.
 _fat_dir_open_root::
         ld      hl, #_fat_clus
         ld      de, #_fat_root_clus
-        call    fat_copy4
+        call    m32_copy
         jp      _fat_dir_open
 
 ;; Прочитать текущий сектор каталога в _fat_sec_buf.
-fat_dir_load:
+fat_dir_read_sec:
         ld      hl, #_fat_clus
         ld      de, #fat_dir_clus
-        call    fat_copy4
+        call    m32_copy
         call    _fat_clus_to_lba
 
         ld      a, (fat_dir_sec)
@@ -521,21 +551,21 @@ fat_dir_load:
         ld      (hl), a
         ld      hl, #_fat_lba
         ld      de, #fat_tmp
-        call    fat_add32
+        call    m32_add
 
         ld      hl, #_fat_lba
-        call    fat_load_dehl
+        call    m32_load_dehl
         ld      ix, #_fat_sec_buf
         call    _sd_read_sector
-        jr      nc, fdl_ok
+        jr      nc, fdr_ok
         ld      a, #1
         ld      (fat_io_err), a
         scf
         ret
-fdl_ok:
+fdr_ok:
         ld      hl, #_fat_sec_buf
         ld      (fat_dir_ptr), hl
-        ld      a, #16          ; 512/32 записей в секторе
+        ld      a, #512 / DE_LEN   ; записей в секторе
         ld      (fat_dir_left), a
         or      a
         ret
@@ -550,19 +580,19 @@ fat_dir_advance:
         jr      z, fda_next_clus
         ld      a, b
         ld      (fat_dir_sec), a
-        jp      fat_dir_load
+        jp      fat_dir_read_sec
 fda_next_clus:
         ld      hl, #_fat_clus
         ld      de, #fat_dir_clus
-        call    fat_copy4
+        call    m32_copy
         call    _fat_next_clus
         ret     c               ; цепочка каталога кончилась
         ld      hl, #fat_dir_clus
         ld      de, #_fat_clus
-        call    fat_copy4
+        call    m32_copy
         xor     a
         ld      (fat_dir_sec), a
-        jp      fat_dir_load
+        jp      fat_dir_read_sec
 
 ;; -- Следующая запись каталога --
 ;;
@@ -596,17 +626,17 @@ fdn_have:
         ld      a, (hl)
         or      a
         jr      z, fdn_end      ; нулевой первый байт - дальше каталог пуст
-        cp      #0xE5
+        cp      #DE_DELETED
         jr      z, fdn_skip     ; стёртая запись
 
         push    hl
-        ld      bc, #11
+        ld      bc, #DE_ATTR
         add     hl, bc
         ld      a, (hl)
         pop     hl
-        cp      #0x0F
+        cp      #ATTR_LFN
         jr      z, fdn_lfn
-        and     #0x08
+        and     #ATTR_VOLUME
         jr      nz, fdn_skip    ; метка тома
         jp      fdn_short
 
@@ -629,7 +659,7 @@ fdn_io_err:
 ;; Сдвинуть указатель на следующую 32-байтную запись.
 fdn_step:
         ld      hl, (fat_dir_ptr)
-        ld      bc, #32
+        ld      bc, #DE_LEN
         add     hl, bc
         ld      (fat_dir_ptr), hl
         ret
@@ -648,7 +678,7 @@ fdn_lfn:
         ;; Начало нового имени.
         and     #0x3F
         jr      z, fl_bad       ; нулевого номера не бывает
-        cp      #21
+        cp      #LFN_MAX + 1
         jr      nc, fl_bad      ; длиннее предела формата
         ld      (fat_lfn_seq), a
 
@@ -658,7 +688,7 @@ fdn_lfn:
         ld      (hl), #0
 
         ld      hl, (fat_dir_ptr)
-        ld      bc, #13
+        ld      bc, #LFN_CHKSUM
         add     hl, bc
         ld      a, (hl)
         ld      (fat_lfn_sum), a
@@ -678,7 +708,7 @@ fl_cont:
         cp      b
         jr      nz, fl_bad
         ld      hl, (fat_dir_ptr)
-        ld      bc, #13
+        ld      bc, #LFN_CHKSUM
         add     hl, bc
         ld      a, (hl)
         ld      hl, #fat_lfn_sum
@@ -825,7 +855,7 @@ fs_short_name:
 
 fs_fields:
         ld      hl, (fat_dir_ptr)
-        ld      bc, #11
+        ld      bc, #DE_ATTR
         add     hl, bc
         ld      a, (hl)
         ld      (_fat_ent_attr), a
@@ -833,7 +863,7 @@ fs_fields:
         ;; Номер кластера собран из двух половин, лежащих врозь: младшая на
         ;; +26, старшая на +20.
         ld      hl, (fat_dir_ptr)
-        ld      bc, #26
+        ld      bc, #DE_CLUS_LO
         add     hl, bc
         ld      a, (hl)
         ld      (_fat_ent_clus+0), a
@@ -841,7 +871,7 @@ fs_fields:
         ld      a, (hl)
         ld      (_fat_ent_clus+1), a
         ld      hl, (fat_dir_ptr)
-        ld      bc, #20
+        ld      bc, #DE_CLUS_HI
         add     hl, bc
         ld      a, (hl)
         ld      (_fat_ent_clus+2), a
@@ -850,11 +880,11 @@ fs_fields:
         ld      (_fat_ent_clus+3), a
 
         ld      hl, (fat_dir_ptr)
-        ld      bc, #28
+        ld      bc, #DE_SIZE
         add     hl, bc
         ex      de, hl
         ld      hl, #_fat_ent_size
-        call    fat_copy4
+        call    m32_copy
 
         call    fdn_step
         ld      a, #1
@@ -884,9 +914,9 @@ fat_short_name:
         ld      bc, #8
         add     hl, bc
         ld      a, (hl)
-        cp      #0x20
+        cp      #'        ; пробел
         jr      z, fsn_done     ; расширения нет - и точки не надо
-        ld      a, #0x2E
+        ld      a, #'.
         ld      (de), a
         inc     de
         ld      b, #3
@@ -914,7 +944,7 @@ fsn_l:
 fsn_trim:
         dec     de
         ld      a, (de)
-        cp      #0x20
+        cp      #'        ; пробел
         jr      nz, fsn_keep
         djnz    fsn_trim
         pop     de              ; одни пробелы - вернуться в начало
@@ -948,7 +978,7 @@ _fat_build_extents::
         ld      hl, #0
         ld      (_fat_ext_count), hl
 
-        ld      hl, #0xC002
+        ld      hl, #EXT_FIRST
         ld      (fat_ext_ptr), hl
 
         ;; Пустой файл: кластера нет, отрезков ноль.
@@ -969,7 +999,7 @@ fbe_have:
         ;; Начать отрезок с _fat_clus.
         ld      hl, #fat_ext_first
         ld      de, #_fat_clus
-        call    fat_copy4
+        call    m32_copy
         ld      hl, #1
         ld      (fat_ext_run), hl
         call    fbe_set_expect
@@ -977,7 +1007,7 @@ fbe_have:
 fbe_sector:
         ;; Пересчитать адрес записи в FAT для текущего кластера. Сюда
         ;; попадаем только на разрыве отрезка или на границе сектора.
-        call    fbe_load_fat
+        call    fat_entry_ptr
         jp      c, fbe_io_err
 
         ;; Забрать в регистры то, с чем работает горячий цикл.
@@ -988,9 +1018,9 @@ fbe_sector:
 ;; -- Горячий цикл --
 ;;
 ;; Здесь тратится почти всё время открытия файла, поэтому всё, что нужно
-;; циклу, лежит в регистрах: HL - место в секторе FAT, DE:BC - номер
-;; кластера, при котором отрезок продолжается, IX - сколько кластеров в
-;; отрезке уже набралось.
+;; циклу, лежит в регистрах: HL - место в секторе FAT, BC:DE (B старший
+;; байт, E младший) - номер кластера, при котором отрезок продолжается,
+;; IX - сколько кластеров в отрезке уже набралось.
 ;;
 ;; Сравнение побайтовое, с выходом на первом несовпавшем: разбор причины
 ;; (конец цепочки или разрыв) стоит дорого, но случается раз на отрезок.
@@ -1023,14 +1053,14 @@ fbe_inner:
         inc     bc
 fbe_no_carry:
         ld      a, l
-        cp      #<(fat_fat_buf + 512)
+        cp      #<(fat_tab_buf + 512)
         jr      nz, fbe_inner
         ld      a, h
-        cp      #>(fat_fat_buf + 512)
+        cp      #>(fat_tab_buf + 512)
         jr      nz, fbe_inner
 
         ;; Сектор кончился - сложить регистры обратно и взять следующий.
-        call    fbe_spill
+        call    fbe_store_regs_set_clus
         jp      fbe_sector
 
 ;; Несовпадение. Отматываем HL на начало записи - каждая точка входа
@@ -1065,33 +1095,33 @@ fbe_last:
 ;;
 ;; Текущий кластер - это тот, которого мы ждали, минус один: пока отрезок
 ;; шёл, "ждём такой-то" уезжало на кластер вперёд вместе с указателем.
-fbe_spill:
+fbe_store_regs_set_clus:
         ld      (fat_ext_expect), de
         ld      (fat_ext_expect+2), bc
         ld      (fat_ext_run), ix
         push    hl
         ld      hl, #_fat_clus
         ld      de, #fat_ext_expect
-        call    fat_copy4
+        call    m32_copy
         ld      hl, #_fat_clus
-        call    fbe_dec32
+        call    m32_dec
         pop     hl
         ret
 
 ;; (HL) -= 1 для 32-битного числа.
-fbe_dec32:
+m32_dec:
         ld      a, (hl)
         sub     #1
         ld      (hl), a
         ret     nc
         ld      b, #3
-fbe_dec32_l:
+m32_dec_l:
         inc     hl
         ld      a, (hl)
         sbc     a, #0
         ld      (hl), a
         ret     nc
-        djnz    fbe_dec32_l
+        djnz    m32_dec_l
         ret
 
 fbe_done:
@@ -1111,7 +1141,7 @@ fbe_io_err:
 ;; прежнюю страницу.
 fbe_finish:
         ld      hl, (_fat_ext_count)
-        ld      (0xC000), hl
+        ld      (EXT_COUNT), hl
         jp      fat_page_leave
 
 ;; Закрыть текущий отрезок: дописать его в страницу. CY=1 - не влезло.
@@ -1126,7 +1156,7 @@ fbe_close:
 fbe_close_ok:
         ld      hl, (fat_ext_ptr)
         ld      de, #fat_ext_first
-        call    fat_copy4
+        call    m32_copy
         ld      de, (fat_ext_run)
         ld      (hl), e
         inc     hl
@@ -1144,12 +1174,12 @@ fbe_close_ok:
 fbe_set_expect:
         ld      hl, #fat_ext_expect
         ld      de, #_fat_clus
-        call    fat_copy4
+        call    m32_copy
         ld      hl, #fat_ext_expect
-        ;; переходим к inc32 ниже
+        ;; переходим к m32_inc ниже
 
 ;; (HL) += 1 для 32-битного числа.
-fbe_inc32:
+m32_inc:
         inc     (hl)
         ret     nz
         inc     hl
@@ -1167,7 +1197,7 @@ fbe_inc32:
 ;;
 ;; Общая у _fat_next_clus и построения отрезков. Сектор кэшируется: в нём
 ;; 128 записей, на сплошном файле сюда заходят раз на 128 кластеров.
-fbe_load_fat:
+fat_entry_ptr:
         ;; Сектор FAT = fat_start + clus/128. Делить семью сдвигами вправо
         ;; дорого, а clus>>7 - это (clus>>8)<<1 плюс седьмой бит младшего
         ;; байта: сдвиг всего один.
@@ -1183,7 +1213,7 @@ fbe_cp3:
         xor     a
         ld      (fat_tmp+3), a
         ld      hl, #fat_tmp
-        call    shl32
+        call    m32_shl
         ld      a, (_fat_clus)
         rlca
         jr      nc, fbe_no_bit
@@ -1192,13 +1222,13 @@ fbe_cp3:
 fbe_no_bit:
         ld      hl, #fat_tmp
         ld      de, #_fat_start
-        call    fat_add32
+        call    m32_add
 
-        ld      a, (fat_fat_valid)
+        ld      a, (fat_tab_valid)
         or      a
         jr      z, fbe_read
         ld      hl, #fat_tmp
-        ld      de, #fat_fat_lba
+        ld      de, #fat_tab_lba
         ld      b, #4
 fbe_same:
         ld      a, (de)
@@ -1209,18 +1239,18 @@ fbe_same:
         djnz    fbe_same
         jr      fbe_ptr
 fbe_read:
-        ld      hl, #fat_fat_lba
+        ld      hl, #fat_tab_lba
         ld      de, #fat_tmp
-        call    fat_copy4
+        call    m32_copy
         xor     a
-        ld      (fat_fat_valid), a
+        ld      (fat_tab_valid), a
         ld      hl, #fat_tmp
-        call    fat_load_dehl
-        ld      ix, #fat_fat_buf
+        call    m32_load_dehl
+        ld      ix, #fat_tab_buf
         call    _sd_read_sector
         ret     c
         ld      a, #1
-        ld      (fat_fat_valid), a
+        ld      (fat_tab_valid), a
 fbe_ptr:
         ld      a, (_fat_clus)
         and     #0x7F
@@ -1228,7 +1258,7 @@ fbe_ptr:
         ld      h, #0
         add     hl, hl
         add     hl, hl
-        ld      de, #fat_fat_buf
+        ld      de, #fat_tab_buf
         add     hl, de
         or      a
         ret
@@ -1237,11 +1267,11 @@ fbe_ptr:
 _fat_lower::
         cp      #0x80
         jr      nc, fat_lower_ru
-        cp      #0x41
+        cp      #'A
         ret     c
-        cp      #0x5B
+        cp      #'Z+1
         ret     nc
-        or      #0x20
+        or      #0x20           ; строчная - разряд 5
         ret
 fat_lower_ru:
         cp      #0xF0           ; Ё

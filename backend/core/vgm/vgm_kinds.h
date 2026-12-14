@@ -15,10 +15,6 @@
 
 namespace soundsinth::vgm {
 
-inline size_t up8(size_t n) {
-    return (n + 7u) & ~size_t{7};
-}
-
 // Длина команды журнала вместе с кодом; 0 - команда неизвестна или обрезана.
 // Коды 0x00-0x2F не заняты, VGMPlay пропускает их по байту; неизвестные
 // 0x60-0x9F обрывают журнал и у него.
@@ -35,73 +31,73 @@ auto visit(Chip kind, P* p, F&& f) {
         case Chip::Sn76489:
             break;
         case Chip::Ay8910:
-            return f(static_cast<Ay*>(p));
+            return f(static_cast<Ay8910Unit*>(p));
         case Chip::Saa1099:
-            return f(static_cast<Saa*>(p));
+            return f(static_cast<Saa1099Unit*>(p));
         case Chip::Scc:
-            return f(static_cast<Scc*>(p));
+            return f(static_cast<SccUnit*>(p));
         case Chip::Ym2203:
-            return f(static_cast<Opn*>(p));
+            return f(static_cast<Ym2203Unit*>(p));
         case Chip::Ym2610:
         case Chip::Ym2608:
-            return f(static_cast<Opnb*>(p));
+            return f(static_cast<Ym2610Unit*>(p));
         case Chip::Ym2612:
-            return f(static_cast<Opn2*>(p));
+            return f(static_cast<Ym2612Unit*>(p));
         case Chip::Ym2413:
-            return f(static_cast<Opll*>(p));
+            return f(static_cast<Ym2413Unit*>(p));
         case Chip::Ym2151:
-            return f(static_cast<Opm2151*>(p));
+            return f(static_cast<Ym2151Unit*>(p));
         case Chip::Opl2:
         case Chip::Opl3:
-            return f(static_cast<Opl*>(p));
+            return f(static_cast<Opl3Unit*>(p));
         case Chip::Y8950:
-            return f(static_cast<Y8950*>(p));
+            return f(static_cast<Y8950Unit*>(p));
         case Chip::NesApu:
-            return f(static_cast<Nes*>(p));
+            return f(static_cast<NesApuUnit*>(p));
         case Chip::Huc6280:
-            return f(static_cast<Huc*>(p));
+            return f(static_cast<Huc6280Unit*>(p));
         case Chip::Dmg:
-            return f(static_cast<Dmg*>(p));
+            return f(static_cast<DmgUnit*>(p));
         case Chip::Okim6295:
-            return f(static_cast<Oki*>(p));
+            return f(static_cast<Okim6295Unit*>(p));
         case Chip::Okim6258:
-            return f(static_cast<Oki6258*>(p));
+            return f(static_cast<Okim6258Unit*>(p));
         case Chip::K054539:
-            return f(static_cast<K539*>(p));
+            return f(static_cast<K054539Unit*>(p));
         case Chip::C140:
-            return f(static_cast<Namco140*>(p));
+            return f(static_cast<C140Unit*>(p));
         case Chip::X1010:
-            return f(static_cast<Seta*>(p));
+            return f(static_cast<X1010Unit*>(p));
         case Chip::Ga20:
-            return f(static_cast<Irem*>(p));
+            return f(static_cast<Ga20Unit*>(p));
         case Chip::K053260:
-            return f(static_cast<K260*>(p));
+            return f(static_cast<K053260Unit*>(p));
         case Chip::Vsu:
-            return f(static_cast<VirtualBoy*>(p));
+            return f(static_cast<VsuUnit*>(p));
         case Chip::WonderSwan:
-            return f(static_cast<Wonder*>(p));
+            return f(static_cast<WonderSwanUnit*>(p));
         case Chip::Rf5c68:
-            return f(static_cast<Ricoh68*>(p));
+            return f(static_cast<Rf5c68Unit*>(p));
         case Chip::Rf5c164:
-            return f(static_cast<Ricoh164*>(p));
+            return f(static_cast<Rf5c164Unit*>(p));
         case Chip::SegaPcm:
             return f(static_cast<SegaPcmUnit*>(p));
         case Chip::C352:
-            return f(static_cast<Namco352*>(p));
+            return f(static_cast<C352Unit*>(p));
         case Chip::MultiPcm:
-            return f(static_cast<SegaMulti*>(p));
+            return f(static_cast<MultiPcmUnit*>(p));
         case Chip::Ymz280b:
-            return f(static_cast<Pcmd8*>(p));
+            return f(static_cast<Ymz280bUnit*>(p));
         case Chip::Pokey:
-            return f(static_cast<Atari*>(p));
+            return f(static_cast<PokeyUnit*>(p));
         case Chip::Beeper:
-            return f(static_cast<Beep*>(p));
+            return f(static_cast<BeeperUnit*>(p));
         case Chip::SteDma:
-            return f(static_cast<SteDma*>(p));
+            return f(static_cast<SteDmaUnit*>(p));
         case Chip::PokeyHw:
-            return f(static_cast<AtariHw*>(p));
+            return f(static_cast<PokeyHwUnit*>(p));
     }
-    return f(static_cast<Sn*>(p));
+    return f(static_cast<Sn76489Unit*>(p));
 }
 template <class F>
 auto visit(Unit& u, F&& f) {

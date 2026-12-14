@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Экран TOOLS "GAMEPAD PROFILES": геймпады с шины, копия записи, редактор.
+#include "setup/tools/tool_pads.h"
+
 #include <cstring>
 
 #include "platform/mono_time.h"
 #include "platform/usb_host.h"
 
 #include "player/config/config_service.h"
-
-#include "setup/tools/tool_pads.h"
 
 namespace setup::tools {
 
@@ -71,9 +71,7 @@ void PadsTool::key(ToolScreen& scr, uint8_t k) {
 }
 
 void PadsTool::step(ToolScreen& scr) {
-    const uint32_t now = platform::mono_ms();
-    if (now - drawn_ms_ < kPadsRedrawMs) return;
-    drawn_ms_        = now;
+    if (!tool_due(drawn_ms_, kPadsRedrawMs)) return;
     const uint32_t n = live();
     if (!editor_.watch(live_, n)) return;
     // Кнопкой геймпада назначаются системная и сочетания.

@@ -54,7 +54,7 @@ struct Fixture {
 
     uint16_t add_constant_sample(int16_t value, uint32_t length) {
         std::vector<int16_t> native(length, value);
-        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, model::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
@@ -93,7 +93,7 @@ struct Fixture {
         }
         CHECK(packer.ok());
         const uint32_t offset = packer.finish(mem.psram);
-        CHECK(offset != memory::kPatternAllocFailed);
+        CHECK(offset != memory::kPsramAllocFailed);
 
         Pattern p;
         p.row_count     = row_count;

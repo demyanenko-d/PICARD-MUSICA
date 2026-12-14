@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Пул буферов вывода между задачей рендера и выводом звука.
+
 #include <atomic>
 #include <cstdint>
 
 #include "platform/os.h"
+
 #include "player/base/config.h"
 
 namespace player::audio {
@@ -26,8 +29,6 @@ public:
     BufferPool(const BufferPool&)            = delete;
     BufferPool& operator=(const BufferPool&) = delete;
 
-    uint32_t frames_per_buffer() const { return kFramesPerBuffer; }
-
     // --- Производитель: задача рендера ---
     int16_t* begin_write();       // ждёт свободный буфер
     void end_write(int16_t* buf); // ждёт места в очереди готовых
@@ -42,10 +43,10 @@ public:
     //
     // Живые источники машины дописывают готовый буфер задачей выше рендера и
     // кладут в слот у вывода: до звука два буфера, а не весь пул. Слот берёт
-    // буферы из того же пула. fn(ctx, buf, n): buf == nullptr - буфер ушёл
+    // буферы из того же пула. fn(user, buf, n): buf == nullptr - буфер ушёл
     // на вывод без неё, источникам только шаг на n кадров.
-    using Finish = void (*)(void* ctx, int16_t* buf, uint32_t n);
-    void start_finish(Finish fn, void* ctx);
+    using Finish = void (*)(void* user, int16_t* buf, uint32_t n);
+    void start_finish(Finish fn, void* user);
     // Буферов ушло на вывод без задачи живых источников.
     uint32_t finish_missed() const { return missed_.load(std::memory_order_relaxed); }
 
@@ -66,8 +67,8 @@ private:
     platform::Queue* rendered_queue_;
     platform::Queue* final_queue_;   // слот у вывода, один буфер
     platform::Semaphore* slot_free_; // вывод забрал из слота
-    Finish finish_    = nullptr;
-    void* finish_ctx_ = nullptr;
+    Finish finish_     = nullptr;
+    void* finish_user_ = nullptr;
     // Задача живых источников взяла буфер очереди готовых: брать мимо неё
     // нельзя - буферы ушли бы на вывод не по порядку.
     std::atomic<bool> holding_{false};

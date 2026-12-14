@@ -11,7 +11,10 @@ namespace soundsinth::chiptune {
 
 // Таблицы деревьев: на время распаковки, место даёт вызывающий.
 struct Lh5Work {
-    static constexpr uint32_t kCodes = 510, kTemp = 19, kOffsets = 14, kMaxBits = 24;
+    static constexpr uint32_t kCodes   = 510;
+    static constexpr uint32_t kTemp    = 19;
+    static constexpr uint32_t kOffsets = 14;
+    static constexpr uint32_t kMaxBits = 24;
     struct Tree {
         uint16_t count[kMaxBits + 1];
         uint16_t symbol[kCodes];

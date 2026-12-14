@@ -48,7 +48,7 @@ struct PoolSink {
 
 void pool_sink_task(void* arg) {
     PoolSink& s           = *static_cast<PoolSink*>(arg);
-    const uint32_t frames = s.pool->frames_per_buffer();
+    const uint32_t frames = player::audio::BufferPool::kFramesPerBuffer;
     while (!s.quit.load()) {
         taskENTER_CRITICAL();
         const int16_t* buf = s.pool->try_begin_read_from_isr();
@@ -156,7 +156,9 @@ void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPo
     }
     uint32_t foreign = 0;
     uint32_t bad     = 0;
-    if (pool_cycle(bus, pool, &wav, total_frames, 0, &foreign, engine) != kPoolBuffers && total_frames >= kPoolBuffers * pool.frames_per_buffer()) ++bad;
+    if (pool_cycle(bus, pool, &wav, total_frames, 0, &foreign, engine) != kPoolBuffers &&
+        total_frames >= kPoolBuffers * player::audio::BufferPool::kFramesPerBuffer)
+        ++bad;
     wav.close();
     std::printf("written %s (%u frames, %.2f s) through the pool\n", path, total_frames, static_cast<double>(total_frames) / kSampleRate);
 

@@ -17,7 +17,7 @@ namespace {
 void test_mode_c_three_samples() {
     std::printf("test_it_decompress_mode_c_three_samples\n");
 
-    const uint8_t bitstream[4] = {0x05, 0xF0, 0x35, 0x00};
+    const uint8_t bitstream[4] = {0x05, 0xf0, 0x35, 0x00};
     int16_t out[3]             = {};
     DecompressState state{};
     const uint32_t written = decompress_step(state, bitstream, sizeof(bitstream), 3, out);

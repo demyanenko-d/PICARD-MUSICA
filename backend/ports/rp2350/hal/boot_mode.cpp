@@ -5,6 +5,8 @@
 // Сторожевой scratch[0] занят счётчиком загрузок, тем, что печатает строка
 // "boot: reset".
 
+#include "platform/boot_mode.h"
+
 #include <cstring>
 
 #include "hardware/clocks.h"
@@ -21,22 +23,26 @@
 #include "pico/multicore.h"
 
 #include "platform/board_info.h"
-#include "platform/boot_mode.h"
 #include "platform/config_flash.h"
 #include "platform/log.h"
+#include "platform/mono_time.h"
 
-#include "bus.h" // PIN_BOOT_JUMPER
+#include "hostlink/bus.h" // kPinBootJumper
 #include "hal/boot_save.h"
+#include "hw_config.h"
 #include "psram/psram_driver.h"
 
 namespace {
 
 // Старшие три байта метки, младший - признаки.
-constexpr uint32_t kMagic            = 0x43464700u; // 'CFG' и байт под признаки
-constexpr uint32_t kMagicMask        = 0xffffff00u;
-constexpr uint32_t kFlagConfigurator = 1u << 0;
-constexpr uint32_t kFlagSaved        = 1u << 1;
-constexpr uint32_t kFlagDropGui      = 1u << 2;
+constexpr uint32_t kMagic                = 0x43464700u; // 'CFG' и байт под признаки
+constexpr uint32_t kMagicMask            = 0xffffff00u;
+constexpr uint32_t kFlagConfigurator     = 1u << 0;
+constexpr uint32_t kDoorbellMask         = 1u << 0; // звонок сохранения на Core0
+constexpr uint32_t kWatchdogEntryScratch = 4;       // scratch[4..7] - адрес входа watchdog_reboot
+constexpr uint8_t kJedecReadId           = 0x9f;
+constexpr uint32_t kFlagSaved            = 1u << 1;
+constexpr uint32_t kFlagDropGui          = 1u << 2;
 
 constexpr uint32_t kSlotFlags = 0;
 
@@ -104,7 +110,7 @@ int s_bell = -1;
     }
     powman_hw->scratch[kSlotFlags] = flags_of(job.req);
 
-    watchdog_hw->scratch[4] = 0; // без адреса входа: обычная загрузка с флеша
+    watchdog_hw->scratch[kWatchdogEntryScratch] = 0; // без адреса входа: обычная загрузка с флеша
     hw_set_bits(&psm_hw->wdsel, PSM_WDSEL_BITS & ~(PSM_WDSEL_ROSC_BITS | PSM_WDSEL_XOSC_BITS));
     hw_clear_bits(&psm_hw->frce_off, PSM_FRCE_OFF_PROC1_BITS);
     watchdog_hw->ctrl = WATCHDOG_CTRL_TRIGGER_BITS;
@@ -120,12 +126,12 @@ void bell_isr() {
 } // namespace
 
 void rp2350::hal::boot_save_init() {
-    s_bell = multicore_doorbell_claim_unused(1u << 0, false);
+    s_bell = multicore_doorbell_claim_unused(kDoorbellMask, false);
     if (s_bell < 0) return;
     const uint irq = multicore_doorbell_irq_num(static_cast<uint>(s_bell));
     irq_set_exclusive_handler(irq, bell_isr);
     // Выше порога FreeRTOS: критические секции планировщика его не держат.
-    irq_set_priority(irq, 0);
+    irq_set_priority(irq, rp2350::hostlink::kIrqPrioDoorbell);
     irq_set_enabled(irq, true);
 }
 
@@ -169,13 +175,13 @@ bool platform::boot_request_take(BootRequest& out) {
 }
 
 bool platform::boot_jumper_closed() {
-    gpio_init(rp2350::hostlink::PIN_BOOT_JUMPER);
-    gpio_set_dir(rp2350::hostlink::PIN_BOOT_JUMPER, GPIO_IN);
-    gpio_pull_up(rp2350::hostlink::PIN_BOOT_JUMPER);
+    gpio_init(rp2350::hostlink::kPinBootJumper);
+    gpio_set_dir(rp2350::hostlink::kPinBootJumper, GPIO_IN);
+    gpio_pull_up(rp2350::hostlink::kPinBootJumper);
     // Подтяжке нужно время поднять вход: ёмкость провода к перемычке на
     // порядок больше ёмкости вывода.
-    busy_wait_us(100);
-    const bool closed = !gpio_get(rp2350::hostlink::PIN_BOOT_JUMPER);
+    platform::busy_wait(100);
+    const bool closed = !gpio_get(rp2350::hostlink::kPinBootJumper);
     return closed;
 }
 
@@ -196,7 +202,7 @@ uint32_t s_flash_id = 0;
 } // namespace
 
 void platform::board_flash_id_read() {
-    const uint8_t tx[4] = {0x9f, 0, 0, 0};
+    const uint8_t tx[4] = {kJedecReadId, 0, 0, 0};
     uint8_t rx[4]       = {};
     const uint32_t mask = save_and_disable_interrupts();
     flash_do_cmd(tx, rx, sizeof(tx));

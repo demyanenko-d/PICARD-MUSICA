@@ -18,7 +18,7 @@ struct AyRomWriter {
 
     void select(uint8_t reg) { w.push_back(static_cast<uint16_t>(soundsinth::midi::kAyWriteSelect | reg)); }
     void data(uint8_t v) { w.push_back(v); }
-    void bit(bool one) { data(one ? 0xFEu : 0xFAu); }
+    void bit(bool one) { data(one ? 0xfeu : 0xfau); }
     void byte(uint8_t b) {
         bit(false);
         for (int i = 0; i < 8; ++i)

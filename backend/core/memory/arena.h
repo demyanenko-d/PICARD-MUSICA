@@ -8,16 +8,15 @@
 #include <cstdint>
 #include <new>
 
+#include "util/align.h"
+
 namespace soundsinth::memory {
 
 // Смещение выравнивается от базы, поэтому база выровнена не хуже любого
 // типа, который кладут в арену.
 inline constexpr size_t kArenaBaseAlign = alignof(std::max_align_t);
 
-// Вверх до кратного a; a - степень двойки.
-inline constexpr uint32_t align_up(uint32_t v, uint32_t a) {
-    return (v + a - 1u) & ~(a - 1u);
-}
+using util::align_up;
 
 struct Arena {
     uint8_t* base   = nullptr;

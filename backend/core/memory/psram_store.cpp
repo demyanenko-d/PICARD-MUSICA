@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "core/memory/psram_store.h"
 
+#include <cinttypes>
 #include <cstring>
 
+#include "platform/log.h"
 #include "platform/memory.h"
 
 #include "core/memory/arena.h"
@@ -18,10 +20,10 @@ void take_track_block(PsramStore& store) {
     // ужатии хранилища под таблицы банка: кэш носителей взят при старте и
     // лежит с краю, трек его не касается.
     psram_alloc_release_track(store.alloc, pages);
-    store.track               = psram_alloc(store.alloc, psram_alloc_largest_run(store.alloc));
-    store.pattern_bump_offset = 0;
-    store.temp_floor          = store.track.bytes();
-    store.free_list_broken    = false;
+    store.track            = psram_alloc(store.alloc, psram_alloc_largest_run(store.alloc));
+    store.track_data_end   = 0;
+    store.temp_floor       = store.track.bytes();
+    store.double_free_base = store.alloc.double_free;
 }
 } // namespace
 
@@ -54,9 +56,9 @@ void poison_words(uint8_t* base, size_t bytes) {
 void psram_poison_track(PsramStore& store) {
     // Данные трека - только занятая часть, остальное и так не читалось;
     // страницы сэмплов - до высшей точки, выше неё трек ничего не брал.
-    poison_words(store.base + psram_track_byte_base(store), store.pattern_bump_offset);
+    poison_words(store.base + psram_track_byte_base(store), store.track_data_end);
     const uint32_t high = static_cast<uint32_t>(store.alloc.high_water) * kPsramPageBytes;
-    const uint32_t from = psram_track_byte_base(store) + store.pattern_bump_offset;
+    const uint32_t from = psram_track_byte_base(store) + store.track_data_end;
     if (high > from) std::memset(store.base + from, 0xefu, high - from);
 }
 
@@ -67,14 +69,14 @@ void psram_reset_track(PsramStore& store) {
 uint32_t psram_free_list_length(const PsramStore& store) {
     uint32_t n = 0;
     for (uint16_t p = 0; p < store.alloc.page_count; ++p) {
-        if ((store.alloc.busy[p >> 5] & (1u << (p & 31u))) == 0u) ++n;
+        if (!psram_alloc_page_busy(store.alloc, p)) ++n;
     }
     return n;
 }
 
-uint32_t psram_freeze_pattern_zone(PsramStore& store) {
+uint32_t psram_freeze_track_data(PsramStore& store) {
     // Вверх до страницы: хвост блока раздаётся страницами.
-    const uint32_t kept = align_up(store.pattern_bump_offset, kPsramPageBytes) / kPsramPageBytes;
+    const uint32_t kept = psram_pages_for(store.track_data_end);
 #if !PICO_ON_DEVICE
     // На ПК отдаваемое временное заливается: читатель временного после
     // заморозки (карты конвертера .mid под сэмплами) иначе ловится только
@@ -85,20 +87,16 @@ uint32_t psram_freeze_pattern_zone(PsramStore& store) {
 #endif
     psram_alloc_shrink(store.alloc, store.track, static_cast<uint16_t>(kept));
     store.temp_floor = store.track.bytes(); // временное загрузчика - сэмплам
-    return psram_alloc_free_pages(store.alloc);
+    return store.alloc.free_pages;
 }
 
 PsramBlock psram_take_kept(PsramStore& store, uint32_t bytes) {
     if (bytes == 0) return PsramBlock{};
-    const uint16_t pages = static_cast<uint16_t>(align_up(bytes, kPsramPageBytes) / kPsramPageBytes);
     // Блок трека отпускается на время просьбы: иначе он занимает всё, и
     // постоянному места нет. Взятое ляжет с краю - распределитель отдаёт
     // первый подходящий прогон, - и середину чипа не разрежет.
     psram_alloc_free(store.alloc, store.track);
-    PsramBlock b = psram_alloc(store.alloc, pages);
-    if (b.valid() && !psram_alloc_keep(store.alloc, b)) {
-        psram_alloc_free(store.alloc, b); // список отметок полон - не держать втихую
-    }
+    const PsramBlock b = psram_take_kept_from_free(store, bytes);
     take_track_block(store);
     return b;
 }
@@ -108,10 +106,14 @@ uint8_t* psram_take_permanent(PsramStore& store, uint32_t bytes) {
     return b.valid() ? psram_block_ptr(store, b) : nullptr;
 }
 
-PsramBlock psram_alloc_kept(PsramStore& store, uint32_t bytes) {
+PsramBlock psram_take_kept_from_free(PsramStore& store, uint32_t bytes) {
     if (bytes == 0) return PsramBlock{};
-    PsramBlock b = psram_alloc(store.alloc, static_cast<uint16_t>(align_up(bytes, kPsramPageBytes) / kPsramPageBytes));
-    if (b.valid() && !psram_alloc_keep(store.alloc, b)) psram_alloc_free(store.alloc, b);
+    PsramBlock b = psram_alloc(store.alloc, static_cast<uint16_t>(psram_pages_for(bytes)));
+    if (b.valid() && !psram_alloc_keep(store.alloc, b)) {
+        // Список отметок полон: блок не держится - и об этом строка журнала.
+        debug_logf("psram: keep list full (%" PRIu32 " marks), %" PRIu32 " B not kept\n", kPsramKeepBlocks, bytes);
+        psram_alloc_free(store.alloc, b);
+    }
     return b;
 }
 
@@ -119,56 +121,48 @@ void psram_shrink_kept(PsramStore& store, PsramBlock& block, uint32_t bytes) {
     // Ноль - снять и отметку: psram_alloc_shrink освободил бы страницы, а
     // отметка осталась бы на них.
     if (bytes == 0) return psram_drop_kept(store, block);
-    psram_alloc_shrink(store.alloc, block, static_cast<uint16_t>(align_up(bytes, kPsramPageBytes) / kPsramPageBytes));
-}
-
-void psram_drop_kept(PsramStore& store, PsramBlock& block) {
-    psram_alloc_drop_kept(store.alloc, block);
+    psram_alloc_shrink(store.alloc, block, static_cast<uint16_t>(psram_pages_for(bytes)));
 }
 
 uint32_t psram_unkept_bytes(const PsramStore& store) {
-    uint32_t pages = store.alloc.page_count;
-    for (const PsramBlock& b : store.alloc.keep) {
-        pages -= b.pages;
-    }
-    return pages * kPsramPageBytes;
+    return (store.alloc.page_count - psram_kept_pages(store.alloc)) * kPsramPageBytes;
 }
 
 void psram_reserve_track_bytes(PsramStore& store, uint32_t bytes) {
-    const uint32_t pages = align_up(bytes, kPsramPageBytes) / kPsramPageBytes;
+    const uint32_t pages = psram_pages_for(bytes);
     if (pages >= store.track.pages) return;
     psram_alloc_shrink(store.alloc, store.track, static_cast<uint16_t>(pages));
     store.temp_floor = store.track.bytes();
 }
 
-uint32_t psram_pattern_alloc(PsramStore& store, uint32_t size) {
+uint32_t psram_track_alloc(PsramStore& store, uint32_t size) {
     // На 4: структуры с uint32_t компилятор копирует через LDRD, а LDRD по
     // невыровненному адресу на Cortex-M33 - HardFault (на x86 проходит молча).
     // Блок и смещение кратны 4: size влезает - влезает и округлённый.
     const uint32_t limit = store.temp_floor;
-    if (store.pattern_bump_offset > limit || size > limit - store.pattern_bump_offset) return kPatternAllocFailed;
-    const uint32_t aligned     = align_up(size, 4u);
-    const uint32_t offset      = store.pattern_bump_offset;
-    store.pattern_bump_offset += aligned;
+    if (store.track_data_end > limit || size > limit - store.track_data_end) return kPsramAllocFailed;
+    const uint32_t aligned  = align_up(size, 4u);
+    const uint32_t offset   = store.track_data_end;
+    store.track_data_end   += aligned;
     return offset;
 }
 
 uint32_t psram_temp_alloc(PsramStore& store, uint32_t size) {
     // На 8: в событиях и картах uint32_t, копии через LDRD.
     const uint32_t aligned = align_up(size, 8u);
-    if (aligned < size || aligned > store.temp_floor) return kPatternAllocFailed;
-    const uint32_t floor = (store.temp_floor - aligned) & ~7u;
-    if (floor < store.pattern_bump_offset) return kPatternAllocFailed;
+    if (aligned < size || aligned > store.temp_floor) return kPsramAllocFailed;
+    const uint32_t floor = store.temp_floor - aligned; // кратно 8: граница и блок кратны 8
+    if (floor < store.track_data_end) return kPsramAllocFailed;
     store.temp_floor = floor;
     return floor;
 }
 
-uint16_t psram_alloc_page(PsramStore& store) {
+uint16_t psram_take_page(PsramStore& store) {
     PsramBlock page = psram_alloc(store.alloc, 1);
-    if (!page.valid() && store.temp_floor == store.track.bytes()) {
+    if (!page.valid() && psram_temp_empty(store)) {
         // Блок трека не усечён, а временного в нём нет: заморозить сейчас.
         // Загрузчик морозит сам - его временное живо до конца разбора.
-        (void)psram_freeze_pattern_zone(store);
+        (void)psram_freeze_track_data(store);
         page = psram_alloc(store.alloc, 1);
     }
     return page.valid() ? page.first : kPageChainEnd;
@@ -185,7 +179,6 @@ void psram_free_chain(PsramStore& store, uint16_t first_page) {
         store.page_next[page] = kPageChainEnd;
         page                  = next;
     }
-    if (store.alloc.double_free != 0) store.free_list_broken = true;
 }
 
 } // namespace soundsinth::memory

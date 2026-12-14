@@ -43,7 +43,7 @@ Pattern build_pattern(memory::PsramStore& psram, uint8_t* scratch, uint32_t scra
     }
     CHECK(packer.ok());
     const uint32_t offset = packer.finish(psram);
-    CHECK(offset != memory::kPatternAllocFailed);
+    CHECK(offset != memory::kPsramAllocFailed);
 
     Pattern p;
     p.row_count     = row_count;
@@ -495,7 +495,7 @@ void test_init_header_channel_state_under_row0_effects() {
     PatternCell volcol_pan  = make_cell();
     volcol_pan.volume.type  = soundsinth::model::VolumeColumnType::SetPanning;
     volcol_pan.volume.param = 56;
-    f.add_pattern({{make_cell(Effect::SetChannelVolume, 40), make_cell(Effect::SetPanning, 0xC0), make_cell(), volcol_pan}}, 4);
+    f.add_pattern({{make_cell(Effect::SetChannelVolume, 40), make_cell(Effect::SetPanning, 0xc0), make_cell(), volcol_pan}}, 4);
     f.order = {0};
     f.finalize(4);
     for (uint8_t c = 0; c < 4; ++c) {
@@ -788,7 +788,7 @@ void test_order_skip_bad_index_and_jump_past_end() {
 void test_zero_speed_and_low_tempo_ignored() {
     std::printf("test_sequencer_zero_speed_and_low_tempo_ignored\n");
     Fixture f;
-    f.add_pattern({{make_cell(Effect::SetSpeed, 0), make_cell(Effect::SetTempo, 0x1F)}}, 2);
+    f.add_pattern({{make_cell(Effect::SetSpeed, 0), make_cell(Effect::SetTempo, 0x1f)}}, 2);
     f.order = {0};
     f.finalize(2);
     f.song.default_speed = 4;

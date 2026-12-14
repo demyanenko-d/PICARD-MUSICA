@@ -3,10 +3,10 @@
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
+#include "util/saturate.h"
 
 #include "core/config.h"
 #include "core/audio/sound_source.h"
-#include "core/saturate.h"
 
 namespace soundsinth::engine {
 namespace {
@@ -90,7 +90,7 @@ SOUNDSINTH_ALWAYS_INLINE int32_t allpass_step(Reverb& rv, uint32_t a, int32_t si
     int16_t* line     = rv.lines + kLayout.allpass_off[a];
     uint32_t pos      = rv.allpass_pos[a];
     const int32_t buf = line[pos];
-    line[pos]         = static_cast<int16_t>(sat_s16(sig + mul_q15(buf, kAllpassGain)));
+    line[pos]         = static_cast<int16_t>(util::sat_s16(sig + mul_q15(buf, kAllpassGain)));
     if (++pos >= kLayout.allpass_len[a]) pos = 0;
     rv.allpass_pos[a] = static_cast<uint16_t>(pos);
     return buf - sig;
@@ -123,7 +123,7 @@ void SOUNDSINTH_HOT_PATH(reverb_process)(Reverb& rv, const int32_t* bus, int32_t
             int16_t* line     = rv.lines + kLayout.comb_off[c];
             uint32_t pos      = rv.comb_pos[c];
             const int32_t out = line[pos];
-            line[pos]         = static_cast<int16_t>(sat_s16(in + mul_q15(out, feedback)));
+            line[pos]         = static_cast<int16_t>(util::sat_s16(in + mul_q15(out, feedback)));
             if (++pos >= kLayout.comb_len[c]) pos = 0;
             rv.comb_pos[c]  = static_cast<uint16_t>(pos);
             acc            += out;

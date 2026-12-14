@@ -166,24 +166,6 @@ void bus_done(void);
 /** Не смогли прочитать - пусть плата запросит то же окно заново. */
 void bus_nak(void);
 
-/* -- Трассировка -- */
-/*
- * Номер точки и два числа уходят плате, она печатает их в свой UART.
- * -DBUS_TRACE=0 убирает и вызовы, и тело. Аргументы при этом не
- * вычисляются - побочных действий в них быть не должно.
- */
-#define TRACE_ENTER        1
-#define TRACE_PINGED       2
-#define TRACE_SESSION      3
-#define TRACE_LOADED       4
-#define TRACE_WAIT_KEYS    5
-#define TRACE_KEYS_FREE    6
-#define TRACE_LOOP         7
-#define TRACE_PULSE        8
-#define TRACE_HALT         9
-#define TRACE_LOOP_END    10
-#define TRACE_EXIT        11
-
 /* Управление воспроизведением. Обмен не меняет: плата копит запрос и
    разбирает его в своём цикле, а свой кадр, ждавший подтверждения,
    выставляет заново. Перемотка есть у всего, кроме живого MIDI; смотреть
@@ -197,6 +179,12 @@ void bus_nak(void);
 #define BUS_VOLUME_AUTO    0x08
 void bus_transport(u8 op);
 
+/* -- Трассировка -- */
+/*
+ * Номер точки и два числа уходят плате, она печатает их в свой UART.
+ * -DBUS_TRACE=0 убирает и вызовы, и тело. Аргументы при этом не
+ * вычисляются - побочных действий в них быть не должно.
+ */
 #ifndef BUS_TRACE
 #define BUS_TRACE 1
 #endif

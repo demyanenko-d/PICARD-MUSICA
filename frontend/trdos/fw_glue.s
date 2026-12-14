@@ -37,7 +37,7 @@
         .globl  _fat_clus_to_lba
         .globl  _fat_lba
         .globl  _sd_read_sector
-        .globl  fat_copy4
+        .globl  m32_copy
 
         .area   _CODE
 
@@ -80,13 +80,7 @@ _fw_dir_open_root::
 _fw_dir_open_ent::
         ld      hl, #_fat_clus
         ld      de, #_fat_ent_clus
-        ld      b, #4
-fw_g_c4:
-        ld      a, (de)
-        ld      (hl), a
-        inc     hl
-        inc     de
-        djnz    fw_g_c4
+        call    m32_copy
         push    ix
         call    _fat_dir_open
         pop     ix
@@ -125,7 +119,7 @@ _fw_clus_read::
         push    af
         ld      hl, #_fat_clus
         ld      de, #_fat_ent_clus
-        call    fat_copy4
+        call    m32_copy
         call    _fat_clus_to_lba
         pop     af
         ld      hl, (_fat_lba)

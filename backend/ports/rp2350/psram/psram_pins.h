@@ -10,10 +10,11 @@
 
 namespace rp2350::psram {
 
-inline constexpr uint kCsGpio = PICO_PSRAM_CS_PIN; // GPIO0 -> GPIO_FUNC_XIP_CS1
-
 // Окно M1 (CS1) - 16 МБ выше флеша, кэшируемый write-back алиас.
 inline constexpr uintptr_t kXipBase = XIP_BASE + 0x01000000u;
 inline constexpr size_t kSizeBytes  = PICO_PSRAM_SIZE_BYTES;
+// Тот же PSRAM мимо кэша: алиас XIP_NOCACHE_NOALLOC окна XIP.
+inline constexpr uintptr_t kXipNocacheOffset = XIP_NOCACHE_NOALLOC_BASE - XIP_BASE;
+inline constexpr uintptr_t kXipNocacheBase   = kXipBase + kXipNocacheOffset;
 
 } // namespace rp2350::psram

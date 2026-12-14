@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "util/single_writer.h"
 namespace machine {
 
 // Сбросов машины с загрузки, при любой настройке. Ожидание окна загрузки
@@ -15,7 +16,7 @@ namespace machine {
 extern std::atomic<uint32_t> g_machine_resets;
 
 inline void note_machine_reset() {
-    g_machine_resets.store(g_machine_resets.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
+    util::single_writer_add(g_machine_resets, 1u);
 }
 
 // Остановить музыку, играющую без хоста: сброс машины (по настройке

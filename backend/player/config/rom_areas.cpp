@@ -76,7 +76,7 @@ void copy_name(char* dst, const char* src) {
 bool apply_area(RomArea a, const Record& want, uint8_t* sector) {
     const uint8_t* const src = s_stage + stage_offset(a);
     if (util::crc32_update(util::kCrc32Init, src, rom_area_bytes(a)) != want.crc) {
-        platform::debug_logf("boot: %s: the staged image is damaged, not written\n", kTitles[idx(a)]);
+        debug_logf("boot: %s: the staged image is damaged, not written\n", kTitles[idx(a)]);
         return false;
     }
     const uint8_t* const flash = platform::rom_area_view(a);
@@ -93,7 +93,7 @@ bool apply_area(RomArea a, const Record& want, uint8_t* sector) {
         std::memcpy(sector + idx(a) * sizeof(Record), &want, sizeof(Record));
         ok = platform::rom_index_write(sector);
     }
-    platform::debug_logf("boot: %s: %s, sectors rewritten %u%s\n", kTitles[idx(a)], want.name, static_cast<unsigned>(written), ok ? "" : ", FAILED");
+    debug_logf("boot: %s: %s, sectors rewritten %u%s\n", kTitles[idx(a)], want.name, static_cast<unsigned>(written), ok ? "" : ", FAILED");
     return ok;
 }
 

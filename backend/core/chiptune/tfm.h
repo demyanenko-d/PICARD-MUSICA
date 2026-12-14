@@ -37,7 +37,7 @@ public:
     TfmText text() const { return text_; }
 
 private:
-    uint8_t byte(uint32_t at) const { return at < size_ ? data_[at] : 0xFBu; }
+    uint8_t byte(uint32_t at) const { return at < size_ ? data_[at] : 0xfbu; }
     // Начало записей кадра после маркера в at; пустые кадры группы 0xFE - в pending_.
     uint32_t after_marker(uint32_t at);
 
@@ -88,8 +88,7 @@ private:
         uint32_t size = 0; // кадров в канале (до 0x7F)
     };
 
-    uint8_t byte(uint32_t at) const { return at < size_ ? data_[at] : 0x7Fu; }
-    uint32_t data_at(const State& s, uint32_t at, int32_t offset) const;
+    uint8_t byte(uint32_t at) const { return at < size_ ? data_[at] : 0x7fu; }
     uint32_t frame_data(uint32_t at, uint32_t c, State& s, const TfmSink* sink) const;
     // Кадр канала c; sink == nullptr - только счёт кадров.
     void channel_frame(uint32_t c, Chan& ch, const TfmSink* sink);

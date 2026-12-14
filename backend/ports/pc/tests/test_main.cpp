@@ -55,6 +55,7 @@ void run_mp3_tests();
 void run_test_tone_tests();
 void run_pad_layout_tests();
 void run_chiptune_tests();
+void run_z80_tests();
 void run_inflate_tests();
 void run_log_history_tests();
 void run_ay_midi_tests();
@@ -131,6 +132,7 @@ int main() {
     run_test_tone_tests();
     run_pad_layout_tests();
     run_chiptune_tests();
+    run_z80_tests();
     run_inflate_tests();
     run_log_history_tests();
     run_ay_midi_tests();

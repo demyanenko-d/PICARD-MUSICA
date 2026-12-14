@@ -35,24 +35,14 @@ void CardInfoTool::facts() {
     f.sectors            = sd.sector_count;
     f.cid_valid          = sd.cid_valid;
     std::memcpy(f.cid, sd.cid, sizeof(f.cid));
-    VolumeFacts& v = vol_;
-    v              = VolumeFacts{};
-    storage::FatVolume fv;
-    if (f.present && storage::fat_volume_open(storage::storage_tool_io(hal::Medium::Card), b_.sector, fv)) {
-        v.valid         = true;
-        v.fat_bits      = fv.fat_bits;
-        v.cluster_bytes = fv.cluster_bytes;
-        v.clusters      = fv.clusters;
-        v.fsinfo_free   = fv.fsinfo_free;
-        std::memcpy(v.label, fv.label, sizeof(v.label));
-    }
+    vol_valid_ = f.present && storage::fat_volume_open(storage::storage_tool_io(hal::Medium::Card), b_.sector, vol_);
 }
 
 void CardInfoTool::show(ToolScreen& scr) {
     scr.state(test_.running() ? ToolState::Busy : ToolState::Ready);
     scr.clear();
     test_.render(scr);
-    if (!test_.running()) tool_render_card(scr, 3, card_, vol_);
+    if (!test_.running()) tool_render_card(scr, 3, card_, vol_valid_ ? &vol_ : nullptr);
     scr.hint("EVERY STEP GOES TO THE LOG.\nFREE SPACE IS FROM FSINFO.", kToolCyan);
     scr.put(kToolHintLine + 2, test_.running() ? "" : "ENTER: SAVE LOG. SPACE: RUN.", kToolCyan);
 }
@@ -66,7 +56,7 @@ void CardInfoTool::open(ToolScreen& scr) {
 void CardInfoTool::stop() {
     if (!test_.running()) return;
     test_.stop();
-    sd_speed_restore();
+    tool_sd_clock_restore();
     debug_log("cardtest: stopped by the user\n");
 }
 
@@ -78,7 +68,7 @@ void CardInfoTool::key(ToolScreen& scr, uint8_t k) {
         return;
     } else if (k == kToolKeyEnter) {
         test_.save(b_.usb_fs, b_.file);
-    } else if (k == ' ') {
+    } else if (k == kToolKeySpace) {
         test_.start();
     } else {
         return;
@@ -95,6 +85,7 @@ void CardInfoTool::step(ToolScreen& scr) {
 }
 
 void BoardInfoTool::open(ToolScreen& scr) {
+    drawn_ms_                   = platform::mono_ms();
     const platform::BoardInfo b = platform::board_info();
     BoardFacts f{};
     f.version       = SOUNDSINTH_VERSION_STR;
@@ -109,20 +100,23 @@ void BoardInfoTool::open(ToolScreen& scr) {
     tool_render_board(scr, f);
 }
 
-bool BoardInfoTool::redraw(ToolScreen& scr) {
+void BoardInfoTool::step(ToolScreen& scr) {
+    if (!tool_due(drawn_ms_, 1000)) return;
     open(scr);
-    return true;
+    scr.publish();
 }
 
 void UsbInfoTool::open(ToolScreen& scr) {
+    drawn_ms_ = platform::mono_ms();
     platform::UsbDevice dev[kUsbShownMax];
     const uint32_t n = platform::usb_host_devices(dev, kUsbShownMax);
     tool_render_usb(scr, dev, n);
 }
 
-bool UsbInfoTool::redraw(ToolScreen& scr) {
+void UsbInfoTool::step(ToolScreen& scr) {
+    if (!tool_due(drawn_ms_, 1000)) return;
     open(scr);
-    return true;
+    scr.publish();
 }
 
 } // namespace setup::tools

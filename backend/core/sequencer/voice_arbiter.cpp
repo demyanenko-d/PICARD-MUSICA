@@ -10,6 +10,15 @@ namespace soundsinth::engine {
 
 namespace {
 
+// Громкость кандидата на вытеснение. У .mid огибающая хранит децибелы: как
+// амплитуду её брать нельзя, -48 дБ выглядело бы половиной громкости. Шкала
+// 0..64, как у трекеров.
+float slot_loudness(const ChannelState& cand, bool envelope_db) {
+    if (cand.tremor_muted) return 0.0f;
+    const float env = static_cast<float>(envelope_gain_q16(cand, envelope_db)) * (64.0f / 65536.0f);
+    return static_cast<float>(cand.volume) * env * static_cast<float>(cand.channel_volume) * static_cast<float>(cand.fadeout_level);
+}
+
 // Ярусы жертвы сброса по возрастанию ценности для слушателя. Ярус решает
 // всё: голос хвоста уходит раньше любого живого, каким бы дорогим тот ни
 // был, иначе резалась бы мелодия при гаснущих фоновых голосах.
@@ -44,13 +53,7 @@ uint8_t VoiceArbiter::pick_slot(int32_t killed) const {
         float best_loudness = 0.0f;
         uint32_t best_seq   = 0;
         for (uint8_t i = 0; i < kPool; ++i) {
-            const ChannelState& cand = channels_[channel_count_ + i];
-            // У .mid огибающая хранит децибелы: как амплитуду её брать нельзя, -48 дБ
-            // выглядело бы половиной громкости. Шкала 0..64, как у трекеров.
-            const float env = static_cast<float>(envelope_gain_q16(cand, envelope_db_)) * (64.0f / 65536.0f);
-            const float loudness =
-                cand.tremor_muted ? 0.0f
-                                  : static_cast<float>(cand.volume) * env * static_cast<float>(cand.channel_volume) * static_cast<float>(cand.fadeout_level);
+            const float loudness = slot_loudness(channels_[channel_count_ + i], envelope_db_);
             if (target < 0 || loudness < best_loudness || (loudness == best_loudness && slots_[i].alloc_seq < best_seq)) {
                 target        = i;
                 best_loudness = loudness;

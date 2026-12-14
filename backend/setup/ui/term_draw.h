@@ -8,20 +8,39 @@
 #include <cstring>
 
 #include "setup/ui/config_term.h"
+#include "setup/ui/tool_screen.h"
 
 namespace setup::ui {
 
-// Цвета: чернила | бумага << 3.
-constexpr uint8_t A_N       = 0x0f; // белый по синему
-constexpr uint8_t A_DIM     = 0x08; // недоступное: чёрный по синему
-constexpr uint8_t A_CHG     = 0x0e; // изменённое значение: жёлтый
-constexpr uint8_t A_SUB     = 0x0d; // знак подменю: голубой
-constexpr uint8_t A_BAR     = 0x32; // полоса курсора: красный по жёлтому
-constexpr uint8_t A_BAR_DIM = 0x30; // полоса на недоступном: чёрный по жёлтому
-constexpr uint8_t A_CELL    = 0x17; // выбранная ячейка, строка окна: белый по красному
-constexpr uint8_t A_ARROW   = 0x10; // стрелки выбранной строки окна: чёрный по красному
-constexpr uint8_t A_DLG     = 0x38; // окно: чёрный по серому
-constexpr uint8_t A_HDR     = 0x0d; // шапка таблицы
+// Роли цветов меню; палитра, общая с экранами инструментов, - в
+// tool_screen.h. Цвет: чернила | бумага << 3.
+constexpr uint8_t kAttrNormal  = kToolInk;    // белый по синему
+constexpr uint8_t kAttrDim     = 0x08;        // недоступное: чёрный по синему
+constexpr uint8_t kAttrChanged = kToolYellow; // изменённое значение
+constexpr uint8_t kAttrSubmenu = kToolCyan;   // знак подменю, шапка таблицы
+constexpr uint8_t kAttrBar     = kToolBar;    // полоса курсора: красный по жёлтому
+constexpr uint8_t kAttrBarDim  = 0x30;        // полоса на недоступном: чёрный по жёлтому
+constexpr uint8_t kAttrCell    = kToolAlert;  // выбранная ячейка, строка окна: белый по красному
+constexpr uint8_t kAttrArrow   = 0x10;        // стрелки выбранной строки окна: чёрный по красному
+constexpr uint8_t kAttrDialog  = 0x38;        // окно: чёрный по серому
+
+// Десятичное без ведущих нулей в buf (до 11 знаков с нулём); вернёт buf.
+inline const char* number(uint32_t v, char* buf) {
+    char tmp[12];
+    uint32_t n = 0;
+    do {
+        tmp[n++]  = static_cast<char>('0' + v % 10u);
+        v        /= 10u;
+    } while (v != 0);
+    for (uint32_t i = 0; i < n; ++i) {
+        buf[i] = tmp[n - 1u - i];
+    }
+    buf[n] = 0;
+    return buf;
+}
+
+// Первая клетка внутри рамки.
+constexpr uint32_t kFrameX = 1;
 
 // Строки экрана.
 constexpr uint32_t kRowFrameTop = 1;
@@ -35,19 +54,31 @@ constexpr uint32_t kRowFoot     = 23;
 constexpr uint32_t kInner       = 30;
 
 // Знаки CP866.
-constexpr uint8_t CH_SEL_L = 0x10, CH_SEL_R = 0x11;
-constexpr uint8_t CH_UP = 0x18, CH_DOWN = 0x19, CH_RIGHT = 0x1a, CH_LEFT = 0x1b;
-constexpr uint8_t CH_V = 0xba, CH_H = 0xcd, CH_TL = 0xc9, CH_TR = 0xbb, CH_BL = 0xc8, CH_BR = 0xbc;
-constexpr uint8_t CH_VL = 0xc7, CH_VR = 0xb6, CH_H1 = 0xc4;
+constexpr uint8_t kChSelLeft  = 0x10;
+constexpr uint8_t kChSelRight = 0x11;
+constexpr uint8_t kChUp       = 0x18;
+constexpr uint8_t kChDown     = 0x19;
+constexpr uint8_t kChRight    = 0x1a;
+constexpr uint8_t kChLeft     = 0x1b;
+constexpr uint8_t kChV        = 0xba;
+constexpr uint8_t kChH        = 0xcd;
+constexpr uint8_t kChTl       = 0xc9;
+constexpr uint8_t kChTr       = 0xbb;
+constexpr uint8_t kChBl       = 0xc8;
+constexpr uint8_t kChBr       = 0xbc;
+constexpr uint8_t kChVl       = 0xc7;
+constexpr uint8_t kChVr       = 0xb6;
+constexpr uint8_t kChH1       = 0xc4;
 
 // Окно: тело с этой строки от верха рамки.
-constexpr uint32_t DLG_BODY = 3;
+constexpr uint32_t kDlgBody = 3;
 
 // Вывод в сетку: место, цвет, сдвиг вправо без переноса.
 struct Pen {
     TermGrid& g;
-    uint32_t x = 0, y = 0;
-    uint8_t attr = A_N;
+    uint32_t x   = 0;
+    uint32_t y   = 0;
+    uint8_t attr = kAttrNormal;
     void at(uint32_t nx, uint32_t ny) {
         x = nx;
         y = ny;
@@ -101,7 +132,7 @@ struct RowBuf {
     }
     void print(Pen& p, uint32_t y, uint8_t a) {
         p.attr = a;
-        p.at(1, y);
+        p.at(kFrameX, y);
         for (char c : b) {
             p.putc(static_cast<uint8_t>(c));
         }
@@ -110,17 +141,24 @@ struct RowBuf {
 
 // Окно: рамка, заголовок по центру, черта, пустые строки, низ.
 struct Box {
-    uint32_t x = 0, y = 0, w = 0, h = 0;
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
     void place(uint32_t width, uint32_t height) {
         w = width;
         h = height;
-        x = (32u - w) / 2u;
-        y = (24u - h) / 2u;
+        x = (kTermCols - w) / 2u;
+        y = (kTermRows - h) / 2u;
     }
     void draw(Pen& p, const char* title) const;
 };
 
 // Нижняя строка экрана: подсказка клавиш.
 void footer(Pen& p, const char* s);
+
+// Длина строки текста s шириной width: до '\n' или конца текста; слово, что
+// не влезло, уходит на следующую строку (перенос по последнему пробелу).
+uint32_t wrap_len(const char* s, uint32_t width);
 
 } // namespace setup::ui

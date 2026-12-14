@@ -61,9 +61,8 @@ public:
     void set_solo_channel(int32_t ch, int32_t* discard, uint32_t discard_frames) {
         const bool ok        = ch >= 0 && discard != nullptr && discard_frames > 0;
         solo_channel_        = ok ? ch : -1;
-        solo_discard_        = ok ? discard : nullptr;
         solo_discard_frames_ = ok ? discard_frames : 0;
-        mixer_.discard_l     = solo_discard_;
+        mixer_.discard_l     = ok ? discard : nullptr;
         mixer_.discard_r     = ok ? discard + discard_frames : nullptr;
     }
 
@@ -139,9 +138,9 @@ public:
     uint8_t voice_budget() const { return arbiter_.budget(); }
     uint32_t voices_culled() const { return arbiter_.culled(); }
 
-    // Сброс лишних голосов при перегрузке. По умолчанию выключен; прошивка
-    // включает его по SOUNDSINTH_VOICE_CULL_ON_OVERLOAD, на PC он выключен
-    // ради побитово воспроизводимого выхода.
+    // Сброс лишних голосов при перегрузке. По умолчанию выключен; звуковая
+    // цепочка (audio_chain) его включает, рендер ПК без ключа - нет, ради
+    // побитово воспроизводимого выхода.
     void set_voice_cull_enabled(bool on) { arbiter_.set_cull_enabled(on); }
 
     // Без часов (ПК) загрузку можно считать по модели цены голоса
@@ -154,9 +153,6 @@ public:
     // иначе не проверяется: задаёт load_ewma_q8_ напрямую.
     void set_overload_hint_pct(uint32_t percent) { load_ewma_q8_ = pct_to_q8(percent); }
 
-    // Раз за тик, в конце advance_tick(): позиция в order и сэмплы слотов, читающих
-    // PSRAM, - по ним загрузка решает, что вытеснить. sample_indices живут только
-    // на время вызова.
     using TickObserver = void (*)(void* user, uint16_t order_pos, const uint16_t* sample_indices, uint8_t count);
     // Строка паттерна для команды GS #61 (Get Pattern Position).
     uint16_t current_row() const { return ps_.row; }
@@ -210,6 +206,9 @@ public:
         if (fn != nullptr) ps_.song_ended = false;
     }
 
+    // Раз за тик, в конце advance_tick(): позиция в order и сэмплы слотов, читающих
+    // PSRAM, - по ним загрузка решает, что вытеснить. sample_indices живут только
+    // на время вызова.
     void set_tick_observer(TickObserver fn, void* user) {
         tick_observer_      = fn;
         tick_observer_user_ = user;
@@ -346,12 +345,12 @@ private:
     // | uint16(env_modifier) << 16. Совпал - коэффициенты верны, пересчёт не
     // нужен. cutoff и resonance 0..127, env_modifier -256..1784 и кратен 8:
     // маркеры ниже ключом не бывают.
-    static constexpr uint32_t kFilterMemoNone        = 0xFFFFFFFFu;
-    static constexpr uint32_t kFilterMemoNoteTrigger = 0xFFFFFFFEu; // нота запущена после прошлого расчёта (не Retrigger)
+    static constexpr uint32_t kFilterMemoNone        = 0xffffffffu;
+    static constexpr uint32_t kFilterMemoNoteTrigger = 0xfffffffeu; // нота запущена после прошлого расчёта (не Retrigger)
     uint32_t filter_memo_[SOUNDSINTH_MAX_SLOTS];
 
-    // Голос idx в список играющих этого тика.
-    SOUNDSINTH_ALWAYS_INLINE void push_active(uint8_t idx) { link_.list_push(idx); }
+    // Усиления голоса idx на этот тик; у заглушённого канала - нули.
+    void voice_gains(uint8_t idx, uint32_t global_vol_q24, int32_t& gain_l, int32_t& gain_r) const;
     // Усиления, сглаживание громкости и коэффициенты фильтра голоса idx на этот тик.
     void update_voice_mix(uint8_t idx, uint32_t global_vol_q24);
     // Посыл в ревербератор и маршрут (solo) голосов списка - для mixer_, раз в тик.
@@ -377,7 +376,6 @@ private:
 
     volatile uint32_t mute_mask_  = 0;
     int32_t solo_channel_         = -1;
-    int32_t* solo_discard_        = nullptr;
     uint32_t solo_discard_frames_ = 0;
     // В конце: поля горячего пути не сдвигаются.
     bool worst_tick_row_start_ = false;

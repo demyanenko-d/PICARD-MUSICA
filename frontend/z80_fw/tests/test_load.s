@@ -44,8 +44,7 @@ RESULT  .equ    0xA000
 TABLE   .equ    0xA200
 MAXFILE .equ    64
 
-BUS_DAT .equ    0x67            ; тот же порт, что у драйвера карты
-DBGMARK .equ    0x33            ; метка времени для эмулятора, не бордюр
+        .include "../fw_ports.inc"
 
         .area   _DATA
 tl_count:       .ds     1

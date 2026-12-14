@@ -54,6 +54,7 @@ TMP_TOP .equ    GUARD + 0x10
 STACK   .equ    0x3FFE
 
         .area   _CODE
+rom_start:
 
 ;; Машину сбросили посреди навигатора, и плата этого не застала: выход тем
 ;; же RETN, адрес 0 - на стек в ОЗУ машины, после сброса его не жалко. Окно
@@ -64,7 +65,7 @@ STACK   .equ    0x3FFE
         ld      hl, #0
         push    hl
         jp      nav_exit
-        .ds     0x0066 - 13
+        .ds     0x0066 - (. - rom_start)
 
         ld      (NMI_SP), sp
         ld      sp, #TMP_TOP

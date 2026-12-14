@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
+#include "platform/os.h"
+
+#include <iterator>
+
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "semphr.h"
 #include "task.h"
 
-#include "platform/os.h"
 #include "platform/hot_path.h"
 
 // Реализация platform/os.h, единственная: собирают её оба порта (плата -
@@ -134,31 +137,32 @@ void os_task_create(TaskFn fn, void* arg, const char* name, uint32_t stack_words
 // FreeRTOS.
 namespace {
 
-constexpr uint32_t kRoleCount = static_cast<uint32_t>(TaskRole::Count);
-StackType_t s_stack_render[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Render)]];
-StackType_t s_stack_seq[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Sequencer)]];
-StackType_t s_stack_live[kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Live)]];
-StackType_t* const s_stacks[kRoleCount] = {s_stack_render, s_stack_seq, s_stack_live};
+constexpr uint32_t role_index(TaskRole r) {
+    return static_cast<uint32_t>(r);
+}
+constexpr uint32_t kRoleCount = role_index(TaskRole::Count);
+StackType_t s_stack_render[kOsTaskStackWords[role_index(TaskRole::Render)]];
+StackType_t s_stack_seq[kOsTaskStackWords[role_index(TaskRole::Sequencer)]];
+StackType_t s_stack_live[kOsTaskStackWords[role_index(TaskRole::Live)]];
+StackType_t* const s_stacks[] = {s_stack_render, s_stack_seq, s_stack_live};
+static_assert(std::size(s_stacks) == kRoleCount, "a stack per task role");
 StaticTask_t s_tcbs[kRoleCount];
 // Хэндлы держатся ради запаса стека: задача-логгер меряет чужие, а не свой.
 TaskHandle_t s_role_handles[kRoleCount] = {};
 
 } // namespace
 
-void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t stack_words, uint32_t priority) {
-    const uint32_t i = static_cast<uint32_t>(role);
+void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t priority) {
+    const uint32_t i = role_index(role);
     configASSERT(i < kRoleCount);
-    // Просьба сверх потолка роли - остановка здесь: молча урезать стек
-    // значило бы его переполнение под нагрузкой.
-    configASSERT(stack_words <= kOsTaskStackWords[i]);
-    const TaskHandle_t h = xTaskCreateStatic(fn, name, static_cast<configSTACK_DEPTH_TYPE>(stack_words), arg,
+    const TaskHandle_t h = xTaskCreateStatic(fn, name, static_cast<configSTACK_DEPTH_TYPE>(kOsTaskStackWords[i]), arg,
                                              static_cast<UBaseType_t>(tskIDLE_PRIORITY + priority), s_stacks[i], &s_tcbs[i]);
     configASSERT(h != nullptr);
     s_role_handles[i] = h;
 }
 
 uint32_t os_task_stack_unused_bytes(TaskRole role) {
-    const uint32_t i = static_cast<uint32_t>(role);
+    const uint32_t i = role_index(role);
     if (i >= kRoleCount || s_role_handles[i] == nullptr) return 0;
     return static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_role_handles[i])) * sizeof(StackType_t);
 }
@@ -169,10 +173,6 @@ void os_task_delay_ms(uint32_t ms) {
 
 void os_task_delete_self() {
     vTaskDelete(nullptr);
-}
-
-uint32_t os_task_stack_unused_bytes() {
-    return static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)) * sizeof(StackType_t);
 }
 
 Queue* os_queue_create(uint32_t capacity) {
@@ -209,13 +209,13 @@ void* os_queue_receive(Queue* q) {
     return item;
 }
 
-bool os_queue_try_receive(Queue* q, void** out_item) {
-    return xQueueReceive(handle(q), out_item, 0) == pdTRUE;
+bool os_queue_try_receive(Queue* q, void** item_out) {
+    return xQueueReceive(handle(q), item_out, 0) == pdTRUE;
 }
 
-bool SOUNDSINTH_HOT_PATH(os_queue_try_receive_from_isr)(Queue* q, void** out_item) {
+bool SOUNDSINTH_HOT_PATH(os_queue_try_receive_from_isr)(Queue* q, void** item_out) {
     BaseType_t higher_priority_task_woken = pdFALSE;
-    const bool ok                         = xQueueReceiveFromISR(handle(q), out_item, &higher_priority_task_woken) == pdTRUE;
+    const bool ok                         = xQueueReceiveFromISR(handle(q), item_out, &higher_priority_task_woken) == pdTRUE;
     SOUNDSINTH_OS_YIELD_FROM_ISR(higher_priority_task_woken);
     return ok;
 }

@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -27,7 +27,8 @@ public:
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Название из промежутка за заголовком (после "psm1\0"); пусто - нет.
-    void title(char* out, uint32_t cap) const;
+    void text(bool author, char* out, uint32_t cap) const;
+    uint16_t version() const { return bcd_version(1, 0); }
 
 private:
     // Сэмпл (строка 3 байта) или орнамент (1 байт): строки, длина, петля,
@@ -67,7 +68,9 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns, bool* notes, bool* broken, uint32_t* end) const;
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
+    Object sample(uint32_t off, uint32_t& end) const;
+    Object orn(uint32_t off, uint32_t& end) const;
     uint32_t decode(uint32_t at, uint32_t& note, Cell& cell, uint32_t& period) const;
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell, int32_t transposition);
@@ -78,14 +81,14 @@ private:
     uint32_t pos_off_    = 0;
     uint32_t pat_off_    = 0;
     uint32_t positions_  = 0;
-    uint32_t loop_       = 0;
+    uint32_t loop_pos_   = 0;
     Object samples_[15];
     Object orns_[32];
     Object stub_; // пустой орнамент команд 0xFA и 0xFB
 
     uint32_t pos_   = 0;
     uint32_t line_  = 0;
-    uint32_t quirk_ = 0;
+    uint32_t tick_  = 0;
     uint32_t tempo_ = 0;
     uint32_t loops_ = 0;
     Rows rows_;

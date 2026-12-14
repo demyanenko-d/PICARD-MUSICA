@@ -24,7 +24,11 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "util/service.h"
+
+#include "core/sample_rate.h"
 #include "core/chips/sn_chip.h"
+#include "core/vgm/vgm_format.h"
 
 namespace soundsinth::vgm {
 
@@ -69,7 +73,9 @@ enum class Chip : uint8_t {
 // Кусок образа памяти чипа из блока данных журнала: адрес в образе, длина,
 // смещение данных в файле.
 struct RomBlock {
-    uint32_t start, size, at;
+    uint32_t start;
+    uint32_t size;
+    uint32_t at;
     uint32_t total; // объявленная длина всего образа (у записей в память - 0)
     bool second;    // образ второго чипа пары
     uint8_t type;   // вид блока данных: чей это образ
@@ -93,7 +99,8 @@ struct Blocks {
     };
     // Место чтения банка: последний блок и его начало в банке.
     struct PcmCursor {
-        uint32_t index = 0, base = 0;
+        uint32_t index = 0;
+        uint32_t base  = 0;
     };
     const uint8_t* data = nullptr; // файл
     uint32_t pcm_count  = 0;
@@ -120,8 +127,10 @@ struct Blocks {
 };
 
 inline constexpr uint32_t kMaxChips = 8;
-inline constexpr uint32_t kRate     = 44100;
-inline constexpr uint8_t kAyMono    = 2;
+// Отсчёт журнала идёт на выход один к одному.
+inline constexpr uint32_t kRate = fmt::kLogRate;
+static_assert(kRate == kSampleRateHz, "the player outputs log samples one to one");
+inline constexpr uint8_t kAyMono = 2;
 
 struct ChipSpec {
     Chip kind;
@@ -129,7 +138,7 @@ struct ChipSpec {
     uint8_t cmd;    // команда записи в первый порт чипа
     bool ym;        // вариант чипа: разряд 31 частоты или тип AY (уровни YM2149)
     uint32_t clock; // вход чипа, Гц
-    soundsinth::chips::SnVariant sn;
+    chips::SnVariant sn;
     uint8_t id = 0; // номер чипа в формате VGM
     // Громкость чипа в файле, 0x100 - единица: основная по виду чипа,
     // делённая на число одинаковых, поправка из дополнительного заголовка,
@@ -222,7 +231,7 @@ public:
     // заголовка, которому журнал ни разу не пишет, не заводится, кроме
     // заведённых заранее; service -
     // обслуживание шины на время прохода по журналу.
-    bool open(const uint8_t* data, uint32_t size, void* mem, size_t mem_bytes, uint32_t loops, void (*service)(void*) = nullptr, void* user = nullptr);
+    bool open(const uint8_t* data, uint32_t size, void* mem, size_t mem_bytes, uint32_t loops, util::ServiceFn service = nullptr, void* user = nullptr);
     // Журнал, который дописывается по ходу: buf - заголовок и начальные
     // записи (used байт, по ним заводятся чипы), cap - весь буфер. Перед
     // батчем feed дописывает куски, пока их не хватит на батч; прочитанное
@@ -246,6 +255,7 @@ public:
     void skip(uint32_t n);
 
     const Info& info() const { return info_; }
+    const uint8_t* data() const { return data_; }
     bool tag(uint32_t index, char* out, uint32_t cap) const { return gd3_text(data_, size_, index, out, cap); }
     bool tag_field(uint32_t index, const uint8_t** text, uint32_t* units) const { return gd3_field(data_, size_, index, text, units); }
     // Длина с повторами петли в отсчётах; 0 - без конца.

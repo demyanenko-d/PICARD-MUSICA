@@ -21,8 +21,7 @@
         .globl  start
 
 RESULT  .equ    0xA000
-BUS_DAT .equ    0x67            ; тот же порт, что у драйвера карты
-DBGMARK .equ    0x33            ; метка времени для эмулятора, не бордюр
+        .include "../fw_ports.inc"
 
 SECTORS .equ    32              ; сколько секторов гоняем каждым путём
 FIRST   .equ    1000            ; с какого начинаем

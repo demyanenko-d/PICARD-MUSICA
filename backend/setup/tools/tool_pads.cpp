@@ -3,6 +3,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+
+#include "util/le_bytes.h"
 
 namespace setup::tools {
 
@@ -30,29 +33,47 @@ constexpr uint32_t kTextLine = 2; // под BACK и пустой: шапка с�
 static_assert(kTextLine + 2u + kPadActions < kToolBodyLines, "the combos list fits above the hint");
 // Профиль: имя - в заголовке рамки, список с первой строки.
 constexpr uint32_t kRowsLines = kToolHintLine;
-constexpr uint8_t kFlashPolls = 4; // подсветка назначенной строки, опросов watch
+// Строка органа: имя и две ячейки событий (без и с модификатором).
+constexpr uint32_t kNameCols  = 8;
+constexpr uint32_t kCellCols  = 10; // знак курсора, 8 знаков события, знак курсора
+constexpr uint8_t kFlashPolls = 4;  // подсветка назначенной строки, опросов watch
 
-constexpr uint8_t kRowShift  = PadEditor::kRowShift;
-constexpr uint8_t kRowGroup  = PadEditor::kRowGroup;
-constexpr uint8_t kRowSpeed  = PadEditor::kRowSpeed;
-constexpr uint8_t kRowBack   = PadEditor::kRowBack;
-constexpr uint8_t kRowBlank  = PadEditor::kRowBlank;
-constexpr uint8_t kRowSave   = PadEditor::kRowSave;
-constexpr uint8_t kRowLoad   = PadEditor::kRowLoad;
-constexpr uint8_t kRowPreset = PadEditor::kRowPreset;
+// Строки профиля: код строки - орган, kRowGroup + группа, kRowSpeed,
+// kRowBack, kRowBlank или действие с профилем (kRowSave, kRowLoad,
+// kRowPreset). Строка группы - и шапка колонок. Ячейка - орган, с
+// kRowShift - его слой модификатора.
+constexpr uint8_t kRowShift  = 0x80;
+constexpr uint8_t kRowGroup  = 0xf0;
+constexpr uint8_t kRowSave   = 0xf8;
+constexpr uint8_t kRowLoad   = 0xf9;
+constexpr uint8_t kRowPreset = 0xfa;
+constexpr uint8_t kRowBlank  = 0xfd;
+constexpr uint8_t kRowBack   = 0xfe;
+constexpr uint8_t kRowSpeed  = 0xff;
 constexpr uint8_t kRowFirst  = 2; // строка профиля после BACK и пустой
-constexpr const char* kBack  = " BACK [ESC]";
 
-constexpr const char* kJoyNames[8]                  = {"RIGHT", "LEFT", "DOWN", "UP", "FIRE", "FIRE2", "FIRE3", "FIRE4"};
-constexpr const char* kMouseNames[kPadMouseTargets] = {"MS UP", "MS DN", "MS LT", "MS RT", "MS L", "MS R", "MS M", "WH UP", "WH DN"};
+// Экран сочетаний: строка 0 - BACK, строка a + 1 - сочетание a.
+constexpr uint8_t kComboBack = 0;
+constexpr uint8_t combo_row(uint32_t a) {
+    return static_cast<uint8_t>(a + 1u);
+}
+constexpr uint8_t combo_of(uint8_t row) {
+    return static_cast<uint8_t>(row - 1u);
+}
+constexpr const char* kBack = " BACK [ESC]";
+
+constexpr const char* kJoyNames[kJoyTargets] = {"RIGHT", "LEFT", "DOWN", "UP", "FIRE", "FIRE2", "FIRE3", "FIRE4"};
+constexpr const char* kMouseNames[]          = {"MS UP", "MS DN", "MS LT", "MS RT", "MS L", "MS R", "MS M", "WH UP", "WH DN"};
+static_assert(std::size(kMouseNames) == kPadMouseTargets, "a name per mouse target");
 // Клавиши Спектрума по строкам матрицы клавиатуры.
 constexpr const char* kKeyNames[kKeyboardRows * kKeyboardKeysPerRow] = {
     "CS", "Z", "X", "C", "V", "A", "S", "D", "F", "G", "Q",     "W", "E", "R", "T", "1",     "2",  "3", "4", "5",
     "0",  "9", "8", "7", "6", "P", "O", "I", "U", "Y", "ENTER", "L", "K", "J", "H", "SPACE", "SS", "M", "N", "B",
 };
-constexpr uint8_t kKeyCount                     = kKeyboardRows * kKeyboardKeysPerRow;
-constexpr const char* kAxisNames[kPadAxes]      = {"X", "Y", "Z", "RX", "RY", "RZ", "SLIDER", "DIAL"};
-constexpr const char* kActionNames[kPadActions] = {"PROFILE 1", "PROFILE 2", "PROFILE 3", "NMI", "RESET", "FULL RESET", "CONFIGURATOR"};
+constexpr uint8_t kKeyCount                = kKeyboardRows * kKeyboardKeysPerRow;
+constexpr const char* kAxisNames[kPadAxes] = {"X", "Y", "Z", "RX", "RY", "RZ", "SLIDER", "DIAL"};
+constexpr const char* kActionNames[]       = {"PROFILE 1", "PROFILE 2", "PROFILE 3", "NMI", "RESET", "FULL RESET", "CONFIGURATOR"};
+static_assert(std::size(kActionNames) == kPadActions, "a name per pad action");
 
 // Цифры: 1..5 - строка 3, 0 и 9..6 - строка 4.
 constexpr uint8_t digit(uint8_t d) {
@@ -114,7 +135,7 @@ constexpr EventType kTypes[] = {
     type_of("SINCLAIR 2", "SINCLAIR 2", "S2", kSinclair2Events),
     type_of("KEYS", "KEY", "", kKeyEvents),
 };
-constexpr uint8_t kTypeCount = sizeof(kTypes) / sizeof(kTypes[0]);
+constexpr uint8_t kTypeCount = std::size(kTypes);
 
 bool is_key(uint8_t t) {
     return t >= kTargetKeyFirst && t <= kTargetKeyLast;
@@ -180,12 +201,13 @@ uint8_t key_of_char(uint8_t ch) {
 }
 
 // Группы списка по порядку.
-enum Group : uint8_t { GroupDpad, GroupLStick, GroupRStick, GroupButtons, GroupShoulders, GroupTriggers, GroupMenu, GroupAxes, kGroups };
-static_assert(PadEditor::kMaxRows == 7u + kGroups + kPadControls, "the row list holds every row");
-static_assert(kRowGroup + kGroups <= kRowSave && kRowPreset < kRowBlank, "row codes do not overlap");
+enum Group : uint8_t { GroupDpad, GroupLStick, GroupRStick, GroupButtons, GroupShoulders, GroupTriggers, GroupMenu, GroupAxes, GroupCount };
+// Строк профиля: семь служебных, шапки групп, органы.
+constexpr uint32_t kMaxRows = 7u + GroupCount + kPadControls;
+static_assert(kRowGroup + GroupCount <= kRowSave && kRowPreset < kRowBlank, "row codes do not overlap");
 
 const char* group_name(uint8_t g, PadKind pad) {
-    static const char* const kNames[kGroups] = {"D-PAD", "L STICK", "R STICK", "BUTTONS", "BUMPERS", "TRIGGERS", "MENU", "AXES"};
+    static constexpr const char* kNames[GroupCount] = {"D-PAD", "L STICK", "R STICK", "BUTTONS", "BUMPERS", "TRIGGERS", "MENU", "AXES"};
     return g == GroupLStick && pad == PadKind::Hid ? "STICK" : kNames[g];
 }
 
@@ -197,31 +219,41 @@ bool listed(const char* list, const char* word) {
 }
 
 constexpr uint16_t kHidden = 0xffff;
+// Место органа в списке: группа * kGroupStride + ранг в группе. Ранги:
+// названные кнопки и оси - по номеру органа, безымянные кнопки и курки - за
+// ними (kRankAfterNamed + номер), нажатие стика - kRankStickPress после
+// четырёх направлений.
+constexpr uint32_t kGroupStride    = 64;
+constexpr uint32_t kRankAfterNamed = 8;
+constexpr uint32_t kRankStickPress = 4;
+constexpr uint8_t group_of(uint16_t place) {
+    return static_cast<uint8_t>(place / kGroupStride);
+}
 
-// Место органа в списке: группа * 64 + порядок в группе, kHidden - не
-// показывается (курок в покое). name - имя в группе, до 10 знаков.
+// Место органа в списке, kHidden - не показывается (курок в покое). name -
+// имя в группе, до 10 знаков.
 uint16_t organ(uint8_t c, PadKind pad, char* name, uint32_t cap) {
-    static const char* const kDir[4] = {"UP", "DOWN", "LEFT", "RIGHT"};
-    const auto at                    = [](uint8_t g, uint32_t rank) { return static_cast<uint16_t>(g * 64u + rank); };
+    static constexpr const char* kDir[4] = {"UP", "DOWN", "LEFT", "RIGHT"};
+    const auto at                        = [](uint8_t g, uint32_t rank) { return static_cast<uint16_t>(g * kGroupStride + rank); };
     if (c < kPadHatFirst) {
         const char* n = pad_button_name(pad, c);
         if (n == nullptr) {
             std::snprintf(name, cap, "BTN %u", static_cast<unsigned>(c + 1));
-            return at(GroupButtons, 8u + c);
+            return at(GroupButtons, kRankAfterNamed + c);
         }
         std::snprintf(name, cap, "%s", n);
         if (listed(" LS L3 RS R3 ", n)) {
             std::snprintf(name, cap, "PRESS");
-            return at(n[0] == 'L' ? GroupLStick : GroupRStick, 4);
+            return at(n[0] == 'L' ? GroupLStick : GroupRStick, kRankStickPress);
         }
         if (listed(" LB RB L1 R1 L R ", n)) return at(GroupShoulders, c);
         if (listed(" L2 R2 ZL ZR ", n)) return at(GroupTriggers, c);
         if (listed(" BACK START GUIDE SELECT SHARE OPTIONS CREATE PS MINUS PLUS HOME CAPTURE ", n)) return at(GroupMenu, c);
-        return at(GroupButtons, 8u + c);
+        return at(GroupButtons, kRankAfterNamed + c);
     }
     if (c < kPadAxisFirst) {
-        static const uint8_t kHatDir[4] = {0, 3, 1, 2}; // шляпка: вверх, вправо, вниз, влево
-        const uint8_t d                 = kHatDir[c - kPadHatFirst];
+        static constexpr uint8_t kHatDir[4] = {0, 3, 1, 2}; // шляпка: вверх, вправо, вниз, влево
+        const uint8_t d                     = kHatDir[c - kPadHatFirst];
         std::snprintf(name, cap, "%s", kDir[d]);
         return at(GroupDpad, d);
     }
@@ -244,7 +276,7 @@ uint16_t organ(uint8_t c, PadKind pad, char* name, uint32_t cap) {
         // Курок в покое у нижнего края: нижняя половина не событие.
         if (high == 0) return kHidden;
         std::snprintf(name, cap, "%s", trigger);
-        return at(GroupTriggers, 8u + c);
+        return at(GroupTriggers, kRankAfterNamed + c);
     }
     return at(GroupAxes, c);
 }
@@ -252,7 +284,7 @@ uint16_t organ(uint8_t c, PadKind pad, char* name, uint32_t cap) {
 // Полное имя органа, до 14 знаков: L STICK UP, D-PAD LEFT, CROSS.
 void control_name(char* out, uint32_t cap, uint8_t c, PadKind pad) {
     char name[16];
-    const auto g = static_cast<uint8_t>(organ(c, pad, name, sizeof(name)) / 64u);
+    const uint8_t g = group_of(organ(c, pad, name, sizeof(name)));
     if (c < kPadHatFirst) {
         const char* n = pad_button_name(pad, c);
         if (n != nullptr) {
@@ -267,12 +299,20 @@ void control_name(char* out, uint32_t cap, uint8_t c, PadKind pad) {
     }
 }
 
-// Имя органа по номеру + 1 из PadSystem, "-" - нет.
+// Орган в PadSystem и PadModifier хранится номером + 1: 0 - органа нет.
+constexpr uint8_t button_code(uint32_t control) {
+    return static_cast<uint8_t>(control + 1u);
+}
+constexpr uint8_t control_of(uint8_t code) {
+    return static_cast<uint8_t>(code - 1u);
+}
+
+// Имя органа по коду из PadSystem, "-" - нет.
 void button_name(char* out, uint32_t cap, uint8_t c1, PadKind pad) {
     if (c1 == 0 || c1 > kPadControls) {
         std::snprintf(out, cap, "-");
     } else {
-        control_name(out, cap, static_cast<uint8_t>(c1 - 1), pad);
+        control_name(out, cap, control_of(c1), pad);
     }
 }
 
@@ -281,21 +321,19 @@ PadSystem default_system(PadKind pad) {
     PadSystem s{};
     for (uint8_t b = 0; b < kMaxButtons; ++b) {
         const char* name = pad_button_name(pad, b);
-        if (name != nullptr && listed(" GUIDE PS HOME ", name)) s.button = static_cast<uint8_t>(kPadButtonFirst + b + 1);
+        if (name != nullptr && listed(" GUIDE PS HOME ", name)) s.button = button_code(kPadButtonFirst + b);
     }
     return s;
 }
 
+// Скорость мыши: ступени 1..kPadMouseSpeeds, в байте профиля - 2..9; иное -
+// умолчание.
 int mouse_level(const PadProfile& p) {
     const uint8_t v = p.mouse_speed;
     return v >= 2 && v < 2 + kPadMouseSpeeds ? v - 1 : kPadMouseSpeedDefault;
 }
-
-uint16_t u16(const uint8_t (&b)[2]) {
-    return static_cast<uint16_t>(b[0] | (b[1] << 8));
-}
-uint32_t u32(const uint8_t (&b)[4]) {
-    return b[0] | (uint32_t{b[1]} << 8) | (uint32_t{b[2]} << 16) | (uint32_t{b[3]} << 24);
+constexpr uint8_t mouse_speed_byte(int level) {
+    return static_cast<uint8_t>(level + 1);
 }
 
 // Значение по кругу: тип, событие, клавиша, геймпад.
@@ -304,7 +342,7 @@ uint8_t step(uint8_t at, uint32_t n, bool back) {
 }
 
 bool is_group(uint8_t code) {
-    return code >= kRowGroup && code < kRowGroup + kGroups;
+    return code >= kRowGroup && code < kRowGroup + GroupCount;
 }
 
 // Строка, на которую курсор не встаёт.
@@ -317,8 +355,8 @@ constexpr uint8_t kNoTargets[kPadTargets] = {};
 } // namespace
 
 const char* pad_target_name(uint8_t t) {
-    if (t >= kTargetJoyFirst && t < kTargetJoyFirst + 8) return kJoyNames[t - kTargetJoyFirst];
-    if (is_key(t)) return kKeyNames[t - kTargetKeyFirst];
+    if (t >= kTargetJoyFirst && t < kTargetJoyFirst + kJoyTargets) return kJoyNames[t - kTargetJoyFirst];
+    if (const uint32_t k = static_cast<uint32_t>(t - kTargetKeyFirst); is_key(t) && k < std::size(kKeyNames)) return kKeyNames[k];
     if (t >= kTargetMouseFirst && t <= kTargetMouseLast) return kMouseNames[t - kTargetMouseFirst];
     return "-";
 }
@@ -348,49 +386,46 @@ bool PadEditor::dirty() const {
     return false;
 }
 
-int PadEditor::find(const PadLive& p) const {
+int PadEditor::entry_shown(const PadLive& p) const {
     const PadEntry* e = pad_entry_find(store_->entry, p.vid, p.pid, p.serial_crc);
     return e != nullptr ? static_cast<int>(e - store_->entry) : -1;
 }
 
 // Без своей записи - пресет вида, без пресета - умолчания.
+PadEditor::Src PadEditor::src(const PadLive& p) const {
+    if (const int i = entry_shown(p); i >= 0) return {store_->entry[i].profile, &store_->system[i], &store_->modifier[i]};
+    if (const PadSet* s = pad_preset(p.kind); s != nullptr) return {s->profile, &s->system, &s->modifier};
+    return {nullptr, nullptr, nullptr};
+}
+
 const PadProfile& PadEditor::shown(const PadLive& p) const {
-    const int i = find(p);
-    if (i >= 0) return store_->entry[i].profile[profile_];
-    const PadSet* s = pad_preset(p.kind);
-    return s != nullptr ? s->profile[profile_] : kDefaultPadProfile;
+    const Src s = src(p);
+    return s.profile != nullptr ? s.profile[profile_] : kDefaultPadProfile;
 }
 
 PadSystem PadEditor::shown_system(const PadLive& p) const {
-    const int i = find(p);
-    if (i >= 0) return store_->system[i];
-    const PadSet* s = pad_preset(p.kind);
-    return s != nullptr ? s->system : default_system(p.kind);
+    const Src s = src(p);
+    return s.system != nullptr ? *s.system : default_system(p.kind);
 }
 
 uint8_t PadEditor::shown_modifier(const PadLive& p) const {
-    const int i = find(p);
-    if (i >= 0) return store_->modifier[i].button;
-    const PadSet* s = pad_preset(p.kind);
-    return s != nullptr ? s->modifier.button : 0;
+    const Src s = src(p);
+    return s.modifier != nullptr ? s.modifier->button : 0;
 }
 
 // Открытый профиль, как его видит редактор: органы и слой модификатора.
 void PadEditor::one_of(const PadLive& p, PadOne& o) const {
-    const int i     = find(p);
-    const PadSet* b = pad_preset(p.kind);
-    o.profile       = shown(p);
-    if (i >= 0) {
-        std::memcpy(o.layer, store_->modifier[i].target[profile_], sizeof(o.layer));
-    } else if (b != nullptr) {
-        std::memcpy(o.layer, b->modifier.target[profile_], sizeof(o.layer));
+    const Src s = src(p);
+    o.profile   = s.profile != nullptr ? s.profile[profile_] : kDefaultPadProfile;
+    if (s.modifier != nullptr) {
+        std::memcpy(o.layer, s.modifier->target[profile_], sizeof(o.layer));
     } else {
         std::memset(o.layer, 0, sizeof(o.layer));
     }
 }
 
 void PadEditor::one_apply(const PadLive& p, const PadOne& o) {
-    const uint8_t i                    = own(p);
+    const uint8_t i                    = entry_for_edit(p);
     store_->entry[i].profile[profile_] = o.profile;
     std::memcpy(store_->modifier[i].target[profile_], o.layer, sizeof(o.layer));
 }
@@ -419,29 +454,25 @@ bool PadEditor::profile_action(const PadLive& p, uint8_t code) {
     return false;
 }
 
-// Своя запись геймпада: найденная по модели копируется в новую, чтобы правка
-// не задела второй такой же геймпад с другим номером. Новая встаёт первой,
-// пятая уходит.
-uint8_t PadEditor::own(const PadLive& p) {
+// Своя запись геймпада для правки; создаёт её и сдвигает store_: найденная
+// по модели копируется в новую, чтобы правка не задела второй такой же
+// геймпад с другим номером. Новая встаёт первой, пятая уходит.
+uint8_t PadEditor::entry_for_edit(const PadLive& p) {
     for (uint8_t i = 0; i < kPadEntries; ++i) {
         const PadEntry& e = store_->entry[i];
-        if (u16(e.vid) == p.vid && u16(e.pid) == p.pid && u32(e.serial_crc) == p.serial_crc) return i;
+        if (util::le16(e.vid) == p.vid && util::le16(e.pid) == p.pid && util::le32(e.serial_crc) == p.serial_crc) return i;
     }
     PadEntry fresh{};
-    fresh.vid[0] = static_cast<uint8_t>(p.vid);
-    fresh.vid[1] = static_cast<uint8_t>(p.vid >> 8);
-    fresh.pid[0] = static_cast<uint8_t>(p.pid);
-    fresh.pid[1] = static_cast<uint8_t>(p.pid >> 8);
-    for (uint8_t i = 0; i < 4; ++i) {
-        fresh.serial_crc[i] = static_cast<uint8_t>(p.serial_crc >> (8 * i));
-    }
-    const int model = find(p);
-    const PadSet* b = pad_preset(p.kind);
+    util::put_le16(fresh.vid, p.vid);
+    util::put_le16(fresh.pid, p.pid);
+    util::put_le32(fresh.serial_crc, p.serial_crc);
+    // Копии до сдвига записей: src указывает в них.
+    const Src s = src(p);
     for (uint8_t i = 0; i < kPadProfiles; ++i) {
-        fresh.profile[i] = model >= 0 ? store_->entry[model].profile[i] : b != nullptr ? b->profile[i] : kDefaultPadProfile;
+        fresh.profile[i] = s.profile != nullptr ? s.profile[i] : kDefaultPadProfile;
     }
-    const PadSystem sys   = shown_system(p);
-    const PadModifier mod = model >= 0 ? store_->modifier[model] : b != nullptr ? b->modifier : PadModifier{};
+    const PadSystem sys   = s.system != nullptr ? *s.system : default_system(p.kind);
+    const PadModifier mod = s.modifier != nullptr ? *s.modifier : PadModifier{};
     std::memmove(store_->entry + 1, store_->entry, sizeof(PadEntry) * (kPadEntries - 1));
     std::memmove(store_->system + 1, store_->system, sizeof(PadSystem) * (kPadEntries - 1));
     std::memmove(store_->modifier + 1, store_->modifier, sizeof(PadModifier) * (kPadEntries - 1));
@@ -479,9 +510,9 @@ uint32_t PadEditor::rows(const PadLive& p, uint8_t* out) const {
     out[r++]      = kRowSave;
     out[r++]      = kRowPreset;
     out[r++]      = kRowBlank;
-    uint8_t group = kGroups;
+    uint8_t group = GroupCount;
     for (uint32_t i = 0; i < n; ++i) {
-        const auto g = static_cast<uint8_t>(at[i] / 64u);
+        const uint8_t g = group_of(at[i]);
         if (g != group) {
             group    = g;
             out[r++] = static_cast<uint8_t>(kRowGroup + g);
@@ -494,14 +525,12 @@ uint32_t PadEditor::rows(const PadLive& p, uint8_t* out) const {
 const uint8_t* PadEditor::targets(const PadLive& p, uint8_t code) const {
     const auto c = static_cast<uint8_t>(code & ~kRowShift);
     if ((code & kRowShift) == 0) return shown(p).target[c];
-    const int i = find(p);
-    if (i >= 0) return store_->modifier[i].target[profile_][c];
-    const PadSet* s = pad_preset(p.kind);
-    return s != nullptr ? s->modifier.target[profile_][c] : kNoTargets;
+    const Src s = src(p);
+    return s.modifier != nullptr ? s.modifier->target[profile_][c] : kNoTargets;
 }
 
 uint8_t* PadEditor::targets_mut(const PadLive& p, uint8_t code) {
-    const uint8_t i = own(p);
+    const uint8_t i = entry_for_edit(p);
     const auto c    = static_cast<uint8_t>(code & ~kRowShift);
     return (code & kRowShift) != 0 ? store_->modifier[i].target[profile_][c] : store_->entry[i].profile[profile_].target[c];
 }
@@ -529,36 +558,41 @@ void PadEditor::flash(uint8_t row) {
     flash_row_ = row;
 }
 
-// Кнопка геймпада для системной, модификатора или сочетания. Системная
-// снимает её с модификатора и сочетаний, модификатор - с системной,
-// сочетание - с других сочетаний.
-bool PadEditor::capture(const PadLive& p, uint8_t control) {
-    const auto c1 = static_cast<uint8_t>(control + 1);
-    if (view_ == View::Menu) {
-        if (control >= kPadHatFirst) return false; // системная и модификатор - только кнопки
-        const uint8_t i = own(p);
-        PadSystem& s    = store_->system[i];
-        uint8_t& mod    = store_->modifier[i].button;
-        if (menu_ == kMenuSystem) {
-            s.button = c1;
-            if (mod == c1) mod = 0;
-            for (uint8_t& c : s.combo) {
-                if (c == c1) c = 0;
-            }
-        } else {
-            mod = c1;
-            if (s.button == c1) s.button = 0;
-        }
-        flash(menu_);
-    } else {
-        if (control >= kPadAxisFirst || c1 == shown_system(p).button) return false;
-        PadSystem& s = store_->system[own(p)];
+// Кнопка геймпада для системной или модификатора (только кнопки, не
+// крестовина). Системная снимает её с модификатора и сочетаний,
+// модификатор - с системной.
+bool PadEditor::capture_menu_button(const PadLive& p, uint8_t control) {
+    if (control >= kPadHatFirst) return false;
+    const uint8_t c1 = button_code(control);
+    const uint8_t i  = entry_for_edit(p);
+    PadSystem& s     = store_->system[i];
+    uint8_t& mod     = store_->modifier[i].button;
+    if (menu_ == kMenuSystem) {
+        s.button = c1;
+        if (mod == c1) mod = 0;
         for (uint8_t& c : s.combo) {
             if (c == c1) c = 0;
         }
-        s.combo[row_ - 1u] = c1;
-        flash(row_);
+    } else {
+        mod = c1;
+        if (s.button == c1) s.button = 0;
     }
+    flash(menu_);
+    wait_ = Wait::None;
+    return true;
+}
+
+// Кнопка или крестовина для сочетания строки row_; с других сочетаний
+// она снимается. Системная кнопка сочетанием не бывает.
+bool PadEditor::capture_combo(const PadLive& p, uint8_t control) {
+    const uint8_t c1 = button_code(control);
+    if (control >= kPadAxisFirst || c1 == shown_system(p).button) return false;
+    PadSystem& s = store_->system[entry_for_edit(p)];
+    for (uint8_t& c : s.combo) {
+        if (c == c1) c = 0;
+    }
+    s.combo[combo_of(row_)] = c1;
+    flash(row_);
     wait_ = Wait::None;
     return true;
 }
@@ -584,16 +618,16 @@ bool PadEditor::menu_key(const PadLive& p, uint8_t k, uint32_t n) {
                 top_     = 0;
             } else if (menu_ == kMenuCombos) {
                 view_ = View::Combos;
-                row_  = 1; // первое сочетание
+                row_  = combo_row(0);
             } else {
                 wait_ = Wait::Button;
             }
             break;
         case kToolKeyDel:
             if (menu_ == kMenuSystem) {
-                store_->system[own(p)].button = 0;
+                store_->system[entry_for_edit(p)].button = 0;
             } else if (menu_ == kMenuModifier) {
-                store_->modifier[own(p)].button = 0;
+                store_->modifier[entry_for_edit(p)].button = 0;
             } else {
                 break;
             }
@@ -621,11 +655,11 @@ bool PadEditor::controls_key(const PadLive& p, uint8_t k) {
     if (code == kRowBack) return false;
     if (code == kRowSave || code == kRowLoad || code == kRowPreset) return k == kToolKeyEnter && profile_action(p, code);
     if (code == kRowSpeed) {
-        // Скорость мыши: ступени 1..8, в байте профиля - 2..9.
+        // Скорость мыши - ступенью (mouse_level, mouse_speed_byte).
         if (k != kToolKeyLeft && k != kToolKeyRight) return false;
         const int now = mouse_level(shown(p)) + (k == kToolKeyRight ? 1 : -1);
         if (now < 1 || now > kPadMouseSpeeds) return false;
-        store_->entry[own(p)].profile[profile_].mouse_speed = static_cast<uint8_t>(now + 1);
+        store_->entry[entry_for_edit(p)].profile[profile_].mouse_speed = mouse_speed_byte(now);
         return true;
     }
     if (locked(p, code)) return false;
@@ -634,7 +668,7 @@ bool PadEditor::controls_key(const PadLive& p, uint8_t k) {
         col_ = shown_modifier(p) != 0 && k == kToolKeyRight ? 1 : 0;
         return false;
     }
-    const auto cell = static_cast<uint8_t>(code | (col_ != 0 && shown_modifier(p) != 0 ? kRowShift : 0));
+    const auto cell = static_cast<uint8_t>(code | (shift_column(shown_modifier(p)) != 0 ? kRowShift : 0));
     if (k == kToolKeyEnter) {
         dlg_      = Dialog{};
         dlg_.code = cell;
@@ -702,14 +736,13 @@ bool PadEditor::apply(const PadLive& p) {
 bool PadEditor::dialog_key(const PadLive& p, uint8_t k) {
     Dialog& d          = dlg_;
     const bool key_row = d.field == FieldKey1 || d.field == FieldKey2;
-    uint8_t& key       = d.t[d.field == FieldKey2 ? 1 : 0];
     switch (k) {
         case kToolKeyEsc:
             wait_ = Wait::None;
             return false;
         case kToolKeyUp:
         case kToolKeyDown:
-            d.field = list_move(d.field, kFields, k == kToolKeyUp ? -1 : 1, [&](uint8_t f) { return field_selectable(p, f); });
+            d.field = list_move(d.field, FieldCount, k == kToolKeyUp ? -1 : 1, [&](uint8_t f) { return field_selectable(p, f); });
             return false;
         case kToolKeyEnter:
             if (d.field == FieldModifier) {
@@ -738,6 +771,7 @@ bool PadEditor::dialog_key(const PadLive& p, uint8_t k) {
                 std::memcpy(d.t, kTypes[d.type].events[d.event].t, sizeof(d.t));
             } else if (key_row) {
                 // Пусто, затем клавиши по матрице.
+                uint8_t& key = key_slot();
                 const auto i = static_cast<uint8_t>(is_key(key) ? key - kTargetKeyFirst + 1 : 0);
                 const auto j = step(i, kKeyCount + 1u, back);
                 key          = j == 0 ? kTargetNone : static_cast<uint8_t>(kTargetKeyFirst + j - 1);
@@ -747,10 +781,10 @@ bool PadEditor::dialog_key(const PadLive& p, uint8_t k) {
             return false;
         }
         case kToolKeyDel:
-            if (key_row) key = kTargetNone;
+            if (key_row) key_slot() = kTargetNone;
             return false;
         default:
-            if (key_row && key_of_char(k) != kTargetNone) key = key_of_char(k);
+            if (key_row && key_of_char(k) != kTargetNone) key_slot() = key_of_char(k);
             return false;
     }
 }
@@ -759,25 +793,25 @@ bool PadEditor::combos_key(const PadLive& p, uint8_t k) {
     switch (k) {
         case kToolKeyUp:
         case kToolKeyDown:
-            row_ = list_move(row_, kPadActions + 1u, k == kToolKeyUp ? -1 : 1); // 0 - BACK
+            row_ = list_move(row_, combo_row(kPadActions), k == kToolKeyUp ? -1 : 1);
             break;
         case kToolKeyLeft:
         case kToolKeyRight:
-            row_ = k == kToolKeyLeft ? 0 : static_cast<uint8_t>(kPadActions);
+            row_ = k == kToolKeyLeft ? kComboBack : combo_row(kPadActions - 1u);
             break;
         case kToolKeyEsc:
             view_ = View::Menu;
             break;
         case kToolKeyEnter:
-            if (row_ == 0) {
+            if (row_ == kComboBack) {
                 view_ = View::Menu;
             } else {
                 wait_ = Wait::Button;
             }
             break;
         case kToolKeyDel:
-            if (row_ == 0) break;
-            store_->system[own(p)].combo[row_ - 1u] = 0;
+            if (row_ == kComboBack) break;
+            store_->system[entry_for_edit(p)].combo[combo_of(row_)] = 0;
             return true;
         default:
             break;
@@ -828,6 +862,51 @@ bool PadEditor::key(uint8_t k, const PadLive* live, uint32_t n) {
     return menu_key(p, k, n);
 }
 
+namespace {
+
+// Номер младшего поднятого разряда; m не ноль.
+uint8_t lowest_bit(PadControls m) {
+    uint8_t i = 0;
+    while ((m >> i & 1u) == 0) {
+        ++i;
+    }
+    return i;
+}
+
+} // namespace
+
+// Сменился геймпад (или появился): нажатое на нём сейчас - его покой
+// (курок у края, залипшая кнопка), курсор за ним не идёт, пока не
+// отпустят; экран - в меню.
+bool PadEditor::pad_switched(const PadLive& p) {
+    if (p.vid == last_vid_ && p.pid == last_pid_ && p.serial_crc == last_crc_) return false;
+    last_vid_     = p.vid;
+    last_pid_     = p.pid;
+    last_crc_     = p.serial_crc;
+    resting_      = p.pressed;
+    last_pressed_ = 0;
+    held_         = -1;
+    view_         = View::Menu;
+    wait_         = Wait::None;
+    flash_        = 0;
+    return true;
+}
+
+// Орган берётся, когда его держат два опроса подряд (не меньше 50 мс):
+// дрожащий у порога не считается. now - нажатые не в покое; возврат -
+// взятый орган, -1 - нет.
+int PadEditor::debounced_control(PadControls now) {
+    const PadControls rose = now & ~last_pressed_;
+    last_pressed_          = now;
+    if (rose != 0) {
+        held_ = static_cast<int8_t>(lowest_bit(rose));
+        return -1;
+    }
+    const int c = held_;
+    held_       = -1;
+    return c >= 0 && (now >> c & 1u) != 0 ? c : -1;
+}
+
 bool PadEditor::watch(const PadLive* live, uint32_t n) {
     if (n == 0) {
         const bool had = last_vid_ != 0 || last_pid_ != 0;
@@ -844,42 +923,14 @@ bool PadEditor::watch(const PadLive* live, uint32_t n) {
         --flash_;
         redraw = flash_ == 0;
     }
-    if (p.vid != last_vid_ || p.pid != last_pid_ || p.serial_crc != last_crc_) {
-        last_vid_ = p.vid;
-        last_pid_ = p.pid;
-        last_crc_ = p.serial_crc;
-        // Нажатое при появлении геймпада - его покой (курок у края, залипшая
-        // кнопка): курсор за ним не идёт, пока не отпустят.
-        resting_      = p.pressed;
-        last_pressed_ = 0;
-        held_         = 0;
-        view_         = View::Menu;
-        wait_         = Wait::None;
-        flash_        = 0;
-        return true;
-    }
+    if (pad_switched(p)) return true;
     resting_              &= p.pressed;
     const PadControls now  = p.pressed & p.present & ~resting_;
     if (now != last_pressed_) redraw = true;
-    // Орган берётся, когда его держат два опроса подряд (не меньше 50 мс):
-    // дрожащий у порога не считается.
-    const PadControls rose = now & ~last_pressed_;
-    last_pressed_          = now;
-    if (rose != 0) {
-        held_ = 0;
-        while ((rose >> held_ & 1u) == 0) {
-            ++held_;
-        }
-        held_ = static_cast<uint8_t>(held_ + 1); // 0 - кандидата нет
-        return redraw;
-    }
-    if (held_ == 0 || (now >> (held_ - 1) & 1u) == 0) {
-        held_ = 0;
-        return redraw;
-    }
-    const auto c = static_cast<uint8_t>(held_ - 1);
-    held_        = 0;
-    if (wait_ == Wait::Button) return capture(p, c) || redraw;
+    const int taken = debounced_control(now);
+    if (taken < 0) return redraw;
+    const auto c = static_cast<uint8_t>(taken);
+    if (wait_ == Wait::Button) return (view_ == View::Menu ? capture_menu_button(p, c) : capture_combo(p, c)) || redraw;
     if (view_ != View::Controls || wait_ != Wait::None) return redraw;
     // При зажатом модификаторе - колонка модификатора.
     const uint8_t mod  = shown_modifier(p);
@@ -953,8 +1004,11 @@ void PadEditor::render_controls(ToolScreen& scr, const PadLive& p) const {
     const bool scroll    = vis < n;
     const uint32_t first = scroll ? 1u : 0u;
     if (scroll) {
-        scr.putf(0, kToolInk, "%*s", static_cast<int>((kToolTextCols + 3u) / 2u), top != 0 ? "---" : "");
-        scr.putf(kRowsLines - 1u, kToolInk, "%*s", static_cast<int>((kToolTextCols + 3u) / 2u), top + vis < n ? "---" : "");
+        char mark[kToolTextCols + 1] = {};
+        scroll_mark(mark, kToolTextCols, top != 0);
+        scr.put(0, mark, kToolInk);
+        scroll_mark(mark, kToolTextCols, top + vis < n);
+        scr.put(kRowsLines - 1u, mark, kToolInk);
     }
     for (uint32_t i = top; i < top + vis; ++i) {
         const uint32_t line = first + (i - top);
@@ -979,26 +1033,38 @@ void PadEditor::render_controls(ToolScreen& scr, const PadLive& p) const {
                      mod != 0 ? mod_name : "");
             continue;
         }
-        char name[16];
-        organ(code, p.kind, name, sizeof(name));
-        // Ячейка под курсором - в скобках.
-        char cell[2][20];
-        for (uint8_t k = 0; k < 2; ++k) {
-            char text[20] = "";
-            if (code + 1u == sys || code + 1u == mod) {
-                std::snprintf(text, sizeof(text), "%s", k != 0 ? "" : (code + 1u == sys ? "SYSTEM" : "MODIFIER"));
-            } else if (k == 0 || mod != 0) {
-                event_text(text, sizeof(text), targets(p, static_cast<uint8_t>(code | (k != 0 ? kRowShift : 0))), true);
-            }
-            const bool here = row_ == i && (col_ != 0 && mod != 0 ? 1 : 0) == k;
-            std::snprintf(cell[k], sizeof(cell[k]), "%c%-8.8s%c", here ? '[' : ' ', text, here ? ']' : ' ');
-            if (here) scr.cursor(line, 8u + 10u * k, 10);
-        }
-        if (row_ != i && code < kPadControls && (last_pressed_ >> code & 1u) != 0) attr = kToolGreen;
-        if (flash_ != 0 && flash_row_ == i) attr = kToolYellow;
-        scr.putf(line, attr, "%-8.8s%s%s", name, cell[0], cell[1]);
+        render_control_row(scr, p, line, i, code, sys, mod);
     }
-    const uint8_t at = r[row_ < n ? row_ : kRowFirst];
+    render_controls_hint(scr, r[row_ < n ? row_ : kRowFirst], mod);
+    render_saved(scr, "PAD BUTTON: FIND ITS ROW.");
+}
+
+// Строка органа code в строке экрана line (пункт i): имя и две ячейки;
+// ячейка под курсором - в скобках.
+void PadEditor::render_control_row(ToolScreen& scr, const PadLive& p, uint32_t line, uint32_t i, uint8_t code, uint8_t sys, uint8_t mod) const {
+    char name[16];
+    organ(code, p.kind, name, sizeof(name));
+    char cell[2][20];
+    for (uint8_t k = 0; k < 2; ++k) {
+        char text[20] = "";
+        if (code + 1u == sys || code + 1u == mod) {
+            std::snprintf(text, sizeof(text), "%s", k != 0 ? "" : (code + 1u == sys ? "SYSTEM" : "MODIFIER"));
+        } else if (k == 0 || mod != 0) {
+            event_text(text, sizeof(text), targets(p, static_cast<uint8_t>(code | (k != 0 ? kRowShift : 0))), true);
+        }
+        const bool here = row_ == i && shift_column(mod) == k;
+        std::snprintf(cell[k], sizeof(cell[k]), "%c%-*.*s%c", here ? '[' : ' ', static_cast<int>(kCellCols - 2u), static_cast<int>(kCellCols - 2u), text,
+                      here ? ']' : ' ');
+        if (here) scr.cursor(line, kNameCols + kCellCols * k, kCellCols);
+    }
+    uint8_t attr = row_ == i ? kToolBar : kToolInk;
+    if (row_ != i && code < kPadControls && (last_pressed_ >> code & 1u) != 0) attr = kToolGreen;
+    if (flash_ != 0 && flash_row_ == i) attr = kToolYellow;
+    scr.putf(line, attr, "%-*.*s%s%s", static_cast<int>(kNameCols), static_cast<int>(kNameCols), name, cell[0], cell[1]);
+}
+
+// Подсказка к строке at под списком.
+void PadEditor::render_controls_hint(ToolScreen& scr, uint8_t at, uint8_t mod) const {
     if (at == kRowSave || at == kRowLoad || at == kRowPreset) {
         scr.put(kToolHintLine,
                 at == kRowSave   ? "ENTER: TO A .JMAP FILE."
@@ -1013,40 +1079,20 @@ void PadEditor::render_controls(ToolScreen& scr, const PadLive& p) const {
         scr.put(kToolHintLine, mod != 0 ? "ENTER: EVENT. LEFT/RIGHT: +MOD." : "ENTER: EVENT. DEL: CLEAR.", kToolCyan);
         scr.put(kToolHintLine + 1, mod != 0 ? "A-Z, 0-9: KEY. DEL: CLEAR." : "A-Z, 0-9: KEY. ESC: BACK.", kToolCyan);
     }
-    render_saved(scr, "PAD BUTTON: FIND ITS ROW.");
 }
 
 // Окно события поверх списка: поля, занятость ячейки, APPLY и CANCEL.
 void PadEditor::render_dialog(ToolScreen& scr, const PadLive& p) const {
-    static const char* const kFieldNames[FieldApply] = {"TYPE", "EVENT", "KEY 1", "KEY 2", "MODIFIER"};
-    const Dialog& d                                  = dlg_;
-    char lines[kFields + 1][32];
+    static constexpr const char* kFieldNames[FieldApply] = {"TYPE", "EVENT", "KEY 1", "KEY 2", "MODIFIER"};
+    const Dialog& d                                      = dlg_;
+    char lines[FieldCount + 1][kToolCols + 2u];
     uint32_t n   = 0;
     uint32_t sel = kToolNoCursor;
     char value[20];
-    for (uint8_t f = 0; f < kFields; ++f) {
+    // Поля события.
+    for (uint8_t f = 0; f < FieldApply; ++f) {
         if (!field_shown(p, f)) continue;
-        if (f == FieldApply) {
-            // Высота окна постоянная: недостающие поля - пустые строки,
-            // COMBO, APPLY и CANCEL всегда на своих местах.
-            while (n < FieldApply) {
-                lines[n++][0] = 0;
-            }
-            // Ячейка занята, если в ней другое событие.
-            const uint8_t to    = dialog_target();
-            const uint8_t* busy = targets(p, to);
-            if (to != d.code && (busy[0] != kTargetNone || busy[1] != kTargetNone)) {
-                event_text(value, sizeof(value), busy, true);
-                std::snprintf(lines[n++], sizeof(lines[0]), "%-10sBUSY: %.8s", "COMBO", value); // коротко, до 8
-            } else {
-                std::snprintf(lines[n++], sizeof(lines[0]), "%-10sFREE", "COMBO");
-            }
-        }
         if (d.field == f) sel = n;
-        if (f == FieldApply || f == FieldCancel) {
-            std::snprintf(lines[n++], sizeof(lines[0]), "%s", f == FieldApply ? "APPLY" : "CANCEL");
-            continue;
-        }
         if (f == FieldType) {
             std::snprintf(value, sizeof(value), "%s", kTypes[d.type].name);
         } else if (f == FieldEvent) {
@@ -1057,6 +1103,24 @@ void PadEditor::render_dialog(ToolScreen& scr, const PadLive& p) const {
             std::snprintf(value, sizeof(value), "%s", pad_target_name(d.t[f - FieldKey1]));
         }
         std::snprintf(lines[n++], sizeof(lines[0]), "%-10s%s", kFieldNames[f], value);
+    }
+    // Высота окна постоянная: недостающие поля - пустые строки, COMBO,
+    // APPLY и CANCEL всегда на своих местах.
+    while (n < FieldApply) {
+        lines[n++][0] = 0;
+    }
+    // COMBO: ячейка занята, если в ней другое событие.
+    const uint8_t to    = dialog_target();
+    const uint8_t* busy = targets(p, to);
+    if (to != d.code && (busy[0] != kTargetNone || busy[1] != kTargetNone)) {
+        event_text(value, sizeof(value), busy, true);
+        std::snprintf(lines[n++], sizeof(lines[0]), "%-10sBUSY: %.8s", "COMBO", value); // коротко, до 8
+    } else {
+        std::snprintf(lines[n++], sizeof(lines[0]), "%-10sFREE", "COMBO");
+    }
+    for (uint8_t f = FieldApply; f < FieldCount; ++f) {
+        if (d.field == f) sel = n;
+        std::snprintf(lines[n++], sizeof(lines[0]), "%s", f == FieldApply ? "APPLY" : "CANCEL");
     }
     const uint32_t top = (kToolBodyLines - 4u - n) / 2u; // рамка, заголовок, черта, низ
     char name[16];
@@ -1081,7 +1145,7 @@ void PadEditor::render_combos(ToolScreen& scr, const PadLive& p) const {
     const PadSystem sys = shown_system(p);
     char name[16];
     button_name(name, sizeof(name), sys.button, p.kind);
-    scr.put(0, kBack, row_ == 0 ? kToolBar : kToolInk);
+    scr.put(0, kBack, row_ == kComboBack ? kToolBar : kToolInk);
     if (sys.button != 0) {
         scr.putf(kTextLine, kToolInk, " COMBOS: %s + BUTTON", name);
     } else {
@@ -1090,7 +1154,7 @@ void PadEditor::render_combos(ToolScreen& scr, const PadLive& p) const {
     const bool asking = wait_ == Wait::Button;
     scr.putf(kTextLine + 2, kToolCyan, " %-15s%s", "ACTION", "BUTTON");
     for (uint8_t a = 0; a < kPadActions; ++a) {
-        const auto row = static_cast<uint8_t>(a + 1);
+        const uint8_t row = combo_row(a);
         button_name(name, sizeof(name), sys.combo[a], p.kind);
         uint8_t attr = row_ == row ? kToolBar : kToolInk;
         if (flash_ != 0 && flash_row_ == row) attr = kToolYellow;

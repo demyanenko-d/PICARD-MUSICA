@@ -16,8 +16,8 @@ namespace {
 char s_reason_buf[kLoadReasonBytes];
 
 // Обслуживание цикла Core1: ставит плеер, на ПК nullptr.
-void (*s_service)(void* user) = nullptr;
-void* s_service_user          = nullptr;
+util::ServiceFn s_service = nullptr;
+void* s_service_user      = nullptr;
 
 // Сырой кусок файла -> int16 для SamplePacker. Raw8 хранит 8-битную шкалу
 // как есть, без *256: 8-битные отсчёты остаются в [-128, 127].
@@ -62,7 +62,7 @@ bool resident_pages_fit(const memory::TrackMemory& mem, const model::SampleDescr
     return memory::psram_free_page_count(mem.psram) >= codec::resident_pages(sd.resident_encoding, sd.length_samples);
 }
 
-void pack_file_pcm_set_service(void (*fn)(void* user), void* user) {
+void pack_file_pcm_set_service(util::ServiceFn fn, void* user) {
     s_service      = fn;
     s_service_user = user;
 }
@@ -94,7 +94,7 @@ bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::Sampl
         sd.loop_unroll == model::LoopUnroll::None && r.source().pages_at != nullptr) {
         const uint16_t first = r.source().pages_at(r.source().self, sd.file_offset, sd.source_length_samples);
         if (first != memory::kPsramNoPage) {
-            const uint32_t pages = (sd.source_length_samples + memory::kPsramPageBytes - 1u) / memory::kPsramPageBytes;
+            const uint32_t pages = memory::psram_pages_for(sd.source_length_samples);
             for (uint32_t i = 0; i < pages; ++i) {
                 memory::psram_set_next(mem.psram, static_cast<uint16_t>(first + i),
                                        i + 1u < pages ? static_cast<uint16_t>(first + i + 1u) : memory::kPageChainEnd);

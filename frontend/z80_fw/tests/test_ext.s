@@ -37,7 +37,7 @@ RESULT  .equ    0xA000
 TABLE   .equ    0xA002
 MAXFILE .equ    24
 EXTREC  .equ    24              ; сколько отрезков выписываем на файл
-DBGMARK .equ    0x33            ; метка времени для эмулятора, не бордюр
+        .include "../fw_ports.inc"
 
         .area   _DATA
 te_count:       .ds     1
@@ -241,10 +241,10 @@ te_rec_n:
         pop     af
         ld      b, a
 
-        ld      de, #0xC002
+        ld      de, #EXT_FIRST
 te_rec_l:
         push    bc
-        ld      b, #6
+        ld      b, #EXT_LEN
 te_rec_b:
         ld      a, (de)
         ld      (hl), a

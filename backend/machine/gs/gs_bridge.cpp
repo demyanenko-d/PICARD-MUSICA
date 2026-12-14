@@ -14,6 +14,7 @@
 #include "platform/memory.h"
 #include "platform/mono_time.h"
 
+#include "core/audio/mixbus.h"
 #include "core/memory/psram_store.h"
 
 #include "devices/gs/gs_device.h"
@@ -250,7 +251,7 @@ SOUNDSINTH_NOINLINE bool try_reserve_receive_buffer() {
 // подряд их нет - снос трека, как у первого резерва.
 SOUNDSINTH_NOINLINE bool take_rx_block() {
     soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
-    s_mem.rx                              = soundsinth::memory::psram_alloc_kept(psram, kRxBytes);
+    s_mem.rx                              = soundsinth::memory::psram_take_kept_from_free(psram, kRxBytes);
     if (s_mem.rx.valid()) return true;
     if (!player::state::try_stop_engine_for_load()) return false;
     s_mem.load_held = true;
@@ -707,26 +708,15 @@ void bridge_track_memory_taken() {
     if (s_attached) publish();
 }
 
-uint32_t bridge_fx_mute_mask() {
-    // У карты каналов четыре на всё: эффект отнимает канал у модуля, и то,
-    // что там играло, замолкает. SOUNDSINTH_GS_FX_SEPARATE это отменяет -
-    // тогда эффект звучит своими голосами, а музыка остаётся целой.
-    if (SOUNDSINTH_GS_FX_SEPARATE != 0) return 0;
-    // Только у модуля самой карты: трек с хоста, .mid и живой MIDI - чужая
-    // музыка, их каналы 0..3 эффект не отнимает.
-    if ((player::state::g_song.quirks & soundsinth::model::kQuirkGsModule) == 0) return 0;
-    return fx_player().active_mask();
-}
-
 uint16_t bridge_track_gain() {
-    if ((player::state::g_song.quirks & soundsinth::model::kQuirkGsModule) == 0) return 4096u;
-    return static_cast<uint16_t>(s_dev.module_volume() * 4096u / devices::gs::kModuleVolumeMax);
+    if ((player::state::g_song.quirks & soundsinth::model::kQuirkGsModule) == 0) return soundsinth::audio::kTrackGainUnity;
+    return static_cast<uint16_t>(s_dev.module_volume() * soundsinth::audio::kTrackGainUnity / devices::gs::kModuleVolumeMax);
 }
 
 // В SRAM: цикл Core1 зовёт на каждом обороте, из флеша строка вытесняла бы из
 // кэша XIP код звука.
 SOUNDSINTH_HOT_PATH_ATTR("gs_wants")
-bool bridge_wants_track_memory() {
+bool bridge_track_memory_requested() {
     return s_mem.wanted;
 }
 

@@ -185,8 +185,8 @@ int main(int argc, char** argv) {
             }
             if (!content) h.add(static_cast<uint64_t>(mem.resident.offset));
         }
-        h.add(mem.psram.pattern_bump_offset);
-        h.bytes(mem.psram.base, mem.psram.pattern_bump_offset);
+        h.add(mem.psram.track_data_end);
+        h.bytes(mem.psram.base, mem.psram.track_data_end);
         if (content) {
             std::printf("%016llx %s arena=%u\n", static_cast<unsigned long long>(h.h), path, static_cast<unsigned>(ok ? mem.resident.offset : 0));
             continue;
@@ -200,11 +200,11 @@ int main(int argc, char** argv) {
             soundsinth::model::PatternCell cells[64];
             for (uint32_t pi = 0; pi < song.pattern_count; ++pi) {
                 const soundsinth::model::Pattern& pat = song.patterns[pi];
-                codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+                codec::PatternReader reader(memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
                 for (uint16_t r = 0; r < pat.row_count; ++r) {
                     reader.read_row(r, cells);
                     for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                        if (soundsinth::model::is_real_note(cells[c].note) && cells[c].effect.type == soundsinth::model::Effect::NoteCut) {
+                        if (soundsinth::model::note_is_real(cells[c].note) && cells[c].effect.type == soundsinth::model::Effect::NoteCut) {
                             ++cut_on_note;
                         }
                     }

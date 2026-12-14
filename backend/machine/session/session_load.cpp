@@ -46,10 +46,10 @@ SOUNDSINTH_ALWAYS_INLINE bool phase_a_parse(SessionOrchestrator& orch) {
     // больше четверти. Длина не продлевается: возвратом к пройденной строке
     // кончается почти любая песня, и за концом звучало бы её начало.
     if (const uint32_t total = orch.track.load_result.total_frames; total != 0) {
-        orch.end_fade = total / 4u < kEndFadeFrames ? total / 4u : kEndFadeFrames;
+        orch.track.end_fade = total / 4u < kEndFadeFrames ? total / 4u : kEndFadeFrames;
     }
     protocol::publish_file_info(orch.track.load_result.total_frames, player::state::g_song);
-    protocol::publish_track_meta(orch.protocol, orch.track.load_result.format, nullptr);
+    protocol::publish_track_meta(orch.protocol, orch.track.load_result.format, &player::state::g_song);
     log_duration(orch, (platform::mono_us() - started_us) / 1000u);
     if (orch.track.load_result.format == player::load::TrackFormat::Midi) {
         log_midi_stats();
@@ -59,30 +59,28 @@ SOUNDSINTH_ALWAYS_INLINE bool phase_a_parse(SessionOrchestrator& orch) {
     return true;
 }
 
-// Граница префетча у .mid по времени (SOUNDSINTH_MIDI_PREFETCH_SECONDS), а
-// не по паттернам: их длина зависит от сетки и темпа.
-SOUNDSINTH_ALWAYS_INLINE uint16_t prefetch_positions_for([[maybe_unused]] SessionOrchestrator& orch) {
-    uint16_t positions = player::load::kPrefetchOrderPositions;
+// Позиций .mid на SOUNDSINTH_MIDI_PREFETCH_SECONDS - по кадрам начала
+// паттернов, посчитанным при разборе (проход секвенсора прогнал бы весь
+// трек через конвертер заново); 0 - не .mid. Граница по времени, а не по
+// паттернам: их длина зависит от сетки и темпа.
+SOUNDSINTH_ALWAYS_INLINE uint16_t midi_positions_by_time([[maybe_unused]] const SessionOrchestrator& orch) {
 #if SOUNDSINTH_MIDI_PREFETCH_SECONDS && SOUNDSINTH_WITH_MIDI
     if (orch.track.load_result.format == player::load::TrackFormat::Midi) {
-        // По кадрам начала паттернов, посчитанным при разборе: проход
-        // секвенсора прогнал бы весь трек через конвертер заново.
-        const uint16_t by_time = soundsinth::midi::order_positions_in_frames(SOUNDSINTH_MIDI_PREFETCH_SECONDS * kSampleRateHz);
-        if (by_time > positions) positions = by_time;
-        // Это же упреждение фоновой догрузки. Только для .mid: у трекерных
-        // подкачка не мерена. Замер на 114499 файлах при 200 КБ/с -
-        // девяти из десяти хватает секунды упреждения и около мегабайта
-        // памяти.
-        orch.track.plan.lead_positions = by_time;
+        return soundsinth::midi::order_positions_in_frames(SOUNDSINTH_MIDI_PREFETCH_SECONDS * kSampleRateHz);
     }
 #endif
-    return positions;
+    return 0;
 }
 
 // Фаза B - план, фаза C - префетч: сэмплы первых позиций, остальное фоном
 // под звук. Брошенную по дороге сессию видит reset_by_host.
 SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(SessionOrchestrator& orch, uint32_t teardown_wait_ms) {
-    const uint16_t prefetch_positions = prefetch_positions_for(orch);
+    const uint16_t by_time = midi_positions_by_time(orch);
+    // Это же упреждение фоновой догрузки. Только для .mid: у трекерных
+    // подкачка не мерена. Замер на 114499 файлах при 200 КБ/с - девяти из
+    // десяти хватает секунды упреждения и около мегабайта памяти.
+    orch.track.plan.lead_positions    = by_time;
+    const uint16_t prefetch_positions = by_time > player::load::kPrefetchOrderPositions ? by_time : player::load::kPrefetchOrderPositions;
     // Массивы плана - в loader_scratch_buffer: разбор кончился, до
     // close_session_source он принадлежит плану. Прицеплены ещё до
     // фазы A, которая план и собрала.
@@ -96,7 +94,7 @@ SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(SessionOrchestrator& orch, uint3
             ? player::load::plan_split_prefetch(player::state::g_song, orch.track.plan.plan_indices, orch.track.load_result.plan_count,
                                                 orch.track.plan.plan_first_use, prefetch_positions, orch.pending_load_order)
             : player::load::plan_playback_order(player::state::g_song, player::state::g_track_memory.psram, orch.track.plan.plan_indices,
-                                                player::load::kProgressiveMaxSamples, orch.track.plan.plan_last_use, orch.pending_load_order,
+                                                player::load::kProgressiveSamplesMax, orch.track.plan.plan_last_use, orch.pending_load_order,
                                                 prefetch_positions, orch.track.plan.plan_first_use);
     const uint32_t plan_ms     = (platform::mono_us() - plan_started_us) / 1000u;
     orch.track.plan.plan_count = plan.count;
@@ -108,7 +106,7 @@ SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(SessionOrchestrator& orch, uint3
     while (orch.track.plan.plan_next < plan.prefetch_count && load_next_planned_sample(orch, /*prefetch=*/true)) {
     }
     log_prefetch(orch, PrefetchReport{plan.prefetch_count, prefetch_positions, (platform::mono_us() - prefetch_started_us) / 1000u,
-                                      orch.track.plan.plan_failed - failed_before, teardown_wait_ms, plan_ms});
+                                      static_cast<uint16_t>(orch.track.plan.plan_failed - failed_before), teardown_wait_ms, plan_ms});
 }
 
 // Сэмплов больше, чем помещается в план, - грузится всё до старта звука,
@@ -116,7 +114,7 @@ SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(SessionOrchestrator& orch, uint3
 // хост читать файл с начала. Такое бывает у XM (до 128 инструментов по 16
 // сэмплов) и у .mid, где сэмплы идут из банка. Сброс хоста обрывает цикл.
 SOUNDSINTH_ALWAYS_INLINE void load_all_unplanned(SessionOrchestrator& orch) {
-    debug_logf("progressive loading disabled: samples %u > %u\n", player::state::g_song.sample_count, player::load::kProgressiveMaxSamples);
+    debug_logf("progressive loading disabled: samples %u > %u\n", player::state::g_song.sample_count, player::load::kProgressiveSamplesMax);
     UnplannedFailures fails;
     for (uint16_t i = 0; i < player::state::g_song.sample_count && !orch.reset_by_host; ++i) {
         const char* reason = nullptr;
@@ -171,16 +169,34 @@ SOUNDSINTH_NOINLINE void close_session_source(SessionOrchestrator& orch) {
 
 // Раз на трек и сама зовёт только флеш (разбор, загрузчик, снос движка):
 // во флеше, а не встроенной в цикл Core1.
+// Песня (трекер, .mid): разбор, план и префетч. Ни один загрузчик песен
+// формат не узнал - модуль чипа внутри файла (песня с проигрывателем Z80),
+// track - его поток. Сброс хоста посреди - без следующих шагов; итог
+// проверяет вызывающий. false - отказ.
+SOUNDSINTH_ALWAYS_INLINE bool load_song_or_embedded(SessionOrchestrator& orch, uint32_t teardown_wait_ms, soundsinth::audio::StreamTrack*& track) {
+    if (!phase_a_parse(orch)) {
+        if (orch.track.load_result.format != player::load::TrackFormat::None || orch.reset_by_host) return false;
+        track = load_embedded_chiptune(orch);
+        return track != nullptr;
+    }
+    if (orch.reset_by_host) return true;
+    if (player::state::g_song.sample_count <= player::load::kProgressiveSamplesMax) {
+        plan_and_prefetch(orch, teardown_wait_ms);
+    } else {
+        load_all_unplanned(orch);
+    }
+    return true;
+}
+
 SOUNDSINTH_NOINLINE bool run_session(SessionOrchestrator& orch) {
     // Метаданные прошлого трека читают его файл: до загрузки нового - снять.
     orch.protocol.set_track_meta(nullptr, nullptr);
     orch.session_pending = false;
     orch.reset_by_host   = false;
-    orch.end_fade        = 0;
     player::state::set_meter_wanted((orch.telemetry & (protocol::HostProtocol::kTelemetryVu | protocol::HostProtocol::kTelemetrySpectrum)) != 0);
     // Итог связи прошлой сессии, если она кончилась раньше конца плана или шла без плана.
     if (!orch.link_reported) {
-        log_session_link(orch, orch.protocol.previous_session_counters(), "previous session");
+        log_session_link(orch.protocol.previous_session_counters(), "previous session");
     }
     orch.link_reported = false;
 
@@ -209,19 +225,7 @@ SOUNDSINTH_NOINLINE bool run_session(SessionOrchestrator& orch) {
         track = load_stream(orch, kind);
         ok    = track != nullptr;
     } else {
-        ok = phase_a_parse(orch);
-        if (ok && !orch.reset_by_host) {
-            if (player::state::g_song.sample_count <= player::load::kProgressiveMaxSamples) {
-                plan_and_prefetch(orch, teardown_wait_ms);
-            } else {
-                load_all_unplanned(orch);
-            }
-        } else if (!ok && orch.track.load_result.format == player::load::TrackFormat::None && !orch.reset_by_host) {
-            // Ни один загрузчик песен формат не узнал: модуль чипа внутри
-            // файла (песня с проигрывателем Z80). Не нашёлся - отказ песен.
-            track = load_embedded_chiptune(orch);
-            ok    = track != nullptr;
-        }
+        ok = load_song_or_embedded(orch, teardown_wait_ms, track);
     }
 
     // Движок собирается только по смене поколения ниже: снятый запрет без
@@ -230,7 +234,7 @@ SOUNDSINTH_NOINLINE bool run_session(SessionOrchestrator& orch) {
     if (ok && !orch.reset_by_host) {
         // Фаза D - старт звука. Хвост плана догружается фоном во внешнем цикле.
         // Сброса кэша XIP нет: движок читает сэмплы тем же кэшем.
-        player::state::publish_loaded_track(orch.track.load_result.total_frames, track, orch.end_fade);
+        player::state::publish_loaded_track(orch.track.load_result.total_frames, track, orch.track.end_fade);
         orch.protocol.mark_session_ready();
         orch.playing = true;
         return true;

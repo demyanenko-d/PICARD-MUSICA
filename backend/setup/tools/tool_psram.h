@@ -53,7 +53,7 @@ private:
     void begin(ui::ToolScreen& scr, bool nonstop);
     void done(ui::ToolScreen& scr);
 
-    State s_{};
+    State st_{};
 };
 
 } // namespace setup::tools

@@ -5,11 +5,12 @@
 
 namespace player::load {
 
-using soundsinth::model::is_real_note;
 using soundsinth::model::kMaxPatternChannels;
+using soundsinth::model::note_is_real;
 using soundsinth::model::Pattern;
 using soundsinth::model::PatternCell;
 using soundsinth::model::resolve_sample_index;
+using soundsinth::model::SampleLookup;
 using soundsinth::model::Song;
 
 namespace {
@@ -44,12 +45,12 @@ void sort_plan_parts(const Song& song, uint16_t* indices, uint16_t prefetch, uin
 // Сэмпл, который звучит в ячейке. Инструмент канала переносится: нота без
 // номера инструмента играет прежним инструментом канала.
 // false - ноты нет, сэмпл не найден или пуст (грузить нечего).
-bool sample_of_cell(const Song& song, uint16_t& last_instrument, const PatternCell& cell, uint16_t* sample) {
+bool sample_of_cell(const Song& song, uint16_t& last_instrument, const PatternCell& cell, uint16_t* sample_out) {
     if (cell.instrument != 0) last_instrument = cell.instrument;
-    if (!is_real_note(cell.note)) return false;
+    if (!note_is_real(cell.note)) return false;
     uint8_t resolved_note = cell.note;
-    if (!resolve_sample_index(song, last_instrument, cell.note, sample, &resolved_note)) return false;
-    return song.samples[*sample].length_samples != 0;
+    if (resolve_sample_index(song, last_instrument, cell.note, sample_out, &resolved_note) != SampleLookup::Found) return false;
+    return song.samples[*sample_out].length_samples != 0;
 }
 
 // n позиций массива - "не звучит"; nullptr - массива нет.
@@ -79,12 +80,12 @@ bool order_plays(const Song& song, uint16_t pat_index) {
 
 } // namespace
 
-PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStore& psram, uint16_t* out_indices, uint16_t capacity,
-                                 uint16_t* out_last_use_order_pos, LoadOrder order, uint16_t prefetch_positions, uint16_t* out_first_use_order_pos) {
-    if (out_indices == nullptr || out_last_use_order_pos == nullptr || capacity == 0) return {};
+PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStore& psram, uint16_t* indices_out, uint16_t capacity,
+                                 uint16_t* last_use_order_pos_out, LoadOrder order, uint16_t prefetch_positions, uint16_t* first_use_order_pos_out) {
+    if (indices_out == nullptr || last_use_order_pos_out == nullptr || capacity == 0) return {};
 
-    mark_never_used(out_last_use_order_pos, song.sample_count);
-    mark_never_used(out_first_use_order_pos, song.sample_count);
+    mark_never_used(last_use_order_pos_out, song.sample_count);
+    mark_never_used(first_use_order_pos_out, song.sample_count);
 
     // Строка на стеке, 512 байт: нужна на один вызов.
     PatternCell row[kMaxPatternChannels];
@@ -102,8 +103,7 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
         // Строки может не быть в зоне паттернов вовсе: у .mid её делает
         // источник. Без этого план пуст, и на плате трек играет тишину.
         if (!order_plays(song, pat_index)) continue;
-        const Pattern& pat     = song.patterns[pat_index];
-        const bool from_source = song.row_fetch != nullptr;
+        const Pattern& pat = song.patterns[pat_index];
 
         // Граница префетча - по воспроизводимым позициям: маркеры и битые
         // индексы звук не задерживают и в префетч не входят.
@@ -115,23 +115,15 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
         // столько ячеек, сколько ему сказано, а row - на kMaxPatternChannels.
         // Каналы в строке идут по порядку, остановка раньше конца безопасна.
         for (uint16_t r = 0; r < pat.row_count; ++r) {
-            if (from_source) {
-                for (uint8_t ch = 0; ch < channels; ++ch) {
-                    row[ch] = PatternCell{};
-                }
-                song.row_fetch(song.row_fetch_user, pat_index, r, row, channels);
-            } else {
-                const soundsinth::codec::PatternReader reader(soundsinth::memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, channels);
-                reader.read_row(r, row);
-            }
+            soundsinth::codec::read_song_row(song, psram, pat_index, r, channels, row);
             for (uint8_t ch = 0; ch < channels; ++ch) {
                 uint16_t sample_idx = 0;
                 if (!sample_of_cell(song, last_instrument[ch], row[ch], &sample_idx)) continue;
 
                 // Паттерн может стоять в order несколько раз: last_use - по
                 // последнему вхождению.
-                const bool first_time = note_use(out_last_use_order_pos, out_first_use_order_pos, sample_idx, pos);
-                if (first_time && count < capacity) out_indices[count++] = sample_idx;
+                const bool first_time = note_use(last_use_order_pos_out, first_use_order_pos_out, sample_idx, pos);
+                if (first_time && count < capacity) indices_out[count++] = sample_idx;
             }
         }
     }
@@ -141,23 +133,23 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
 
     // Префетч тоже по смещению: у Wild Commander прыжок вперёд на сотни
     // килобайт портит сэмплы, до 195 КБ проходит чисто.
-    sort_plan_parts(song, out_indices, prefetch_count, count, order);
+    sort_plan_parts(song, indices_out, prefetch_count, count, order);
     return {count, prefetch_count};
 }
 
-void plan_collect_begin(PlanCollector& pc, const Song& song, uint16_t* out_indices, uint16_t capacity, uint16_t* out_last_use_order_pos,
-                        uint16_t* out_first_use_order_pos) {
+void plan_collect_begin(PlanCollector& pc, const Song& song, uint16_t* indices_out, uint16_t capacity, uint16_t* last_use_order_pos_out,
+                        uint16_t* first_use_order_pos_out) {
     pc           = PlanCollector{};
     pc.song      = &song;
-    pc.indices   = out_indices;
-    pc.last_use  = out_last_use_order_pos;
-    pc.first_use = out_first_use_order_pos;
+    pc.indices   = indices_out;
+    pc.last_use  = last_use_order_pos_out;
+    pc.first_use = first_use_order_pos_out;
     pc.capacity  = capacity;
     // Массивы - на capacity элементов: дальше не пишется, даже если
     // сэмплов в песне больше.
     const uint16_t n = song.sample_count < capacity ? song.sample_count : capacity;
-    mark_never_used(out_last_use_order_pos, n);
-    mark_never_used(out_first_use_order_pos, n);
+    mark_never_used(last_use_order_pos_out, n);
+    mark_never_used(first_use_order_pos_out, n);
 }
 
 void plan_collect_row(void* user, const PatternCell* cells, uint8_t channel_count, uint16_t order_pos) {

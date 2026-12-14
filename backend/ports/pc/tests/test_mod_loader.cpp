@@ -62,13 +62,13 @@ std::vector<uint8_t> build_synthetic_mod() {
     // sampleHi(инстр.1)=0.
     cell(0, 0, 0x03, 0x58, 0x10, 0x00);
     // row1/ch0: SetVolume (0xC), param=48.
-    cell(1, 0, 0x00, 0x00, 0x0C, 48);
+    cell(1, 0, 0x00, 0x00, 0x0c, 48);
     // row2/ch1: PatternBreak (0xD), BCD-параметр 0x23 -> строка 23.
-    cell(2, 1, 0x00, 0x00, 0x0D, 0x23);
+    cell(2, 1, 0x00, 0x00, 0x0d, 0x23);
     // row3/ch2: E1x (fine porta up), под-параметр 5.
-    cell(3, 2, 0x00, 0x00, 0x0E, 0x15);
+    cell(3, 2, 0x00, 0x00, 0x0e, 0x15);
     // row4/ch3: F02 -> SetSpeed(2) (0x02 < 0x20, M.K. - не VBlank).
-    cell(4, 3, 0x00, 0x00, 0x0F, 0x02);
+    cell(4, 3, 0x00, 0x00, 0x0f, 0x02);
 
     // Сэмпл 1 PCM: 8 байт signed 8-bit, произвольный узнаваемый паттерн.
     const uint32_t sample_data_start = 1084 + 1024;
@@ -93,9 +93,9 @@ void test_panning_heuristics() {
     };
     const Case cases[] = {
         {1, 0x8, 0x10, 0x0, 0x00, kQuirkModIgnorePanning | kQuirkGlissandoPtMode},
-        {1, 0xE, 0x82, 0x8, 0x20, kQuirkModIgnorePanning | kQuirkGlissandoPtMode}, // E82 -> 0x20, всё ещё метки
+        {1, 0xe, 0x82, 0x8, 0x20, kQuirkModIgnorePanning | kQuirkGlissandoPtMode}, // E82 -> 0x20, всё ещё метки
         {1, 0x8, 0x00, 0x8, 0x80, kQuirkMod7BitPanning | kQuirkGlissandoPtMode},
-        {1, 0x8, 0x00, 0x8, 0xC0, kQuirkGlissandoPtMode}, // байтовая шкала
+        {1, 0x8, 0x00, 0x8, 0xc0, kQuirkGlissandoPtMode}, // байтовая шкала
         {0, 0x8, 0x10, 0x0, 0x00, 0},                     // петля длиной 0: не ProTracker
     };
     constexpr QuirkFlags kMask = kQuirkModIgnorePanning | kQuirkMod7BitPanning | kQuirkGlissandoPtMode;
@@ -113,8 +113,8 @@ void test_panning_heuristics() {
         const char* error = nullptr;
         CHECK(tracker::mod::load(mbs.as_byte_source(), mem, song, &error));
         CHECK_EQ(song.quirks & kMask, c.expected);
-        if (c.fx1 == 0xE) {
-            codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+        if (c.fx1 == 0xe) {
+            codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
                                         song.patterns[0].channel_count);
             PatternCell cells[4];
             reader.read_row(5, cells);
@@ -143,14 +143,14 @@ void test_amiga_period_extended_octaves() {
     CHECK_EQ(amiga_period_to_note(20), static_cast<uint8_t>(95));  // короче таблицы - самая высокая
     CHECK_EQ(amiga_period_to_note(832), static_cast<uint8_t>(37)); // середина 856 и 808 - более высокая нота
     CHECK_EQ(amiga_period_to_note(0), soundsinth::model::kNoteNone);
-    CHECK_EQ(amiga_period_to_note(0xFFF), soundsinth::model::kNoteNone);
+    CHECK_EQ(amiga_period_to_note(0xfff), soundsinth::model::kNoteNone);
 
     using soundsinth::model::clamp_amiga_period;
     CHECK_EQ(clamp_amiga_period(57, true), static_cast<uint16_t>(113));
     CHECK_EQ(clamp_amiga_period(1712, true), static_cast<uint16_t>(856));
     CHECK_EQ(clamp_amiga_period(57, false), static_cast<uint16_t>(57));
     CHECK_EQ(clamp_amiga_period(-5, false), static_cast<uint16_t>(1));
-    CHECK_EQ(clamp_amiga_period(70000, false), static_cast<uint16_t>(0xFFFF));
+    CHECK_EQ(clamp_amiga_period(70000, false), static_cast<uint16_t>(0xffff));
 }
 
 void test_synthetic_exact() {
@@ -194,8 +194,7 @@ void test_synthetic_exact() {
 
     // Паттерн: распаковать и сверить те ячейки, что были заданы.
     CHECK(song.patterns[0].psram_offset != soundsinth::model::Pattern::kInvalidOffset);
-    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count, song.patterns[0].channel_count);
 
     soundsinth::model::PatternCell row_cells[4];
     reader.read_row(0, row_cells);
@@ -331,8 +330,8 @@ std::vector<uint8_t> build_mod(const char* sig, uint32_t channels, uint16_t peri
         f[pos + 2]         = b2;
         f[pos + 3]         = b3;
     };
-    cell(0, 0, static_cast<uint8_t>(period >> 8), static_cast<uint8_t>(period & 0xFF), 0x10, 0x00);
-    cell(1, 0, 0x00, 0x00, 0x0F, 0x7D);
+    cell(0, 0, static_cast<uint8_t>(period >> 8), static_cast<uint8_t>(period & 0xff), 0x10, 0x00);
+    cell(1, 0, 0x00, 0x00, 0x0f, 0x7d);
     return f;
 }
 
@@ -364,7 +363,7 @@ struct ModLoaded {
     ~ModLoaded() { memory::track_memory_destroy(mem); }
     soundsinth::model::PatternCell cell(uint16_t row, uint8_t ch) {
         const soundsinth::model::Pattern& pat = song.patterns[0];
-        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         soundsinth::model::PatternCell cells[64];
         reader.read_row(row, cells);
         return cells[ch];
@@ -419,7 +418,7 @@ void test_signatures_and_header() {
         CHECK(m.ok);
         CHECK_EQ(m.song.order_count, static_cast<uint16_t>(1));
     }
-    for (uint8_t restart : {uint8_t(0x78), uint8_t(0x7F), uint8_t(1)}) {
+    for (uint8_t restart : {uint8_t(0x78), uint8_t(0x7f), uint8_t(1)}) {
         ModLoaded m(build_mod("M.K.", 4, 856, {0}, restart)); // 0x78, >= 0x7F и за order_count - с начала
         CHECK(m.ok);
         CHECK_EQ(m.song.restart_position, static_cast<uint16_t>(0));
@@ -593,7 +592,7 @@ void test_sample_fail_reasons() {
             continue;
         }
         if (c == Case::NoPsram) {
-            while (memory::psram_alloc_page(mem.psram) != memory::kPageChainEnd) {
+            while (memory::psram_take_page(mem.psram) != memory::kPageChainEnd) {
             }
         }
         if (c == Case::CatalogFull) {

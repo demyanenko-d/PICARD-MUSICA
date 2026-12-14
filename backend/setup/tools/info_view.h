@@ -8,6 +8,8 @@
 
 #include "platform/usb_host.h"
 
+#include "devices/storage/fat_check.h"
+
 #include "setup/ui/tool_screen.h"
 
 namespace setup::tools {
@@ -25,18 +27,9 @@ struct CardFacts {
     uint8_t cid[16];
 };
 
-// Сведения о файловой системе носителя: из загрузочного сектора и FSINFO.
-struct VolumeFacts {
-    bool valid;
-    uint8_t fat_bits; // 12, 16, 32
-    uint32_t cluster_bytes;
-    uint32_t clusters;
-    uint32_t fsinfo_free; // 0xffffffff - неизвестно
-    char label[12];
-};
-
-// Сведения карты и тома со строки y и подсказка; экран не чистит.
-void tool_render_card(ui::ToolScreen& scr, uint32_t y, const CardFacts& card, const VolumeFacts& vol);
+// Сведения карты и тома со строки y; экран не чистит. vol - том FAT,
+// nullptr - FAT не найдена.
+void tool_render_card(ui::ToolScreen& scr, uint32_t y, const CardFacts& card, const devices::storage::FatVolume* vol);
 
 struct BoardFacts {
     const char* version;

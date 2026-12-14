@@ -34,12 +34,22 @@ private:
     int32_t delta_of(uint32_t reg) const;
     void sweep();
 
-    Channel ch_[4];
-    int32_t sweep_delta_ = 0, sweep_offset_ = 0, sweep_time_ = 0, sweep_step_ = 0, sweep_count_ = 0, sweep_freq_ = 0;
-    int32_t noise_type_ = 0, noise_rng_ = 1, main_volume_ = 2, pcm_l_ = 0, pcm_r_ = 0;
-    uint8_t io_[0x100] = {};
-    uint8_t ram_[kRam] = {};
-    int32_t clock_ = 0, rate_ = 0;
+    static constexpr uint32_t kChannels = 4;
+    Channel ch_[kChannels];
+    int32_t sweep_delta_  = 0;
+    int32_t sweep_offset_ = 0;
+    int32_t sweep_time_   = 0;
+    int32_t sweep_step_   = 0;
+    int32_t sweep_count_  = 0;
+    int32_t sweep_freq_   = 0;
+    int32_t noise_type_   = 0;
+    int32_t noise_rng_    = 1;
+    int32_t pcm_l_        = 0;
+    int32_t pcm_r_        = 0;
+    uint8_t io_[0x100]    = {};
+    uint8_t ram_[kRam]    = {};
+    int32_t clock_        = 0;
+    int32_t rate_         = 0;
 };
 
 } // namespace soundsinth::chips

@@ -159,8 +159,8 @@ inline void check_songs_equal(const soundsinth::model::Song& a, soundsinth::memo
             continue;
         }
 
-        codec::PatternReader reader_a(memory::psram_pattern_ptr(psram_a, pa.psram_offset), pa.row_count, pa.channel_count);
-        codec::PatternReader reader_b(memory::psram_pattern_ptr(psram_b, pb.psram_offset), pb.row_count, pb.channel_count);
+        codec::PatternReader reader_a(memory::psram_track_ptr(psram_a, pa.psram_offset), pa.row_count, pa.channel_count);
+        codec::PatternReader reader_b(memory::psram_track_ptr(psram_b, pb.psram_offset), pb.row_count, pb.channel_count);
         std::vector<soundsinth::model::PatternCell> cells_a(pa.channel_count);
         std::vector<soundsinth::model::PatternCell> cells_b(pb.channel_count);
         for (uint16_t row = 0; row < pa.row_count; ++row) {

@@ -6,11 +6,11 @@
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
+#include "util/saturate.h"
 
 #include "core/codec/block_locate.h"
 #include "core/voice/engine_defs.h"
 #include "core/model/amiga_period.h"
-#include "core/saturate.h"
 
 namespace soundsinth::engine {
 
@@ -90,7 +90,7 @@ inline int16_t interpolate_hermite(const Voice& v) {
     acc                   = static_cast<int32_t>((static_cast<int64_t>(acc - twice_b) * t) >> kQ16Bits);
     acc                   = static_cast<int32_t>((static_cast<int64_t>(acc + twice_c) * t) >> kQ16Bits);
     // Кубика перелетает соседние отсчёты; буфер голоса 16-битный.
-    return static_cast<int16_t>(sat_s16(x0 + (acc >> 1)));
+    return static_cast<int16_t>(util::sat_s16(x0 + (acc >> 1)));
 }
 
 // Самый горячий путь движка: в SRAM, чтобы не делить QMI с кодом из флеша на

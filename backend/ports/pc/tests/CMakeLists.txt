@@ -83,6 +83,7 @@ add_executable(soundsinth_tests
     test_test_tone.cpp
     test_pad_layouts.cpp
     test_chiptune.cpp
+    test_z80.cpp
     test_inflate.cpp
     test_log_history.cpp
     host_link_stub.cpp

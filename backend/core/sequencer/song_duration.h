@@ -5,6 +5,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/sequencer/sequencer.h"
 #include "core/model/song.h"
 #include "core/memory/psram_store.h"
@@ -12,14 +14,6 @@
 
 namespace soundsinth::engine {
 
-// Длина трека в выходных отсчётах (kSampleRateHz). Трекерные файлы почти
-// всегда зациклены через restart_position, и song_ended сам почти не
-// наступает. "Весь трек" здесь - один проход, пока пара (order_pos, row)
-// не начнёт повторяться; работает и для интро с возвратом внутрь трека.
-// Прогоняется только секвенсор (sequencer_init/tick), без голосов и
-// эффектов: дёшево, основному TrackerEngine не мешает (тот же Song и
-// PSRAM с паттернами, свой PlayState).
-//
 // Буфер прохода даёт вызывающий: отметки посещённых (order_pos, row),
 // 256x256 бит, и PlayState прохода. Ни стек, ни статика - сценарий
 // DurationPass: длительность и префетч считаются после разбора, до
@@ -28,13 +22,8 @@ inline constexpr uint32_t kVisitedScratchBytes  = 8192;
 inline constexpr uint32_t kDurationScratchBytes = kVisitedScratchBytes + static_cast<uint32_t>(sizeof(PlayState));
 static_assert(kDurationScratchBytes <= memory::kDurationPassBytes, "the sequencer pass does not fit its scratch");
 
-// scratch - буфер не меньше kDurationScratchBytes, выровненный под
-// PlayState, содержимое затирается. Меньше или nullptr - возвращает 0
-// ("посчитать не удалось"): без отметок цикл (order_pos, row) не
-// замкнётся, и длительность вышла бы неверной без предупреждения.
-//
-// stats (может быть nullptr) - как кончился проход: для строки лога,
-// по которой видна неверная длительность.
+// Как кончился проход: для строки лога, по которой видна неверная
+// длительность.
 enum class DurationStop : uint8_t { None, Repeat, SongEnd, RowLimit, TickGuard, FrameLimit };
 struct DurationStats {
     uint32_t rows           = 0;
@@ -59,13 +48,27 @@ struct DurationStats {
 // сэмпла считаются минимумом и максимумом, а не присваиванием.
 using RowObserver = void (*)(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos);
 
-// Обслуживание цикла Core1 (шина, эмулятор карты): проход идёт секунды, без
-// него esxDOS ждёт сектор до конца прохода. Зовётся на границе позиции order.
-// nullptr - обслуживать нечем (ПК).
-using ServiceFn = void (*)(void* user);
-
+// Длина трека в выходных отсчётах (kSampleRateHz). Трекерные файлы почти
+// всегда зациклены через restart_position, и song_ended сам почти не
+// наступает. "Весь трек" здесь - один проход, пока пара (order_pos, row)
+// не начнёт повторяться; работает и для интро с возвратом внутрь трека.
+// Прогоняется только секвенсор (sequencer_init/tick), без голосов и
+// эффектов: дёшево, основному TrackerEngine не мешает (тот же Song и
+// PSRAM с паттернами, свой PlayState).
+//
+// scratch - буфер не меньше kDurationScratchBytes, выровненный под
+// PlayState, содержимое затирается. Меньше или nullptr - возвращает 0
+// ("посчитать не удалось"): без отметок цикл (order_pos, row) не
+// замкнётся, и длительность вышла бы неверной без предупреждения.
+//
+// stats (может быть nullptr) - как кончился проход: для строки лога,
+// по которой видна неверная длительность.
+//
+// service - обслуживание цикла Core1 (шина, эмулятор карты): проход идёт
+// секунды, без него esxDOS ждёт сектор до конца прохода. Зовётся на границе
+// позиции order; nullptr - обслуживать нечем (ПК).
 uint32_t compute_song_total_frames(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes,
-                                   DurationStats* stats = nullptr, RowObserver on_row = nullptr, void* on_row_user = nullptr, ServiceFn service = nullptr,
+                                   DurationStats* stats = nullptr, RowObserver on_row = nullptr, void* on_row_user = nullptr, util::ServiceFn service = nullptr,
                                    void* service_user = nullptr);
 const char* duration_stop_name(DurationStop stop);
 

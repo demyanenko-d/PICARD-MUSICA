@@ -12,7 +12,7 @@
 namespace setup::tools {
 
 // Частота карты - снова из настроек.
-void sd_speed_restore();
+void tool_sd_clock_restore();
 
 class SpeedTool final : public Tool {
 public:

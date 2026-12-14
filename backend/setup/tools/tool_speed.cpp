@@ -32,7 +32,7 @@ constexpr uint32_t kLcgInc = 12345u;
 
 } // namespace
 
-void sd_speed_restore() {
+void tool_sd_clock_restore() {
     (void)sd::sd_card_set_speed(kSdSpeedHz[player::config::settings().sd_speed]);
 }
 
@@ -52,7 +52,7 @@ void SpeedTool::start_row(uint32_t row) {
     row_ = skip_unsupported(row);
     if (row_ >= kSdSpeedCount) {
         view_.running = false;
-        sd_speed_restore();
+        tool_sd_clock_restore();
         return;
     }
     view_.rows[row_].state = SpeedState::Run;
@@ -65,16 +65,10 @@ void SpeedTool::start_row(uint32_t row) {
 }
 
 void SpeedTool::open(ToolScreen& scr) {
+    // Счётчики строки ставит start_row; здесь - то, что живёт весь тест.
     view_        = SpeedView{};
-    row_         = 0;
-    step_        = 0;
-    rnd_         = 0;
-    hash_        = 0;
     ref_         = 0;
     has_ref_     = false;
-    fails_       = 0;
-    faults0_     = 0;
-    run_us_      = 0;
     drawn_ms_    = 0;
     SpeedView& v = view_;
     v.setting    = player::config::settings().sd_speed;
@@ -90,7 +84,7 @@ void SpeedTool::stop() {
     if (!view_.running) return;
     view_.running = false;
     view_.stopped = true;
-    sd_speed_restore();
+    tool_sd_clock_restore();
 }
 
 // Тест идёт: остановить, экран остаётся.
@@ -129,8 +123,9 @@ void SpeedTool::step(ToolScreen& scr) {
             fails_ += ok ? 0u : 1u;
         }
     }
-    view_.done = row_ * kSpeedSteps + step_;
-    if (step_ == kSpeedSteps) {
+    view_.done          = row_ * kSpeedSteps + step_;
+    const bool row_done = step_ == kSpeedSteps;
+    if (row_done) {
         SpeedRow& r = view_.rows[row_];
         r.state     = SpeedState::Done;
         r.errors    = fails_ + (sd::sd_card_faults() - faults0_);
@@ -147,10 +142,8 @@ void SpeedTool::step(ToolScreen& scr) {
         }
         start_row(row_ + 1u);
         if (!view_.running) scr.state(ToolState::Ready);
-    } else if (platform::mono_ms() - drawn_ms_ < kToolRedrawMs) {
-        return;
     }
-    drawn_ms_ = platform::mono_ms();
+    if (!tool_due(drawn_ms_, kToolRedrawMs, row_done)) return;
     tool_render_speed(scr, view_);
     scr.publish();
 }

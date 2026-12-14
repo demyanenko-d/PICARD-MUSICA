@@ -53,7 +53,7 @@ SampleCacheEntry* sample_cache_alloc_slot(SampleCacheCatalog& catalog, uint16_t 
 // Читателя, который ключ уже увидел (между sample_cache_find и чтением
 // first_page), барьер не защищает: сэмпл, который ещё играет или вот-вот
 // заиграет, вытеснять нельзя - это держит вызывающий.
-void sample_cache_free_slot(SampleCacheCatalog& catalog, SampleCacheEntry* entry);
+void sample_cache_free_slot(SampleCacheEntry* entry);
 
 // Вытеснить сэмпл: снять слот и вернуть цепочку страниц, если её не делит
 // другой слот.
@@ -66,9 +66,5 @@ inline uint16_t sample_cache_slot_index(const SampleCacheEntry& e) {
 
 // Занятых слотов.
 uint32_t sample_cache_used_count(const SampleCacheCatalog& catalog);
-
-// Делит ли цепочку страниц другой слот. У .mid записи одного прогона PCM
-// (ослабление, панорама, строй) живут на одной цепочке; общую освобождать нельзя.
-bool sample_cache_chain_shared(const SampleCacheCatalog& catalog, const SampleCacheEntry* entry);
 
 } // namespace soundsinth::memory

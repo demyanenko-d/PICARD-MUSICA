@@ -111,10 +111,6 @@ bool reader(unsigned long lba, unsigned char* out) {
     return false;
 }
 
-uint8_t* identity(uint8_t* p, size_t) {
-    return p;
-}
-
 std::vector<uint8_t> g_mem;
 std::vector<uint8_t> g_cache;
 std::vector<uint8_t> g_state(zxart::kStateBytes);
@@ -123,8 +119,8 @@ FATFS g_fs;
 void mount(bool cache = false) {
     g_mem.assign(vdisk::kMemoryBytes, 0);
     g_cache.assign(zxart::kCacheBytes, 0xcc);
-    CHECK(vdisk::vdisk_init(g_mem.data(), static_cast<uint32_t>(g_mem.size()), &identity));
-    zxart::zxart_init(&http_get, &http_cancel, g_state.data(), cache ? g_cache.data() : nullptr, &identity);
+    CHECK(vdisk::vdisk_init(g_mem.data(), static_cast<uint32_t>(g_mem.size())));
+    zxart::zxart_init(g_state.data(), cache ? g_cache.data() : nullptr);
     g_busy    = 0;
     g_silent  = false;
     g_cancels = 0;
@@ -187,10 +183,9 @@ void test_json_stream() {
     static std::string text;
     text.clear();
     const zxart::JsonHandler log = {
-        nullptr,
-        [](void*, uint32_t d, bool a) { text += (a ? "[" : "{") + std::to_string(d); },
-        [](void*, uint32_t d, bool a) { text += (a ? "]" : "}") + std::to_string(d); },
-        [](void*, uint32_t d, const char* k, const char* t, bool q) { text += " " + std::to_string(d) + ":" + k + "=" + (q ? "'" : "") + t + (q ? "'" : ""); },
+        [](uint32_t d, bool a) { text += (a ? "[" : "{") + std::to_string(d); },
+        [](uint32_t d, bool a) { text += (a ? "]" : "}") + std::to_string(d); },
+        [](uint32_t d, const char* k, const char* t, bool q) { text += " " + std::to_string(d) + ":" + k + "=" + (q ? "'" : "") + t + (q ? "'" : ""); },
     };
     zxart::JsonStream js;
     js.reset(&log);
@@ -631,6 +626,8 @@ void test_year_reset() {
     std::printf("test_zxart_year_reset\n");
     mount();
     zxart::zxart_set_year(2030);
+    // Год за полем ключа (последний - 1978 + 127) не берётся.
+    zxart::zxart_set_year(2106);
     auto years = names("/games/years");
     CHECK(years.size() >= 2u && years[years.size() - 2u] == "2030");
     unmount();
@@ -719,6 +716,6 @@ bool net::hal::net_http_get(const char* path, bool /*stream*/) {
 void net::hal::net_http_cancel() {
     http_cancel();
 }
-void net::hal::net_pump() {
+void net::hal::net_deliver_responses() {
     serve_pending();
 }

@@ -7,21 +7,18 @@
 
 #include "platform/log.h"
 #include "util/inflate.h"
+#include "util/le_bytes.h"
 
 #include "core/memory/arena.h"
 #include "core/memory/psram_store.h"
 
 namespace soundsinth::vgm {
 
-namespace memory = soundsinth::memory;
-
 namespace {
 
-constexpr uint32_t kGzipTail = 8; // CRC32 и длина распакованного в конце gzip
+using util::le32;
 
-uint32_t le32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
+constexpr uint32_t kGzipTail = 8; // CRC32 и длина распакованного в конце gzip
 
 bool gzip(const uint8_t* head) {
     return head[0] == 0x1f && head[1] == 0x8b;
@@ -65,7 +62,7 @@ bool sniff(const uint8_t* head, uint32_t bytes) {
     return bytes >= 4 && (std::memcmp(head, "Vgm ", 4) == 0 || gzip(head));
 }
 
-Player* load_track(soundsinth::io::ByteSource src, memory::TrackMemory& mem, const char** error, void (*service)(void*), void* user, RhythmRomFn rhythm_rom) {
+Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** error, util::ServiceFn service, void* user, RhythmRomFn rhythm_rom) {
     auto fail = [error](const char* why) -> Player* {
         *error = why;
         return nullptr;
@@ -105,7 +102,7 @@ Player* load_track(soundsinth::io::ByteSource src, memory::TrackMemory& mem, con
         if (ram == nullptr) return fail("no PSRAM for the sample memory of the VGM chips");
     }
     // Сжатый файл больше не нужен: временное уходит вместе с хвостом блока.
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
     if (rhythm_rom != nullptr) {
         for (uint32_t i = 0; i < info.count; i++) {
             if (info.chips[i].kind != Chip::Ym2608) continue;
@@ -116,7 +113,7 @@ Player* load_track(soundsinth::io::ByteSource src, memory::TrackMemory& mem, con
     // Обвязка YM2151 исполняется из окна сменного кода.
     for (uint32_t i = 0; i < info.count; i++) {
         if (info.chips[i].kind != Chip::Ym2151) continue;
-        if (!memory::track_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
+        if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
         break;
     }
     const size_t need  = Player::memory_need(info);
@@ -144,40 +141,19 @@ struct Loading {
 
 namespace {
 
-// Ещё кусок файла по месту и распаковка; граница готового - после.
-bool step(Loading& l, soundsinth::io::ByteSource src) {
-    if (l.done) return false;
-    const uint32_t want  = l.file_size - l.file_got < kLoadingStepBytes ? l.file_size - l.file_got : kLoadingStepBytes;
-    uint8_t* const to    = (l.packed != nullptr ? l.packed : l.log) + l.file_got;
-    const uint32_t got   = want != 0 && src.seek(src.self, l.file_got) ? src.read(src.self, to, want) : 0u;
-    l.file_got          += got;
-    if (l.packed == nullptr) {
-        l.ready.store(l.file_got, std::memory_order_release);
-        l.done = l.file_got == l.file_size || got == 0;
-        l.bad  = got == 0 && l.file_got != l.file_size;
-        return !l.done;
-    }
-    const uint32_t have          = l.file_got < l.deflate_end ? l.file_got : l.deflate_end;
-    const util::InflateStatus st = util::inflate_run(l.z, l.packed + l.deflate_at, have - l.deflate_at);
-    l.ready.store(static_cast<uint32_t>(l.z.out), std::memory_order_release);
-    l.done = st != util::InflateStatus::More || got == 0;
-    l.bad  = st == util::InflateStatus::Bad || (st == util::InflateStatus::Done && l.z.out != l.size) || (st == util::InflateStatus::More && got == 0);
-    return !l.done;
-}
-
 // Конец блоков данных (0x67) подряд с начала журнала; 0 - их конец ещё не готов.
 uint32_t leading_blocks_end(const Loading& l, uint32_t data_start) {
     const uint32_t ready = l.ready.load(std::memory_order_relaxed);
     uint32_t at          = data_start;
-    while (at + 7u <= ready && l.log[at] == 0x67) {
-        at += 7u + (le32(l.log + at + 3) & 0x7fffffffu);
+    while (at + fmt::kDataBlockHeadBytes <= ready && l.log[at] == fmt::kCmdDataBlock) {
+        at += fmt::kDataBlockHeadBytes + (le32(l.log + at + 3) & fmt::kDataBlockSizeMask);
     }
-    return at <= ready && (at + 7u <= ready || l.done || at >= l.size) ? at : 0u;
+    return at <= ready && (at + fmt::kDataBlockHeadBytes <= ready || l.done || at >= l.size) ? at : 0u;
 }
 
 } // namespace
 
-Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& mem, Loading** loading, const char** error, void (*service)(void*), void* user,
+Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading** loading, const char** error, util::ServiceFn service, void* user,
                            RhythmRomFn rhythm_rom) {
     auto fail = [error](const char* why) -> Player* {
         *error = why;
@@ -202,7 +178,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
         // Заголовок gzip - до 64 КБ с именем и комментарием: читается кусками.
         size_t at = 0;
         while (!util::gzip_header(l->packed, l->file_got, at)) {
-            if (l->file_got >= len || !step(*l, src)) return fail("the gzip header is damaged");
+            if (l->file_got >= len || !loading_step(*l, src)) return fail("the gzip header is damaged");
         }
         l->deflate_at  = static_cast<uint32_t>(at);
         l->deflate_end = len - kGzipTail;
@@ -213,7 +189,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
     }
     // Заголовок журнала.
     while (l->ready.load(std::memory_order_relaxed) < (l->size < 0x100u ? l->size : 0x100u)) {
-        if (!step(*l, src)) break;
+        if (!loading_step(*l, src)) break;
         if (service != nullptr) service(user);
     }
     Info info;
@@ -222,7 +198,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
     // Тег GD3 у .vgm - заранее: он в конце файла. У .vgz он в конце потока;
     // по нему parse правит громкость OKIM6295 (CP System), такой файл
     // грузится целиком до старта.
-    const uint32_t gd3 = le32(l->log + 0x14) != 0 ? 0x14u + le32(l->log + 0x14) : 0u;
+    const uint32_t gd3 = le32(l->log + fmt::kHdrGd3) != 0 ? fmt::kHdrGd3 + le32(l->log + fmt::kHdrGd3) : 0u;
     bool whole         = false;
     if (gd3 > l->ready.load(std::memory_order_relaxed) && gd3 < l->size) {
         if (l->packed == nullptr) {
@@ -240,7 +216,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
         const uint32_t blocks = leading_blocks_end(*l, info.data_start);
         const uint32_t start  = info.data_start + kLoadingStartBytes;
         if (l->done || (!whole && blocks != 0 && ready >= blocks && ready >= (start < l->size ? start : l->size))) break;
-        step(*l, src);
+        loading_step(*l, src);
         if (service != nullptr) service(user);
     }
     if (l->bad) return fail("the VGM file was not read to the end or the gzip stream is damaged");
@@ -251,7 +227,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
         ram = memory::psram_resident_new<uint8_t>(mem.psram, static_cast<uint32_t>(ram_bytes));
         if (ram == nullptr) return fail("no PSRAM for the sample memory of the VGM chips");
     }
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
     if (rhythm_rom != nullptr) {
         for (uint32_t i = 0; i < info.count; i++) {
             if (info.chips[i].kind != Chip::Ym2608) continue;
@@ -262,7 +238,7 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
     // Обвязка YM2151 исполняется из окна сменного кода.
     for (uint32_t i = 0; i < info.count; i++) {
         if (info.chips[i].kind != Chip::Ym2151) continue;
-        if (!memory::track_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
+        if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
         break;
     }
     const size_t need  = Player::memory_need(info);
@@ -276,8 +252,25 @@ Player* load_track_loading(soundsinth::io::ByteSource src, memory::TrackMemory& 
     return play;
 }
 
-bool loading_step(Loading& l, soundsinth::io::ByteSource src) {
-    return step(l, src);
+// Ещё кусок файла по месту и распаковка; граница готового - после.
+bool loading_step(Loading& l, io::ByteSource src) {
+    if (l.done) return false;
+    const uint32_t want  = l.file_size - l.file_got < kLoadingStepBytes ? l.file_size - l.file_got : kLoadingStepBytes;
+    uint8_t* const to    = (l.packed != nullptr ? l.packed : l.log) + l.file_got;
+    const uint32_t got   = want != 0 && src.seek(src.self, l.file_got) ? src.read(src.self, to, want) : 0u;
+    l.file_got          += got;
+    if (l.packed == nullptr) {
+        l.ready.store(l.file_got, std::memory_order_release);
+        l.done = l.file_got == l.file_size || got == 0;
+        l.bad  = got == 0 && l.file_got != l.file_size;
+        return !l.done;
+    }
+    const uint32_t have          = l.file_got < l.deflate_end ? l.file_got : l.deflate_end;
+    const util::InflateStatus st = util::inflate_run(l.z, l.packed + l.deflate_at, have - l.deflate_at);
+    l.ready.store(static_cast<uint32_t>(l.z.out), std::memory_order_release);
+    l.done = st != util::InflateStatus::More || got == 0;
+    l.bad  = st == util::InflateStatus::Bad || (st == util::InflateStatus::Done && l.z.out != l.size) || (st == util::InflateStatus::More && got == 0);
+    return !l.done;
 }
 
 uint32_t loading_file_bytes(const Loading& l) {

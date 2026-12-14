@@ -33,11 +33,7 @@ target_link_libraries(soundsinth_setup PUBLIC soundsinth_machine)
 target_link_libraries(soundsinth_setup PUBLIC fatfs)
 target_compile_features(soundsinth_setup PUBLIC cxx_std_17)
 
-# Без исключений и RTTI.
-target_compile_options(soundsinth_setup PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_setup)
 # -Os: в режиме setup звука нет. -O3 у теста звукового выхода и замера
 # скорости носителей: скорость кода входит в результат.
 target_compile_options(soundsinth_setup PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Os>)

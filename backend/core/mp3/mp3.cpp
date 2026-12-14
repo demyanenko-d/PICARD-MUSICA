@@ -3,6 +3,10 @@
 
 #include <cstring>
 
+#include "util/align.h"
+#include "util/le_bytes.h"
+#include "util/single_writer.h"
+
 namespace soundsinth::mp3 {
 
 namespace {
@@ -17,13 +21,8 @@ constexpr uint16_t kKbps1[16] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 1
 constexpr uint16_t kKbps2[16] = {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
 constexpr uint32_t kHz[3]     = {44100, 48000, 32000};
 
-uint32_t be32(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
-}
-
-constexpr uint32_t align8(uint32_t v) {
-    return (v + 7u) & ~7u;
-}
+using util::align_up;
+using util::be32;
 
 uint32_t min3(uint32_t a, uint32_t b, uint32_t c) {
     const uint32_t m = a < b ? a : b;
@@ -75,8 +74,8 @@ uint32_t total_frames(const uint8_t* frame, uint32_t bytes, const Header& h, uin
 }
 
 uint32_t Stream::work_bytes() {
-    return align8(sizeof(mp3dec_t)) + align8(static_cast<uint32_t>(mp3dec_scratch_bytes())) + align8(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t)) +
-           kWindowBytes;
+    return align_up(sizeof(mp3dec_t), 8u) + align_up(static_cast<uint32_t>(mp3dec_scratch_bytes()), 8u) +
+           align_up(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t), 8u) + kWindowBytes;
 }
 
 void Stream::open(uint8_t* ring, void* work, uint32_t start, uint32_t end) {
@@ -87,11 +86,11 @@ void Stream::open(uint8_t* ring, void* work, uint32_t start, uint32_t end) {
     taken_.store(0, std::memory_order_relaxed);
     auto* p   = static_cast<uint8_t*>(work);
     dec_      = reinterpret_cast<mp3dec_t*>(p);
-    p        += align8(sizeof(mp3dec_t));
+    p        += align_up(sizeof(mp3dec_t), 8u);
     scratch_  = reinterpret_cast<mp3dec_scratch_t*>(p);
-    p        += align8(static_cast<uint32_t>(mp3dec_scratch_bytes()));
+    p        += align_up(static_cast<uint32_t>(mp3dec_scratch_bytes()), 8u);
     pcm_      = reinterpret_cast<int16_t*>(p);
-    p        += align8(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
+    p        += align_up(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t), 8u);
     window_   = p;
     mp3dec_init(dec_);
     win_len_ = pcm_len_ = pcm_at_ = 0;
@@ -110,7 +109,7 @@ uint32_t Stream::feed_room(uint32_t max, uint32_t& file_offset, uint8_t*& dst) c
 }
 
 void Stream::feed_commit(uint32_t n) {
-    fed_.store(fed_.load(std::memory_order_relaxed) + n, std::memory_order_release);
+    util::single_writer_add(fed_, n, std::memory_order_release);
 }
 
 uint32_t Stream::buffered() const {

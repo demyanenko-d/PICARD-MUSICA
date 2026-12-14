@@ -15,6 +15,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "devices/hal/media.h"
 #include "devices/sd/sd_protocol.h"
 
@@ -146,7 +148,7 @@ void sd_card_log_health_since(const SdHealthMark& from);
 // 500 мс), не чаще раза в миллисекунду. Вложенные чтение и запись сектора
 // из него возвращают false: команда ушла бы посреди чужой при опущенном CS.
 // До запуска Core1 не ставится.
-void sd_card_set_wait_service(hal::WaitServiceFn fn, void* user);
+void sd_card_set_wait_service(util::ServiceFn fn, void* user);
 
 // Период обслуживания хоста из циклов ожидания карты; с ним сверяется тест.
 // Миллисекунда: при 200 мкс заказ сектора ждёт цикл дольше, а потерь кадров

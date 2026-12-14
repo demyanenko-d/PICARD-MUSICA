@@ -6,20 +6,20 @@ namespace soundsinth::chips {
 namespace {
 
 enum : uint16_t {
-    kBusy      = 0x8000,
-    kKeyOn     = 0x4000,
-    kKeyOff    = 0x2000,
-    kLoopHist  = 0x0800,
-    kPhaseRl   = 0x0200,
-    kPhaseFl   = 0x0100,
-    kPhaseFr   = 0x0080,
-    kLoopDir   = 0x0040,
-    kLink      = 0x0020,
-    kNoise     = 0x0010,
-    kMuLawFlag = 0x0008,
-    kNoFilter  = 0x0004,
-    kLoop      = 0x0002,
-    kReverse   = 0x0001,
+    kBusyBit     = 0x8000,
+    kKeyOnBit    = 0x4000,
+    kKeyOffBit   = 0x2000,
+    kLoopHistBit = 0x0800,
+    kPhaseRlBit  = 0x0200,
+    kPhaseFlBit  = 0x0100,
+    kPhaseFrBit  = 0x0080,
+    kLoopDirBit  = 0x0040,
+    kLinkBit     = 0x0020,
+    kNoiseBit    = 0x0010,
+    kMuLawBit    = 0x0008,
+    kNoFilterBit = 0x0004,
+    kLoopBit     = 0x0002,
+    kReverseBit  = 0x0001,
 };
 
 // mu-law: шаг 1, 2, 4, 8, 16 по участкам, верхняя половина - отрицательные.
@@ -64,17 +64,17 @@ void C352::write(uint32_t reg, uint16_t data) {
         control_ = data;
     } else if (reg == 0x202) {
         for (Voice& v : v_) {
-            if ((v.flags & kKeyOn) != 0) {
+            if ((v.flags & kKeyOnBit) != 0) {
                 v.pos     = (static_cast<uint32_t>(v.bank) << 16) | v.start;
                 v.sample  = 0;
                 v.last    = 0;
                 v.counter = 0xffff;
-                v.flags   = static_cast<uint16_t>((v.flags | kBusy) & ~(kKeyOn | kLoopHist));
+                v.flags   = static_cast<uint16_t>((v.flags | kBusyBit) & ~(kKeyOnBit | kLoopHistBit));
                 for (uint16_t& c : v.cur) {
                     c = 0;
                 }
-            } else if ((v.flags & kKeyOff) != 0) {
-                v.flags   = static_cast<uint16_t>(v.flags & ~(kBusy | kKeyOff));
+            } else if ((v.flags & kKeyOffBit) != 0) {
+                v.flags   = static_cast<uint16_t>(v.flags & ~(kBusyBit | kKeyOffBit));
                 v.counter = 0xffff;
             }
         }
@@ -83,35 +83,35 @@ void C352::write(uint32_t reg, uint16_t data) {
 
 void C352::fetch(Voice& v) {
     v.last = v.sample;
-    if ((v.flags & kNoise) != 0) {
+    if ((v.flags & kNoiseBit) != 0) {
         random_  = static_cast<uint16_t>((random_ >> 1) ^ ((0u - (random_ & 1u)) & 0xfff6u));
         v.sample = static_cast<int16_t>(random_);
         return;
     }
     const int8_t s     = static_cast<int8_t>(read_(ctx_, v.pos));
-    v.sample           = (v.flags & kMuLawFlag) != 0 ? kMuLaw.v[static_cast<uint8_t>(s)] : static_cast<int16_t>(s * 256);
+    v.sample           = (v.flags & kMuLawBit) != 0 ? kMuLaw.v[static_cast<uint8_t>(s)] : static_cast<int16_t>(s * 256);
     const uint16_t pos = static_cast<uint16_t>(v.pos);
-    if ((v.flags & kLoop) != 0 && (v.flags & kReverse) != 0) {
+    if ((v.flags & kLoopBit) != 0 && (v.flags & kReverseBit) != 0) {
         // Туда-обратно: разворот на петле и на конце.
-        if ((v.flags & kLoopDir) != 0 && pos == v.loop) {
-            v.flags = static_cast<uint16_t>(v.flags & ~kLoopDir);
-        } else if ((v.flags & kLoopDir) == 0 && pos == v.end) {
-            v.flags = static_cast<uint16_t>(v.flags | kLoopDir);
+        if ((v.flags & kLoopDirBit) != 0 && pos == v.loop) {
+            v.flags = static_cast<uint16_t>(v.flags & ~kLoopDirBit);
+        } else if ((v.flags & kLoopDirBit) == 0 && pos == v.end) {
+            v.flags = static_cast<uint16_t>(v.flags | kLoopDirBit);
         }
-        v.pos += (v.flags & kLoopDir) != 0 ? 0xffffffffu : 1u;
+        v.pos += (v.flags & kLoopDirBit) != 0 ? 0xffffffffu : 1u;
     } else if (pos == v.end) {
-        if ((v.flags & kLink) != 0 && (v.flags & kLoop) != 0) {
+        if ((v.flags & kLinkBit) != 0 && (v.flags & kLoopBit) != 0) {
             v.pos   = (static_cast<uint32_t>(v.start) << 16) | v.loop;
-            v.flags = static_cast<uint16_t>(v.flags | kLoopHist);
-        } else if ((v.flags & kLoop) != 0) {
+            v.flags = static_cast<uint16_t>(v.flags | kLoopHistBit);
+        } else if ((v.flags & kLoopBit) != 0) {
             v.pos   = (v.pos & 0xff0000u) | v.loop;
-            v.flags = static_cast<uint16_t>(v.flags | kLoopHist);
+            v.flags = static_cast<uint16_t>(v.flags | kLoopHistBit);
         } else {
-            v.flags  = static_cast<uint16_t>((v.flags | kKeyOff) & ~kBusy);
+            v.flags  = static_cast<uint16_t>((v.flags | kKeyOffBit) & ~kBusyBit);
             v.sample = 0;
         }
     } else {
-        v.pos += (v.flags & kReverse) != 0 ? 0xffffffffu : 1u;
+        v.pos += (v.flags & kReverseBit) != 0 ? 0xffffffffu : 1u;
     }
 }
 
@@ -119,7 +119,7 @@ void C352::generate(int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         int32_t out[4] = {};
         for (Voice& v : v_) {
-            if ((v.flags & kBusy) == 0) continue;
+            if ((v.flags & kBusyBit) == 0) continue;
             const uint32_t next = v.counter + v.freq;
             if ((next & 0x10000u) != 0) fetch(v);
             if (((next ^ v.counter) & 0x18000u) != 0) {
@@ -132,13 +132,13 @@ void C352::generate(int32_t* l, int32_t* r, uint32_t n) {
             int32_t s = v.sample;
             // Интерполяция в беззнаковых 32 разрядах и усечение до 16, как у
             // superctr.
-            if ((v.flags & kNoFilter) == 0) {
+            if ((v.flags & kNoFilterBit) == 0) {
                 const uint32_t d = v.counter * static_cast<uint32_t>(v.sample - v.last);
                 s                = static_cast<int16_t>(static_cast<uint32_t>(v.last) + (d >> 16));
             }
-            const int32_t fl  = (v.flags & kPhaseFl) != 0 ? -s : s;
-            const int32_t rl  = (v.flags & kPhaseRl) != 0 ? -s : s;
-            const int32_t fr  = (v.flags & kPhaseFr) != 0 ? -s : s;
+            const int32_t fl  = (v.flags & kPhaseFlBit) != 0 ? -s : s;
+            const int32_t rl  = (v.flags & kPhaseRlBit) != 0 ? -s : s;
+            const int32_t fr  = (v.flags & kPhaseFrBit) != 0 ? -s : s;
             out[0]           += (fl * v.cur[0]) >> 8;
             out[2]           += (rl * v.cur[2]) >> 8;
             out[1]           += (fr * v.cur[1]) >> 8;
@@ -152,7 +152,7 @@ void C352::generate(int32_t* l, int32_t* r, uint32_t n) {
 uint32_t C352::heard() const {
     uint32_t n = 0;
     for (const Voice& v : v_) {
-        n += (v.flags & kBusy) != 0 && (v.vol_f | v.vol_r) != 0 ? 1u : 0u;
+        n += (v.flags & kBusyBit) != 0 && (v.vol_f | v.vol_r) != 0 ? 1u : 0u;
     }
     return n;
 }

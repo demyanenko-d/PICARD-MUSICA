@@ -26,24 +26,6 @@ struct ResidentEncodingDecision {
 // больше 1 МБ".
 //
 // allow_raw16 - решение на весь трек, от порядка сэмплов не зависит.
-inline ResidentEncodingDecision decide_resident_encoding(bool is16bit, uint32_t length_samples, uint32_t c5_speed, bool allow_raw16 = false) {
-    // 16 бит и место есть: хранить как есть, без потерь и без распаковки на
-    // каждый выходной отсчёт. Прореживание не нужно: оно ради размера, а
-    // размер проверен.
-    if (is16bit && allow_raw16) return ResidentEncodingDecision{model::ResidentEncoding::Raw16, false};
-
-    const model::ResidentEncoding mode = is16bit ? model::ResidentEncoding::Dpcm8 : model::ResidentEncoding::Raw8;
-
-    uint32_t base_bytes;
-    if (mode == model::ResidentEncoding::Raw8) {
-        base_bytes = length_samples;
-    } else {
-        const uint32_t checkpoints = (length_samples + codec::dpcm8::kCheckpointIntervalSamples - 1) / codec::dpcm8::kCheckpointIntervalSamples;
-        base_bytes                 = length_samples + checkpoints * static_cast<uint32_t>(sizeof(codec::dpcm8::Dpcm8Checkpoint));
-    }
-
-    const bool decimate = base_bytes > kForceDownsampleSizeThresholdBytes && c5_speed > kForceDownsampleRateThresholdHz;
-    return ResidentEncodingDecision{mode, decimate};
-}
+ResidentEncodingDecision decide_resident_encoding(bool is16bit, uint32_t length_samples, uint32_t c5_speed, bool allow_raw16);
 
 } // namespace soundsinth::codec

@@ -9,17 +9,22 @@
 #include "util/fnv1a.h"
 #include "util/le_bytes.h"
 
-#include "devices/bdi/vg93.h"
 #include "devices/bdi/disk.h"
+#include "devices/bdi/vg93.h"
 
 namespace machine::nav {
 
 using devices::bdi::kDrives;
 using devices::bdi::kFileSectors;
 using devices::bdi::kSetFiles;
+namespace bdi = devices::bdi;
 using devices::bdi::kSetSectors;
 using devices::bdi::set_sectors;
 using util::put_le16;
+namespace pg = page;
+
+// Секторов TR-DOS (256 байт) на килобайт.
+constexpr uint32_t kSectorsPerKb = 4;
 
 namespace {
 
@@ -32,7 +37,7 @@ static_assert(static_cast<uint32_t>(Kind::Image) == page::kKindImage && static_c
 static_assert(static_cast<uint32_t>(Kind::File) == page::kKindFile && static_cast<uint32_t>(Kind::Entry) == page::kKindEntry,
               "the ROM marks only files and runs entries");
 
-// Имя в w знаков: у файла расширение до 4 знаков заглавными, вплотную к правому
+// Имя в w знаков: у файла расширение до 4 знаков прописными (и кириллица), вплотную к правому
 // краю; имя длиннее места - на знак короче и ~. Каталог - без расширения.
 void fit(char* out, size_t w, const char* name, bool dir) {
     const size_t len = std::strlen(name);
@@ -47,8 +52,7 @@ void fit(char* out, size_t w, const char* name, bool dir) {
         std::memset(out + n, ' ', w - n);
         const size_t e = std::strlen(dot + 1) < 4 ? std::strlen(dot + 1) : 4;
         for (size_t k = 0; k < e; k++) {
-            const char c   = dot[1 + k];
-            out[w - e + k] = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+            out[w - e + k] = static_cast<char>(fold(static_cast<uint8_t>(dot[1 + k])));
         }
         n = w;
     }
@@ -57,16 +61,6 @@ void fit(char* out, size_t w, const char* name, bool dir) {
 
 uint32_t sum_of(const Memory& m) {
     return util::fnv1a(kSumSeed, reinterpret_cast<const uint8_t*>(&m), offsetof(Memory, sum));
-}
-
-// Строчная CP866 - в прописную: латиница, а..п (A0..AF -> 80..8F), р..я
-// (E0..EF -> 90..9F), ё (F1 -> F0).
-uint8_t fold(uint8_t c) {
-    if (c >= 'a' && c <= 'z') return static_cast<uint8_t>(c - 32);
-    if (c >= 0xa0 && c <= 0xaf) return static_cast<uint8_t>(c - 0x20);
-    if (c >= 0xe0 && c <= 0xef) return static_cast<uint8_t>(c - 0x50);
-    if (c == 0xf1) return 0xf0;
-    return c;
 }
 
 bool before(const Item& a, const Item& b) {
@@ -91,7 +85,6 @@ bool join(char* path, const char* name) {
 
 // Страница: заголовок, вставленные образы, окно строк с first.
 void render(const Navigator& nv, const Place& picked, uint8_t* page, uint32_t first, uint8_t port_7ffd, const Board& board) {
-    namespace pg = page;
     std::memcpy(page + pg::kMagic, pg::kMagicBytes, sizeof(pg::kMagicBytes));
     const auto count    = static_cast<uint32_t>(nv.count());
     page[pg::kLevel]    = static_cast<uint8_t>(nv.level());
@@ -101,7 +94,7 @@ void render(const Navigator& nv, const Place& picked, uint8_t* page, uint32_t fi
     put_le16(page + pg::kFirst, first);
     put_le16(page + pg::kCursor, static_cast<uint32_t>(nv.cursor()));
     put_le16(page + pg::kMarked, static_cast<uint32_t>(nv.marked()));
-    put_le16(page + pg::kMarkedKb, (nv.marked_sectors() + 3u) / 4u);
+    put_le16(page + pg::kMarkedKb, (nv.marked_sectors() + kSectorsPerKb - 1u) / kSectorsPerKb);
     page[pg::kFlags]  = board.flags();
     char* const title = reinterpret_cast<char*>(page + pg::kTitle);
     switch (nv.level()) {
@@ -131,19 +124,18 @@ void render(const Navigator& nv, const Place& picked, uint8_t* page, uint32_t fi
         row[0]           = static_cast<uint8_t>(static_cast<uint8_t>(it.kind) | (it.enabled ? 0 : pg::kRowLockedBit) | (it.marked ? pg::kRowMarkedBit : 0));
         char* const text = reinterpret_cast<char*>(row + 1);
         if (it.kind == Kind::Dir) {
-            fit(text, pg::kRowBytes - 4, it.name, true); // 2 знака - под скобки, которые рисует ПЗУ
+            fit(text, pg::kRowDirText, it.name, true);
         } else if (it.kind >= Kind::Image) {
-            fit(text, pg::kRowBytes - 2, it.name, it.kind == Kind::Entry);
+            fit(text, pg::kRowText, it.name, it.kind == Kind::Entry);
         } else {
-            cut(text, pg::kRowBytes - 1, {it.name});
+            cut(text, pg::kRowText + 1u, {it.name});
         }
     }
 }
 
 // Кусок i запуска файла: данные в N1, место и 7FFD - в страницу; с куска 0 -
 // разбор файла, после последнего - регистры.
-uint8_t run(Navigator& nv, const Place& file, uint32_t i, uint8_t* page, uint8_t port_7ffd, const Board& board) {
-    namespace pg  = page;
+pg::Result run(Navigator& nv, const Place& file, uint32_t i, uint8_t* page, uint8_t port_7ffd, const Board& board) {
     RunPlan& plan = nv.plan();
     if (i == 0 && !plan.basic()) {
         uint8_t head[kRunHead]{}, tail[4]{};
@@ -153,7 +145,7 @@ uint8_t run(Navigator& nv, const Place& file, uint32_t i, uint8_t* page, uint8_t
         const uint32_t n   = static_cast<uint32_t>(size) < kRunHead ? static_cast<uint32_t>(size) : kRunHead;
         if (board.read(file, 0, head, n) < 0) return pg::Fail;
         if (kind == RunKind::Sna128 && board.read(file, kSna48Bytes, tail, sizeof(tail)) < 0) return pg::Fail;
-        if (const uint8_t r = plan.open(kind, head, tail, static_cast<uint32_t>(size), port_7ffd); r != pg::Ok) return r;
+        if (const pg::Result r = plan.open(kind, head, tail, static_cast<uint32_t>(size), port_7ffd); r != pg::Ok) return r;
     }
     if (static_cast<int>(i) >= plan.chunks()) return pg::Fail;
     const RunChunk c    = plan.chunk(static_cast<int>(i));
@@ -173,26 +165,74 @@ uint8_t run(Navigator& nv, const Place& file, uint32_t i, uint8_t* page, uint8_t
 
 // Программа i каталога образа: план, затем образ - в A; эмулятор EXT BDI
 // включается.
-uint8_t start_basic(Navigator& nv, int i, uint8_t port_7ffd, const Board& board) {
-    namespace pg = page;
-    char name[9]{};
-    int n = 8;
+pg::Result start_basic(Navigator& nv, int i, uint8_t port_7ffd, const Board& board) {
+    char name[bdi::kEntryNameBytes + 1]{};
+    int n = bdi::kEntryNameBytes;
     while (n > 0 && nv.item(i).name[n - 1] == ' ') {
         n--;
     }
     std::memcpy(name, nv.item(i).name, static_cast<size_t>(n));
-    if (const uint8_t r = nv.plan().open_basic(name, port_7ffd); r != pg::Ok) return r;
+    if (const pg::Result r = nv.plan().open_basic(name, port_7ffd); r != pg::Ok) return r;
     const Place& image = nv.files_image();
     if (!board.mount(0, image, nv.files_read_only())) return pg::Fail;
     nv.remember(image);
-    if ((board.flags() & (pg::kFlagExt | pg::kFlagEmuOn)) == pg::kFlagExt && board.emulator(true) != pg::Ok) return pg::Fail;
+    if ((board.flags() & (pg::kFlagExt | pg::kFlagEmuOn)) == pg::kFlagExt && board.switch_emulator(true) != pg::Ok) return pg::Fail;
     return pg::Program;
 }
 
-uint8_t command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first, uint8_t port_7ffd, const Board& board) {
-    namespace pg     = page;
-    const auto index = static_cast<uint32_t>(page[pg::kArgLo] | (page[pg::kArgHi] << 8));
-    const int drive  = page[pg::kArgDrive] & pg::kArgDriveMask;
+// Вход в пункт index: каталог, образ, программа или бейсик из каталога образа.
+pg::Result command_enter(Navigator& nv, Place& picked, uint32_t index, uint8_t port_7ffd, const Board& board) {
+    switch (nv.enter(static_cast<int>(index), picked)) {
+        case Pick::Moved:
+            return pg::Moved;
+        case Pick::Image:
+            return pg::Image;
+        case Pick::Program:
+            nv.plan().clear();
+            return pg::Program;
+        case Pick::Basic: {
+            const bool pick    = nv.picking();
+            const pg::Result r = start_basic(nv, static_cast<int>(index), port_7ffd, board);
+            if (pick) nv.back();
+            return r;
+        }
+        default:
+            return pg::Fail;
+    }
+}
+
+// Каталог образа picked; с kArgRunBit - сразу запуск: boot или единственная
+// программа, несколько - выбор (в списке только программы).
+pg::Result command_files(Navigator& nv, Place& picked, uint8_t arg, uint8_t port_7ffd, const Board& board) {
+    if (!nv.show_files(picked, (arg & pg::kArgReadOnlyBit) != 0, board.read)) return pg::Fail;
+    if ((arg & pg::kArgRunBit) == 0) return pg::Moved;
+    const int i = nv.autorun();
+    if (i == Navigator::kAutorunSeveral) {
+        nv.keep_programs();
+        return pg::Choose;
+    }
+    const pg::Result r = i != Navigator::kAutorunNone ? start_basic(nv, i, port_7ffd, board) : pg::NoBasic;
+    nv.back();
+    return r;
+}
+
+// Набор образов на диск drive из отмеченных; отметок нет - из файла под
+// курсором (index). Курсор - на файле, который не открылся.
+pg::Result command_mount_set(Navigator& nv, uint32_t index, int drive, const Board& board) {
+    const bool one = nv.marked() == 0;
+    if (one) {
+        if (const pg::Result r = nv.mark(static_cast<int>(index)); r != pg::Ok) return r;
+    }
+    int bad            = static_cast<int>(index);
+    const pg::Result r = board.mount_set(drive, nv, bad);
+    if (r == pg::Ok || one) nv.unmark();
+    nv.point(bad);
+    return r;
+}
+
+pg::Result command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first, uint8_t port_7ffd, const Board& board) {
+    const uint32_t index = util::le16(page + pg::kArgLo);
+    const int drive      = page[pg::kArgDrive] & pg::kArgDriveMask;
     switch (page[pg::kCmd]) {
         case pg::Open:
             nv.open();
@@ -201,23 +241,7 @@ uint8_t command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first, ui
             first = index;
             return pg::Ok;
         case pg::Enter:
-            switch (nv.enter(static_cast<int>(index), picked)) {
-                case Pick::Moved:
-                    return pg::Moved;
-                case Pick::Image:
-                    return pg::Image;
-                case Pick::Program:
-                    nv.plan().clear();
-                    return pg::Program;
-                case Pick::Basic: {
-                    const bool pick = nv.picking();
-                    const uint8_t r = start_basic(nv, static_cast<int>(index), port_7ffd, board);
-                    if (pick) nv.back();
-                    return r;
-                }
-                default:
-                    return pg::Fail;
-            }
+            return command_enter(nv, picked, index, port_7ffd, board);
         case pg::Back:
             nv.back();
             return pg::Moved;
@@ -233,34 +257,13 @@ uint8_t command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first, ui
             nv.unmark();
             return pg::Ok;
         case pg::Emulator:
-            return board.emulator((page[pg::kArgDrive] & 1u) != 0);
+            return board.switch_emulator((page[pg::kArgDrive] & pg::kArgEmulatorOnBit) != 0);
         case pg::Run:
             return run(nv, picked, index, page, port_7ffd, board);
-        case pg::Files: {
-            if (!nv.show_files(picked, (page[pg::kArgDrive] & pg::kArgReadOnlyBit) != 0, board.read)) return pg::Fail;
-            if ((page[pg::kArgDrive] & pg::kArgRunBit) == 0) return pg::Moved;
-            // Сразу запуск: список - прежний, при выборе - только программы.
-            const int i = nv.autorun();
-            if (i == 0) {
-                nv.keep_programs();
-                return pg::Choose;
-            }
-            const uint8_t r = i > 0 ? start_basic(nv, i, port_7ffd, board) : static_cast<uint8_t>(pg::NoBasic);
-            nv.back();
-            return r;
-        }
-        case pg::MountSet: {
-            // Отметок нет - набор из файла под курсором.
-            const bool one = nv.marked() == 0;
-            if (one) {
-                if (const uint8_t r = nv.mark(static_cast<int>(index)); r != pg::Ok) return r;
-            }
-            int bad         = static_cast<int>(index);
-            const uint8_t r = board.mount_set(drive, nv, bad);
-            if (r == pg::Ok || one) nv.unmark();
-            nv.point(bad);
-            return r;
-        }
+        case pg::Files:
+            return command_files(nv, picked, page[pg::kArgDrive], port_7ffd, board);
+        case pg::MountSet:
+            return command_mount_set(nv, index, drive, board);
         default:
             return pg::Ok;
     }
@@ -269,9 +272,8 @@ uint8_t command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first, ui
 } // namespace
 
 void serve(Navigator& nv, Place& picked, uint8_t* page, uint8_t port_7ffd, const Board& board) {
-    namespace pg = page;
     if (page[pg::kReq] == page[pg::kAck]) return;
-    uint32_t first       = static_cast<uint32_t>(page[pg::kFirst] | (page[pg::kFirst + 1] << 8));
+    uint32_t first       = util::le16(page + pg::kFirst);
     const uint8_t result = command(nv, picked, page, first, port_7ffd, board);
     render(nv, picked, page, result == pg::Moved || result == pg::Choose ? 0 : first, port_7ffd, board);
     page[pg::kResult] = result;
@@ -318,27 +320,30 @@ void Navigator::clear() {
 // Первый пункт списка - выход на уровень выше.
 void Navigator::up_item() {
     clear();
-    items_[count_++] = Item{Kind::Dir, 0, true, {}, false, 0};
+    items_[count_++] = make_item(Kind::Dir, 0, true);
     cut(items_[0].name, kNameBytes, {kUp});
 }
 
 void Navigator::cursor_to(Kind kind, const char* name) {
     for (int i = 0; i < count_; i++) {
-        if (items_[i].kind == kind && std::strcmp(items_[i].name, name) == 0) cursor_ = i;
+        if (items_[i].kind == kind && std::strcmp(items_[i].name, name) == 0) {
+            cursor_ = i;
+            return;
+        }
     }
 }
 
 void Navigator::show_top() {
     level_ = page::Level::Top;
     clear();
-    for (int v = 0; v < kVolumes && count_ < cap_; v++) {
+    for (uint8_t v = 0; v < kVolumes && count_ < cap_; v++) {
         Item& it = items_[count_++];
-        it       = Item{Kind::Volume, static_cast<uint8_t>(v), v != kVolWifi && media_.present(v), {}, false, 0};
+        it       = make_item(Kind::Volume, v, v != kVolWifi && media_.present(v));
         cut(it.name, kNameBytes, {kVolName[v]});
     }
     if (count_ < cap_) {
         Item& it = items_[count_++];
-        it       = Item{Kind::Recent, 0, mem_->recent_count != 0, {}, false, 0};
+        it       = make_item(Kind::Recent, 0, mem_->recent_count != 0);
         cut(it.name, kNameBytes, {"RECENT"});
     }
 }
@@ -362,7 +367,7 @@ void Navigator::show_recent() {
     up_item();
     for (int k = 0; k < mem_->recent_count && count_ < cap_; k++) {
         Item& r = items_[count_++];
-        r       = Item{Kind::RecentImage, mem_->recent[k].vol, true, {}, false, 0};
+        r       = make_item(Kind::RecentImage, mem_->recent[k].vol, true);
         cut(r.name, kNameBytes, {base_name(mem_->recent[k].path)});
     }
 }
@@ -425,52 +430,52 @@ Pick Navigator::enter(int i, Place& picked) {
 // имя с 0 - конец каталога, с 1 - файл удалён.
 bool Navigator::show_files(const Place& image, bool read_only, ReadFn read) {
     uint8_t buf[256];
-    if (read(image, 0, buf, 9) < 0) return false;
-    const bool scl        = std::memcmp(buf, "SINCLAIR", 8) == 0;
-    const uint32_t files  = scl ? buf[8] : kSetFiles;
-    const uint32_t bytes  = scl ? 14u : 16u;
-    const uint32_t base   = scl ? 9u : 0u;
-    const uint32_t per    = sizeof(buf) / bytes;
-    const page::Level was = level_;
-    image_                = image;
-    files_ro_             = read_only;
-    picking_              = false;
+    if (read(image, 0, buf, bdi::kSclFiles + 1u) < 0) return false;
+    // Образ читается: back вернёт туда, откуда вошли.
+    from_                = level_;
+    const bool scl       = std::memcmp(buf, bdi::kSclSignature, bdi::kSclFiles) == 0;
+    const uint32_t files = scl ? buf[bdi::kSclFiles] : kSetFiles;
+    const uint32_t bytes = scl ? bdi::kSclEntryBytes : bdi::kTrdEntryBytes;
+    const uint32_t base  = scl ? bdi::kSclFiles + 1u : 0u;
+    const uint32_t per   = sizeof(buf) / bytes;
+    image_               = image;
+    files_ro_            = read_only;
+    picking_             = false;
     up_item();
     level_ = page::Level::Files;
     for (uint32_t k = 0; k < files && count_ < cap_; k++) {
         if (k % per == 0 && read(image, base + k * bytes, buf, per * bytes) < 0) {
-            from_ = was;
             leave_files();
             return false;
         }
         const uint8_t* const e = buf + (k % per) * bytes;
-        if (e[0] == 0) break;
-        if (e[0] == 1) continue;
+        if (e[0] == bdi::kEntryEnd) break;
+        if (e[0] == bdi::kEntryDeleted) continue;
         // Программа - бейсик с именем, которое пишется в кавычках.
-        bool basic = e[8] == 'B';
-        for (int c = 0; c < 8; c++) {
+        bool basic = e[bdi::kEntryType] == 'B';
+        for (uint32_t c = 0; c < bdi::kEntryNameBytes; c++) {
             if (e[c] < ' ' || e[c] == '"') basic = false;
         }
         Item& it = items_[count_++];
-        it       = Item{Kind::Entry, 0, basic, {}, false, 0};
-        std::memcpy(it.name, e, 8);
-        it.name[8] = ' ';
-        it.name[9] = static_cast<char>(e[8] >= ' ' ? e[8] : '?');
+        it       = make_item(Kind::Entry, 0, basic);
+        std::memcpy(it.name, e, bdi::kEntryNameBytes);
+        it.name[bdi::kEntryNameBytes]      = ' ';
+        it.name[bdi::kEntryNameBytes + 1u] = static_cast<char>(e[bdi::kEntryType] >= ' ' ? e[bdi::kEntryType] : '?');
     }
-    from_ = was;
     return true;
 }
 
 int Navigator::autorun() const {
-    int only = -1, n = 0;
-    for (int i = 0; i < count_; i++) {
+    int only = kAutorunNone;
+    int n    = 0;
+    for (int i = 1; i < count_; i++) {
         const Item& it = items_[i];
         if (it.kind != Kind::Entry || !it.enabled) continue;
         if (std::memcmp(it.name, "boot    ", 8) == 0) return i;
         only = i;
         n++;
     }
-    return n > 1 ? 0 : only;
+    return n > 1 ? kAutorunSeveral : only;
 }
 
 void Navigator::keep_programs() {
@@ -487,7 +492,15 @@ void Navigator::keep_programs() {
 void Navigator::leave_files() {
     const char* const name = base_name(image_.path);
     if (from_ == page::Level::Recent) {
+        // Имена в RECENT повторяются (один образ из разных каталогов) -
+        // курсор по месту: пункт k + 1 - recent[k].
         show_recent();
+        for (int k = 0; k < mem_->recent_count && k + 1 < count_; k++) {
+            if (mem_->recent[k].vol == image_.vol && std::strcmp(mem_->recent[k].path, image_.path) == 0) {
+                cursor_ = k + 1;
+                return;
+            }
+        }
         cursor_to(Kind::RecentImage, name);
     } else if (show(at_)) {
         cursor_to(Kind::Image, name);
@@ -525,8 +538,7 @@ void Navigator::back() {
     save();
 }
 
-uint8_t Navigator::mark(int i) {
-    namespace pg = page;
+page::Result Navigator::mark(int i) {
     if (i < 0 || i >= count_ || items_[i].kind != Kind::File) return pg::Fail;
     Item& it            = items_[i];
     const uint32_t secs = set_sectors(it.name, it.size);

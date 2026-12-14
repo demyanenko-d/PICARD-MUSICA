@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "devices/hal/media.h"
+#include "devices/storage/fat_check.h"
+
 namespace setup::tools {
 
 using namespace ui;
@@ -47,13 +50,13 @@ const char* maker_name(uint8_t id) {
 
 } // namespace
 
-void tool_render_card(ToolScreen& scr, uint32_t y, const CardFacts& card, const VolumeFacts& vol) {
+void tool_render_card(ToolScreen& scr, uint32_t y, const CardFacts& card, const devices::storage::FatVolume* vol) {
     if (!card.present) {
         scr.put(y, "NO CARD", kToolAlert);
         return;
     }
     char size[16];
-    tool_size_text(size, sizeof(size), static_cast<uint64_t>(card.sectors) * 512u);
+    tool_size_text(size, sizeof(size), static_cast<uint64_t>(card.sectors) * devices::hal::kSectorBytes);
     scr.row(y++, kToolInk, "TYPE", "%s", card.sdhc ? "SDHC/SDXC" : "SDSC");
     scr.row(y++, kToolInk, "SIZE", "%s", size);
     if (card.cid_valid) {
@@ -68,21 +71,20 @@ void tool_render_card(ToolScreen& scr, uint32_t y, const CardFacts& card, const 
         scr.row(y++, kToolYellow, "CID", "NOT READ");
     }
     ++y;
-    if (!vol.valid) {
+    if (vol == nullptr) {
         scr.put(y++, "FILE SYSTEM NOT FAT", kToolYellow);
     } else {
-        scr.putf(y++, kToolInk, "FILE SYSTEM FAT%u", vol.fat_bits);
-        scr.row(y++, kToolInk, "LABEL", "%s", vol.label);
-        tool_size_text(size, sizeof(size), vol.cluster_bytes);
+        scr.putf(y++, kToolInk, "FILE SYSTEM FAT%u", vol->fat_bits);
+        scr.row(y++, kToolInk, "LABEL", "%s", vol->label);
+        tool_size_text(size, sizeof(size), vol->cluster_bytes);
         scr.row(y++, kToolInk, "CLUSTER", "%s", size);
-        if (vol.fsinfo_free == 0xffffffffu || vol.fsinfo_free > vol.clusters) {
+        if (vol->fsinfo_free == devices::storage::kFatNoValue || vol->fsinfo_free > vol->clusters) {
             scr.row(y++, kToolYellow, "FREE", "UNKNOWN");
         } else {
-            tool_size_text(size, sizeof(size), static_cast<uint64_t>(vol.fsinfo_free) * vol.cluster_bytes);
+            tool_size_text(size, sizeof(size), static_cast<uint64_t>(vol->fsinfo_free) * vol->cluster_bytes);
             scr.row(y++, kToolInk, "FREE", "%s", size);
         }
     }
-    scr.hint("FREE SPACE IS FROM FSINFO;\nCHECK DISK SD-CARD RECOUNTS.");
 }
 
 void tool_render_board(ToolScreen& scr, const BoardFacts& b) {
@@ -109,12 +111,6 @@ void tool_render_board(ToolScreen& scr, const BoardFacts& b) {
 
 void tool_render_usb(ToolScreen& scr, const platform::UsbDevice* dev, uint32_t count) {
     scr.clear();
-    static const char* const kSpeed[] = {"FULL", "LOW", "HIGH"};
-    // Имя роли - по номеру бита kUsbRole*.
-    static const char* const kRole[] = {"KEYBOARD", "MOUSE", "GAMEPAD", "DISK", "HUB"};
-    static_assert(platform::kUsbRoleKeyboard == 1u << 0 && platform::kUsbRoleMouse == 1u << 1 && platform::kUsbRoleGamepad == 1u << 2 &&
-                      platform::kUsbRoleDisk == 1u << 3 && platform::kUsbRoleHub == 1u << (std::size(kRole) - 1u),
-                  "kRole order differs from the kUsbRole* bits");
     constexpr uint32_t kIndent = 3; // отступ строки ролей
     if (count == 0) {
         scr.put(0, "NO USB DEVICES", kToolYellow);
@@ -122,15 +118,16 @@ void tool_render_usb(ToolScreen& scr, const platform::UsbDevice* dev, uint32_t c
     uint32_t y = 0;
     for (uint32_t i = 0; i < count && y + 1u < kToolBodyLines; ++i) {
         const platform::UsbDevice& d = dev[i];
-        scr.putf(y++, kToolInk, "%u  %04X:%04X  %s SPEED", d.addr, d.vid, d.pid, kSpeed[d.speed < std::size(kSpeed) ? d.speed : 0]);
+        scr.putf(y++, kToolInk, "%u  %04X:%04X  %s SPEED", d.addr, d.vid, d.pid, platform::usb_speed_name(d.speed));
         char roles[kToolTextCols + 1] = "   ";
         uint32_t n                    = kIndent;
-        for (uint32_t r = 0; r < std::size(kRole); ++r) {
-            if ((d.roles & (1u << r)) == 0) continue;
-            n += static_cast<uint32_t>(std::snprintf(roles + n, sizeof(roles) - n, "%s%s", n > kIndent ? ", " : "", kRole[r]));
+        for (uint32_t bit = 1; bit <= platform::kUsbRoleHub; bit <<= 1) {
+            if ((d.roles & bit) == 0) continue;
+            n += static_cast<uint32_t>(
+                std::snprintf(roles + n, sizeof(roles) - n, "%s%s", n > kIndent ? ", " : "", platform::usb_role_name(static_cast<uint8_t>(bit))));
             if (n >= kToolTextCols) break;
         }
-        if (d.roles == 0) std::snprintf(roles + kIndent, sizeof(roles) - kIndent, "NOT USED");
+        if (d.roles == 0) std::snprintf(roles + kIndent, sizeof(roles) - kIndent, "%s", platform::usb_role_name(0));
         scr.put(y++, roles, kToolCyan);
     }
     scr.hint("ADDRESS, VID:PID, SPEED AND\nWHAT THE BOARD USES IT FOR.");

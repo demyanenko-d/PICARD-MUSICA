@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Постоянная задача звука, стоящая между треками на семафоре.
+
 #include <cstdint>
 
 #include "platform/os.h"
 
 namespace player::audio {
+
+// Остановка ждёт задачу дольше срока: строка с тем, сколько уже ждали.
+using StopWaitFn = void (*)(uint32_t waited_ms);
 
 // Постоянная задача звука. Заводится один раз на всю работу прошивки и
 // между треками стоит на семафоре start_: объект трека живёт трек, задача -
@@ -26,11 +31,11 @@ public:
 
     // Завести семафоры и задачу. Один раз, из первого конструктора трека.
     template <class T>
-    void create(platform::TaskRole role, const char* name, uint32_t stack_words, uint32_t priority) {
+    void create(platform::TaskRole role, const char* name, uint32_t priority) {
         start_          = platform::os_sem_create(0, 1);
         finished_       = platform::os_sem_create(0, 1);
         stop_requested_ = platform::os_sem_create(0, 1);
-        platform::os_task_create_static(role, &task_fn<T>, this, name, stack_words, priority);
+        platform::os_task_create_static(role, &task_fn<T>, this, name, priority);
     }
 
     // Пустить задачу по объекту трека. Просьба остановки с прошлого трека не
@@ -53,7 +58,7 @@ public:
     // раньше - значит разрушить объект трека под живой задачей. on_slow
     // (может быть nullptr) зовётся раз в kStopWaitPortionMs с прошедшим
     // временем.
-    void wait_stopped(void (*on_slow)(uint32_t waited_ms)) {
+    void wait_stopped(StopWaitFn on_slow) {
         uint32_t waited = 0;
         while (!platform::os_sem_wait_ms(finished_, kStopWaitPortionMs)) {
             waited += kStopWaitPortionMs;

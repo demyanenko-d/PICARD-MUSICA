@@ -24,8 +24,24 @@
         .globl  _fat_dir_count
         .globl  _fat_sec_buf
 
+        .include "../z80_fw/fw_ports.inc"
+
 DIR_FIRST .equ  0xC004
 DIR_INDEX .equ  0xFFFE
+
+;; Запись каталога TR-DOS: имя 8, тип, параметр, длина в байтах (слово),
+;; длина в секторах, первый сектор и дорожка. У SCL в заголовке за
+;; "SINCLAIR" - число файлов.
+TRD_TYPE  .equ  8
+TRD_LEN   .equ  11
+TRD_SECS  .equ  13
+TRD_SEC   .equ  14
+TRD_TRACK .equ  15
+SCL_COUNT .equ  8
+;; Запись таблицы каталога (fw.h): размер - со смещения TAB_SIZE (после
+;; атрибута и кластера); разряд пары в атрибуте.
+TAB_SIZE  .equ  5
+ATTR_PAIR_BIT .equ 6
 
         .area   _DATA
 
@@ -44,6 +60,11 @@ prev_name:      .ds     9       ; имя и тип
 prev_secs:      .ds     1
 prev_end:       .ds     4       ; конец: начало + секторы * 256
 prev_rec:       .ds     2       ; она в таблице
+        ;; img_load копирует кластер и размер одним LDIR, img_play чистит
+        ;; img_base и _img_odd одним LDIR.
+        .ifne   (img_size - img_clus - 4) | (_img_odd - img_base - 4)
+        .error  1
+        .endif
 
         .area   _CODE
 
@@ -70,7 +91,7 @@ _img_load::
         ld      hl, #DIR_FIRST
         ld      (img_tab), hl
         ld      a, (_fat_port_shadow)
-        and     #7
+        and     #P7FFD_PAGE_MASK
         push    af              ; прежняя страница окна
         ld      a, (_fat_page_dir)
         call    _fw_dir_page
@@ -95,7 +116,7 @@ il_cmp:
 
         ;; SCL: число файлов, записи по 14 байт, данные подряд за ними с
         ;; 9 + n * 14.
-        ld      a, (img_ent + 8)
+        ld      a, (img_ent + SCL_COUNT)
         or      a
         jp      z, il_done
         ld      b, a
@@ -115,7 +136,7 @@ il_scl_next:
         call    img_read
         call    img_entry
         ;; Следующий файл - через столько секторов по 256 байт.
-        ld      a, (img_ent + 13)
+        ld      a, (img_ent + TRD_SECS)
         ld      hl, #img_at + 1
         add     a, (hl)
         ld      (hl), a
@@ -155,14 +176,14 @@ il_trd_next:
         dec     a
         jr      z, il_trd_skip
         ;; Начало: (дорожка * 16 + сектор) * 256.
-        ld      a, (img_ent + 15)
+        ld      a, (img_ent + TRD_TRACK)
         ld      l, a
         ld      h, #0
         add     hl, hl
         add     hl, hl
         add     hl, hl
         add     hl, hl
-        ld      a, (img_ent + 14)
+        ld      a, (img_ent + TRD_SEC)
         ld      e, a
         ld      d, #0
         add     hl, de
@@ -243,7 +264,7 @@ ir_have:
 ;; Запись в img_ent - в prev_*. BC сохраняется.
 img_pair:
         push    bc
-        ld      a, (img_ent + 8)
+        ld      a, (img_ent + TRD_TYPE)
         or      #0x20
         cp      #0x6D           ; 'm'
         jr      z, pr_name
@@ -269,22 +290,14 @@ pr_same:
         djnz    pr_cmp
         dec     c
         jr      nz, pr_save
-        ld      hl, #prev_end
-        ld      de, #img_at
-        ld      b, #4
-pr_at:
-        ld      a, (de)
-        cp      (hl)
+        call    at_is_prev_end
         jr      nz, pr_save
-        inc     hl
-        inc     de
-        djnz    pr_at
         ;; Длина X1: её секторы и длина X2.
         pop     bc
         push    bc
         ld      hl, (prev_rec)
-        set     6, (hl)         ; FW_ATTR_PAIR
-        ld      de, #5
+        set     ATTR_PAIR_BIT, (hl) ; FW_ATTR_PAIR
+        ld      de, #TAB_SIZE
         add     hl, de
         ld      (hl), c
         inc     hl
@@ -300,7 +313,7 @@ pr_save:
         ld      de, #prev_name
         ld      bc, #9
         ldir
-        ld      a, (img_ent + 13)
+        ld      a, (img_ent + TRD_SECS)
         ld      (de), a         ; prev_secs
         inc     de
         ld      hl, #img_at
@@ -309,6 +322,10 @@ pr_save:
         ld      hl, (img_tab)
         ld      (prev_rec), hl
         pop     bc
+        ;; дальше - prev_end_add_a
+
+;; prev_end += A секторов (A * 256). Портит A, HL.
+prev_end_add_a:
         ld      hl, #prev_end + 1
         add     a, (hl)
         ld      (hl), a
@@ -318,6 +335,21 @@ pr_save:
         ret     nz
         inc     hl
         inc     (hl)
+        ret
+
+;; Z - запись в img_ent начинается там, где кончилась прошлая: img_at ==
+;; prev_end. Портит A, B, DE, HL.
+at_is_prev_end:
+        ld      hl, #prev_end
+        ld      de, #img_at
+        ld      b, #4
+ape_loop:
+        ld      a, (de)
+        cp      (hl)
+        ret     nz
+        inc     hl
+        inc     de
+        djnz    ape_loop
         ret
 
 ;; Хвост файла: Z-Player делит модуль длиннее 255 секторов на файлы одного
@@ -331,7 +363,7 @@ img_cont:
         ld      a, (prev_secs)
         inc     a               ; 255 -> 0
         jr      nz, ic_no
-        ld      a, (img_ent + 8)
+        ld      a, (img_ent + TRD_TYPE)
         sub     #0x30
         cp      #10
         jr      nc, ic_no
@@ -345,21 +377,13 @@ ic_name:
         inc     hl
         inc     de
         djnz    ic_name
-        ld      hl, #prev_end
-        ld      de, #img_at
-        ld      b, #4
-ic_at:
-        ld      a, (de)
-        cp      (hl)
+        call    at_is_prev_end
         jr      nz, ic_no
-        inc     hl
-        inc     de
-        djnz    ic_at
         ;; Длина записи += BC; прошлым куском становится этот.
         pop     bc
         push    bc
         ld      hl, (prev_rec)
-        ld      de, #5
+        ld      de, #TAB_SIZE
         add     hl, de
         ld      a, (hl)
         add     a, c
@@ -376,17 +400,9 @@ ic_at:
         ld      a, (hl)
         adc     a, #0
         ld      (hl), a
-        ld      a, (img_ent + 13)
+        ld      a, (img_ent + TRD_SECS)
         ld      (prev_secs), a
-        ld      hl, #prev_end + 1
-        add     a, (hl)
-        ld      (hl), a
-        jr      nc, ic_yes
-        inc     hl
-        inc     (hl)
-        jr      nz, ic_yes
-        inc     hl
-        inc     (hl)
+        call    prev_end_add_a
 ic_yes:
         pop     bc
         xor     a               ; Z - склеено
@@ -400,12 +416,12 @@ ic_no:
 ;; байтами на 11: она точнее, если лежит в последнем секторе (по концу
 ;; файла плата узнаёт пару модулей PT3). Пустой или за концом образа - мимо.
 img_entry:
-        ld      a, (img_ent + 13)
+        ld      a, (img_ent + TRD_SECS)
         or      a
         ret     z
         ld      b, a
         ld      c, #0
-        ld      hl, (img_ent + 11)
+        ld      hl, (img_ent + TRD_LEN)
         ld      a, h
         or      l
         jr      z, ie_len
@@ -505,7 +521,7 @@ tp_dot:
         ld      a, #0x2E
         ld      (de), a
         inc     de
-        ld      a, (img_ent + 8)
+        ld      a, (img_ent + TRD_TYPE)
         ld      (de), a
         inc     de
 tp_end:

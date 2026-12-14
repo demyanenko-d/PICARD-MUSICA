@@ -37,7 +37,8 @@ inline void set_meter_wanted(bool on) {
     g_meter_wanted.store(on, std::memory_order_relaxed);
 }
 extern std::atomic<uint32_t> g_vu;
-extern std::atomic<uint32_t> g_spectrum[4];
+inline constexpr uint32_t kSpectrumWords = 4; // по 4 полосы в слове
+extern std::atomic<uint32_t> g_spectrum[kSpectrumWords];
 // Растёт после каждой записи g_vu и g_spectrum: по его смене Core1 шлёт их хосту.
 extern std::atomic<uint32_t> g_meter_seq;
 

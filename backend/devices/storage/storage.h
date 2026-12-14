@@ -18,13 +18,12 @@
 #include <cstdint>
 
 #include "platform/memory.h"
+#include "util/service.h"
 
 #include "devices/hal/media.h"
 #include "devices/storage/sd_owner.h"
 
 namespace devices::storage {
-
-inline constexpr uint32_t kSectorBytes = hal::kSectorBytes;
 
 // Строк кэша чтения, по сектору SRAM; прямое отображение, степень двойки.
 // Кэш для повторов (FAT, каталог), задержку прячет упреждение и блочный
@@ -45,11 +44,10 @@ inline constexpr uint32_t kCacheSectors = SOUNDSINTH_STORAGE_CACHE_SECTORS;
 //
 // Память под буфер выделяет вызывающий: слой устройств не знает ни про
 // PSRAM, ни про арену, и не зависит от ядра синтезатора.
-inline constexpr uint32_t kBlockSectors     = 16; // 8 КБ: у флешки 455 мкс на сектор против 485 при восьми
-inline constexpr uint32_t kBlocksPerMedium  = 2;  // нынешний и упреждающий
-inline constexpr uint32_t kBlockMediumCount = 2;
-inline constexpr uint32_t kBlockBytes       = kBlockSectors * kSectorBytes;
-inline constexpr uint32_t kBlockCacheBytes  = kBlockMediumCount * kBlocksPerMedium * kBlockBytes;
+inline constexpr uint32_t kBlockSectors    = 16; // 8 КБ: у флешки 455 мкс на сектор против 485 при восьми
+inline constexpr uint32_t kBlocksPerMedium = 2;  // нынешний и упреждающий
+inline constexpr uint32_t kCacheBlockBytes = kBlockSectors * hal::kSectorBytes;
+inline constexpr uint32_t kBlockCacheBytes = hal::kMediumCount * kBlocksPerMedium * kCacheBlockBytes;
 
 // Отдать буфер под блочный кэш. bytes меньше kBlockCacheBytes - буфер не
 // принимается. Без буфера блочного кэша нет вовсе: чтение идёт посекторно
@@ -115,7 +113,8 @@ bool storage_tool_write(hal::Medium m, uint32_t lba, const uint8_t* src);
 hal::SectorIo storage_tool_io(hal::Medium m);
 
 // Записи, которые могли переложить файлы на носителе: эмуляторов карты
-// (storage_write) и утилит (storage_tool_write). Образ диска запоминает
+// (storage_write), FatFs платы (storage_write_board) и утилит
+// (storage_tool_write). Образ диска запоминает
 // число при вставке; сдвинулось - участки образа надо сверить заново.
 uint32_t storage_changes(hal::Medium m);
 // Запись в участки вставленного образа: файлов не перекладывает и
@@ -124,7 +123,7 @@ bool storage_image_write(hal::Medium m, uint32_t lba, const uint8_t* src);
 
 // Чем пропустить хост вперёд: функция, забирающая его заказы. Ставит цикл
 // Core1; пока не поставлена (старт на Core0), фоновое чтение - как обычное.
-void storage_set_host_yield(hal::WaitServiceFn fn, void* user);
+void storage_set_host_yield(util::ServiceFn fn, void* user);
 
 // Сектор переписан на носителе (любой писатель: хост, BDI, инструменты,
 // FatFs, удачно или нет): упреждённые копии у эмуляторов карты больше не

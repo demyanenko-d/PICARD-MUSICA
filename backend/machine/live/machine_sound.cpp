@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "machine/live/machine_sound.h"
 
+#include "platform/boot_mode.h"
+
 #include "core/audio/mixbus.h"
 
 #include "core/chips/ay_chip.h"
@@ -42,18 +44,13 @@ bool active() {
     return ay_live_enabled() || saa_live_enabled() || dac_live_enabled() || gs::fx_player().wants_render();
 }
 
-// Эффекты General Sound отнимают канал у модуля, как у карты: маску занятых
-// каналов держит мост, а глушит их движок. Громкость модуля GS (#2A/#35) -
-// усилением трека.
-uint32_t channel_mute() {
-    return gs::bridge_fx_mute_mask();
-}
-
+// Громкость модуля GS (#2A/#35) - усилением трека. Эффекты GS звучат своими
+// голосами поверх музыки модуля, каналов у неё не отнимают.
 uint16_t track_gain() {
     return gs::bridge_track_gain();
 }
 
-const player::audio::MachineSound kBus = {&attach, &live_chips_configure, &live_clock_set_out_rate, &heard, &active, &channel_mute, &track_gain};
+const player::audio::MachineSound kBus = {&attach, &live_chips_configure, &live_clock_set_out_rate, &heard, &active, &track_gain};
 
 } // namespace
 
@@ -62,6 +59,9 @@ const player::audio::MachineSound& bus_machine_sound() {
 }
 
 void live_chips_configure(bool on) {
+    // В Setup Utility машина в ПЗУ платы: звука машины нет, начало арены -
+    // утилитам.
+    on            = on && !platform::config_rom_active();
     const auto& s = player::config::settings();
     ay_live_configure(on ? s.ay_emulation : 0, soundsinth::chips::kAyClockHz, s.ay_stereo, player::state::g_track_memory.resident);
     saa_live_configure(on && s.saa1099 != 0, player::state::g_track_memory.resident);

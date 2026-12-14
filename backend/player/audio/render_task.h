@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Задача рендера трека: шина микшера в пул буферов вывода.
+
 #include <atomic>
 #include <cstdint>
 
@@ -31,10 +33,7 @@ public:
     // Ждёт остановки задачи; до возврата вывод обязан забирать буферы, иначе
     // задача висит в end_write(). on_slow (может быть nullptr) зовётся раз в
     // ParkedTask::kStopWaitPortionMs с прошедшим временем.
-    void stop(void (*on_slow)(uint32_t waited_ms) = nullptr);
-
-    // Сколько байт стека задачи не тронуто за её жизнь; верно после stop().
-    uint32_t stack_unused_bytes() const { return stack_unused_bytes_; }
+    void stop(StopWaitFn on_slow = nullptr);
 
     // Заминка вывода видна только как "рендер не успел". Разделяют причины:
     // самая долгая отрисовка буфера и самый большой промежуток между
@@ -64,9 +63,7 @@ private:
     std::atomic<uint32_t> worst_gap_render_us_{0};
     std::atomic<uint32_t> worst_gap_wait_us_{0};
     std::atomic<uint32_t> worst_gap_push_us_{0};
-    // Пишет задача перед сигналом finished_ (ParkedTask), читает остановивший после stop().
-    uint32_t stack_unused_bytes_ = 0;
-    bool stopped_                = false;
+    bool stopped_ = false;
 };
 
 } // namespace player::audio

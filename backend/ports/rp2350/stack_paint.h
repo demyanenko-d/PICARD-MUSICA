@@ -11,6 +11,10 @@
 
 #include "platform/compiler.h"
 
+// Стеки вне задач FreeRTOS: Core1 (SCRATCH_X) и MSP Core0 (SCRATCH_Y) - main
+// до планировщика, потом прерывания. Символы компоновщика.
+extern "C" uint32_t __StackOneBottom, __StackOneTop, __StackBottom, __StackTop;
+
 namespace rp2350 {
 
 // Узор незанятого стека; заливка кончается с запасом ниже текущего sp.

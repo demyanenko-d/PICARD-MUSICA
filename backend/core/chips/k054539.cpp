@@ -3,24 +3,37 @@
 
 #include <cmath>
 
+#include "util/saturate.h"
+
 namespace soundsinth::chips {
 
 namespace {
 
-constexpr float kVolCap     = 1.80f;
-constexpr int16_t kDpcm[16] = {0 * 256,   1 * 256,   4 * 256,   9 * 256,   16 * 256,  25 * 256, 36 * 256, 49 * 256,
-                               -64 * 256, -49 * 256, -36 * 256, -25 * 256, -16 * 256, -9 * 256, -4 * 256, -1 * 256};
-constexpr uint8_t kNoReverb = 2;
-constexpr uint8_t kAtKeyOn  = 4;
+constexpr float kVolCap        = 1.80f;
+constexpr int16_t kDpcm[16]    = {0 * 256,   1 * 256,   4 * 256,   9 * 256,   16 * 256,  25 * 256, 36 * 256, 49 * 256,
+                                  -64 * 256, -49 * 256, -36 * 256, -25 * 256, -16 * 256, -9 * 256, -4 * 256, -1 * 256};
+constexpr uint8_t kNoReverbBit = 2;
+constexpr uint8_t kAtKeyOnBit  = 4;
+// Регистры: канал - kChStride байт с нуля, режим канала - по 2 байта с
+// kChMode; ключ вкл/выкл (по разряду канала), ключи, данные и выбор ОЗУ
+// реверберации, управление (разряд 0 - звук включён).
+constexpr uint32_t kChStride   = 0x20;
+constexpr uint32_t kChMode     = 0x200;
+constexpr uint32_t kRegKeyOn   = 0x214;
+constexpr uint32_t kRegKeyOff  = 0x215;
+constexpr uint32_t kRegKeys    = 0x22c;
+constexpr uint32_t kRegRamData = 0x22d;
+constexpr uint32_t kRegRamSel  = 0x22e;
+constexpr uint32_t kRegControl = 0x22f;
 
 } // namespace
 
 void K054539::make_tables() {
     // Громкость: -36 дБ на 0x40, четверть шкалы; панорама - корень.
-    for (int i = 0; i < 256; i++) {
+    for (int32_t i = 0; i < 256; i++) {
         vol_[i] = static_cast<float>(std::pow(10.0, (-36.0 * i / 0x40) / 20.0) / 4.0);
     }
-    for (int i = 0; i < 15; i++) {
+    for (int32_t i = 0; i < 15; i++) {
         pan_[i] = static_cast<float>(std::sqrt(static_cast<double>(i)) / std::sqrt(14.0));
     }
 }
@@ -35,20 +48,20 @@ void K054539::init(uint32_t clock, uint8_t flags, ReadFn read, void* ctx) {
 }
 
 void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
-    if ((regs_[0x22f] & 1u) == 0) {
+    if ((regs_[kRegControl] & 1u) == 0) {
         for (uint32_t i = 0; i < n; i++) {
             l[i] = r[i] = 0;
         }
         return;
     }
     for (uint32_t i = 0; i < n; i++) {
-        float lval           = (flags_ & kNoReverb) == 0 ? reverb_[reverb_pos_] : 0.0f;
+        float lval           = (flags_ & kNoReverbBit) == 0 ? reverb_[reverb_pos_] : 0.0f;
         float rval           = lval;
         reverb_[reverb_pos_] = 0;
-        for (uint32_t c = 0; c < 8; c++) {
-            if ((regs_[0x22c] & (1u << c)) == 0) continue;
-            uint8_t* const b1   = regs_ + 0x20u * c;
-            uint8_t* const b2   = regs_ + 0x200u + 2u * c;
+        for (uint32_t c = 0; c < kChannels; c++) {
+            if ((regs_[kRegKeys] & (1u << c)) == 0) continue;
+            uint8_t* const b1   = regs_ + kChStride * c;
+            uint8_t* const b2   = regs_ + kChMode + 2u * c;
             Channel& ch         = ch_[c];
             int32_t delta       = b1[0] | (b1[1] << 8) | (b1[2] << 16);
             const uint32_t vol  = b1[3];
@@ -94,7 +107,7 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
                             val = static_cast<int16_t>(rom(pos) << 8);
                         }
                         if (val == -32768) {
-                            if (reg_update()) regs_[0x22c] &= static_cast<uint8_t>(~(1u << c));
+                            if (reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
                             val = 0;
                             break;
                         }
@@ -113,7 +126,7 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
                             val = static_cast<int16_t>(rom(pos) | (rom(pos + 1u) << 8));
                         }
                         if (val == -32768) {
-                            if (reg_update()) regs_[0x22c] &= static_cast<uint8_t>(~(1u << c));
+                            if (reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
                             val = 0;
                             break;
                         }
@@ -137,13 +150,13 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
                             val = rom(pos >> 1);
                         }
                         if (val == 0x88) {
-                            if (reg_update()) regs_[0x22c] &= static_cast<uint8_t>(~(1u << c));
+                            if (reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
                             val = 0;
                             break;
                         }
                         val = (pos & 1u) != 0 ? val >> 4 : val & 15;
                         val = pval + kDpcm[val];
-                        val = val < -32768 ? -32768 : val > 32767 ? 32767 : val;
+                        val = util::clamp_s16(val);
                     }
                     pfrac >>= 1;
                     if ((pos & 1u) != 0) pfrac |= 0x8000;
@@ -169,14 +182,14 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
         reverb_pos_ = (reverb_pos_ + 1u) & 0x1fffu;
         // Половина шкалы: восемь каналов с реверберацией выходят за 16 разрядов.
         const int32_t lo = static_cast<int32_t>(lval) / 2, ro = static_cast<int32_t>(rval) / 2;
-        l[i] = static_cast<int16_t>(lo > 32767 ? 32767 : lo < -32768 ? -32768 : lo);
-        r[i] = static_cast<int16_t>(ro > 32767 ? 32767 : ro < -32768 ? -32768 : ro);
+        l[i] = static_cast<int16_t>(util::clamp_s16(lo));
+        r[i] = static_cast<int16_t>(util::clamp_s16(ro));
     }
 }
 
 void K054539::write(uint32_t reg, uint8_t data) {
     if (reg >= sizeof(regs_)) return;
-    const bool latch = (flags_ & kAtKeyOn) != 0 && (regs_[0x22f] & 1u) != 0;
+    const bool latch = (flags_ & kAtKeyOnBit) != 0 && (regs_[kRegControl] & 1u) != 0;
     if (latch && reg < 0x100) {
         const int32_t offs = static_cast<int32_t>(reg & 0x1fu) - 0xc;
         if (offs >= 0 && offs <= 2) {
@@ -185,28 +198,28 @@ void K054539::write(uint32_t reg, uint8_t data) {
         }
     } else {
         switch (reg) {
-            case 0x214:
-                for (uint32_t c = 0; c < 8; c++) {
+            case kRegKeyOn:
+                for (uint32_t c = 0; c < kChannels; c++) {
                     if ((data & (1u << c)) == 0) continue;
                     if (latch) {
                         for (uint32_t k = 0; k < 3; k++) {
                             regs_[(c << 5) + 0xc + k] = latch_[c][k];
                         }
                     }
-                    if (reg_update()) regs_[0x22c] |= static_cast<uint8_t>(1u << c);
+                    if (reg_update()) regs_[kRegKeys] |= static_cast<uint8_t>(1u << c);
                 }
                 break;
-            case 0x215:
-                for (uint32_t c = 0; c < 8; c++) {
-                    if ((data & (1u << c)) != 0 && reg_update()) regs_[0x22c] &= static_cast<uint8_t>(~(1u << c));
+            case kRegKeyOff:
+                for (uint32_t c = 0; c < kChannels; c++) {
+                    if ((data & (1u << c)) != 0 && reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
                 }
                 break;
-            case 0x22d:
+            case kRegRamData:
                 // Запись в ОЗУ реверберации; в ПЗУ - некуда.
-                if (regs_[0x22e] == 0x80) reinterpret_cast<uint8_t*>(reverb_)[cur_ptr_] = data;
-                if (++cur_ptr_ == (regs_[0x22e] == 0x80 ? 0x4000u : 0x20000u)) cur_ptr_ = 0;
+                if (regs_[kRegRamSel] == 0x80) reinterpret_cast<uint8_t*>(reverb_)[cur_ptr_] = data;
+                if (++cur_ptr_ == (regs_[kRegRamSel] == 0x80 ? 0x4000u : 0x20000u)) cur_ptr_ = 0;
                 break;
-            case 0x22e:
+            case kRegRamSel:
                 cur_ptr_ = 0;
                 break;
             default:
@@ -218,8 +231,8 @@ void K054539::write(uint32_t reg, uint8_t data) {
 
 uint32_t K054539::heard() const {
     uint32_t n = 0;
-    for (uint32_t c = 0; c < 8; c++) {
-        n += (regs_[0x22c] & (1u << c)) != 0 && regs_[0x20u * c + 3u] < 0x40 ? 1u : 0u;
+    for (uint32_t c = 0; c < kChannels; c++) {
+        n += (regs_[kRegKeys] & (1u << c)) != 0 && regs_[kChStride * c + 3u] < 0x40 ? 1u : 0u;
     }
     return n;
 }

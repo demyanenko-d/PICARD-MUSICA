@@ -21,7 +21,7 @@
 
 namespace soundsinth::chiptune {
 
-inline constexpr uint32_t kUnpackLimit = 0xC000;
+inline constexpr uint32_t kUnpackLimit = 0xc000;
 inline constexpr uint32_t kUnpackMax   = kUnpackLimit + 0x100; // буфер out
 
 // Блок, упакованный одним из упаковщиков, с начала p (avail байт до конца

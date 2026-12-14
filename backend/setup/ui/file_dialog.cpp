@@ -4,7 +4,7 @@
 #include <cstring>
 
 #include "devices/storage/volumes.h"
-#include "machine/nav/nav_fat.h"
+#include "machine/nav/nav_board.h"
 #include "setup/config_ui.h"
 
 namespace setup::ui {
@@ -21,47 +21,48 @@ const char kFootName[] = "ENTER-SAVE DEL-ERASE ESC-BACK";
 constexpr uint32_t kRowWhere = kRowList + 2u;
 constexpr uint32_t kRowItems = kRowWhere + 1u;
 constexpr uint32_t kItemRows = kRowSep - kRowItems;
+// Строка списка: имя, справа <DIR> или размер в байтах до рамки.
+constexpr uint32_t kNameCols = 20;
+constexpr uint32_t kSizeCols = 8;
+constexpr uint32_t kDirCols  = 5; // "<DIR>"
+// Имя записи под чертой: за "NAME: " и курсором "_".
+constexpr uint32_t kNameRoom = kInner - 7u;
 
-// Открытый диалог для колбэков носителя: он один.
-uint32_t s_bytes  = 0;
-const char* s_ext = nullptr;
-FATFS* s_fs       = nullptr;
+// Открытый диалог для колбэков носителя: он один, поля заполняет start.
+struct Open {
+    uint32_t bytes  = 0;
+    const char* ext = nullptr;
+    FATFS* fs       = nullptr;
+};
+Open s_open;
 
 // Имя кончается на ext, без учёта регистра.
 bool has_ext(const char* name, const char* ext) {
-    const size_t n = std::strlen(name), e = std::strlen(ext);
+    const auto n = static_cast<uint32_t>(std::strlen(name));
+    const auto e = static_cast<uint32_t>(std::strlen(ext));
     if (n < e) return false;
-    for (size_t i = 0; i < e; ++i) {
+    for (uint32_t i = 0; i < e; ++i) {
         if ((name[n - e + i] | 0x20) != (ext[i] | 0x20)) return false;
     }
     return true;
 }
 
-bool present(int vol) {
-    return vol < storage::kVolumeCount && storage::volume_present(static_cast<uint8_t>(vol));
+bool present(uint8_t vol) {
+    return vol < storage::kVolumeCount && storage::volume_present(vol);
+}
+
+// Путь файла - в путь его каталога; у файла в корне остаётся "/".
+void cut_to_dir(char* path) {
+    char* const slash            = std::strrchr(path, '/');
+    slash[slash == path ? 1 : 0] = 0;
 }
 
 bool fits(const char* name, uint32_t size) {
-    return size == s_bytes && (s_ext == nullptr || has_ext(name, s_ext));
+    return size == s_open.bytes && (s_open.ext == nullptr || has_ext(name, s_open.ext));
 }
 
-int list(int vol, const char* path, nav::Item* out, int cap) {
-    return nav::list_fat(vol, path, out, cap, s_fs[vol], &fits);
-}
-
-// Десятичное без ведущих нулей.
-const char* number(uint32_t v, char* buf) {
-    char tmp[12];
-    uint32_t n = 0;
-    do {
-        tmp[n++]  = static_cast<char>('0' + v % 10u);
-        v        /= 10u;
-    } while (v != 0);
-    for (uint32_t i = 0; i < n; ++i) {
-        buf[i] = tmp[n - 1u - i];
-    }
-    buf[n] = 0;
-    return buf;
+int list(uint8_t vol, const char* path, nav::Item* out, int cap) {
+    return nav::list_fat(vol, path, out, cap, s_open.fs[vol], &fits);
 }
 
 } // namespace
@@ -88,9 +89,7 @@ void FileDialog::start(uint32_t bytes, const char* ext) {
     naming_  = false;
     replace_ = false;
     done_    = false;
-    s_bytes  = bytes;
-    s_ext    = ext;
-    s_fs     = fs_;
+    s_open   = Open{bytes, ext, fs_};
     for (uint8_t v = 0; v < storage::kVolumeCount; ++v) {
         held_[v] = storage::volume_mounted(v);
     }
@@ -136,18 +135,18 @@ void FileDialog::name_from(const char* s) {
 // Имя: печатные знаки, кроме запретных у FAT.
 bool FileDialog::name_key(uint8_t k) {
     status_ = "";
-    if (k == KEY_ESC) {
+    if (k == kToolKeyEsc) {
         naming_ = false;
-    } else if (k == KEY_DEL) {
+    } else if (k == kToolKeyDel) {
         if (name_len_ != 0) name_[--name_len_] = 0;
         replace_ = false;
-    } else if (k == KEY_ENTER) {
+    } else if (k == kToolKeyEnter) {
         if (name_len_ != 0 && write()) {
             done_ = true;
             close();
             return true;
         }
-    } else if (k >= 0x20 && k < 0x7f && std::strchr("\\/:*?\"<>|", k) == nullptr && name_len_ < kNameMax) {
+    } else if (player::config::ascii_printable(k) && std::strchr("\\/:*?\"<>|", k) == nullptr && name_len_ < kNameMax) {
         name_[name_len_++] = static_cast<char>(k);
         name_[name_len_]   = 0;
         replace_           = false;
@@ -185,22 +184,22 @@ bool FileDialog::key(ConfigUi&, uint8_t k) {
     int cur         = nv_.cursor();
     status_         = "";
     switch (k) {
-        case KEY_UP:
+        case kToolKeyUp:
             if (cur > 0) nv_.point(cur - 1);
             break;
-        case KEY_DOWN:
+        case kToolKeyDown:
             if (cur + 1 < count) nv_.point(cur + 1);
             break;
-        case KEY_LEFT:
-        case KEY_RIGHT: {
+        case kToolKeyLeft:
+        case kToolKeyRight: {
             // Страница вверх и вниз.
             const int step = static_cast<int>(kItemRows);
-            cur            = k == KEY_LEFT ? cur - step : cur + step;
+            cur            = k == kToolKeyLeft ? cur - step : cur + step;
             nv_.point(cur < 0 ? 0 : cur >= count ? count - 1 : cur);
             break;
         }
-        case KEY_ENTER:
-        case KEY_SPACE: {
+        case kToolKeyEnter:
+        case kToolKeySpace: {
             if (count == 0) break;
             nav::Place picked{};
             const bool up     = std::strcmp(nv_.item(cur).name, nav::kUp) == 0;
@@ -209,13 +208,12 @@ bool FileDialog::key(ConfigUi&, uint8_t k) {
             // Вошли в каталог - курсор на первый пункт после "..".
             if (r == nav::Pick::Moved && !up && nv_.level() == nav::page::Level::Dir && nv_.count() > 1) nv_.point(1);
             // Запись: годный файл - имя для записи поверх, в его каталог.
-            if (r == nav::Pick::Image && data_ != nullptr) {
+            if (r == nav::Pick::Image && saving()) {
                 name_from(nav::base_name(picked.path));
-                target_                              = picked;
-                char* const slash                    = std::strrchr(target_.path, '/');
-                slash[slash == target_.path ? 1 : 0] = 0;
-                naming_                              = true;
-                replace_                             = false;
+                target_ = picked;
+                cut_to_dir(target_.path);
+                naming_  = true;
+                replace_ = false;
                 break;
             }
             if (r == nav::Pick::Image && take(picked)) {
@@ -227,7 +225,7 @@ bool FileDialog::key(ConfigUi&, uint8_t k) {
             if (r == nav::Pick::None && nv_.item(cur).kind == nav::Kind::File) status_ = "THE FILE SIZE IS WRONG";
             break;
         }
-        case KEY_DEL:
+        case kToolKeyDel:
             if (nv_.level() == nav::page::Level::Top) {
                 close();
                 return true;
@@ -235,12 +233,12 @@ bool FileDialog::key(ConfigUi&, uint8_t k) {
             nv_.back();
             top_ = 0;
             break;
-        case KEY_ESC:
+        case kToolKeyEsc:
             close();
             return true;
         default:
             // Запись: N - новый файл в открытом каталоге.
-            if (data_ != nullptr && (k | 0x20) == 'n' && nv_.level() == nav::page::Level::Dir) {
+            if (saving() && (k | 0x20) == 'n' && nv_.level() == nav::page::Level::Dir) {
                 target_  = nv_.where();
                 naming_  = true;
                 replace_ = false;
@@ -276,7 +274,7 @@ const char* FileDialog::render(const ConfigUi&, Pen& p, const char*) const {
             rb.left(where + n - (kInner - 1u), 1, kInner - 1u);
         }
     }
-    rb.print(p, kRowWhere, A_HDR);
+    rb.print(p, kRowWhere, kAttrSubmenu);
 
     const int count = nv_.count();
     const int cur   = nv_.cursor();
@@ -284,7 +282,7 @@ const char* FileDialog::render(const ConfigUi&, Pen& p, const char*) const {
         const int i = top_ + static_cast<int>(r);
         rb.clear();
         if (i >= count) {
-            rb.print(p, kRowItems + r, A_N);
+            rb.print(p, kRowItems + r, kAttrNormal);
             continue;
         }
         const nav::Item& it = nv_.item(i);
@@ -293,34 +291,33 @@ const char* FileDialog::render(const ConfigUi&, Pen& p, const char*) const {
                             ((dir || it.kind == nav::Kind::Volume || it.kind == nav::Kind::Recent) && it.enabled);
         const bool sel = i == cur;
         if (sel) {
-            rb.b[0]          = static_cast<char>(CH_SEL_L);
-            rb.b[kInner - 1] = static_cast<char>(CH_SEL_R);
+            rb.b[0]          = static_cast<char>(kChSelLeft);
+            rb.b[kInner - 1] = static_cast<char>(kChSelRight);
         }
-        rb.left(it.name, 1, dir || it.kind == nav::Kind::Image || it.kind == nav::Kind::File ? 20u : kInner - 2u);
+        rb.left(it.name, 1, dir || it.kind == nav::Kind::Image || it.kind == nav::Kind::File ? kNameCols : kInner - 2u);
         if (dir && std::strcmp(it.name, nav::kUp) != 0) {
-            rb.left("<DIR>", kInner - 7u, 5);
+            rb.left("<DIR>", kInner - 2u - kDirCols, kDirCols);
         } else if (it.kind == nav::Kind::Image || it.kind == nav::Kind::File) {
             const char* s = number(it.size, num);
-            rb.left(s, kInner - 2u - len_of(s), 8);
+            rb.left(s, kInner - 2u - len_of(s), kSizeCols);
         }
-        rb.print(p, kRowItems + r, sel ? (usable ? A_BAR : A_BAR_DIM) : (usable ? A_N : A_DIM));
+        rb.print(p, kRowItems + r, sel ? (usable ? kAttrBar : kAttrBarDim) : (usable ? kAttrNormal : kAttrDim));
     }
 
     // Под чертой: какой файл годится или имя записи, и что не вышло.
-    p.attr = A_N;
+    p.attr = kAttrNormal;
     for (uint32_t y = kRowHelp; y < kRowHelp + kHelpRows; ++y) {
-        p.at(1, y);
+        p.at(kFrameX, y);
         p.spaces(kInner);
     }
-    p.at(1, kRowHelp);
+    p.at(kFrameX, kRowHelp);
     if (naming_) {
         // Длинное имя - хвостом.
         p.puts_max("NAME: ", kInner);
-        const uint32_t room = kInner - 7u;
-        const char* shown   = name_len_ > room ? name_ + (name_len_ - room) : name_;
-        p.puts_max(shown, room);
+        const char* shown = name_len_ > kNameRoom ? name_ + (name_len_ - kNameRoom) : name_;
+        p.puts_max(shown, kNameRoom);
         p.putc('_');
-    } else if (data_ != nullptr) {
+    } else if (saving()) {
         p.puts_max("N: NEW FILE IN THIS FOLDER.", kInner);
         p.at(1, kRowHelp + 1u);
         p.puts_max("ENTER ON A FILE: WRITE OVER.", kInner);
@@ -335,10 +332,10 @@ const char* FileDialog::render(const ConfigUi&, Pen& p, const char*) const {
         p.puts_max(number(bytes_, num), 8);
         p.puts_max(" BYTES", 8);
     }
-    p.at(1, kRowHelp + 2u);
-    p.attr = A_CHG;
+    p.at(kFrameX, kRowHelp + 2u);
+    p.attr = kAttrChanged;
     p.puts_max(status_, kInner);
-    return naming_ ? kFootName : data_ != nullptr ? kFootSave : kFootFile;
+    return naming_ ? kFootName : saving() ? kFootSave : kFootFile;
 }
 
 } // namespace setup::ui

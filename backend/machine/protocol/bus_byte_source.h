@@ -9,6 +9,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/io/byte_source.h"
 #include "machine/protocol/host_protocol.h"
 
@@ -16,11 +18,9 @@ namespace machine::protocol {
 
 class BusByteSource {
 public:
-    using ServiceFn = void (*)(void* user);
-
     // service/service_user - вызывается в цикле ожидания ответа, должен
     // продвинуть протокол хотя бы на шаг и вернуться, не блокируя.
-    BusByteSource(HostProtocol& protocol, uint32_t file_length, ServiceFn service, void* service_user)
+    BusByteSource(HostProtocol& protocol, uint32_t file_length, util::ServiceFn service, void* service_user)
         : protocol_(protocol)
         , file_length_(file_length)
         , service_(service)
@@ -59,7 +59,7 @@ private:
 
     HostProtocol& protocol_;
     uint32_t file_length_;
-    ServiceFn service_;
+    util::ServiceFn service_;
     void* service_user_;
 
     uint32_t pos_           = 0;

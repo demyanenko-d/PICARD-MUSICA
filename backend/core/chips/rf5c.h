@@ -9,10 +9,11 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 // Источник заливки ОЗУ: байт i данных.
-using RamSourceFn = uint8_t (*)(void* ctx, uint32_t i);
 
 class Rf5c68 {
 public:
@@ -45,10 +46,12 @@ private:
     void flush();
     void sample_check(uint32_t addr, uint16_t speed);
 
-    Channel ch_[8];
+    static constexpr uint32_t kChannels = 8;
+    Channel ch_[kChannels];
     Stream ms_;
     uint8_t* ram_  = nullptr;
-    uint8_t cbank_ = 0, wbank_ = 0;
+    uint8_t cbank_ = 0;
+    uint8_t wbank_ = 0;
     bool enable_   = false;
     uint32_t rate_ = 0;
 };
@@ -71,9 +74,11 @@ private:
         uint32_t env = 0, pan = 0, mul_l = 0, mul_r = 0;
         uint32_t start = 0, addr = 0, loop = 0, step = 0, step_b = 0;
     };
-    Channel ch_[8];
-    uint8_t* ram_ = nullptr;
-    uint32_t cur_ = 0, bank_ = 0;
+    static constexpr uint32_t kChannels = 8;
+    Channel ch_[kChannels];
+    uint8_t* ram_    = nullptr;
+    uint32_t cur_    = 0;
+    uint32_t bank_   = 0;
     bool enable_     = false;
     bool zero_patch_ = false;
     float step_k_    = 0;

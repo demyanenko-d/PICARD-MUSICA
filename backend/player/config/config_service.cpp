@@ -37,8 +37,9 @@ constexpr const char* kGuiPath = "open.gui";
 // set_config.txt не должен сходить за настройки.
 constexpr uint32_t kMinSetBytes = 10;
 
-constexpr uint32_t kTextBytes = kIniMaxBytes;
-static_assert(kPageBytes + kTextBytes + sizeof(FATFS) <= soundsinth::memory::kConfigBytes, "the scratch holds the block, the text and the volume state");
+constexpr uint32_t kTextBytes = kIniBytesMax;
+static_assert(kStoreBlockBytes + kTextBytes + sizeof(FATFS) <= soundsinth::memory::kConfigBytes, "the scratch holds the block, the text and the volume state");
+static_assert((kStoreBlockBytes + kTextBytes) % alignof(FATFS) == 0, "the volume state is placed aligned after the block and the text");
 
 Settings s_settings;
 // Правленые конфигуратором геймпады, в памяти setup; nullptr - не правили.
@@ -115,9 +116,9 @@ SOUNDSINTH_ALWAYS_INLINE void save_to_flash(const uint8_t* page0, const uint8_t*
     // Геймпады в Settings не входят: переносятся из нынешнего блока.
     uint32_t pad_bytes  = 0;
     const uint8_t* pads = store_pads(page0, page1, &pad_bytes);
-    page_build(page, s_settings, next.counter, pads, pad_bytes);
+    block_build(page, s_settings, next.counter, pads, pad_bytes);
     rep.slot          = static_cast<uint8_t>(next.slot);
-    rep.flash_written = platform::config_flash_write(static_cast<uint32_t>(next.slot), page, kPageBytes);
+    rep.flash_written = platform::config_flash_write(next.slot, page, kStoreBlockBytes);
     rep.flash_ms      = t.ms();
 }
 
@@ -145,13 +146,13 @@ void settings_set(const Settings& s) {
     s_settings = s;
 }
 
-const uint8_t* pads_stored(uint32_t* bytes) {
-    return store_pads(platform::config_flash_view(0), platform::config_flash_view(1), bytes);
+const uint8_t* pads_stored(uint32_t* bytes_out) {
+    return store_pads(platform::config_flash_view(0), platform::config_flash_view(1), bytes_out);
 }
 
-const uint8_t* pads_to_save(uint32_t* bytes) {
-    *bytes = kPadStoreBytes;
-    return s_pads_edit != nullptr ? s_pads_edit : pads_stored(bytes);
+const uint8_t* pads_to_save(uint32_t& bytes_out) {
+    bytes_out = kPadStoreBytes;
+    return s_pads_edit != nullptr ? s_pads_edit : pads_stored(&bytes_out);
 }
 
 void pads_edit_set(const uint8_t* pads) {
@@ -165,7 +166,7 @@ BootReport config_boot(soundsinth::memory::TrackScratch& scratch) {
     const uint8_t* const page1 = platform::config_flash_view(1);
     const int cur              = store_pick(page0, page1);
     rep.flash_valid            = cur >= 0;
-    if (cur >= 0) page_read(cur == 0 ? page0 : page1, s_settings);
+    if (cur >= 0) block_read(cur == 0 ? page0 : page1, s_settings);
 
     // Запрос прошлой загрузки. Флеш конфигуратор записал сам, перед
     // перезагрузкой; карту правит эта загрузка.
@@ -179,10 +180,10 @@ BootReport config_boot(soundsinth::memory::TrackScratch& scratch) {
     uint8_t* const buf = soundsinth::memory::scratch_take(scratch, soundsinth::memory::Scratch::Config, soundsinth::memory::kConfigBytes);
     if (buf == nullptr) return rep; // места нет: остаётся то, что пришло из флеша
     uint8_t* const page = buf;
-    char* const text    = reinterpret_cast<char*>(buf + kPageBytes);
+    char* const text    = reinterpret_cast<char*>(buf + kStoreBlockBytes);
     // Состояние тома тоже не на стеке: у Core0 до планировщика 4 КБ, а
     // FATFS занимает больше полукилобайта.
-    FATFS& fs = *new (buf + kPageBytes + kTextBytes) FATFS();
+    FATFS& fs = *new (buf + kStoreBlockBytes + kTextBytes) FATFS();
 
     // Образы ПЗУ, выбранные в конфигураторе: буфер блока ещё свободен под
     // гранулу.

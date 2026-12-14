@@ -17,15 +17,6 @@
 #include "ui.h"
 #include "../common/bus_client.h"
 
-/**
- * Ответ на BUS_EV_READ: отдать len байт с offset и подтвердить. Не
- * прочиталось - bus_nak, плата попросит то же окно.
- */
-void plat_send_data(u32 offset, u16 len);
-
-/** Ответ на BUS_EV_READ_FAST: то же, но ровно BUS_WINDOW_BYTES байт. */
-void plat_send_data_fast(u32 offset);
-
 /* -- Навигатор -- */
 
 /* Верхний уровень навигатора. */
@@ -75,7 +66,7 @@ static u8 s_play_dev;
 static bool_t s_play_marked;
 static bool_t s_here;           /* играющее - в показанном каталоге */
 
-static u32  s_idle;             /* пустых кругов подряд, пока не заиграло */
+static u16  s_quiet_from;       /* кадр последнего события платы на загрузке */
 
 /* Режим повтора, клавиша M: каталог один раз и стоп (при запуске), всё по
    кругу, один трек, шафл. */
@@ -87,14 +78,18 @@ static u8 s_repeat;
 
 /* Шафл: порядок случайный, без повторов до конца круга.
    Регистр сдвига с полным периодом обходит 1..2^n-1 по разу; номер записи -
-   значение минус один, лишние пропускаются. */
+   значение минус один, лишние пропускаются. s_taps[w] - отводы регистра
+   ширины w + 2, от 2 до 14 разрядов; полный круг самого широкого -
+   SHUFFLE_MAX_STEPS шагов. */
+#define SHUFFLE_MAX_STEPS 0x4000u
 static u16 s_lfsr, s_lfsr_taps;
 static const u16 s_taps[] = { 0x3, 0x5, 0x9, 0x12, 0x21, 0x41, 0x8E, 0x108, 0x204, 0x402, 0x829, 0x100D, 0x2015 };
 
-/* Сколько пустых кругов главного цикла на загрузке терпим, пока плата не
+/* Сколько кадров полного молчания платы на загрузке терпим, пока она не
    сказала BUS_STATE_FAILED: прошивка без этого состояния, провалив разбор
-   файла, просто сбрасывается, и признак отказа - только тишина. */
-#define SESSION_TRIES 2000000ul
+   файла, просто сбрасывается, и признак отказа - только тишина. 1500
+   кадров - около 30 с. */
+#define SESSION_FRAMES 1500u
 
 /* Отказов платы подряд, пока плеер сам идёт по списку: на REJECT_MAX - стоп,
    каталог из незнакомых файлов целиком не перебирается. Счёт с нуля - трек
@@ -128,7 +123,7 @@ static char *copy_name(char *dst, const char *src, u8 max)
 
 /* -- Каталог -- */
 
-/** Запись под курсором - это ".."? */
+/** Запись в fat_ent_* - это ".."? */
 static bool_t ent_is_updir(void)
 {
     return (bool_t)(fat_ent_name[0] == '.' && fat_ent_name[1] == '.' && fat_ent_name[2] == 0);
@@ -171,6 +166,53 @@ void img_seek(u32 off);
 extern u8 img_odd;              /* играющее не на границе сектора карты */
 
 static bool_t s_img;            /* показан каталог образа (уровень s_depth) */
+
+/* Перемотка бесплатна: fw_seek встаёт на любую позицию. Окно уходит
+   в порт порциями по сектору, подряд: плата считает байты порта, порции
+   для неё не видны. При сбое чтения часть окна уже ушла, NAK - поверх. */
+static u8 s_chunk[512];
+
+/* Ответ на BUS_EV_READ: отдать len байт с offset и подтвердить. Не
+   прочиталось - bus_nak, плата попросит то же окно. Смещение кратно
+   сектору, длина не больше остатка файла: за конец файла плата не
+   просит. У файла образа к смещению прибавляется его начало. */
+static void plat_send_data(u32 offset, u16 len)
+{
+    u16 left = len, n;
+
+    img_seek(offset);
+    while (left) {
+        n = left < sizeof(s_chunk) ? left : (u16)sizeof(s_chunk);
+        if (fw_read_bytes(s_chunk, n)) { bus_nak(); return; }
+        bus_send(s_chunk, n);
+        left -= n;
+    }
+    bus_sent_external(len);
+    bus_done();
+}
+
+/* Ответ на BUS_EV_READ_FAST: то же, но ровно BUS_WINDOW_BYTES байт. */
+static void plat_send_data_fast(u32 offset)
+{
+    u8 err;
+
+    /* Файл образа может начинаться не на границе сектора карты: быстрое
+       чтение берёт только целые сектора, тогда - точным. */
+    if (img_odd) {
+        plat_send_data(offset, (u16)BUS_WINDOW_BYTES);
+        return;
+    }
+    img_seek(offset);
+
+    /* Сектора идут с карты прямо в порт платы, мимо памяти. */
+    fat_read_dest = FW_DEST_BUS;
+    err = fw_read_sectors(0, (u16)(BUS_WINDOW_BYTES / 512u));
+    fat_read_dest = FW_DEST_MEM;
+    if (err) { bus_nak(); return; }
+
+    bus_sent_external((u16)BUS_WINDOW_BYTES);
+    bus_done();
+}
 
 /* Ответить на запрос данных; остальные события - телеметрия, её уже
    разобрал bus_client. */
@@ -296,9 +338,9 @@ static void page_move(bool_t down)
     if (down) {
         c = s_cursor + UI_LIST_ROWS;
         if (c >= s_count) c = s_count - 1u;
-        t = s_top + UI_LIST_ROWS >= s_count ? s_top
-          : s_top + UI_LIST_ROWS * 2u > s_count ? s_count - UI_LIST_ROWS
-          : s_top + UI_LIST_ROWS;
+        if (s_top + UI_LIST_ROWS >= s_count) t = s_top;
+        else if (s_top + UI_LIST_ROWS * 2u > s_count) t = s_count - UI_LIST_ROWS;
+        else t = s_top + UI_LIST_ROWS;
     } else {
         c = s_cursor >= s_first + UI_LIST_ROWS ? s_cursor - UI_LIST_ROWS : s_first;
         t = s_top >= s_first + UI_LIST_ROWS ? s_top - UI_LIST_ROWS : s_first;
@@ -321,7 +363,7 @@ void dir_sort_ptrs(u16 n);
 
 static void dir_sort(void)
 {
-    const u8 saved = (u8)(fat_port_shadow & 0x07);
+    const u8 saved = (u8)(fat_port_shadow & P7FFD_PAGE_MASK);
     if (fat_dir_count < 2) return;
     fw_dir_page(fat_page_dir);
     dir_sort_ptrs(fat_dir_count);
@@ -344,7 +386,7 @@ static void plate_counts(void)
     s_pos0 = s_first;
     if (dirs) {
         ent_get(s_first);
-        if (fat_ent_name[0] == '.' && fat_ent_name[1] == '.' && !fat_ent_name[2]) {
+        if (ent_is_updir()) {
             --dirs;
             ++s_pos0;
         }
@@ -528,6 +570,14 @@ static void go_into_image(void)
 
 /* -- Плеер -- */
 
+/* Играющее забыто: автопереход выключен, подсветки нет. */
+static void play_forget(void)
+{
+    s_play_active = FALSE;
+    s_play_marked = FALSE;
+    s_here = FALSE;
+}
+
 /**
  * Отдать плате запись idx, уже прочитанную в fat_ent_* (fw_dir_get).
  *
@@ -551,9 +601,7 @@ static void play_entry(u16 idx)
         /* "ovf" - отрезков больше, чем держит страница, иначе карта не
            ответила. */
         ui_alarm(fat_ext_overflow ? "open failed: ovf" : "open failed: io");
-        s_play_active = FALSE;
-        s_play_marked = FALSE;
-        s_here = FALSE;
+        play_forget();
         row_attr(was);
         return;
     }
@@ -572,7 +620,7 @@ static void play_entry(u16 idx)
     s_play_dev = s_dev;
     s_play_marked = TRUE;
     s_here = TRUE;
-    s_idle = 0;
+    s_quiet_from = fw_ticks;
     row_attr(was);
 
     /* Курсор - на играющую запись, последним: перерисовка списка затирает
@@ -624,6 +672,10 @@ static bool_t is_twin(u16 i)
 /* Порт Kempston: единица - нажато, разряды 0-7: вправо, влево, вниз, вверх,
    FIRE, FIRE2..FIRE4. 0xFF - джойстика нет. */
 __sfr __at(0x1F) s_kempston;
+#define KEMP_RIGHT 0x01
+#define KEMP_LEFT  0x02
+#define KEMP_DOWN  0x04
+#define KEMP_UP    0x08
 
 /* Направления повторяются, как стрелки клавиатуры, огонь -
    нет. Кадры прерывания. */
@@ -640,11 +692,11 @@ static u8 pad_bits(void)
 {
     u8 b = s_kempston;
     if (b == 0xFF) b = 0;
-    if (!(fw_kbd_matrix[7] & 2)) return b; /* с SYMBOL SHIFT это буквы прыжка */
-    if (!(fw_kbd_matrix[2] & 1)) b |= 8;   /* Q - вверх */
-    if (!(fw_kbd_matrix[1] & 1)) b |= 4;   /* A - вниз */
-    if (!(fw_kbd_matrix[5] & 2)) b |= 2;   /* O - влево */
-    if (!(fw_kbd_matrix[5] & 1)) b |= 1;   /* P - вправо */
+    if (FW_KBD_DOWN(FW_KBD_SS)) return b; /* с SYMBOL SHIFT это буквы прыжка */
+    if (FW_KBD_DOWN(FW_KBD_Q)) b |= KEMP_UP;
+    if (FW_KBD_DOWN(FW_KBD_A)) b |= KEMP_DOWN;
+    if (FW_KBD_DOWN(FW_KBD_O)) b |= KEMP_LEFT;
+    if (FW_KBD_DOWN(FW_KBD_P)) b |= KEMP_RIGHT;
     return b;
 }
 
@@ -661,7 +713,7 @@ static u8 pad_key(void)
             return s_pad_keys[i];
         }
     }
-    if (!(b & s_pad_rep) || ((u16)(fw_ticks - s_pad_time) & 0x8000u)) return 0; /* срок не наступил */
+    if (!(b & s_pad_rep) || !TICKS_REACHED16(s_pad_time)) return 0; /* срок не наступил */
     s_pad_time = (u16)(fw_ticks + PAD_REP_EVERY);
     for (i = 0; !(s_pad_rep & (u8)(1u << i)); ++i) {}
     return s_pad_keys[i];
@@ -681,7 +733,7 @@ static bool_t on_playing(void)
 /** Следующий номер шафла; s_count, если файлов нет. */
 static u16 shuffle_next(void)
 {
-    u16 n;
+    u16 n, idx;
     if (!s_lfsr_taps) {
         u8 w = 0;
         u16 mask = 3;
@@ -691,9 +743,10 @@ static u16 shuffle_next(void)
         s_lfsr = fw_ticks & mask;
         if (!s_lfsr) s_lfsr = 1;
     }
-    for (n = 0; n < 0x4000u; ++n) {
+    for (n = 0; n < SHUFFLE_MAX_STEPS; ++n) {
         s_lfsr = (u16)((s_lfsr >> 1) ^ ((s_lfsr & 1u) ? s_lfsr_taps : 0u));
-        if (s_lfsr - 1u < s_count && s_lfsr - 1u >= s_first && is_file((u16)(s_lfsr - 1u))) return (u16)(s_lfsr - 1u);
+        idx = (u16)(s_lfsr - 1u);
+        if (idx < s_count && idx >= s_first && is_file(idx)) return idx;
     }
     return s_count;
 }
@@ -743,9 +796,7 @@ static void play_stop(void)
 {
     if (!s_play_active) return;
     bus_reset();
-    s_play_active = FALSE;
-    s_play_marked = FALSE;
-    s_here = FALSE;
+    play_forget();
     row_attr(s_play_idx);
 }
 
@@ -760,7 +811,7 @@ static u8 s_ss_prev[8];
     Библиотека отдаёт такое нажатие знаком, а у SS+Q, W, E, I знака нет. */
 static char ss_letter(void)
 {
-    const bool_t ss = (bool_t)!(fw_kbd_matrix[7] & 2);
+    const bool_t ss = (bool_t)FW_KBD_DOWN(FW_KBD_SS);
     u8 r, b, now, fresh;
     char c = 0;
     for (r = 0; r < 8; ++r) {
@@ -817,7 +868,7 @@ static void vol_set(u8 show)
     влево, вправо - AUTO выключить, включить; прочее - выход из режима. */
 static bool_t vol_key(u8 key)
 {
-    if (s_vol_mode && (u16)(fw_ticks - s_vol_end) < 0x8000u) s_vol_mode = FALSE;
+    if (s_vol_mode && TICKS_REACHED16(s_vol_end)) s_vol_mode = FALSE;
     if (!s_vol_mode || !key) return FALSE;
     /* QAOP буквами - мимо: стрелками их следом отдаст pad_key. */
     if ((key | 0x20) == 'q' || (key | 0x20) == 'a' || (key | 0x20) == 'o' || (key | 0x20) == 'p') return TRUE;
@@ -863,51 +914,6 @@ static void play_next(bool_t skip)
     s_play_active = FALSE;
 }
 
-/* Перемотка бесплатна: fw_seek встаёт на любую позицию. Окно уходит
-   в порт порциями по сектору, подряд: плата считает байты порта, порции
-   для неё не видны. При сбое чтения часть окна уже ушла, NAK - поверх. */
-static u8 s_chunk[512];
-
-/* Смещение кратно сектору, длина не больше остатка файла: за конец файла
-   плата не просит. У файла образа к смещению прибавляется его начало. */
-
-void plat_send_data(u32 offset, u16 len)
-{
-    u16 left = len, n;
-
-    img_seek(offset);
-    while (left) {
-        n = left < sizeof(s_chunk) ? left : (u16)sizeof(s_chunk);
-        if (fw_read_bytes(s_chunk, n)) { bus_nak(); return; }
-        bus_send(s_chunk, n);
-        left -= n;
-    }
-    bus_sent_external(len);
-    bus_done();
-}
-
-void plat_send_data_fast(u32 offset)
-{
-    u8 err;
-
-    /* Файл образа может начинаться не на границе сектора карты: быстрое
-       чтение берёт только целые сектора, тогда - точным. */
-    if (img_odd) {
-        plat_send_data(offset, (u16)BUS_WINDOW_BYTES);
-        return;
-    }
-    img_seek(offset);
-
-    /* Сектора идут с карты прямо в порт платы, мимо памяти. */
-    fat_read_dest = 1;
-    err = fw_read_sectors(0, (u16)(BUS_WINDOW_BYTES / 512u));
-    fat_read_dest = 0;
-    if (err) { bus_nak(); return; }
-
-    bus_sent_external((u16)BUS_WINDOW_BYTES);
-    bus_done();
-}
-
 /* -- Главный цикл -- */
 
 /* Фатальная ошибка старта: показать и дождаться клавиши. Без ожидания
@@ -921,10 +927,11 @@ static void fatal(const char *text)
 void main(void)
 {
     u8 key, ev;
+    char letter;
 
     /* Страницы под отрезки файла и таблицу каталога: банки 2 и 5 уже
        видны в других окнах. */
-    fat_port_shadow = 0x10;
+    fat_port_shadow = P7FFD_ROM48; /* страница 0, экран 5, ПЗУ 48К */
     fat_page_work = 0;
     fat_page_dir = 6;
 
@@ -945,8 +952,8 @@ void main(void)
     for (;;) {
         key = fw_kbd_get();
         if (!key) key = pad_key();
-        ev = (u8)ss_letter();
-        if (ev) jump_letter((char)ev);
+        letter = ss_letter();
+        if (letter) jump_letter(letter);
         if (vol_key(key)) key = 0;
         /* AUTO на значке - как плата говорит в позиции трека. */
         if (!s_vol_mode && bus_session_started && bus_auto_volume != s_vol_auto) {
@@ -1033,8 +1040,7 @@ void main(void)
                 s_pair_lit = (bool_t)!s_pair_lit;
                 row_attr((u16)(s_play_idx + 1u));
             }
-            if (ev != BUS_EV_NONE) s_idle = 0;
-            else if (s_play_active && bus_state == BUS_STATE_LOADING) ++s_idle;
+            if (ev != BUS_EV_NONE || !s_play_active || bus_state != BUS_STATE_LOADING) s_quiet_from = fw_ticks;
 
             if (s_play_active) {
                 if (bus_state == BUS_STATE_PLAYING) s_rejects = 0;
@@ -1043,14 +1049,14 @@ void main(void)
                    второй раз на том же ENDED мы не сработаем. */
                 if (bus_state == BUS_STATE_ENDED) {
                     play_next(FALSE);
-                } else if (bus_state == BUS_STATE_FAILED || s_idle > SESSION_TRIES) {
+                } else if (bus_state == BUS_STATE_FAILED || (u16)(fw_ticks - s_quiet_from) > SESSION_FRAMES) {
                     /* Файл не принят: плата говорит это сама или молчит
-                       на загрузке дольше SESSION_TRIES кругов. */
+                       на загрузке дольше SESSION_FRAMES кадров. */
                     if (++s_rejects < REJECT_MAX) {
                         ui_alarm("file rejected");
                         play_next(TRUE);
                     } else {
-                        ui_alarm("10 files rejected in a row, stopped");
+                        ui_alarm(STR(REJECT_MAX) " files rejected in a row, stopped");
                         s_rejects = 0;
                         s_play_active = FALSE;
                     }

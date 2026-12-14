@@ -23,6 +23,13 @@ KBD_RING .equ   8               ; степень двойки; держит KBD_
 ;; следующими. Опрос идёт пятьдесят раз в секунду, то есть полсекунды
 ;; ожидания и шестьдесят миллисекунд шага.
 KBD_REP_DELAY .equ 25
+;; Коды клавиш - те же числа, что FW_KEY_* в fw.h.
+KEY_LEFT  .equ   8
+KEY_RIGHT .equ   9
+KEY_DOWN  .equ   10
+KEY_UP    .equ   11
+KEY_DEL   .equ   12
+KEY_ESC   .equ   27
 KBD_REP_RATE  .equ 3
 
         .area   _DATA
@@ -220,8 +227,8 @@ kbd_emit_shift:
 ;; снова, а пробел - листал треки. Любая другая клавиша повтор снимает.
 kbd_arm_repeat:
         ld      c, a
-        sub     #8
-        cp      #4              ; 8..11 - влево, вправо, вниз, вверх
+        sub     #KEY_LEFT
+        cp      #KEY_UP-KEY_LEFT+1 ; стрелки KEY_LEFT..KEY_UP
         ld      a, #0
         jr      nc, kbd_arm_code
         ld      a, #KBD_REP_DELAY
@@ -244,7 +251,7 @@ kbd_apply_caps:
         ret     z
 
         ld      hl, #kbd_caps_table
-        ld      b, #6
+        ld      b, #(kbd_caps_end - kbd_caps_table) / 2
 kbd_caps_next:
         cp      (hl)
         inc     hl
@@ -253,9 +260,9 @@ kbd_caps_next:
         djnz    kbd_caps_next
 
         ;; Буквы с CAPS SHIFT - заглавные.
-        cp      #0x61
+        cp      #'a
         ret     c
-        cp      #0x7B
+        cp      #'z+1
         ret     nc
         and     #0xDF
         ret
@@ -265,12 +272,13 @@ kbd_caps_hit:
 
 ;; Пары "клавиша с CAPS SHIFT - код".
 kbd_caps_table:
-        .db     0x35, 8         ; "5" -> влево
-        .db     0x36, 10        ; "6" -> вниз
-        .db     0x37, 11        ; "7" -> вверх
-        .db     0x38, 9         ; "8" -> вправо
-        .db     0x30, 12        ; "0" -> забой
-        .db     0x20, 27        ; пробел -> Esc
+        .db     '5, KEY_LEFT
+        .db     '6, KEY_DOWN
+        .db     '7, KEY_UP
+        .db     '8, KEY_RIGHT
+        .db     '0, KEY_DEL
+        .db     ' , KEY_ESC   ; пробел
+kbd_caps_end:
 
 ;; Положить код A в кольцо. В полном кольце теряется самое старое
 ;; нажатие, а не новое.

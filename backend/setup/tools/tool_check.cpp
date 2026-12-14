@@ -26,7 +26,7 @@ void CheckTool::render(ToolScreen& scr) {
 
 void CheckTool::open(ToolScreen& scr) {
     view_                  = CheckView{};
-    view_.usb              = medium_ == hal::Medium::Usb;
+    view_.medium           = medium_;
     t0_                    = platform::mono_ms();
     drawn_ms_              = 0;
     const hal::SectorIo io = storage::storage_tool_io(medium_);
@@ -48,10 +48,8 @@ void CheckTool::step(ToolScreen& scr) {
     if (!more) {
         v.phase   = CheckPhase::Done;
         v.took_ms = now - t0_;
-    } else if (now - drawn_ms_ < kToolRedrawMs) {
-        return;
     }
-    drawn_ms_ = now;
+    if (!tool_due(drawn_ms_, kToolRedrawMs, !more)) return;
     render(scr);
     scr.publish();
 }

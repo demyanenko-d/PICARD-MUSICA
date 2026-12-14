@@ -4,21 +4,21 @@
 namespace soundsinth::midi {
 
 bool MidiParser::feed(uint8_t byte, MidiEvent& out) {
-    sysex_ready_ = false;            // готовность - только на байте F7
-    if (byte >= 0xF8u) return false; // реальное время - в любом месте потока
+    sysex_ready_ = false;                // готовность - только на байте F7
+    if (byte >= kRealTime) return false; // реальное время - в любом месте потока
 
-    if (byte & 0x80u) {
-        if (byte == 0xF0u) {
+    if (byte & kStatusBit) {
+        if (byte == kSysex) {
             in_sysex_  = true;
             sysex_len_ = 0;
             status_    = 0;
             return false;
         }
-        if (byte >= 0xF0u) {
+        if (byte >= kSysex) {
             // Конец SysEx и системные общие: running status сбрасывается,
             // их данные пропускаются как байты без статуса. Оборванное
             // сообщение (новый статус вместо F7) не отдаём.
-            sysex_ready_ = in_sysex_ && byte == 0xF7u;
+            sysex_ready_ = in_sysex_ && byte == kSysexEnd;
             in_sysex_    = false;
             status_      = 0;
             return false;
@@ -39,31 +39,31 @@ bool MidiParser::feed(uint8_t byte, MidiEvent& out) {
         return false;
     }
     data_[have_++] = byte;
-    if (have_ < midi_data_bytes(status_)) return false;
+    if (have_ < channel_data_bytes(status_)) return false;
     have_ = 0; // running status: следующие данные - то же сообщение
 
-    out.channel = status_ & 0x0Fu;
+    out.channel = status_ & kChannelMask;
     out.a       = data_[0];
     out.b       = data_[1];
     out.value   = 0;
-    switch (status_ & 0xF0u) {
-        case 0x80u:
+    switch (status_ & kKindMask) {
+        case kStatusNoteOff:
             out.kind = MidiKind::NoteOff;
             break;
-        case 0x90u:
+        case kStatusNoteOn:
             out.kind = data_[1] ? MidiKind::NoteOn : MidiKind::NoteOff;
             break;
-        case 0xA0u:
+        case kStatusPolyPressure:
             out.kind = MidiKind::PolyPressure;
             break;
-        case 0xB0u:
+        case kStatusControl:
             out.kind = MidiKind::Control;
             break;
-        case 0xC0u:
+        case kStatusProgram:
             out.kind = MidiKind::Program;
             out.b    = 0;
             break;
-        case 0xD0u:
+        case kStatusChannelPressure:
             out.kind = MidiKind::ChannelPressure;
             out.b    = 0;
             break;

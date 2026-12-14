@@ -19,17 +19,16 @@ namespace {
 using devices::hal::Medium;
 namespace st = devices::storage;
 
-constexpr BYTE kDrives = st::kVolumeCount;
-static_assert(FF_VOLUMES == kDrives, "drive 0 is the card, drive 1 is the USB stick");
+static_assert(FF_VOLUMES == st::kVolumeCount, "drive 0 is the card, drive 1 is the USB stick");
 
-uint32_t s_base[kDrives];
+uint32_t s_base[st::kVolumeCount];
 
 Medium medium(BYTE pdrv) {
     return st::volume_medium(pdrv);
 }
 
 bool present(BYTE pdrv) {
-    return pdrv < kDrives && st::volume_present(pdrv);
+    return pdrv < st::kVolumeCount && st::volume_present(pdrv);
 }
 
 bool read_raw(BYTE pdrv, uint32_t lba, BYTE* dst) {
@@ -50,7 +49,7 @@ bool read_for_search(void* user, uint32_t lba, uint8_t* buf) {
 } // namespace
 
 uint32_t devices::storage::fat_volume_base(uint8_t drive) {
-    return drive < kDrives ? s_base[drive] : 0;
+    return drive < st::kVolumeCount ? s_base[drive] : 0;
 }
 
 extern "C" {
@@ -92,7 +91,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
 }
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void* buff) {
-    if (pdrv >= kDrives) return RES_PARERR;
+    if (pdrv >= st::kVolumeCount) return RES_PARERR;
     switch (cmd) {
         case CTRL_SYNC:
             return RES_OK;

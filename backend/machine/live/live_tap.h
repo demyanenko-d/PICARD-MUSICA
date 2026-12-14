@@ -14,6 +14,7 @@
 #include <cstdint>
 
 #include "platform/compiler.h"
+#include "util/single_writer.h"
 
 namespace machine::live {
 
@@ -108,7 +109,7 @@ struct TapReset {
 
     void request() {
         head = tap_head();
-        req.store(req.load(std::memory_order_relaxed) + 1u, std::memory_order_release);
+        util::single_writer_add(req, 1u, std::memory_order_release);
     }
     // Запрошен ли сброс; если да - записи до него выброшены из r. Сколько бы
     // запросов ни пришло до вызова, сброс один.

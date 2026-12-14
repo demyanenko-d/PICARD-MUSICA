@@ -8,6 +8,26 @@ namespace soundsinth::chips {
 namespace {
 
 constexpr uint32_t kRam = 0x10000;
+// Адрес канала - позиция в ОЗУ с kAddrFrac разрядами дроби.
+constexpr uint32_t kAddrFrac = 11;
+// Байт конца сэмпла: дальше - петля.
+constexpr uint8_t kLoopMark = 0xff;
+
+constexpr uint32_t ram_index(uint32_t addr) {
+    return addr & (kRam - 1u);
+}
+
+// ОЗУ чипа от вызывающего - нулями; nullptr - ОЗУ нет.
+void clear_ram(uint8_t* ram) {
+    if (ram != nullptr) std::memset(ram, 0, kRam);
+}
+
+// Заливка с start (уже с банком): не за конец 64 КБ. false - вся за ним.
+bool clip_fill(uint32_t start, uint32_t& length) {
+    if (start >= kRam) return false;
+    if (start + length > kRam) length = kRam - start;
+    return true;
+}
 
 } // namespace
 
@@ -20,7 +40,7 @@ void Rf5c68::init(uint32_t clock) {
 
 void Rf5c68::attach(uint8_t* ram) {
     ram_ = ram;
-    if (ram_ != nullptr) std::memset(ram_, 0, kRam);
+    clear_ram(ram);
 }
 
 void Rf5c68::copy(uint32_t n) {
@@ -57,12 +77,12 @@ void Rf5c68::next(int32_t& l, int32_t& r) {
         for (Channel& c : ch_) {
             if (!c.enable) continue;
             const int32_t lv = (c.pan & 0x0f) * c.env, rv = ((c.pan >> 4) & 0x0f) * c.env;
-            if (ms_.cur < ms_.end) sample_check((c.addr >> 11) & 0xffffu, c.step);
-            int32_t s = ram_[(c.addr >> 11) & 0xffffu];
-            if (s == 0xff) {
-                c.addr = static_cast<uint32_t>(c.loop) << 11;
-                s      = ram_[(c.addr >> 11) & 0xffffu];
-                if (s == 0xff) continue;
+            if (ms_.cur < ms_.end) sample_check(ram_index(c.addr >> kAddrFrac), c.step);
+            int32_t s = ram_[ram_index(c.addr >> kAddrFrac)];
+            if (s == kLoopMark) {
+                c.addr = static_cast<uint32_t>(c.loop) << kAddrFrac;
+                s      = ram_[ram_index(c.addr >> kAddrFrac)];
+                if (s == kLoopMark) continue;
             }
             c.addr += c.step;
             if ((s & 0x80) != 0) {
@@ -102,7 +122,7 @@ void Rf5c68::write(uint8_t reg, uint8_t data) {
             break;
         case 0x06:
             c.start = data;
-            if (!c.enable) c.addr = static_cast<uint32_t>(c.start) << (8 + 11);
+            if (!c.enable) c.addr = static_cast<uint32_t>(c.start) << (8 + kAddrFrac);
             break;
         case 0x07:
             enable_ = ((data >> 7) & 1u) != 0;
@@ -113,9 +133,9 @@ void Rf5c68::write(uint8_t reg, uint8_t data) {
             }
             break;
         case 0x08:
-            for (uint32_t i = 0; i < 8; i++) {
+            for (uint32_t i = 0; i < kChannels; i++) {
                 ch_[i].enable = ((~data >> i) & 1u) != 0;
-                if (!ch_[i].enable) ch_[i].addr = static_cast<uint32_t>(ch_[i].start) << (8 + 11);
+                if (!ch_[i].enable) ch_[i].addr = static_cast<uint32_t>(ch_[i].start) << (8 + kAddrFrac);
             }
             break;
         default:
@@ -132,8 +152,7 @@ void Rf5c68::mem_write(uint32_t offset, uint8_t data) {
 void Rf5c68::write_ram(uint32_t start, uint32_t length, RamSourceFn src, void* ctx) {
     if (ram_ == nullptr) return;
     start |= wbank_ * 0x1000u;
-    if (start >= kRam) return;
-    if (start + length > kRam) length = kRam - start;
+    if (!clip_fill(start, length)) return;
     flush();
     ms_ = Stream{start, start + length, start, src, ctx};
     copy(0x40);
@@ -158,7 +177,7 @@ void Rf5c164::init(uint32_t clock) {
 
 void Rf5c164::attach(uint8_t* ram) {
     ram_ = ram;
-    if (ram_ != nullptr) std::memset(ram_, 0, kRam);
+    clear_ram(ram);
 }
 
 void Rf5c164::next(int32_t& l, int32_t& r) {
@@ -166,14 +185,14 @@ void Rf5c164::next(int32_t& l, int32_t& r) {
     if (ram_ == nullptr || !enable_) return;
     for (Channel& c : ch_) {
         if (!c.enable) continue;
-        uint32_t a = c.addr >> 11;
+        uint32_t a = c.addr >> kAddrFrac;
         // Метка конца - на петлю; петля на метке - канал молчит.
-        if (ram_[a & 0xffffu] == 0xff) {
+        if (ram_[ram_index(a)] == kLoopMark) {
             a      = c.loop;
-            c.addr = a << 11;
-            if (ram_[a & 0xffffu] == 0xff) continue;
+            c.addr = a << kAddrFrac;
+            if (ram_[ram_index(a)] == kLoopMark) continue;
         }
-        int32_t d = ram_[a & 0xffffu];
+        int32_t d = ram_[ram_index(a)];
         if ((d & 0x80) != 0) {
             d &= 0x7f;
             l -= d * static_cast<int32_t>(c.mul_l);
@@ -185,15 +204,15 @@ void Rf5c164::next(int32_t& l, int32_t& r) {
         }
         uint32_t k = a + 1u;
         c.addr     = (c.addr + c.step) & 0x7ffffffu;
-        a          = c.addr >> 11;
+        a          = c.addr >> kAddrFrac;
         for (; k < a; k++) {
-            if (ram_[k & 0xffffu] == 0xff) {
+            if (ram_[ram_index(k)] == kLoopMark) {
                 a      = c.loop;
-                c.addr = a << 11;
+                c.addr = a << kAddrFrac;
                 break;
             }
         }
-        if (ram_[a & 0xffffu] == 0xff) c.addr = c.loop << 11;
+        if (ram_[ram_index(a)] == kLoopMark) c.addr = c.loop << kAddrFrac;
     }
 }
 
@@ -222,7 +241,7 @@ void Rf5c164::write(uint8_t reg, uint8_t data) {
             c.loop = (c.loop & 0x00ffu) + (static_cast<uint32_t>(data) << 8);
             break;
         case 0x06:
-            c.start = static_cast<uint32_t>(data) << (11 + 8);
+            c.start = static_cast<uint32_t>(data) << (kAddrFrac + 8);
             break;
         case 0x07:
             if ((data & 0x40u) != 0) {
@@ -237,7 +256,7 @@ void Rf5c164::write(uint8_t reg, uint8_t data) {
             for (Channel& x : ch_) {
                 if (!x.enable) x.addr = x.start;
             }
-            for (uint32_t i = 0; i < 8; i++) {
+            for (uint32_t i = 0; i < kChannels; i++) {
                 ch_[i].enable = (on & (1u << i)) != 0;
             }
             break;
@@ -254,8 +273,7 @@ void Rf5c164::mem_write(uint32_t offset, uint8_t data) {
 void Rf5c164::write_ram(uint32_t start, uint32_t length, RamSourceFn src, void* ctx) {
     if (ram_ == nullptr) return;
     start |= bank_;
-    if (start >= kRam) return;
-    if (start + length > kRam) length = kRam - start;
+    if (!clip_fill(start, length)) return;
     for (uint32_t i = 0; i < length; i++) {
         ram_[start + i] = src(ctx, i);
     }

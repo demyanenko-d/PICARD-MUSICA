@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "player/state/shared_state.h"
+#include "player/state/playback.h"
+#include "player/state/telemetry.h"
+#include "player/state/track.h"
 
 namespace player::state {
 
@@ -17,7 +19,7 @@ std::atomic<soundsinth::audio::StreamTrack*> g_stream{nullptr};
 std::atomic<uint32_t> g_track_end_fade{0};
 std::atomic<bool> g_meter_wanted{false};
 std::atomic<uint32_t> g_vu{0};
-std::atomic<uint32_t> g_spectrum[4];
+std::atomic<uint32_t> g_spectrum[kSpectrumWords];
 std::atomic<uint32_t> g_meter_seq{0};
 std::atomic<uint32_t> g_playback_frames{0};
 std::atomic<bool> g_teardown_requested{false};
@@ -59,7 +61,7 @@ bool try_mark_engine_alive() {
     return false;
 }
 
-void track_load_begin(void (*service)(void*), void* user) {
+void track_load_begin(util::ServiceFn service, void* user) {
     while (!try_stop_engine_for_load()) {
         if (service) service(user);
     }
@@ -88,9 +90,12 @@ void track_load_begin(void (*service)(void*), void* user) {
     // снят и не допишет g_song_ended поверх сброса, и сброс получает и
     // модуль плеера GS - иначе после доигравшего трека платы он играл бы в
     // тишину.
+    reset_transport();
+}
+
+void reset_transport() {
     g_song_ended.store(false, std::memory_order_relaxed);
     g_playback_finished.store(false, std::memory_order_relaxed);
-    // Пауза прошлого трека новый не наследует.
     g_playback_paused.store(false, std::memory_order_relaxed);
     g_seek_frames.store(0, std::memory_order_relaxed);
 }
@@ -99,20 +104,24 @@ void track_load_end() {
     g_load_in_progress.store(false, std::memory_order_release);
 }
 
-void stage_loaded_track() {
-    g_playback_frames.store(0, std::memory_order_relaxed);
-    g_track_end_frame.store(0, std::memory_order_relaxed);
-    g_track_end_fade.store(0, std::memory_order_relaxed);
-    g_stream.store(nullptr, std::memory_order_relaxed);
-    g_start_order.store(0, std::memory_order_relaxed);
-}
+namespace {
 
-void publish_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream, uint32_t end_fade) {
+void put_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream, uint32_t end_fade) {
     g_playback_frames.store(0, std::memory_order_relaxed);
     g_track_end_frame.store(end_frame, std::memory_order_relaxed);
     g_track_end_fade.store(end_fade, std::memory_order_relaxed);
     g_stream.store(stream, std::memory_order_relaxed);
     g_start_order.store(0, std::memory_order_relaxed);
+}
+
+} // namespace
+
+void stage_loaded_track() {
+    put_loaded_track(0, nullptr, 0);
+}
+
+void publish_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream, uint32_t end_fade) {
+    put_loaded_track(end_frame, stream, end_fade);
     g_song_generation.fetch_add(1, std::memory_order_release);
 }
 

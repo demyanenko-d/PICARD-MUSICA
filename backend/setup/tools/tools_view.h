@@ -7,6 +7,7 @@
 
 #include "util/mem_test.h"
 
+#include "devices/hal/media.h"
 #include "devices/storage/fat_check.h"
 
 #include "player/audio/test_tone.h"
@@ -20,7 +21,7 @@ enum class CheckPhase : uint8_t { Scan, Done, Failed };
 
 struct CheckView {
     CheckPhase phase;
-    bool usb;     // флешка, а не карта
+    devices::hal::Medium medium;
     bool present; // носитель есть
     devices::storage::FatVolume vol;
     devices::storage::FatCheck c;
@@ -83,6 +84,10 @@ struct HidView {
 
 void tool_render_hid(ui::ToolScreen& scr, const HidView& v);
 
+// Байты строкой шестнадцатеричных пар "12 AB "; не больше, чем влезает в
+// cap с нулём на конце.
+void hex_text(char* out, uint32_t cap, const uint8_t* p, uint32_t n);
+
 // Тест PSRAM: сетка подбора частоты и сдвига выборки, затем весь чип.
 enum class PsramCell : uint8_t { Wait, Run, Pass, Fail };
 enum class PsramPhase : uint8_t { Idle, Search, Full, Done, Stopped };
@@ -112,8 +117,9 @@ struct PsramView {
 
 void tool_render_psram(ui::ToolScreen& scr, const PsramView& v);
 
-// Проверка звукового выхода: четыре строки параметров и курсор.
-inline constexpr uint8_t kAudioRows = 4;
+// Проверка звукового выхода: строки параметров (номер - строка экрана) и
+// курсор.
+enum AudioRow : uint8_t { kAudioSignal, kAudioFreq, kAudioLevel, kAudioChannels, kAudioRows };
 
 struct AudioView {
     player::audio::ToneParams p;

@@ -11,7 +11,7 @@
 // Писатель экрана один: ядро, которое обслуживает открытый инструмент.
 // Сведения и проверка дисков - Core1, модуль Wi-Fi - Core0.
 
-#include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 
 #include "player/config/config_page.h"
@@ -55,6 +55,7 @@ inline constexpr uint8_t kToolKeyUp    = 11;
 inline constexpr uint8_t kToolKeyDel   = 12;
 inline constexpr uint8_t kToolKeyEnter = 13;
 inline constexpr uint8_t kToolKeyEsc   = 27;
+inline constexpr uint8_t kToolKeySpace = 32;
 inline constexpr uint8_t kToolKeyOpen  = 0xf0; // экран открыт, номер в tool
 inline constexpr uint8_t kToolKeyClose = 0xf1; // экран закрыт по ESC
 inline constexpr uint8_t kToolKeyFile  = 0xf2; // диалог файла закрыт, итог в file_result
@@ -64,14 +65,23 @@ inline constexpr uint8_t kToolKeyFile  = 0xf2; // диалог файла зак
 enum class ToolFile : uint8_t { None = 0, Save = 1, Load = 2 };
 // Вид файла геймпада: PadKind в младших четырёх разрядах, номер профиля 0..2 -
 // в старших.
+inline constexpr uint8_t kFileKindPadBits     = 0x0f;
+inline constexpr uint32_t kFileKindProfileLsb = 4;
 inline constexpr uint8_t file_kind_of(uint8_t pad_kind, uint8_t profile) {
-    return static_cast<uint8_t>(pad_kind | profile << 4);
+    return static_cast<uint8_t>(pad_kind | profile << kFileKindProfileLsb);
+}
+inline constexpr uint8_t file_kind_pad(uint8_t kind) {
+    return static_cast<uint8_t>(kind & kFileKindPadBits);
+}
+inline constexpr uint8_t file_kind_profile(uint8_t kind) {
+    return static_cast<uint8_t>(kind >> kFileKindProfileLsb);
 }
 
 inline constexpr uint32_t kToolOffset = 0x1dc0; // от начала страницы, её конец
 inline constexpr uint32_t kToolCols   = 30;
 // Текста в строке: по клетке отступа от рамки слева и справа.
-inline constexpr uint32_t kToolTextCols  = kToolCols - 2u;
+inline constexpr uint32_t kToolIndent    = 1;
+inline constexpr uint32_t kToolTextCols  = kToolCols - 2u * kToolIndent;
 inline constexpr uint32_t kToolLines     = 17;
 inline constexpr uint32_t kToolBodyLines = 14; // над чертой; под ней три строки подсказки
 inline constexpr uint32_t kToolHintLine  = kToolBodyLines;
@@ -108,11 +118,12 @@ struct ToolArea {
     uint8_t file_op;     // инструмент: ToolFile, меню гасит по закрытии диалога
     uint8_t file_kind;   // инструмент: вид файла (у геймпадов - вид и номер профиля)
     uint8_t file_result; // меню: 1 - записан или прочитан, 0 - отмена
-    uint8_t pad1;
+    uint8_t _pad0;
     char text[kToolLines][kToolCols]; // без нулей, добито пробелами
     char title[kToolTitleMax];        // инструмент: заголовок рамки, пусто - имя пункта
 };
-static_assert(sizeof(ToolArea) == 0x28 + kToolLines * kToolCols + kToolTitleMax, "the tool area layout is frozen");
+static_assert(offsetof(ToolArea, text) == 0x28 && sizeof(ToolArea) == offsetof(ToolArea, text) + kToolLines * kToolCols + kToolTitleMax,
+              "the tool area layout is frozen");
 static_assert(kToolOffset + sizeof(ToolArea) <= player::config::kConfigPageBytes, "the tool area lies inside the page");
 
 // Писатель экрана поверх страницы.
@@ -131,7 +142,6 @@ public:
     // Строка с отступом в клетку, не длиннее kToolTextCols.
     void put(uint32_t line, const char* s, uint8_t attr = kToolInk);
     void putf(uint32_t line, uint8_t attr, const char* fmt, ...);
-    void vputf(uint32_t line, uint8_t attr, const char* fmt, va_list ap);
     // Строка "подпись - значение": подпись в kToolLabelCols знаков, за ней
     // значение по формату.
     void row(uint32_t line, uint8_t attr, const char* label, const char* fmt, ...);
@@ -181,6 +191,10 @@ inline uint32_t list_window(uint32_t count, uint32_t rows, uint32_t sel, uint8_t
     if (top + vis > count) top = static_cast<uint8_t>(count - vis);
     return vis;
 }
+
+// Строка метки окна списка шириной w (не меньше 3): "---" по центру, если в
+// ту сторону есть ещё пункты, иначе пробелы.
+void scroll_mark(char* row, uint32_t w, bool more);
 
 // Курсор списка: первая строка от from шагами dir (+1 или -1), на которую
 // можно встать (ok); from может быть -1 или n - поиск с конца. Нет такой -

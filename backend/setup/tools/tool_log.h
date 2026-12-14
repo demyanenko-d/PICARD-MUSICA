@@ -7,7 +7,9 @@
 
 #include <cstdint>
 
+#include "devices/hal/media.h"
 #include "devices/storage/fatfs.h"
+#include "devices/storage/volumes.h"
 
 #include "devices/sd/card_protocol.h"
 
@@ -22,16 +24,19 @@ struct LogSaved {
     bool ok;
     char name[20];   // N:/PICARDnn.TXT, N - том: 0 карта, 1 флешка
     const char* why; // причина отказа, заглавными
+
+    // Имя на экран: без тома и косой черты.
+    const char* shown_name() const { return name + devices::storage::kVolumePrefixBytes + 1u; }
 };
 
 // Сохранить историю журнала на том drive: флешка или карта. fs - для
 // тома, если его ещё никто не держит; f - файл.
-LogSaved log_save(uint8_t drive, FATFS& fs, FIL& f);
+LogSaved tool_log_save(uint8_t drive, FATFS& fs, FIL& f);
 
 void tool_render_log_save(ui::ToolScreen& scr, const LogSaved& s, uint8_t drive);
 
 // Тест карты: шаги по одному за вызов step.
-inline constexpr uint32_t kCardTestBuf = 2u * 512u;
+inline constexpr uint32_t kCardTestBuf = 2u * devices::hal::kSectorBytes;
 class CardTest {
 public:
     void start();
@@ -52,10 +57,18 @@ public:
 
 private:
     static constexpr uint32_t kClocks     = 3;
-    static constexpr uint32_t kLbas       = 5;                          // одиночных чтений на частоту
-    static constexpr uint32_t kClockSteps = 1 + kLbas + 1;              // частота, CMD17, CMD18
-    static constexpr uint32_t kSteps   = 2 + kClocks * kClockSteps + 3; // рукопожатие, регистры, ..., итог, разметка, дампы
-    static constexpr uint32_t kDumpMax = 10;                            // секторов разметки в журнал
+    static constexpr uint32_t kLbas       = 5;             // одиночных чтений на частоту
+    static constexpr uint32_t kClockSteps = 1 + kLbas + 1; // частота, CMD17, CMD18
+    // Шаги: рукопожатие, регистры, по kClockSteps на частоту, итог, разметка,
+    // дампы.
+    static constexpr uint32_t kStepInit    = 0;
+    static constexpr uint32_t kStepRegs    = 1;
+    static constexpr uint32_t kStepClocks  = 2;
+    static constexpr uint32_t kStepSummary = kStepClocks + kClocks * kClockSteps;
+    static constexpr uint32_t kStepLayout  = kStepSummary + 1;
+    static constexpr uint32_t kStepDump    = kStepSummary + 2;
+    static constexpr uint32_t kSteps       = kStepDump + 1;
+    static constexpr uint32_t kDumpMax     = 10; // секторов разметки в журнал
 
     void clock_step(uint32_t k, uint8_t* buf);
     void layout_step(FATFS& fs, uint8_t* buf);

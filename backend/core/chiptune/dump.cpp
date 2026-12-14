@@ -3,27 +3,21 @@
 
 #include <cstring>
 
+#include "util/le_bytes.h"
+#include "core/chiptune/ay_tables.h"
+
 namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint8_t kMask[kRegs] = {0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF, 0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F};
-
-constexpr uint32_t kYm2Min = 4 + 14 * 50, kYm5Min = 34 + 16 * 25, kYm5Max = 34 + 16 * 100 * 1800;
+constexpr uint32_t kYm5Row = 16; // кадр YM5/6: 14 регистров и 2 байта эффектов
+constexpr uint32_t kYm2Min = 4 + kAySoundRegs * 50, kYm5Min = 34 + kYm5Row * 25, kYm5Max = 34 + kYm5Row * 100 * 1800;
 constexpr uint32_t kYm5Header = 0x22, kAycHeader = 50, kAycRing = 1024;
 
-uint32_t le16(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0] | p[1] << 8);
-}
-uint32_t le32(const uint8_t* p) {
-    return le16(p) | le16(p + 2) << 16;
-}
-uint32_t be16(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0] << 8 | p[1]);
-}
-uint32_t be32(const uint8_t* p) {
-    return be16(p) << 16 | be16(p + 2);
-}
+using util::be16;
+using util::be32;
+using util::le16;
+using util::le32;
 
 bool is_ym_raw(const uint8_t* d, uint32_t head, uint32_t size) {
     if (head < 12) return false;
@@ -40,7 +34,10 @@ bool is_ym_raw(const uint8_t* d, uint32_t head, uint32_t size) {
 // nullptr - только проверка. Файл без подписи годен, если поток кончается у
 // конца файла (до 16 байт сверх) и ссылки в пределах кодировщика MYM.
 constexpr uint32_t kMymFrag = 128, kMymOver = 16;
-constexpr uint8_t kMymBits[kRegs] = {8, 4, 8, 4, 8, 4, 5, 8, 5, 5, 5, 8, 8, 8};
+constexpr uint32_t kMymHeaderBits = 16; // число кадров и 2 байта до потока
+// Код значения в фрагменте MYM: 0 - повтор, 11 - новое значение, 10 - ссылка назад.
+enum class MymCode : uint8_t { Repeat, Value, Back };
+constexpr uint8_t kMymBits[kAySoundRegs] = {8, 4, 8, 4, 8, 4, 5, 8, 5, 5, 5, 8, 8, 8};
 
 uint32_t mym_frames(const uint8_t* d, uint32_t size) {
     return size >= 4 ? le16(d) : 0u;
@@ -54,7 +51,7 @@ bool mym_unpack(const uint8_t* d, uint32_t size, uint8_t* out) {
     if (frames < 50) return false;
     const uint32_t stride = mym_stride(frames);
     const uint32_t limit  = (size + kMymOver) * 8u;
-    uint32_t pos          = 16;
+    uint32_t pos          = kMymHeaderBits;
     auto bits             = [&](uint32_t n) {
         uint32_t v = 0;
         for (; n != 0; --n, ++pos) {
@@ -63,9 +60,9 @@ bool mym_unpack(const uint8_t* d, uint32_t size, uint8_t* out) {
         }
         return v;
     };
-    uint8_t cur[kRegs] = {};
+    uint8_t cur[kAySoundRegs] = {};
     for (uint32_t n = 0; n < frames; n += kMymFrag) {
-        for (uint32_t r = 0; r < kRegs; ++r) {
+        for (uint32_t r = 0; r < kAySoundRegs; ++r) {
             uint8_t* row = out != nullptr ? out + r * stride + n : nullptr;
             if (bits(1) == 0) {
                 if (row != nullptr) std::memset(row, cur[r], kMymFrag);
@@ -73,18 +70,25 @@ bool mym_unpack(const uint8_t* d, uint32_t size, uint8_t* out) {
             }
             for (uint32_t i = 0; i < kMymFrag;) {
                 if (pos > limit) return false;
-                if (bits(1) == 0) {
-                    if (row != nullptr) row[i] = cur[r];
-                    ++i;
-                } else if (bits(1) != 0) {
-                    cur[r] = static_cast<uint8_t>(bits(kMymBits[r]));
-                    if (row != nullptr) row[i] = cur[r];
-                    ++i;
-                } else {
-                    const uint32_t off = bits(7) + i, num = bits(7) + 1u;
-                    if (n == 0 || off - i + num > kMymFrag || i + num > kMymFrag) return false; // кодировщик MYM таких ссылок не даёт: поток не MYM
-                    for (uint32_t k = 0; k < num; ++k, ++i) {
-                        if (row != nullptr) cur[r] = row[i] = row[static_cast<int32_t>(off + k) - static_cast<int32_t>(kMymFrag)];
+                const MymCode code = bits(1) == 0 ? MymCode::Repeat : bits(1) != 0 ? MymCode::Value : MymCode::Back;
+                switch (code) {
+                    case MymCode::Repeat:
+                        if (row != nullptr) row[i] = cur[r];
+                        ++i;
+                        break;
+                    case MymCode::Value:
+                        cur[r] = static_cast<uint8_t>(bits(kMymBits[r]));
+                        if (row != nullptr) row[i] = cur[r];
+                        ++i;
+                        break;
+                    case MymCode::Back: {
+                        // Копия num значений с позиции back + i фрагмента назад.
+                        const uint32_t back = bits(7), num = bits(7) + 1u;
+                        if (n == 0 || back + num > kMymFrag || i + num > kMymFrag) return false; // кодировщик MYM таких ссылок не даёт: поток не MYM
+                        for (const uint32_t stop = i + num; i < stop; ++i) {
+                            if (row != nullptr) cur[r] = row[i] = row[static_cast<int32_t>(i + back) - static_cast<int32_t>(kMymFrag)];
+                        }
+                        break;
                     }
                 }
             }
@@ -96,9 +100,19 @@ bool mym_unpack(const uint8_t* d, uint32_t size, uint8_t* out) {
 
 // Архив LHA level 0 с одним файлом -lh5-, по размеру - распакованный YM.
 bool is_ym_lha(const uint8_t* d, uint32_t head, uint32_t size) {
-    if (head < 0x16 || d[0] < 0x16 || std::memcmp(d + 2, "-lh5-", 5) != 0 || (d[0x13] & 0xD8) != 0 || d[0x14] != 0) return false;
-    const uint32_t packed = le32(d + 7), orig = le32(d + 0x0B);
+    if (head < 0x16 || d[0] < 0x16 || std::memcmp(d + 2, "-lh5-", 5) != 0 || (d[0x13] & 0xd8) != 0 || d[0x14] != 0) return false;
+    const uint32_t packed = le32(d + 7), orig = le32(d + 0x0b);
     return packed <= size && 2u + d[0] + packed + 1u <= size && orig >= kYm5Min && orig <= kYm5Max;
+}
+
+// Длина распакованного VTX: у нового заголовка - с 0x0C, у старого - с 0x0A.
+uint32_t vtx_unpacked(const uint8_t* d, bool fresh) {
+    return le32(d + (fresh ? 0x0c : 0x0a));
+}
+
+// Начало потока регистра r в AYC: смещение в записи r - от неё самой.
+uint32_t ayc_stream_at(const uint8_t* d, uint32_t r) {
+    return le16(d + 3 + 3 * r) + 3 * r + 4;
 }
 
 // VTX: тип чипа, раскладка, частоты и размер распакованного. Новый
@@ -106,23 +120,24 @@ bool is_ym_lha(const uint8_t* d, uint32_t head, uint32_t size) {
 bool is_vtx(const uint8_t* d, uint32_t head, bool& fresh) {
     if (head < 16) return false;
     const uint32_t type = le16(d);
-    fresh               = type == 0x7961 || type == 0x6D79;
-    if (!fresh && type != 0x5941 && type != 0x4D59) return false;
-    const uint32_t clock = le32(d + 5), unpacked = le32(d + (fresh ? 0x0C : 0x0A));
-    return (d[2] & 7) <= 6 && d[9] >= 25 && d[9] <= 100 && clock >= 100000 && clock <= 10000000 && unpacked >= 14 * 25 && unpacked <= 14 * 100 * 1800;
+    fresh               = type == 0x7961 || type == 0x6d79;
+    if (!fresh && type != 0x5941 && type != 0x4d59) return false;
+    const uint32_t clock = le32(d + 5), unpacked = vtx_unpacked(d, fresh);
+    return (d[2] & 7) <= 6 && d[9] >= 25 && d[9] <= 100 && clock >= 100000 && clock <= 10000000 && unpacked >= kAySoundRegs * 25 &&
+           unpacked <= kAySoundRegs * 100 * 1800;
 }
 
 // AYC, проверка как у ZXTune: поток R0 сразу за заголовком, 6 байт 0xFF,
 // кольца 256 или 1024, начала потоков не убывают.
 bool is_ayc(const uint8_t* d, uint32_t head, uint32_t size) {
-    if (head < kAycHeader + 14 || size < kAycHeader + 14 || d[1] > 0x75 || le16(d + 3) != 0x2E) return false;
-    for (uint32_t i = 0x2C; i < kAycHeader; ++i) {
-        if (d[i] != 0xFF) return false;
+    if (head < kAycHeader + 14 || size < kAycHeader + 14 || d[1] > 0x75 || le16(d + 3) != 0x2e) return false;
+    for (uint32_t i = 0x2c; i < kAycHeader; ++i) {
+        if (d[i] != 0xff) return false;
     }
     uint32_t start = kAycHeader;
-    for (uint32_t r = 0; r < kRegs; ++r) {
+    for (uint32_t r = 0; r < kAySoundRegs; ++r) {
         const uint8_t* b  = d + 2 + 3 * r;
-        const uint32_t at = le16(b + 1) + 3 * r + 4;
+        const uint32_t at = ayc_stream_at(d, r);
         if ((b[0] != 1 && b[0] != 4) || (r != 0 && b[2] > 0x80) || at < start || at >= size) return false;
         start = at;
     }
@@ -140,23 +155,32 @@ const uint8_t* cstring(const uint8_t* d, uint32_t size, uint32_t& at) {
     return s;
 }
 
+// Длина ссылки AYC: байт хранит 256 - n, 0 - 256.
+uint32_t ayc_count(uint32_t raw) {
+    const uint32_t n = (256 - raw) & 0xff;
+    return n == 0 ? 256 : n;
+}
+
 // Поток регистра AYC: count значений, литералы и ссылки на абсолютную
-// позицию в кольце; флаги - со старшего бита. false - поток испорчен.
+// позицию в кольце; флаги - байтом на 8 значений, со старшего бита; первое
+// значение - литерал без флага. false - поток испорчен.
 bool ayc_stream(const uint8_t* p, const uint8_t* end, uint32_t ring_size, uint8_t* ring, uint8_t* out, uint32_t count) {
     std::memset(ring, 0, ring_size);
-    uint32_t cursor = 0, flag = 0x40;
+    uint32_t cursor = 0, flags = 0, left = 1;
     auto read = [&p, end](uint32_t& v) {
         if (p >= end) return false;
         v = *p++;
         return true;
     };
     while (count != 0) {
-        flag <<= 1;
-        if ((flag & 0xFF) == 0) {
-            if (!read(flag)) return false;
-            flag = flag << 1 | 1;
+        if (left == 0) {
+            if (!read(flags)) return false;
+            left = 8;
         }
-        if ((flag & 0x100) == 0) {
+        const bool literal   = (flags & 0x80u) == 0;
+        flags              <<= 1;
+        --left;
+        if (literal) {
             uint32_t v = 0;
             if (!read(v)) return false;
             ring[cursor] = static_cast<uint8_t>(v);
@@ -165,11 +189,9 @@ bool ayc_stream(const uint8_t* p, const uint8_t* end, uint32_t ring_size, uint8_
             --count;
             continue;
         }
-        flag       &= 0xFF;
         uint32_t n = 0, src = 0, hi = 0;
         if (!read(n) || !read(src) || (ring_size == kAycRing && !read(hi))) return false;
-        n    = (256 - n) & 0xFF;
-        n    = n == 0 ? 256 : n;
+        n    = ayc_count(n);
         src |= hi << 8;
         if (count < n || src >= ring_size) return false;
         for (count -= n; n != 0; --n) {
@@ -197,10 +219,10 @@ bool Dump::sniff(const uint8_t* d, uint32_t head, uint32_t size) {
 
 uint32_t Dump::need(const uint8_t* d, uint32_t size) {
     bool fresh = false;
-    if (is_ym_lha(d, size, size)) return le32(d + 0x0B);
-    if (!is_ym_raw(d, size, size) && is_vtx(d, size, fresh)) return le32(d + (fresh ? 0x0C : 0x0A));
-    if (is_ayc(d, size, size)) return le16(d) * kRegs + kAycRing;
-    if (mym_unpack(d, size, nullptr)) return mym_stride(mym_frames(d, size)) * kRegs;
+    if (is_ym_lha(d, size, size)) return le32(d + 0x0b);
+    if (!is_ym_raw(d, size, size) && is_vtx(d, size, fresh)) return vtx_unpacked(d, fresh);
+    if (is_ayc(d, size, size)) return le16(d) * kAySoundRegs + kAycRing;
+    if (mym_unpack(d, size, nullptr)) return mym_stride(mym_frames(d, size)) * kAySoundRegs;
     return 0;
 }
 
@@ -217,114 +239,131 @@ bool Dump::open_ym(const uint8_t* d, uint32_t size) {
     kind_ = Kind::Ym;
     if (d[2] != '5' && d[2] != '6') {
         version_ = d[2] == '2' ? 0x200u : 0x300u;
-        frames_  = (size - 4) / 14;
+        frames_  = (size - 4) / kAySoundRegs;
         if (d[3] == 'b') {
-            if (4 + frames_ * 14 + 4 > size) return false;
-            const uint32_t loop = be32(d + 4 + frames_ * 14);
-            const uint32_t swap = (loop >> 24) | (loop >> 8 & 0xFF00) | (loop << 8 & 0xFF0000) | loop << 24;
-            loop_               = loop < swap ? loop : swap;
+            if (4 + frames_ * kAySoundRegs + 4 > size) return false;
+            // Петля YM3b в файлах встречается в обоих порядках байтов: берётся
+            // меньшее из двух прочтений.
+            const uint32_t loop_be = be32(d + 4 + frames_ * kAySoundRegs);
+            const uint32_t loop_le = util::bswap32(loop_be);
+            loop_                  = loop_be < loop_le ? loop_be : loop_le;
         }
-        return open_matrix(d + 4, frames_ * 14, true, 14);
+        return open_matrix(d + 4, frames_ * kAySoundRegs, true, kAySoundRegs);
     }
     version_ = d[2] == '5' ? 0x500u : 0x600u;
     if (be16(d + 0x14) != 0) return false; // цифровые ударные
-    frames_          = be32(d + 0x0C);
+    frames_          = be32(d + 0x0c);
     clock_           = be32(d + 0x16);
-    const uint32_t f = be16(d + 0x1A);
+    const uint32_t f = be16(d + 0x1a);
     rate_            = f >= 25 && f <= 100 ? f : 50u;
-    loop_            = be32(d + 0x1C);
+    loop_            = be32(d + 0x1c);
     uint32_t at      = kYm5Header; // ExtraSize не пропускается, как у ZXTune
     title_           = cstring(d, size, at);
     author_          = cstring(d, size, at);
     if (title_ == nullptr || author_ == nullptr || cstring(d, size, at) == nullptr || at + 4 > size) return false;
-    return open_matrix(d + at, size - 4 - at, (be32(d + 0x10) & 1) != 0, 16);
+    return open_matrix(d + at, size - 4 - at, (be32(d + 0x10) & 1) != 0, kYm5Row);
+}
+
+// PSG: поток записей регистров с маркерами кадров.
+bool Dump::open_psg(const uint8_t* d, uint32_t size) {
+    kind_ = Kind::Psg;
+    d_    = d;
+    size_ = size;
+    // Записи до первого кадра теряются, как у ZXTune.
+    uint32_t p = d[4] == kPsgFrame ? 4u : 16u;
+    while (p < size && (d[p] < 0x10 || (at_skip_marker(p) && d[p + 1] == 0))) {
+        p += 2;
+    }
+    if (!at_frame_marker(p) && !at_skip_marker(p)) return false;
+    start_ = pos_ = p;
+    return true;
+}
+
+// YM в архиве LHA -lh5-: распаковка в buf.
+bool Dump::open_lha(const uint8_t* d, uint8_t* buf, uint32_t cap, Lh5Work* work) {
+    const uint32_t orig = le32(d + 0x0b), from = 2u + d[0];
+    if (buf == nullptr || cap < orig || work == nullptr) return false;
+    const uint32_t done = lh5_unpack(d + from, le32(d + 7), buf, orig, *work);
+    return done != 0 && is_ym_raw(buf, done, done) && open_ym(buf, done);
+}
+
+// VTX: заголовок, строки текста, матрица регистров в -lh5-.
+bool Dump::open_vtx(const uint8_t* d, uint32_t size, bool fresh, uint8_t* buf, uint32_t cap, Lh5Work* work) {
+    kind_                 = Kind::Vtx;
+    chip_type_            = (d[0] | 0x20) == 'y' ? ChipType::Ym : ChipType::Ay;
+    loop_                 = le16(d + 3);
+    clock_                = le32(d + 5);
+    rate_                 = d[9];
+    const uint32_t unpack = vtx_unpacked(d, fresh);
+    uint32_t at           = fresh ? 0x10u : 0x0eu;
+    title_                = cstring(d, size, at);
+    author_               = cstring(d, size, at);
+    for (uint32_t i = 0; fresh && i < 3; ++i) {
+        if (cstring(d, size, at) == nullptr) return false;
+    }
+    if (title_ == nullptr || author_ == nullptr || unpack % kAySoundRegs != 0 || buf == nullptr || cap < unpack || work == nullptr) return false;
+    const uint32_t done = lh5_unpack(d + at, size - at, buf, unpack, *work);
+    frames_             = done / kAySoundRegs;
+    return open_matrix(buf, done, true, kAySoundRegs);
+}
+
+// AYC: 14 потоков регистров со своими кольцами.
+bool Dump::open_ayc(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
+    kind_                = Kind::Ayc;
+    clock_               = 1000000;
+    frames_              = le16(d);
+    const uint32_t bytes = frames_ * kAySoundRegs;
+    if (buf == nullptr || cap < bytes + kAycRing) return false;
+    for (uint32_t r = 0; r < kAySoundRegs; ++r) {
+        const uint8_t* b = d + 2 + 3 * r;
+        if (!ayc_stream(d + ayc_stream_at(d, r), d + size, b[0] * 256u, buf + bytes, buf + r * frames_, frames_)) return false;
+    }
+    return open_matrix(buf, bytes, true, kAySoundRegs);
+}
+
+// MYM: упакованные фрагменты по 128 кадров.
+bool Dump::open_mym(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
+    kind_                 = Kind::Mym;
+    frames_               = mym_frames(d, size);
+    const uint32_t stride = mym_stride(frames_);
+    if (buf == nullptr || cap < stride * kAySoundRegs || !mym_unpack(d, size, buf)) return false;
+    // Регистры подряд, по кадрам трека: шаг fragments * 128 -> frames.
+    for (uint32_t r = 1; r < kAySoundRegs; ++r) {
+        std::memmove(buf + r * frames_, buf + r * stride, frames_);
+    }
+    open_matrix(buf, frames_ * kAySoundRegs, true, kAySoundRegs);
+    clock_ = mym_clock();
+    return true;
 }
 
 bool Dump::open(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap, Lh5Work* work) {
     *this = Dump();
-    if (size > 16 && std::memcmp(d, "PSG\x1A", 4) == 0) {
-        kind_ = Kind::Psg;
-        d_    = d;
-        size_ = size;
-        // Записи до первого кадра теряются, как у ZXTune.
-        uint32_t p = d[4] == 0xFF ? 4u : 16u;
-        while (p < size && (d[p] < 0x10 || (d[p] == 0xFE && p + 1 < size && d[p + 1] == 0))) {
-            p += 2;
-        }
-        if (!(p < size && (d[p] == 0xFF || (d[p] == 0xFE && p + 1 < size)))) return false;
-        start_ = pos_ = p;
-        return true;
-    }
+    if (size > 16 && std::memcmp(d, "PSG\x1A", 4) == 0) return open_psg(d, size);
     if (is_ym_raw(d, size, size)) return open_ym(d, size);
-    if (is_ym_lha(d, size, size)) {
-        const uint32_t orig = le32(d + 0x0B), from = 2u + d[0];
-        if (buf == nullptr || cap < orig || work == nullptr) return false;
-        const uint32_t done = lh5_unpack(d + from, le32(d + 7), buf, orig, *work);
-        return done != 0 && is_ym_raw(buf, done, done) && open_ym(buf, done);
-    }
+    if (is_ym_lha(d, size, size)) return open_lha(d, buf, cap, work);
     bool fresh = false;
-    if (is_vtx(d, size, fresh)) {
-        kind_                 = Kind::Vtx;
-        ym_                   = (d[0] | 0x20) == 'y' ? 1 : 0;
-        loop_                 = le16(d + 3);
-        clock_                = le32(d + 5);
-        rate_                 = d[9];
-        const uint32_t unpack = le32(d + (fresh ? 0x0C : 0x0A));
-        uint32_t at           = fresh ? 0x10u : 0x0Eu;
-        title_                = cstring(d, size, at);
-        author_               = cstring(d, size, at);
-        for (uint32_t i = 0; fresh && i < 3; ++i) {
-            if (cstring(d, size, at) == nullptr) return false;
-        }
-        if (title_ == nullptr || author_ == nullptr || unpack % 14 != 0 || buf == nullptr || cap < unpack || work == nullptr) return false;
-        const uint32_t done = lh5_unpack(d + at, size - at, buf, unpack, *work);
-        frames_             = done / 14;
-        return open_matrix(buf, done, true, 14);
-    }
-    if (is_ayc(d, size, size)) {
-        kind_                = Kind::Ayc;
-        clock_               = 1000000;
-        frames_              = le16(d);
-        const uint32_t bytes = frames_ * kRegs;
-        if (buf == nullptr || cap < bytes + kAycRing) return false;
-        for (uint32_t r = 0; r < kRegs; ++r) {
-            const uint8_t* b = d + 2 + 3 * r;
-            if (!ayc_stream(d + le16(b + 1) + 3 * r + 4, d + size, b[0] * 256u, buf + bytes, buf + r * frames_, frames_)) return false;
-        }
-        return open_matrix(buf, bytes, true, 14);
-    }
-    if (mym_unpack(d, size, nullptr)) {
-        kind_                 = Kind::Mym;
-        frames_               = mym_frames(d, size);
-        const uint32_t stride = mym_stride(frames_);
-        if (buf == nullptr || cap < stride * kRegs || !mym_unpack(d, size, buf)) return false;
-        // Регистры подряд, по кадрам трека: шаг fragments * 128 -> frames.
-        for (uint32_t r = 1; r < kRegs; ++r) {
-            std::memmove(buf + r * frames_, buf + r * stride, frames_);
-        }
-        open_matrix(buf, frames_ * kRegs, true, 14);
-        clock_ = mym_clock();
-        return true;
-    }
+    if (is_vtx(d, size, fresh)) return open_vtx(d, size, fresh, buf, cap, work);
+    if (is_ayc(d, size, size)) return open_ayc(d, size, buf, cap);
+    if (mym_unpack(d, size, nullptr)) return open_mym(d, size, buf, cap);
     return false;
 }
 
 // Частоты в MYM нет. Периоды - под 1.7734 МГц (сверено с SNDH тех же
 // мелодий: 2 МГц / 1.1278), у рипов CPC - под 3.5468 МГц (сверено с .ay CPC:
 // 1 МГц * 3.546), их басы упираются в 4095: тон 4095 чаще 1 на 1000 -
-// 3546800 Гц, иначе 1773400.
+// kMymCpcRipHz, иначе kMymPlayHz.
 uint32_t Dump::mym_clock() const {
     uint32_t tones = 0, pinned = 0;
     for (uint32_t row = 0; row < frames_; ++row) {
         const uint8_t mixer = value(7, row);
         for (uint32_t c = 0; c < 3; ++c) {
-            if ((value(8 + c, row) & 0x1F) == 0 || ((mixer >> c) & 1u) != 0) continue;
-            const uint32_t period  = value(2 * c, row) | (value(2 * c + 1, row) & 0x0Fu) << 8;
+            if ((value(8 + c, row) & 0x1f) == 0 || ((mixer >> c) & 1u) != 0) continue;
+            const uint32_t period  = value(2 * c, row) | (value(2 * c + 1, row) & 0x0fu) << 8;
             tones                 += period > 8 ? 1u : 0u;
-            pinned                += period == 0x0FFFu ? 1u : 0u;
+            pinned                += period == 0x0fffu ? 1u : 0u;
         }
     }
-    return pinned * 1000u > tones ? 3546800u : 1773400u;
+    return pinned * 1000u > tones ? kMymCpcRipHz : kMymPlayHz;
 }
 
 uint8_t Dump::value(uint32_t reg, uint32_t row) const {
@@ -338,7 +377,7 @@ uint8_t Dump::value(uint32_t reg, uint32_t row) const {
 void Dump::psg_writes() {
     while (pos_ < size_) {
         const uint8_t b = d_[pos_];
-        if (b == 0xFE && pos_ + 1 < size_ && d_[pos_ + 1] == 0) {
+        if (at_skip_marker(pos_) && d_[pos_ + 1] == 0) {
             pos_ += 2;
             continue;
         }
@@ -347,7 +386,7 @@ void Dump::psg_writes() {
             pos_ = size_;
             break;
         }
-        if (b < kRegs) {
+        if (b < kAySoundRegs) {
             regs_[b] = d_[pos_ + 1];
             env_     = env_ || b == 13;
         }
@@ -355,59 +394,64 @@ void Dump::psg_writes() {
     }
 }
 
-void Dump::frame(ChipRegs& out) {
-    if (kind_ == Kind::Psg) {
-        while (pending_ == 0) {
-            if (pos_ < size_ && d_[pos_] == 0xFF) {
-                ++pos_;
-                pending_ = 1;
-            } else if (pos_ + 1 < size_ && d_[pos_] == 0xFE) {
-                pending_  = 4u * d_[pos_ + 1];
-                pos_     += 2;
-            } else {
-                pos_ = start_;
-            }
+// Кадр PSG: маркер кадра или пропуска, на последнем кадре пропуска -
+// записи регистров до следующего маркера.
+void Dump::frame_psg() {
+    while (pending_ == 0) {
+        if (at_frame_marker(pos_)) {
+            ++pos_;
+            pending_ = 1;
+        } else if (at_skip_marker(pos_)) {
+            pending_  = 4u * d_[pos_ + 1];
+            pos_     += 2;
+        } else {
+            pos_ = start_;
         }
-        if (--pending_ == 0) {
-            psg_writes();
-            // Кадров дальше нет - петля с этим кадром, как у прочих форматов.
-            if (!(pos_ < size_ && d_[pos_] == 0xFF) && !(pos_ + 1 < size_ && d_[pos_] == 0xFE)) {
-                pos_ = start_;
-                ++loops_;
-            }
-        }
-    } else {
-        for (uint32_t r = 0; r < kRegs; ++r) {
-            const uint8_t v = value(r, row_);
-            if (r != 13) {
-                regs_[r] = v;
-            } else if (v != 0xFF) {
-                regs_[r] = v;
-                env_     = true;
-            }
-        }
-        if (++row_ >= frames_) {
-            row_ = loop_ < frames_ ? loop_ : 0;
+    }
+    if (--pending_ == 0) {
+        psg_writes();
+        // Кадров дальше нет - петля с этим кадром, как у прочих форматов.
+        if (!at_frame_marker(pos_) && !at_skip_marker(pos_)) {
+            pos_ = start_;
             ++loops_;
         }
     }
-    for (uint32_t r = 0; r < kRegs; ++r) {
-        out.r[r] = regs_[r] & kMask[r];
+}
+
+// Кадр матрицы регистров; R13 = 0xFF - форма огибающей не пишется.
+void Dump::frame_matrix() {
+    for (uint32_t r = 0; r < kAySoundRegs; ++r) {
+        const uint8_t v = value(r, row_);
+        if (r != 13) {
+            regs_[r] = v;
+        } else if (v != 0xff) {
+            regs_[r] = v;
+            env_     = true;
+        }
+    }
+    if (++row_ >= frames_) {
+        row_ = loop_ < frames_ ? loop_ : 0;
+        ++loops_;
+    }
+}
+
+void Dump::frame(ChipRegs& out) {
+    if (kind_ == Kind::Psg) {
+        frame_psg();
+    } else {
+        frame_matrix();
+    }
+    for (uint32_t r = 0; r < kAySoundRegs; ++r) {
+        out.r[r] = regs_[r] & chips::AyChip::kRegMask[r];
     }
     out.env = env_;
     env_    = false;
 }
 
+// Строки заголовка проверены при открытии (cstring): ноль в них есть; у
+// VTX они в файле, а d_ - в распакованном, поэтому без границы.
 void Dump::text(bool author, char* out, uint32_t cap) const {
-    const uint8_t* s = author ? author_ : title_;
-    uint32_t n       = 0;
-    for (; s != nullptr && s[n] != 0 && n + 1 < cap; ++n) {
-        out[n] = static_cast<char>(s[n] < 0x20 ? ' ' : s[n]);
-    }
-    while (n != 0 && out[n - 1] == ' ') {
-        --n;
-    }
-    out[n] = '\0';
+    clean_text(author ? author_ : title_, nullptr, out, cap);
 }
 
 } // namespace soundsinth::chiptune

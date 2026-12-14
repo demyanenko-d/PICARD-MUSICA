@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Режим конфигуратора на Core1: утилиты, меню на плате и выход с
 // перезагрузкой платы.
-#pragma once
 
 #include <cstdint>
 

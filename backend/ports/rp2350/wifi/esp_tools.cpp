@@ -19,6 +19,7 @@
 #include "setup/ui/tool_screen.h"
 #include "setup/tools/tool_wifi.h"
 
+#include "rtos/ticks.h"
 #include "wifi/esp_link.h"
 #include "wifi/esp_link_internal.h"
 
@@ -54,38 +55,41 @@ void term_draw(ToolScreen& scr) {
 // начинается с C0 01 08. Скорость он подбирает по пакету; если подбор не
 // вышел, слушает на скорости своего стартового сообщения - 74880 у ESP8266
 // с кварцем 26 МГц. Ждёт команд до сброса модуля.
-bool rom_sync();
-
-// Скорость, на которой ответил загрузчик; 0 - не ответил.
-uint32_t rom_loader_baud() {
-    for (const uint32_t baud : {115200u, 74880u}) {
-        link_uart_baud(baud);
-        if (rom_sync()) return baud;
-    }
-    link_uart_baud(115200u);
-    return 0;
-}
+constexpr uint32_t kBaudRomMessage = 74880;
+constexpr uint32_t kSyncReply      = 0xc00108; // C0 01 08
+constexpr int kSyncTries           = 3;
+constexpr uint32_t kSyncWaitMs     = 100;
 
 bool rom_sync() {
     static constexpr uint8_t kSync[] = {0xc0, 0x00, 0x08, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x07, 0x12, 0x20, 0x55, 0x55, 0x55,
                                         0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
                                         0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xc0};
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < kSyncTries; ++attempt) {
         link_uart_drop();
         link_uart_put(kSync, sizeof(kSync));
         const uint32_t t0 = platform::mono_ms();
         uint32_t tail     = 0; // три последних байта
-        while (platform::mono_ms() - t0 < 100u) {
+        while (platform::mono_ms() - t0 < kSyncWaitMs) {
             uint8_t b = 0;
             if (!link_uart_poll(b)) {
-                vTaskDelay(1);
+                vTaskDelay(ticks_for_us(500));
                 continue;
             }
             tail = (tail << 8 | b) & 0xffffffu;
-            if (tail == 0xc00108u) return true;
+            if (tail == kSyncReply) return true;
         }
     }
     return false;
+}
+
+// Скорость, на которой ответил загрузчик; 0 - не ответил.
+uint32_t rom_loader_baud() {
+    for (const uint32_t baud : {kBaudBoot, kBaudRomMessage}) {
+        link_uart_baud(baud);
+        if (rom_sync()) return baud;
+    }
+    link_uart_baud(kBaudBoot);
+    return 0;
 }
 
 void term_open(ToolScreen& scr) {
@@ -107,7 +111,7 @@ void term_open(ToolScreen& scr) {
         // Без эха: отправленное и так видно строкой выше ответа.
         static constexpr uint8_t kEchoOff[] = {'A', 'T', 'E', '0', '\r', '\n'};
         link_uart_put(kEchoOff, sizeof(kEchoOff));
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(ticks_for_us(100000));
     } else {
         t.status("MODULE DOES NOT ANSWER", kToolAlert);
     }
@@ -139,26 +143,20 @@ void term_poll(ToolScreen& scr) {
     if (s_term->dirty() && platform::mono_ms() - s_drawn >= kRedrawMs) term_draw(scr);
 }
 
-void park() {
-    for (;;) {
-        vTaskDelay(portMAX_DELAY);
-    }
-}
-
 } // namespace
 
 void esp_tools_task(void*) {
     uint32_t bytes      = 0;
     uint8_t* const ring = link_ring(bytes);
     uint8_t* const page = platform::config_rom_page();
-    if (ring == nullptr || page == nullptr || bytes < sizeof(AtTerminal)) {
+    if (ring == nullptr || page == nullptr) {
         debug_logf("wifi tools: no room (ring %" PRIu32 " B), terminal off\n", bytes);
         park();
     }
     s_term = new (ring) AtTerminal();
     ToolScreen scr(page);
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(kTickMs));
+        vTaskDelay(ticks_for_us(kTickMs * 1000u));
         const ToolId tool = scr.tool();
         if (!tool_on_wifi_core(tool)) {
             s_open = false;

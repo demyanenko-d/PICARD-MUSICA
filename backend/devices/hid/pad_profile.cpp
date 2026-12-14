@@ -3,6 +3,9 @@
 
 #include <cstddef>
 
+#include "util/le_bytes.h"
+#include "util/saturate.h"
+
 #include "devices/hid/joystick.h"
 #include "devices/hid/mouse.h"
 #include "devices/hid/pad_file.h"
@@ -86,10 +89,10 @@ int32_t mouse_step(int32_t& acc, int16_t v, uint32_t dt) {
 }
 
 int8_t clamp_i8(int32_t v) {
-    return static_cast<int8_t>(v > 127 ? 127 : (v < -128 ? -128 : v));
+    return static_cast<int8_t>(util::clamp_i32(v, -128, 127));
 }
 int16_t clamp_i16(int32_t v) {
-    return static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+    return static_cast<int16_t>(util::clamp_s16(v));
 }
 
 // Шляпка: восемь положений по часовой стрелке от "вверх", всё прочее -
@@ -226,6 +229,8 @@ PadOutput pad_apply(const PadProfile& p, PadControls controls, const uint8_t* de
                     case PadMouse::WheelDown:
                         mw -= w;
                         break;
+                    case PadMouse::Count: // цель проверена выше
+                        break;
                 }
             }
         }
@@ -339,13 +344,11 @@ const PadProfile& pad_slot_profile(uint8_t slot) {
 
 const PadEntry* pad_entry_find(const PadEntry* entries, uint16_t vid, uint16_t pid, uint32_t serial_crc) {
     if (entries == nullptr || (vid == 0 && pid == 0)) return nullptr;
-    const auto u16             = [](const uint8_t(&b)[2]) { return static_cast<uint16_t>(b[0] | (b[1] << 8)); };
-    const auto u32             = [](const uint8_t(&b)[4]) { return b[0] | (uint32_t{b[1]} << 8) | (uint32_t{b[2]} << 16) | (uint32_t{b[3]} << 24); };
     const PadEntry* same_model = nullptr;
     for (uint8_t i = 0; i < kPadEntries; ++i) {
         const PadEntry& e = entries[i];
-        if (u16(e.vid) != vid || u16(e.pid) != pid) continue;
-        if (u32(e.serial_crc) == serial_crc) return &e;
+        if (util::le16(e.vid) != vid || util::le16(e.pid) != pid) continue;
+        if (util::le32(e.serial_crc) == serial_crc) return &e;
         if (same_model == nullptr) same_model = &e;
     }
     return same_model;

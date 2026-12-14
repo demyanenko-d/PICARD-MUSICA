@@ -90,6 +90,13 @@ int parse_args(int argc, char** argv, AppArgs& args) {
             g_auto_volume = true;
         } else if (std::strcmp(argv[i], "--no-limiter") == 0) {
             args.no_limiter = true;
+        } else if (std::strcmp(argv[i], "--ay-stereo") == 0 && i + 1 < argc) {
+            const char* v  = argv[++i];
+            args.ay_stereo = static_cast<uint8_t>(std::strcmp(v, "abc") == 0 ? 1 : std::strcmp(v, "mono") == 0 ? 2 : 0);
+        } else if (std::strcmp(argv[i], "--ay-ym") == 0) {
+            args.ay_ym = true;
+        } else if (std::strcmp(argv[i], "--save-log") == 0 && i + 1 < argc) {
+            args.save_log = argv[++i];
         } else if (std::strcmp(argv[i], "--linear-interp") == 0) {
             args.linear_interp = true;
         } else if (std::strcmp(argv[i], "--highpass") == 0 && i + 1 < argc) {
@@ -111,7 +118,7 @@ int parse_args(int argc, char** argv, AppArgs& args) {
             args.load_plan = true;
         } else if (std::strcmp(argv[i], "--sample-report") == 0 && i + 1 < argc) {
             args.sample_report      = argv[++i];
-            args.prefetch_positions = 0xFFFF;
+            args.prefetch_positions = 0xffff;
             args.progressive        = true;
         } else if (std::strcmp(argv[i], "--soft-knee") == 0 && i + 1 < argc) {
             args.soft_knee = std::atof(argv[++i]);
@@ -132,7 +139,7 @@ int parse_args(int argc, char** argv, AppArgs& args) {
             // влезли, - как ведёт себя плата. Строгий путь (умолчание) на таком
             // файле не играет; здесь звучит то, что поместилось, и печатается,
             // сколько не влезло.
-            args.prefetch_positions = 0xFFFF;
+            args.prefetch_positions = 0xffff;
             args.progressive        = true;
         }
     }

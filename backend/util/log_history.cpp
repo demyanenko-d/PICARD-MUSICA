@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "util/crc32.h"
+#include "util/le_bytes.h"
 
 namespace util {
 
@@ -32,7 +33,10 @@ constexpr uint32_t kRingAt    = kHeaderBytes + kHashBytes + kLogRawBytes;
 // 4), сам блок. Номер и CRC пишутся до того, как блок войдёт в заголовок:
 // выгрузка отличит блок от мусора. Длина kWrap - дальше до конца кольца
 // пусто, следующая запись - с начала.
-constexpr uint32_t kRecordHead = 10;
+constexpr uint32_t kRecLenAt   = 0;
+constexpr uint32_t kRecSeqAt   = 2;
+constexpr uint32_t kRecCrcAt   = 6;
+constexpr uint32_t kRecordHead = kRecCrcAt + 4;
 constexpr uint16_t kWrap       = 0xffffu;
 constexpr uint32_t kPackedMax  = lz_bound(kLogRawBytes);
 constexpr uint32_t kRecordMax  = kRecordHead + kPackedMax;
@@ -65,37 +69,31 @@ void publish() {
     *mirror() = s_h;
 }
 
-uint16_t get16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
-uint32_t get32(const uint8_t* p) {
-    return p[0] | (uint32_t{p[1]} << 8) | (uint32_t{p[2]} << 16) | (uint32_t{p[3]} << 24);
-}
-void put32(uint8_t* p, uint32_t v) {
-    for (uint32_t i = 0; i < 4; ++i) {
-        p[i] = static_cast<uint8_t>(v >> (8 * i));
-    }
-}
-
 // Начало записи с позиции q: хвост кольца короче заголовка записи или
 // метка конца - с нуля.
+// CRC32 сжатого блока записи.
+uint32_t record_crc(const uint8_t* p, uint32_t n) {
+    return crc32_update(kCrc32Init, p, n) ^ kCrc32Init;
+}
+
 uint32_t record_at(uint32_t q) {
-    if (q + kRecordHead > s_ring_bytes || get16(ring() + q) == kWrap) return 0;
+    if (q + kRecordHead > s_ring_bytes || le16(ring() + q + kRecLenAt) == kWrap) return 0;
     return q;
 }
 
 // Запись на q целиком в кольце. false - длина испорчена.
 bool record_whole(uint32_t q) {
-    const uint32_t n = get16(ring() + q);
+    const uint32_t n = le16(ring() + q + kRecLenAt);
     return n <= kPackedMax && q + kRecordHead + n <= s_ring_bytes;
 }
 
 // Вытеснить самый старый блок. tail всегда - начало записи.
 void drop_oldest() {
-    const uint32_t n  = get16(ring() + s_h.tail);
+    const uint32_t n  = le16(ring() + s_h.tail);
     s_h.packed       -= n;
     s_h.tail         += kRecordHead + n;
-    s_h.tail          = --s_h.count == 0 ? s_h.head : record_at(s_h.tail);
+    --s_h.count;
+    s_h.tail = s_h.count == 0 ? s_h.head : record_at(s_h.tail);
 }
 
 // Освободить [at, end): вытеснять, пока самый старый блок начинается там.
@@ -118,16 +116,19 @@ bool header_valid(const Header& h, uint32_t bytes, uint32_t ring_bytes) {
 // записи с верной CRC: без сверки номеров счётчик из порванной шапки взял
 // бы и их.
 void trim_chain() {
-    uint32_t q = s_h.tail, packed = 0, seq0 = 0, k = 0;
+    uint32_t q      = s_h.tail;
+    uint32_t packed = 0;
+    uint32_t seq0   = 0;
+    uint32_t k      = 0;
     for (; s_h.count != 0 && k < s_ring_bytes / kRecordHead; ++k) {
         if (k != 0 && seq0 + k == s_h.seq) break;
         q = record_at(q);
         if (!record_whole(q)) break;
-        const uint32_t seq = get32(ring() + q + 2);
+        const uint32_t seq = le32(ring() + q + kRecSeqAt);
         if (k == 0) seq0 = seq;
         if (seq != seq0 + k || seq >= s_h.seq) break;
-        packed += get16(ring() + q);
-        q      += kRecordHead + get16(ring() + q);
+        packed += le16(ring() + q + kRecLenAt);
+        q      += kRecordHead + le16(ring() + q + kRecLenAt);
     }
     s_h.count  = k;
     s_h.head   = k == 0 ? s_h.tail : q;
@@ -159,6 +160,35 @@ bool enter() {
 
 void leave() {
     s_busy.store(false, std::memory_order_release);
+}
+
+// Метка конца кольца на месте at, если шапка там влезает: дальше блоки с
+// начала кольца.
+void put_wrap_mark(uint32_t at) {
+    if (s_ring_bytes - at < kRecordHead) return;
+    ring()[at]     = static_cast<uint8_t>(kWrap);
+    ring()[at + 1] = static_cast<uint8_t>(kWrap >> 8);
+}
+
+// Блок в at сжался в n байт: вытесненное под худший размер, что блок не
+// занял, вернуть.
+void restore_eviction(const Header& keep, uint32_t at, uint32_t n) {
+    s_h.tail   = keep.tail;
+    s_h.count  = keep.count;
+    s_h.packed = keep.packed;
+    make_room(at, at + kRecordHead + n);
+}
+
+// Шапка записи сжатого блока в at (n байт) и он сам - в счёт кольца.
+void write_record(uint32_t at, uint32_t n) {
+    uint8_t* const r = ring() + at;
+    put_le32(r + kRecSeqAt, s_h.seq++);
+    put_le32(r + kRecCrcAt, record_crc(r + kRecordHead, n));
+    put_le16(r + kRecLenAt, n);
+    if (s_h.count == 0) s_h.tail = at;
+    ++s_h.count;
+    s_h.head    = at + kRecordHead + n;
+    s_h.packed += n;
 }
 
 } // namespace
@@ -209,10 +239,7 @@ uint32_t log_history_service() {
     uint32_t at = s_h.head;
     if (s_ring_bytes - at < kRecordMax) {
         make_room(at, s_ring_bytes);
-        if (s_ring_bytes - at >= kRecordHead) {
-            ring()[at]     = static_cast<uint8_t>(kWrap);
-            ring()[at + 1] = static_cast<uint8_t>(kWrap >> 8);
-        }
+        put_wrap_mark(at);
         at = 0;
     }
     // Пока блок жмётся, отражение не ссылается на его место: вытеснено под
@@ -224,23 +251,12 @@ uint32_t log_history_service() {
     if (n == 0) {
         s_h.lost += kLogRawBytes; // место испорчено: вытесненное не вернуть
     } else {
-        s_h.tail   = keep.tail;
-        s_h.count  = keep.count;
-        s_h.packed = keep.packed;
-        make_room(at, at + kRecordHead + n);
-        uint8_t* const r   = ring() + at;
-        const uint32_t crc = crc32_update(kCrc32Init, r + kRecordHead, n) ^ kCrc32Init;
-        put32(r + 2, s_h.seq++);
-        put32(r + 6, crc);
-        r[0] = static_cast<uint8_t>(n);
-        r[1] = static_cast<uint8_t>(n >> 8);
-        if (s_h.count++ == 0) s_h.tail = at;
-        s_h.head    = at + kRecordHead + n;
-        s_h.packed += n;
+        restore_eviction(keep, at, n);
+        write_record(at, n);
     }
     // Сырой блок пуст - последним: оборвись публикация на середине, текст
-    // в истории повторится, а не пропадёт.
-    s_h.raw_fill = kLogRawBytes;
+    // в истории повторится, а не пропадёт (raw_fill здесь ещё kLogRawBytes -
+    // условие входа).
     publish();
     std::atomic_thread_fence(std::memory_order_release);
     s_h.raw_fill       = 0;
@@ -268,7 +284,7 @@ LogHistoryInfo log_history_info() {
     return i;
 }
 
-bool log_history_dump(bool (*out)(void* user, const uint8_t* p, uint32_t n), void* user, uint8_t* work) {
+bool log_history_dump(DumpFn out, void* user, uint8_t* work) {
     if (s_mem == nullptr) return true;
     uint8_t* const packed = work;
     uint8_t* const text   = work + kPackedMax;
@@ -286,12 +302,13 @@ bool log_history_dump(bool (*out)(void* user, const uint8_t* p, uint32_t n), voi
             break;
         }
         const uint8_t* r = ring() + q;
-        const uint32_t n = get16(r);
+        const uint32_t n = le16(r + kRecLenAt);
         std::memcpy(packed, r + kRecordHead, n);
-        const bool whole = (crc32_update(kCrc32Init, packed, n) ^ kCrc32Init) == get32(r + 6);
+        const bool whole = record_crc(packed, n) == le32(r + kRecCrcAt);
         const uint32_t t = whole ? lz_decompress(packed, n, text, kLogRawBytes) : 0u;
         // Битый блок - пометка вместо текста, остальные выгружаются.
-        if (t != 0 ? !out(user, text, t) : !say("\n[log block %lu damaged]\n", get32(r + 2))) return false;
+        const bool sent = t != 0 ? out(user, text, t) : say("\n[log block %lu damaged]\n", le32(r + kRecSeqAt));
+        if (!sent) return false;
         q += kRecordHead + n;
     }
     std::memcpy(text, raw(), s_h.raw_fill);

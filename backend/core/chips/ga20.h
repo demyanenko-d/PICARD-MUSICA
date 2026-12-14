@@ -7,12 +7,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class Ga20 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-
     void init(ReadFn read, void* ctx);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 4 (половина шкалы).

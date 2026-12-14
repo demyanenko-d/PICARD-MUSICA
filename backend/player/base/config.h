@@ -12,29 +12,11 @@
 
 // --- Задачи ---
 
-// Стек фоновой render-задачи. Замер платы: тронуто 1064 Б на треке
-// (глубже всего VoiceMixer::mix, 656 Б) и 3904 Б на VGM с YM2608 - что
-// там съедает стек, не найдено. Остаток печатается на сносе трека.
-#ifndef SOUNDSINTH_RENDER_TASK_STACK_WORDS
-#define SOUNDSINTH_RENDER_TASK_STACK_WORDS 1152u
-#endif
-// Стек задачи тика. Тик не сводит звук и не держит буферов: разбор строки,
-// эффекты, арбитр и команды голосам - глубина вызовов невелика. Замер
-// платы: тронуто 1176 Б; живой MIDI кладёт сверху около 0.3 КБ.
-#ifndef SOUNDSINTH_SEQUENCER_TASK_STACK_WORDS
-#define SOUNDSINTH_SEQUENCER_TASK_STACK_WORDS 768u
-#endif
+// Стеки задач рендера, тика и живых источников - platform::kOsTaskStackWords.
 // 1 - тик движка прямо в рендере, задача тика не будится. Только для
 // замера цены задачи: звук тот же побайтно, рендер считает и тик.
 #ifndef SOUNDSINTH_TICK_IN_RENDER
 #define SOUNDSINTH_TICK_IN_RENDER 0
-#endif
-
-// Стек задачи живых источников у вывода (live_task): AY с FM-частью
-// TurboSound FM, SAA, ЦАП на каждый буфер. Остаток печатается в строке
-// "stack free".
-#ifndef SOUNDSINTH_LIVE_TASK_STACK_WORDS
-#define SOUNDSINTH_LIVE_TASK_STACK_WORDS 640u
 #endif
 
 // Приоритет задач рендера и тика; задача живых источников у вывода - на
@@ -68,6 +50,13 @@ static_assert(SOUNDSINTH_AUDIO_BUFFER_COUNT >= SOUNDSINTH_RENDERED_QUEUE_DEPTH +
 
 // --- .mid ---
 
+// Банк на карте: путь в корне без префикса тома - том по умолчанию карта
+// (kVolumeCard). Формат 8.3, чтобы файл был виден и без поддержки длинных
+// имён.
+#ifndef SOUNDSINTH_BANK_SD_PATH
+#define SOUNDSINTH_BANK_SD_PATH "/midi.ssb"
+#endif
+
 // Сколько секунд звука у .mid загружать до старта. Звук стартует раньше,
 // чем приехали все сэмплы, остальное грузится фоном; нота, чей сэмпл ещё не
 // загружен, не звучит. Граница "первые два паттерна" у .mid бывает короче
@@ -98,9 +87,14 @@ static_assert(SOUNDSINTH_BEEPER <= 2u, "SOUNDSINTH_BEEPER: 0 off, 1 EAR, 2 EAR a
 #define SOUNDSINTH_NMI_BUTTON 1
 #endif
 
-// Эффекты General Sound своими голосами: 1 - музыка модуля карты остаётся
-// целой, эффект звучит поверх; 0 - как настоящая карта: эффект отнимает
-// канал у модуля.
-#ifndef SOUNDSINTH_GS_FX_SEPARATE
-#define SOUNDSINTH_GS_FX_SEPARATE 1
+// Звук: опустошения буфера и тайминг движка.
+//   0 - выключено.
+//   1 - строка сразу при росте счётчика опустошений; bg - сколько из них
+//       пришлось на фоновую догрузку сэмпла. Все под догрузкой -
+//       конкуренция ядер за память, а не битые данные.
+//   2 - плюс строка раз в 3 с * SOUNDSINTH_LOG_RARITY (24 с при 8):
+//       активные голоса, пик, самый дорогой тик, нс на голос и отсчёт,
+//       статистика декодера.
+#ifndef SOUNDSINTH_AUDIO_DIAG
+#define SOUNDSINTH_AUDIO_DIAG 2
 #endif

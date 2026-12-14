@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "devices/hid/pad_layouts.h"
 
+#include "util/le_bytes.h"
+
 namespace devices::hid {
 namespace {
 
@@ -218,9 +220,7 @@ uint8_t dpad_hat(uint8_t d) {
     return kHat[dy + 1][dx + 1];
 }
 
-uint16_t le16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
+using util::le16;
 
 uint8_t trigger(const uint8_t* in, uint8_t at, bool wide) {
     if (!wide) return in[at];

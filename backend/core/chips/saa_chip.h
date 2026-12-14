@@ -42,7 +42,7 @@ public:
     void begin(uint32_t n, Row* rows);
     void run_to(uint64_t units);
     void write_address(uint8_t reg);
-    void write_data(uint8_t value);
+    void write_data(uint8_t data);
     bool end(int16_t* const out[kOutputs]);
 
     uint64_t last_units() const { return out_.last(); }
@@ -66,6 +66,26 @@ public:
 
 private:
     static constexpr uint64_t kNever = ~0ull;
+    // Регистры: амплитуды каналов, частоты, октавы (по две на байт), микшер
+    // тона и шума, режимы шума, огибающие двух троек, управление.
+    static constexpr uint8_t kRegAmp0      = 0;
+    static constexpr uint8_t kRegFreq0     = 8;
+    static constexpr uint8_t kRegOct0      = 16;
+    static constexpr uint8_t kRegToneMix   = 20;
+    static constexpr uint8_t kRegNoiseMix  = 21;
+    static constexpr uint8_t kRegNoiseMode = 22;
+    static constexpr uint8_t kRegEnv0      = 24;
+    static constexpr uint8_t kRegControl   = 28;
+    // Режим шума 3: такт - перепад осциллятора 0 своей тройки.
+    static constexpr uint8_t kNoiseFromTone = 3;
+    // Долей до сдвига шума: такт прибавляет 4 >> режим.
+    static constexpr uint32_t kNoiseShiftUnits = 512;
+    // Каналы в тройках 0-2 и 3-5: тройка - group(c); осциллятор 0 тройки
+    // тактирует шум, 1 - огибающую, на канале 2 - огибающая.
+    static uint32_t group(uint32_t c) { return c / 3; }
+    static bool noise_clock_osc(uint32_t c) { return c == 0 || c == 3; }
+    static bool env_clock_osc(uint32_t c) { return c == 1 || c == 4; }
+    static bool env_osc(uint32_t c) { return c == 2 || c == 5; }
     // Множитель: полный уровень канала 480 (15 x 2 x 16) x 68 = 32640, около 1.0 в Q15.
     static constexpr int32_t kScale = 68;
 

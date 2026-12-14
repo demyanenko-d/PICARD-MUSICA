@@ -18,6 +18,28 @@ namespace soundsinth::chips {
 
 // Тактовая эмулируемого AY: Пентагон.
 inline constexpr uint32_t kAyClockHz = 1750000;
+// Тактовая AY ZX Spectrum 128.
+inline constexpr uint32_t kZx128AyHz = 1773400;
+
+// Регистры AY-3-8910 / YM2149. Тон канала c - пара 2c (младший) и 2c + 1,
+// громкость - kAyRegVolumeA + c.
+enum AyReg : uint8_t {
+    kAyRegNoise     = 6,
+    kAyRegMixer     = 7,
+    kAyRegVolumeA   = 8,
+    kAyRegEnvFine   = 11,
+    kAyRegEnvCoarse = 12,
+    kAyRegEnvShape  = 13,
+    kAyRegPortA     = 14,
+    kAyRegPortB     = 15,
+};
+// Регистров звука - 0..13, без портов.
+inline constexpr uint32_t kAySoundRegs = 14;
+// R7: разряд c - тон канала c выключен, разряд 3 + c - шум (сдвиг на c).
+inline constexpr uint8_t kAyMixerToneOffA  = 0x01;
+inline constexpr uint8_t kAyMixerNoiseOffA = 0x08;
+// Громкость: разряд 4 - уровень по огибающей.
+inline constexpr uint8_t kAyVolumeEnvelope = 0x10;
 
 class AyChip {
 public:
@@ -62,8 +84,8 @@ public:
     uint32_t heard() const {
         uint32_t n = 0;
         for (uint32_t c = 0; c < kChannels; ++c) {
-            const uint8_t v  = regs_[8u + c];
-            n               += ((v & 0x10u) != 0 ? env_value_ > 1 : (v & 0x0fu) != 0) ? 1u : 0u;
+            const uint8_t v  = regs_[kRegVolume + c];
+            n               += ((v & kVolEnv) != 0 ? env_value_ > 1 : (v & kVolMask) != 0) ? 1u : 0u;
         }
         return n;
     }
@@ -72,6 +94,30 @@ public:
 
 private:
     static constexpr uint64_t kNever = ~0ull;
+    // Регистры: период шума, микшер (разряды 0-2 - тон закрыт, 3-5 - шум
+    // закрыт), громкость канала с kRegVolume, период и форма огибающей.
+    static constexpr uint8_t kRegNoise    = 6;
+    static constexpr uint8_t kRegMixer    = 7;
+    static constexpr uint8_t kRegVolume   = 8;
+    static constexpr uint8_t kRegEnvLo    = 11;
+    static constexpr uint8_t kRegEnvHi    = 12;
+    static constexpr uint8_t kRegEnvShape = 13;
+    static constexpr uint8_t kVolEnv      = 0x10; // громкость - от огибающей
+    static constexpr uint8_t kVolMask     = 0x0f;
+
+    // Уровень ЦАП канала 0..31: огибающая или громкость * 2 + 1.
+    uint32_t amp(uint32_t c) const {
+        const uint8_t v = regs_[kRegVolume + c];
+        return (v & kVolEnv) ? static_cast<uint32_t>(env_value_) : (v & kVolMask) * 2u + 1u;
+    }
+    // Смесь тона и шума канала в половинках (0..4): тон выключен - 2, звучит
+    // средним - 1, иначе 0 или 2; шум выключен - 1, иначе разряд регистра.
+    int32_t gate(uint32_t c) const {
+        const uint8_t mix   = regs_[kRegMixer];
+        const int32_t tone  = (mix & (1u << c)) ? 2 : (tone_mean_[c] ? 1 : tone_[c] * 2);
+        const int32_t noise = (mix & (8u << c)) ? 1 : static_cast<int32_t>(lfsr_ & 1u);
+        return tone * noise;
+    }
 
     void step_to(uint64_t t);
     void emit(uint64_t t);
@@ -103,7 +149,7 @@ private:
     uint64_t tone_last_[kChannels]   = {};
     uint64_t tone_next_[kChannels]   = {};
     uint8_t tone_[kChannels]         = {};
-    bool tone_avg_[kChannels]        = {};
+    bool tone_mean_[kChannels]       = {};
     bool tone_on_[kChannels]         = {}; // слышен: события ставятся
     bool noise_on_                   = false;
     bool env_on_                     = false;

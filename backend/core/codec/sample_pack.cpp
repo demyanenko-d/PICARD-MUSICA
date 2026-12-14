@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: MIT
 #include "core/codec/sample_pack.h"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
+
+#include "util/le_bytes.h"
+#include "util/saturate.h"
 
 #include "core/codec/block_locate.h"
-#include "core/saturate.h"
 
 namespace soundsinth::codec {
 
 namespace {
 // Кусок Dpcm8 не выходит за страницу данных, а страница начинается с
-// отсчёта, кратного её размеру: точек на кусок не больше этого числа.
-constexpr uint32_t kCheckpointsPerChunk = memory::kPsramPageBytes / codec::dpcm8::kCheckpointIntervalSamples;
-static_assert(memory::kPsramPageBytes % codec::dpcm8::kCheckpointIntervalSamples == 0, "points are multiples of a page");
-static_assert(memory::kPsramPageBytes % sizeof(codec::dpcm8::Dpcm8Checkpoint) == 0, "a point does not cross a page");
+// отсчёта, кратного её размеру: точек на кусок не больше блоков на страницу.
+constexpr uint32_t kCheckpointsPerChunk = dpcm8::kBlocksPerPage;
 } // namespace
 
-SamplePacker::SamplePacker(memory::PsramStore& psram, ResidentEncoding mode, bool decimate) : psram_(psram), mode_(mode), decimate_(decimate) {}
+SamplePacker::SamplePacker(memory::PsramStore& psram, model::ResidentEncoding mode, bool decimate) : psram_(psram), mode_(mode), decimate_(decimate) {}
 
 bool SamplePacker::add_samples(const int16_t* samples, uint32_t count) {
     if (!decimate_) return pack(samples, count);
@@ -41,21 +43,20 @@ bool SamplePacker::add_samples(const int16_t* samples, uint32_t count) {
     return n == 0 || pack(out, n);
 }
 
-void SamplePacker::set_loop_unroll(soundsinth::model::LoopUnroll mode, uint32_t loop_start, uint32_t loop_end) {
+void SamplePacker::set_loop_unroll(model::LoopUnroll mode, uint32_t loop_start, uint32_t loop_end) {
     // Петля в два отсчёта и короче: обратного хода нет, разворот ничего не
     // меняет.
     const bool useful = loop_end > loop_start + 2u;
-    unroll_           = useful ? mode : soundsinth::model::LoopUnroll::None;
+    unroll_           = useful ? mode : model::LoopUnroll::None;
     unroll_start_     = loop_start;
     unroll_end_       = loop_end;
 }
 
 bool SamplePacker::pack(const int16_t* samples, uint32_t count) {
-    using soundsinth::model::LoopUnroll;
     while (count > 0) {
         uint32_t n = count;
         if (unroll_ != model::LoopUnroll::None) {
-            if (total_samples_ == unroll_end_ && !write_unroll()) return false;
+            if (total_samples_ == unroll_end_ && !write_unroll(std::exchange(unroll_, model::LoopUnroll::None))) return false;
             if (unroll_ != model::LoopUnroll::None && total_samples_ + n > unroll_end_) n = unroll_end_ - total_samples_;
         }
         if (!write(samples, n)) return false;
@@ -64,19 +65,19 @@ bool SamplePacker::pack(const int16_t* samples, uint32_t count) {
     }
     // Петля кончается вместе с куском: обратный проход сразу, хвоста может
     // и не быть.
-    if (unroll_ != model::LoopUnroll::None && total_samples_ == unroll_end_) return write_unroll();
+    if (unroll_ != model::LoopUnroll::None && total_samples_ == unroll_end_) return write_unroll(std::exchange(unroll_, model::LoopUnroll::None));
     return true;
 }
 
 void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
-    const uint32_t bytes_per_sample = mode_ == ResidentEncoding::Raw16 ? 2u : 1u;
+    const uint32_t bytes_per_sample = model::resident_bytes_per_sample(mode_);
     // Dpcm8 распаковывается от контрольной точки блока, куда попал first:
     // она уже записана, first меньше total_samples_.
     uint32_t from = first;
-    codec::dpcm8::Dpcm8State st;
-    if (mode_ == ResidentEncoding::Dpcm8) {
-        from         = first - first % codec::dpcm8::kCheckpointIntervalSamples;
-        st.predictor = codec::dpcm8::read_checkpoint(psram_, cp_first_page_, first / codec::dpcm8::kCheckpointIntervalSamples).predictor;
+    dpcm8::Dpcm8State st;
+    if (mode_ == model::ResidentEncoding::Dpcm8) {
+        from = first - first % dpcm8::kCheckpointIntervalSamples;
+        st   = dpcm8::read_checkpoint(psram_, cp_first_page_, first / dpcm8::kCheckpointIntervalSamples);
     }
     uint32_t byte = from * bytes_per_sample;
     uint16_t page = memory::psram_page_advance(psram_, first_page_, byte / memory::kPsramPageBytes);
@@ -89,14 +90,14 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
         const uint8_t* p = memory::psram_page_ptr(psram_, page) + pos;
         int16_t v;
         switch (mode_) {
-            case ResidentEncoding::Raw8:
+            case model::ResidentEncoding::Raw8:
                 v = static_cast<int8_t>(p[0]);
                 break;
-            case ResidentEncoding::Raw16:
-                v = static_cast<int16_t>(static_cast<uint16_t>(p[0] | (p[1] << 8)));
+            case model::ResidentEncoding::Raw16:
+                v = static_cast<int16_t>(util::le16(p));
                 break;
             default:
-                v = codec::dpcm8::decode_delta(p[0], st);
+                v = dpcm8::decode_delta(p[0], st);
                 break;
         }
         pos += bytes_per_sample;
@@ -108,10 +109,7 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
 // туда не проходит и считает его неинициализированным - и здесь, и дальше,
 // куда буфер уходит параметром.
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.CallAndMessage)
-bool SamplePacker::write_unroll() {
-    using soundsinth::model::LoopUnroll;
-    const model::LoopUnroll mode = unroll_;
-    unroll_                      = model::LoopUnroll::None; // дальше пишется обычным путём
+bool SamplePacker::write_unroll(model::LoopUnroll mode) {
     // Кусками по 64 с конца петли: буфер на стеке Core1.
     constexpr uint32_t kChunk = 64;
     int16_t buf[kChunk];
@@ -127,11 +125,7 @@ bool SamplePacker::write_unroll() {
         const uint32_t n  = (hi - lo_end) < kChunk ? (hi - lo_end) : kChunk;
         const uint32_t lo = hi - n;
         read_back(lo, n, buf);
-        for (uint32_t i = 0; i < n / 2u; ++i) {
-            const int16_t t = buf[i];
-            buf[i]          = buf[n - 1u - i];
-            buf[n - 1u - i] = t;
-        }
+        std::reverse(buf, buf + n);
         if (!write(buf, n)) return false;
         hi = lo;
     }
@@ -145,7 +139,7 @@ bool SamplePacker::write(const int16_t* samples, uint32_t count) {
     // страница и каждая запись - чётное число байт, поэтому значение не
     // разрывается границей страницы.
     static_assert(memory::kPsramPageBytes % 2 == 0, "a Raw16 sample does not cross a page");
-    const uint32_t bytes_per_sample = mode_ == ResidentEncoding::Raw16 ? 2u : 1u;
+    const uint32_t bytes_per_sample = model::resident_bytes_per_sample(mode_);
     while (count > 0) {
         if (!ensure_page()) return false;
         uint8_t* dst         = memory::psram_page_ptr(psram_, current_page_) + page_pos_;
@@ -153,22 +147,19 @@ bool SamplePacker::write(const int16_t* samples, uint32_t count) {
         const uint32_t chunk = count < room ? count : room;
 
         switch (mode_) {
-            case ResidentEncoding::Raw8:
+            case model::ResidentEncoding::Raw8:
                 for (uint32_t i = 0; i < chunk; ++i) {
-                    dst[i] = static_cast<uint8_t>(static_cast<int8_t>(clamp_i32(samples[i], -128, 127)));
+                    dst[i] = static_cast<uint8_t>(static_cast<int8_t>(util::clamp_i32(samples[i], -128, 127)));
                 }
                 break;
-            case ResidentEncoding::Raw16:
+            case model::ResidentEncoding::Raw16:
                 for (uint32_t i = 0; i < chunk; ++i) {
-                    const uint16_t v = static_cast<uint16_t>(samples[i]);
-                    dst[i * 2 + 0]   = static_cast<uint8_t>(v & 0xffu);
-                    dst[i * 2 + 1]   = static_cast<uint8_t>(v >> 8);
+                    util::put_le16(dst + i * 2, static_cast<uint16_t>(samples[i]));
                 }
                 break;
-            case ResidentEncoding::Dpcm8: {
-                codec::dpcm8::Dpcm8Checkpoint points[kCheckpointsPerChunk];
-                const uint32_t n =
-                    codec::dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk);
+            case model::ResidentEncoding::Dpcm8: {
+                dpcm8::Dpcm8Checkpoint points[kCheckpointsPerChunk];
+                const uint32_t n = dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk);
                 if (!append_checkpoints(points, n)) return false;
                 break;
             }
@@ -191,7 +182,7 @@ bool SamplePacker::ensure_page() {
 }
 
 bool SamplePacker::link_new_page(uint16_t& first, uint16_t& current) {
-    const uint16_t new_page = memory::psram_alloc_page(psram_);
+    const uint16_t new_page = memory::psram_take_page(psram_);
     if (new_page == memory::kPageChainEnd) {
         ok_    = false;
         error_ = "PSRAM exhausted";
@@ -207,7 +198,7 @@ bool SamplePacker::link_new_page(uint16_t& first, uint16_t& current) {
     return true;
 }
 
-bool SamplePacker::append_checkpoints(const codec::dpcm8::Dpcm8Checkpoint* points, uint32_t count) {
+bool SamplePacker::append_checkpoints(const dpcm8::Dpcm8Checkpoint* points, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         if (cp_page_ == memory::kPageChainEnd || cp_pos_ >= memory::kPsramPageBytes) {
             if (!link_new_page(cp_first_page_, cp_page_)) return false;
@@ -227,7 +218,7 @@ PackResult SamplePacker::finish() {
         pack(&pending_, 1);
     }
     // Поток не дошёл до конца петли: развёрнутого сэмпла не вышло.
-    if (unroll_ != soundsinth::model::LoopUnroll::None && ok_) {
+    if (unroll_ != model::LoopUnroll::None && ok_) {
         ok_    = false;
         error_ = "the stream did not reach the end of the unrolled loop";
     }

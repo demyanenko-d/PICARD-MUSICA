@@ -40,13 +40,16 @@ void os_task_create(TaskFn fn, void* arg, const char* name, uint32_t stack_words
 // семафоре.
 enum class TaskRole : uint8_t { Render = 0, Sequencer = 1, Live = 2, Count = 3 };
 
-// Потолок стека по ролям, в словах. Просьба сверх потолка - остановка на
-// configASSERT при заведении задачи, а не порча соседней памяти.
-// Значения по замеру платы, строка журнала "stack free:"; совпадение с
-// постоянными вызывающих проверяет static_assert.
+// Стек по ролям, в словах; задача роли получает его целиком. Значения по
+// замеру платы, остаток печатается на сносе трека и в строке "stack free:".
+// Render: тронуто 1064 Б на треке (глубже всего VoiceMixer::mix, 656 Б) и
+// 3904 Б на VGM с YM2608 - что там съедает стек, не найдено. Sequencer:
+// разбор строки, эффекты, арбитр и команды голосам, тронуто 1176 Б; живой
+// MIDI кладёт сверху около 0.3 КБ. Live: AY с FM-частью TurboSound FM, SAA,
+// ЦАП на каждый буфер.
 inline constexpr uint32_t kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Count)] = {1152, 768, 640};
 
-void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t stack_words, uint32_t priority);
+void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t priority);
 
 // Сколько байт стека постоянной задачи ни разу не тронуто. Ноль - задача
 // ещё не заведена. Меряется со стороны, а не изнутри задачи: смотрит на неё
@@ -56,9 +59,6 @@ void os_task_delay_ms(uint32_t ms);
 // Вызывается изнутри TaskFn для самоудаления; управление в fn после этого
 // вызова больше не возвращается (задача снята с диспетчеризации).
 void os_task_delete_self();
-// Сколько байт стека вызывающей задачи ни разу не тронуто с её старта.
-// Сканирует стек от дна - не для горячего пути.
-uint32_t os_task_stack_unused_bytes();
 
 // Очередь указателей фиксированной ёмкости.
 struct Queue;
@@ -70,12 +70,12 @@ void os_queue_destroy(Queue* q);
 void os_queue_send(Queue* q, void* item);
 void* os_queue_receive(Queue* q);
 // Контекст задачи без ожидания: false - очередь пуста.
-bool os_queue_try_receive(Queue* q, void** out_item);
+bool os_queue_try_receive(Queue* q, void** item_out);
 
 // Из прерывания: на плате - обработчик DMA I2S, на ПК - задача FreeRTOS в
 // критической секции; поток Windows вне FreeRTOS звать не может. Не
 // блокируют; false - не удалось сразу.
-bool os_queue_try_receive_from_isr(Queue* q, void** out_item);
+bool os_queue_try_receive_from_isr(Queue* q, void** item_out);
 bool os_queue_send_from_isr(Queue* q, void* item);
 // Сколько элементов в очереди.
 uint32_t os_queue_count_from_isr(Queue* q);

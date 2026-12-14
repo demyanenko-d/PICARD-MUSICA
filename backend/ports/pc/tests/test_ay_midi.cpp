@@ -52,7 +52,7 @@ void test_running_status_and_zero_velocity() {
 void test_other_registers_do_not_disturb() {
     Rom rom;
     rom.select(kAyRegPortA);
-    rom.byte(0xC5);
+    rom.byte(0xc5);
     rom.select(7);
     rom.data(0x38);
     rom.select(0);
@@ -69,7 +69,7 @@ void test_other_registers_do_not_disturb() {
 
 void test_pitch_bend_and_control() {
     Rom rom;
-    rom.bytes({0xE0, 0x00, 0x40, 0xB1, 7, 127});
+    rom.bytes({0xe0, 0x00, 0x40, 0xb1, 7, 127});
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{2});
@@ -83,7 +83,7 @@ void test_pitch_bend_and_control() {
 // SysEx пропускается целиком, реальное время внутри сообщения не мешает.
 void test_sysex_and_realtime() {
     Rom rom;
-    rom.bytes({0xF0, 0x41, 0x10, 0x42, 0xF7, 0x90, 64, 0xF8, 80});
+    rom.bytes({0xf0, 0x41, 0x10, 0x42, 0xf7, 0x90, 64, 0xf8, 80});
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{1});
@@ -96,7 +96,7 @@ void test_sysex_and_realtime() {
 // сообщение кончилось.
 void test_sysex_body_collected() {
     Rom rom;
-    rom.bytes({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x15, 0x02, 0x18, 0xF7});
+    rom.bytes({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x15, 0x02, 0x18, 0xf7});
     AyMidiInput in;
     MidiEvent e{};
     uint32_t ready = 0;
@@ -115,7 +115,7 @@ void test_sysex_body_collected() {
 // Байт реального времени после F7 не отдаёт тот же SysEx второй раз.
 void test_sysex_once_before_realtime() {
     Rom rom;
-    rom.bytes({0xF0, 0x41, 0x10, 0x42, 0xF7, 0xF8, 0xFE});
+    rom.bytes({0xf0, 0x41, 0x10, 0x42, 0xf7, 0xf8, 0xfe});
     AyMidiInput in;
     MidiEvent e{};
     uint32_t ready = 0;
@@ -131,11 +131,11 @@ void test_sysex_once_before_realtime() {
 void test_sysex_long_and_broken() {
     Rom rom;
     rom.select(kAyRegPortA);
-    rom.byte(0xF0);
+    rom.byte(0xf0);
     for (uint8_t i = 0; i < 40; ++i)
         rom.byte(static_cast<uint8_t>(i));
-    rom.byte(0xF7);
-    rom.byte(0xF0);
+    rom.byte(0xf7);
+    rom.byte(0xf0);
     rom.byte(0x7e);
     rom.byte(0x90); // новый статус вместо F7 - сообщение оборвано
     rom.byte(60);

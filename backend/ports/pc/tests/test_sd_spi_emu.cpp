@@ -110,7 +110,7 @@ void devices::hal::z80_port_set_read_page(uint8_t port, const uint8_t* page) {
     g_port_last_page = page;
 }
 void devices::hal::z80_port_clear_read(uint8_t port) {
-    g_port_rd[port] = 0xFF;
+    g_port_rd[port] = 0xff;
     ++g_port_clears[port];
 }
 int32_t devices::hal::z80_port_answer(uint8_t port) {
@@ -144,14 +144,14 @@ bool g_card_pending       = false; // карты нет, но она встаё�
 uint32_t g_card_serial    = 0;     // номер карты: другая карта той же ёмкости
 uint32_t g_writes         = 0;
 uint32_t g_reads          = 0;           // обращений к носителю: ими видно, заказан ли сектор вовсе
-uint32_t g_fail_read_lba  = 0xFFFFFFFFu; // носитель не отдаёт этот сектор
-uint32_t g_fail_write_lba = 0xFFFFFFFFu; // носитель не принимает этот сектор
+uint32_t g_fail_read_lba  = 0xffffffffu; // носитель не отдаёт этот сектор
+uint32_t g_fail_write_lba = 0xffffffffu; // носитель не принимает этот сектор
 bool g_fail_write_partial = false;       // и при этом успевает записать половину
 bool g_task_enabled       = true;
 // Обмены хоста посреди чтения сектора g_hook_lba: обработчик прерывания
 // вклинивается в цикл Core1, пока тот читает носитель.
 void (*g_read_hook)() = nullptr;
-uint32_t g_hook_lba   = 0xFFFFFFFFu;
+uint32_t g_hook_lba   = 0xffffffffu;
 } // namespace
 
 // Носители под арбитром: карта и флешка, обе пустышки. Сам арбитр
@@ -288,17 +288,17 @@ uint8_t x(uint8_t b) {
 }
 
 uint8_t cmd(uint8_t c, uint32_t arg) {
-    x(0xFF);
+    x(0xff);
     uint8_t f[6] = {static_cast<uint8_t>(0x40 | c), static_cast<uint8_t>(arg >> 24), static_cast<uint8_t>(arg >> 16),
                     static_cast<uint8_t>(arg >> 8), static_cast<uint8_t>(arg),       0};
     f[5]         = devices::sd::crc7(f, 5);
     for (int i = 0; i < 6; ++i)
         x(f[i]);
     for (int i = 0; i < 10; ++i) {
-        const uint8_t r = x(0xFF);
+        const uint8_t r = x(0xff);
         if ((r & 0x80) == 0) return r;
     }
-    return 0xFF;
+    return 0xff;
 }
 
 void sel(bool on) {
@@ -311,12 +311,12 @@ void fill_disk() {
             g_disk[s][i] = static_cast<uint8_t>(s * 7u + i);
     }
     g_writes             = 0;
-    g_fail_read_lba      = 0xFFFFFFFFu;
-    g_fail_write_lba     = 0xFFFFFFFFu;
+    g_fail_read_lba      = 0xffffffffu;
+    g_fail_write_lba     = 0xffffffffu;
     g_fail_write_partial = false;
     g_task_enabled       = true;
     g_read_hook          = nullptr;
-    g_hook_lba           = 0xFFFFFFFFu;
+    g_hook_lba           = 0xffffffffu;
     g_who                = SdOwner::ZController;
     for (uint32_t s2 = 0; s2 < kDiskSectors; ++s2)
         std::memset(g_usb_disk[s2], 0, 512);
@@ -338,7 +338,7 @@ void fill_disk() {
 bool init_card() {
     sel(true);
     const uint8_t r0 = cmd(0, 0);
-    uint8_t r        = 0xFF;
+    uint8_t r        = 0xff;
     for (int i = 0; i < 4 && r != 0; ++i) {
         cmd(55, 0);
         r = cmd(41, 0x40000000u);
@@ -369,22 +369,22 @@ ReadRes read_block(uint32_t lba) {
         sel(false);
         return rr;
     }
-    uint8_t t = 0xFF;
+    uint8_t t = 0xff;
     for (rr.polls = 0; rr.polls < 0x4000; ++rr.polls) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
     }
-    if (t != 0xFE) {
+    if (t != 0xfe) {
         sel(false);
         return rr;
     }
     for (int i = 0; i < 512; ++i)
-        out[i] = x(0xFF);
-    const uint8_t hi = x(0xFF), lo = x(0xFF);
+        out[i] = x(0xff);
+    const uint8_t hi = x(0xff), lo = x(0xff);
     rr.crc_ok  = devices::sd::crc16(out, 512) == static_cast<uint16_t>((hi << 8) | lo);
     rr.data_ok = std::memcmp(out, g_disk[lba], 512) == 0;
     sel(false);
-    x(0xFF);
+    x(0xff);
     rr.ok = true;
     return rr;
 }
@@ -395,23 +395,23 @@ uint8_t send_block(uint32_t lba, uint8_t fill) {
     uint8_t data[512];
     std::memset(data, fill, sizeof(data));
     sel(true);
-    if (cmd(24, lba) != 0) return 0xFF;
-    x(0xFF);
-    x(0xFE);
+    if (cmd(24, lba) != 0) return 0xff;
+    x(0xff);
+    x(0xfe);
     for (int i = 0; i < 512; ++i)
         x(data[i]);
     const uint16_t c = devices::sd::crc16(data, 512);
     x(static_cast<uint8_t>(c >> 8));
     x(static_cast<uint8_t>(c));
-    return static_cast<uint8_t>(x(0xFF) & 0x1F);
+    return static_cast<uint8_t>(x(0xff) & 0x1f);
 }
 
 uint8_t write_block(uint32_t lba, uint8_t fill) {
     const uint8_t resp = send_block(lba, fill);
-    for (int busy = 0; x(0xFF) == 0x00 && busy < 100000; ++busy) {
+    for (int busy = 0; x(0xff) == 0x00 && busy < 100000; ++busy) {
     }
     sel(false);
-    x(0xFF);
+    x(0xff);
     return resp;
 }
 
@@ -434,36 +434,36 @@ void test_read_after_write() {
     // A: прочитать 100, записать 200, прочитать 100 (сектор FAT до и после записи данных).
     fresh_card();
     CHECK(read_matches("A1", 100));
-    CHECK_EQ(write_block(200, 0xA5), 0x05);
+    CHECK_EQ(write_block(200, 0xa5), 0x05);
     CHECK_EQ(g_writes, 1u);
-    CHECK(g_disk[200][0] == 0xA5);
+    CHECK(g_disk[200][0] == 0xa5);
     CHECK(read_matches("A3", 100));
     // B: прочитать 300 (упреждение кладёт 301), записать 301, прочитать 301 и 300.
     fresh_card();
     CHECK(read_matches("B1", 300));
-    CHECK_EQ(write_block(301, 0x5A), 0x05);
+    CHECK_EQ(write_block(301, 0x5a), 0x05);
     CHECK(read_matches("B3", 301));
     CHECK(read_matches("B4", 300));
     // F: прочитать 900, записать 900 (правка FAT на месте), прочитать 900.
     fresh_card();
     CHECK(read_matches("F1", 900));
-    CHECK_EQ(write_block(900, 0x3C), 0x05);
+    CHECK_EQ(write_block(900, 0x3c), 0x05);
     CHECK(read_matches("F3", 900));
     // C: CMD18 на два блока с 400, CMD12, запись 600, чтение 402 и 401.
     fresh_card();
     sel(true);
     CHECK_EQ(cmd(18, 400), 0x00);
     for (int blk = 0; blk < 2; ++blk) {
-        uint8_t t = 0xFF;
-        for (int p = 0; p < 0x4000 && t == 0xFF; ++p)
-            t = x(0xFF);
+        uint8_t t = 0xff;
+        for (int p = 0; p < 0x4000 && t == 0xff; ++p)
+            t = x(0xff);
         for (int i = 0; i < 512 + 2; ++i)
-            x(0xFF);
+            x(0xff);
     }
     // (б) CMD12 посреди CMD18 - R1 0x00.
     CHECK_EQ(cmd(12, 0), 0x00);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK_EQ(write_block(600, 0x77), 0x05);
     CHECK(read_matches("C3", 402));
     CHECK(read_matches("C4", 401));
@@ -476,9 +476,9 @@ void test_board_write_drops_emulator_slot() {
     fresh_card();
     CHECK(read_matches("W1", 300)); // упреждение кладёт 301 в слот
     uint8_t in[512];
-    std::memset(in, 0x6B, sizeof(in));
+    std::memset(in, 0x6b, sizeof(in));
     CHECK(devices::storage::storage_write_board(301, in));
-    CHECK(g_disk[301][0] == 0x6B);
+    CHECK(g_disk[301][0] == 0x6b);
     CHECK(read_matches("W3", 301));
 }
 
@@ -491,23 +491,23 @@ void test_write_reselect_busy() {
     g_task_enabled = false;
     CHECK_EQ(send_block(10, 0x11), 0x05);
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
     // Цикл просыпается на 20-м опросе; готовая раньше карта получила бы
     // вторую запись, пока первая не на носителе.
     uint32_t busy = 0;
     for (; busy < 100000; ++busy) {
         if (busy == 20) g_task_enabled = true;
-        if (x(0xFF) == 0xFF) break;
+        if (x(0xff) == 0xff) break;
     }
     std::printf("  busy for %u polls after reselect\n", busy);
     CHECK(busy >= 20);
     CHECK_EQ(send_block(20, 0x22), 0x05);
     g_task_enabled = true;
-    for (int i = 0; x(0xFF) == 0x00 && i < 100000; ++i) {
+    for (int i = 0; x(0xff) == 0x00 && i < 100000; ++i) {
     }
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK_EQ(g_writes, 2u);
     CHECK(sector_filled(10, 0x11));
     CHECK(sector_filled(20, 0x22));
@@ -519,37 +519,38 @@ void test_write_reselect_busy() {
 void hook_write_30() {
     g_task_enabled = false;
     CHECK_EQ(cmd(12, 0), 0x00);
-    CHECK_EQ(send_block(30, 0xC3), 0x05);
+    CHECK_EQ(send_block(30, 0xc3), 0x05);
     sel(false);
-    x(0xFF);
+    x(0xff);
 }
 
 void test_write_during_prefetch() {
     std::printf("test_sd_emu_write_during_prefetch\n");
     fresh_card();
     sel(true);
-    CHECK_EQ(cmd(18, 5), 0x00);
-    // Сектор 5 отдаётся, заказ упреждения 6 цикл не берёт до конца блока.
+    CHECK_EQ(cmd(18, 15), 0x00);
+    // Сектор 15 отдаётся, заказ упреждения 16 цикл не берёт до конца блока.
+    // 16 - в другом блоке кэша: его читает носитель, а не кэш.
     g_task_enabled = false;
-    uint8_t t      = 0xFF;
+    uint8_t t      = 0xff;
     for (int p = 0; p < 0x4000; ++p) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
         devices::sd::sd_spi_task();
     }
-    CHECK_EQ(t, 0xFE);
+    CHECK_EQ(t, 0xfe);
     for (int i = 0; i < 512 + 2; ++i)
-        x(0xFF);
-    g_hook_lba  = 6;
+        x(0xff);
+    g_hook_lba  = 16;
     g_read_hook = hook_write_30;
     devices::sd::sd_spi_task();
     g_task_enabled = true;
     for (int i = 0; i < 4; ++i)
-        x(0xFF);
+        x(0xff);
     CHECK_EQ(g_writes, 1u);
-    CHECK(sector_filled(30, 0xC3));
-    CHECK(read_matches("6", 6));
-    CHECK(read_matches("5", 5));
+    CHECK(sector_filled(30, 0xc3));
+    CHECK(read_matches("16", 16));
+    CHECK(read_matches("15", 15));
 }
 
 // Хост бросает сектор посреди его чтения с носителя и просит другой, а
@@ -562,9 +563,9 @@ int g_race_polls = 0;
 bool g_race_got  = false;
 bool race_poll(int limit) {
     for (; limit > 0; --limit, ++g_race_polls) {
-        if (x(0xFF) == 0xFE) {
+        if (x(0xff) == 0xfe) {
             for (int i = 0; i < 512; ++i)
-                g_race_out[i] = x(0xFF);
+                g_race_out[i] = x(0xff);
             return true;
         }
     }
@@ -572,13 +573,13 @@ bool race_poll(int limit) {
 }
 void hook_race_b() {
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
     if (cmd(17, kRaceA) == 0) g_race_got = race_poll(2000);
 }
 void hook_race_a() {
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
     cmd(17, kRaceB);
     g_hook_lba  = kRaceB;
@@ -608,7 +609,7 @@ void test_slot_reask_during_read() {
     CHECK(g_race_got);
     CHECK_EQ(bad, 0);
     sel(false);
-    x(0xFF);
+    x(0xff);
 }
 
 // Отложенная смена у стороны, которую хост не тактирует: флешку у второй
@@ -653,21 +654,21 @@ void test_late_sector() {
     g_task_enabled = false;
     CHECK_EQ(cmd(17, 700), 0x00);
     uint32_t polls = 0;
-    uint8_t t      = 0xFF;
+    uint8_t t      = 0xff;
     for (; polls < 0x4000; ++polls) {
         if (polls == 5000) g_task_enabled = true;
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
     }
     uint8_t buf[512];
     for (int i = 0; i < 512; ++i)
-        buf[i] = x(0xFF);
-    x(0xFF);
-    x(0xFF);
+        buf[i] = x(0xff);
+    x(0xff);
+    x(0xff);
     sel(false);
-    x(0xFF);
+    x(0xff);
     std::printf("  token 0x%02X after %u polls\n", t, polls);
-    CHECK_EQ(t, 0xFE);
+    CHECK_EQ(t, 0xfe);
     CHECK(std::memcmp(buf, g_disk[700], 512) == 0);
 }
 
@@ -684,7 +685,7 @@ void test_media_read_failure() {
     std::printf("  medium failure: token received %d, polls %u\n", bad.ok, bad.polls);
     CHECK(!bad.ok);
     CHECK(devices::sd::sd_spi_media_failures(g_who) > fails_before);
-    g_fail_read_lba = 0xFFFFFFFFu;
+    g_fail_read_lba = 0xffffffffu;
     CHECK(read_matches("repeat", 1234));
 }
 
@@ -702,7 +703,7 @@ void test_ocr_and_status_like_real_card() {
     CHECK_EQ(cmd(0, 0), 0x01);
     CHECK_EQ(cmd(58, 0), 0x01);
     for (uint8_t& b : ocr)
-        b = x(0xFF);
+        b = x(0xff);
     CHECK_EQ(ocr[0], 0x40);
     CHECK_EQ(ocr[1], 0xff);
     CHECK_EQ(ocr[2], 0x80);
@@ -711,7 +712,7 @@ void test_ocr_and_status_like_real_card() {
     sel(true);
     CHECK_EQ(cmd(58, 0), 0x00);
     for (uint8_t& b : ocr)
-        b = x(0xFF);
+        b = x(0xff);
     CHECK_EQ(ocr[0], 0xc0);
     sel(false);
 
@@ -719,13 +720,13 @@ void test_ocr_and_status_like_real_card() {
     write_block(300, 0x11);
     sel(true);
     CHECK_EQ(cmd(13, 0), 0x00);
-    CHECK_EQ(x(0xFF), 0x04);
+    CHECK_EQ(x(0xff), 0x04);
     sel(false);
-    g_fail_write_lba = 0xFFFFFFFFu;
+    g_fail_write_lba = 0xffffffffu;
     CHECK_EQ(write_block(301, 0x22), 0x05);
     sel(true);
     CHECK_EQ(cmd(13, 0), 0x00);
-    CHECK_EQ(x(0xFF), 0x00);
+    CHECK_EQ(x(0xff), 0x00);
     sel(false);
 }
 
@@ -740,7 +741,7 @@ void test_split_cards_and_single_writer() {
 
     // Z-Controller выбрал карту и бросил посреди разговора.
     sel(true);
-    x(0xFF);
+    x(0xff);
 
     // DivMMC поднимает свою карту с нуля: CMD0 отвечает 0x01, как
     // настоящая после включения.
@@ -749,9 +750,9 @@ void test_split_cards_and_single_writer() {
     f0[5]         = devices::sd::crc7(f0, 5);
     for (int i = 0; i < 6; ++i)
         devices::sd::sd_spi_byte(SdOwner::DivMmc, f0[i]);
-    uint8_t r = 0xFF;
+    uint8_t r = 0xff;
     for (int i = 0; i < 10 && (r & 0x80); ++i)
-        r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xFF);
+        r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xff);
     std::printf("  CMD0 from the second side with the other exchange abandoned -> 0x%02X\n", r);
     CHECK_EQ(r, 0x01);
     // ACMD41: запись принимается только у инициализированной карты.
@@ -761,9 +762,9 @@ void test_split_cards_and_single_writer() {
         fa[5]         = devices::sd::crc7(fa, 5);
         for (int i = 0; i < 6; ++i)
             devices::sd::sd_spi_byte(SdOwner::DivMmc, fa[i]);
-        r = 0xFF;
+        r = 0xff;
         for (int i = 0; i < 10 && (r & 0x80); ++i)
-            r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xFF);
+            r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xff);
     }
     CHECK_EQ(r, 0x00);
 
@@ -772,9 +773,9 @@ void test_split_cards_and_single_writer() {
     f[5]         = devices::sd::crc7(f, 5);
     for (int i = 0; i < 6; ++i)
         devices::sd::sd_spi_byte(SdOwner::DivMmc, f[i]);
-    r = 0xFF;
+    r = 0xff;
     for (int i = 0; i < 10 && (r & 0x80); ++i)
-        r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xFF);
+        r = devices::sd::sd_spi_byte(SdOwner::DivMmc, 0xff);
     std::printf("  CMD24 from the second writer -> 0x%02X, writes %u\n", r, g_writes);
     CHECK_EQ(r, 0x40);
     CHECK_EQ(g_writes, 1u);
@@ -789,15 +790,15 @@ void test_split_cards_and_single_writer() {
 // CMD25: токен 0xfc на каждый блок, 0xfd в конце. Байт 0xfe внутри данных -
 // просто данные. Возвращает ответ на данные блока (младшие пять бит).
 uint8_t multi_block(const uint8_t* data) {
-    x(0xFF);
-    x(0xFC);
+    x(0xff);
+    x(0xfc);
     for (int i = 0; i < 512; ++i)
         x(data[i]);
     const uint16_t c = devices::sd::crc16(data, 512);
     x(static_cast<uint8_t>(c >> 8));
     x(static_cast<uint8_t>(c));
-    const uint8_t resp = static_cast<uint8_t>(x(0xFF) & 0x1F);
-    for (int busy = 0; x(0xFF) == 0x00 && busy < 100000; ++busy) {
+    const uint8_t resp = static_cast<uint8_t>(x(0xff) & 0x1f);
+    for (int busy = 0; x(0xff) == 0x00 && busy < 100000; ++busy) {
     }
     return resp;
 }
@@ -809,17 +810,17 @@ void test_multi_block_write() {
     for (uint32_t k = 0; k < 3; ++k) {
         for (uint32_t i = 0; i < 512; ++i)
             data[k][i] = static_cast<uint8_t>(0x30u + k * 0x11u + i);
-        data[k][100] = 0xFE; // байт токена CMD24 внутри данных
+        data[k][100] = 0xfe; // байт токена CMD24 внутри данных
     }
     sel(true);
     CHECK_EQ(cmd(25, 200), 0x00);
     for (uint32_t k = 0; k < 3; ++k)
         CHECK_EQ(multi_block(data[k]), 0x05);
-    x(0xFD);
-    for (int busy = 0; x(0xFF) == 0x00 && busy < 100000; ++busy) {
+    x(0xfd);
+    for (int busy = 0; x(0xff) == 0x00 && busy < 100000; ++busy) {
     }
     sel(false);
-    x(0xFF);
+    x(0xff);
     for (uint32_t k = 0; k < 3; ++k)
         CHECK(std::memcmp(g_disk[200 + k], data[k], 512) == 0);
     CHECK_EQ(g_writes, 3u);
@@ -830,14 +831,14 @@ void test_multi_block_write() {
     sel(true);
     CHECK_EQ(cmd(25, last), 0x00);
     CHECK_EQ(multi_block(data[0]), 0x05);
-    CHECK_EQ(multi_block(data[1]), 0x0D);
-    x(0xFD);
-    for (int busy = 0; x(0xFF) == 0x00 && busy < 100000; ++busy) {
+    CHECK_EQ(multi_block(data[1]), 0x0d);
+    x(0xfd);
+    for (int busy = 0; x(0xff) == 0x00 && busy < 100000; ++busy) {
     }
     CHECK_EQ(cmd(13, 0), 0x00);
-    CHECK_EQ(x(0xFF), devices::sd::kR2Error);
+    CHECK_EQ(x(0xff), devices::sd::kR2Error);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK(std::memcmp(g_disk[last], data[0], 512) == 0);
     CHECK_EQ(g_writes, 4u);
 }
@@ -851,17 +852,17 @@ void test_multi_block_write_past_28_bits() {
     devices::sd::sd_spi_emu_refresh_media();
     CHECK(init_card());
     uint8_t data[512];
-    std::memset(data, 0xA5, sizeof(data));
+    std::memset(data, 0xa5, sizeof(data));
     const uint32_t writes = g_writes;
     sel(true);
     CHECK_EQ(cmd(25, (1u << 28) - 1u), 0x00);
     multi_block(data);
-    CHECK_EQ(multi_block(data), 0x0D);
-    x(0xFD);
-    for (int busy = 0; x(0xFF) == 0x00 && busy < 100000; ++busy) {
+    CHECK_EQ(multi_block(data), 0x0d);
+    x(0xfd);
+    for (int busy = 0; x(0xff) == 0x00 && busy < 100000; ++busy) {
     }
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK(std::memcmp(g_disk[0], data, 512) != 0);
     CHECK_EQ(g_writes, writes);
     g_card_sectors = kDiskSectors;
@@ -920,8 +921,9 @@ void test_writer_lock_per_medium() {
     g_who         = SdOwner::ZController;
 }
 
-// Счётчик изменений носителя: запись машины и утилиты его сдвигают, запись
-// в участки образа BDI - нет; у другого носителя свой счётчик.
+// Счётчик изменений носителя: запись машины, FatFs платы и утилиты его
+// сдвигают, запись в участки образа BDI - нет; у другого носителя свой
+// счётчик.
 void test_changes_counter() {
     std::printf("test_sd_emu_changes_counter\n");
     fill_disk();
@@ -940,6 +942,8 @@ void test_changes_counter() {
     CHECK_EQ(st::storage_changes(Medium::Card), card + 1u);
     CHECK(st::storage_tool_write(Medium::Card, 62, sec));
     CHECK_EQ(st::storage_changes(Medium::Card), card + 2u);
+    CHECK(st::storage_write_board(63, sec));
+    CHECK_EQ(st::storage_changes(Medium::Card), card + 3u);
     CHECK_EQ(st::storage_changes(Medium::Usb), usb);
 }
 
@@ -954,7 +958,7 @@ void test_write_beyond_end_takes_no_lock() {
     sel(true);
     CHECK_EQ(cmd(24, kDiskSectors), devices::sd::kR1ParamErr);
     sel(false);
-    x(0xFF);
+    x(0xff);
     g_who = SdOwner::DivMmc;
     CHECK(init_card());
     CHECK_EQ(write_block(10, 0x55), 0x05);
@@ -986,6 +990,13 @@ void test_card_block_run16() {
     CHECK(devices::storage::storage_emulator_read(dm, 50, out));
     CHECK_EQ(g_reads - r0, 0u);
     CHECK(std::memcmp(out, g_disk[50], 512) == 0);
+    // Блок 0..15 - как любой другой: промах заказывает, повтор попадает.
+    CHECK(devices::storage::storage_emulator_read(dm, 2, out));
+    devices::storage::storage_prefetch_step();
+    r0 = g_reads;
+    CHECK(devices::storage::storage_emulator_read(dm, 3, out));
+    CHECK_EQ(g_reads - r0, 0u);
+    CHECK(std::memcmp(out, g_disk[3], 512) == 0);
 }
 
 // Запись оборвалась: что на носителе - неизвестно, блок с сектором
@@ -998,15 +1009,15 @@ void test_failed_write_drops_block() {
     CHECK(devices::storage::storage_emulator_read(dm, 300, out));
     devices::storage::storage_prefetch_step(); // блок 288..303 в кэше
     uint8_t blk[512];
-    std::memset(blk, 0x3C, sizeof(blk));
+    std::memset(blk, 0x3c, sizeof(blk));
     g_fail_write_lba     = 300;
     g_fail_write_partial = true;
     CHECK(!devices::storage::storage_write(dm, 300, blk));
-    g_fail_write_lba     = 0xFFFFFFFFu;
+    g_fail_write_lba     = 0xffffffffu;
     g_fail_write_partial = false;
     CHECK(devices::storage::storage_emulator_read(dm, 300, out));
     CHECK(std::memcmp(out, g_disk[300], 512) == 0);
-    CHECK_EQ(out[0], 0x3Cu);
+    CHECK_EQ(out[0], 0x3cu);
 
     // То же через путь платы (FatFs): запись платы и фоновое чтение.
     CHECK(devices::storage::storage_read_background(310, out));
@@ -1014,7 +1025,7 @@ void test_failed_write_drops_block() {
     g_fail_write_lba     = 310;
     g_fail_write_partial = true;
     CHECK(!devices::storage::storage_write_board(310, blk));
-    g_fail_write_lba     = 0xFFFFFFFFu;
+    g_fail_write_lba     = 0xffffffffu;
     g_fail_write_partial = false;
     CHECK(devices::storage::storage_read_background(310, out));
     CHECK(std::memcmp(out, g_disk[310], 512) == 0);
@@ -1098,7 +1109,7 @@ void test_yield_does_not_fill_block_twice() {
     std::printf("  sectors read from the medium for block 96..111: %u (want 17)\n", g_reads - reads0);
     CHECK_EQ(g_reads - reads0, 17u);
     uint8_t in[512];
-    std::memset(in, 0x5A, sizeof(in));
+    std::memset(in, 0x5a, sizeof(in));
     CHECK(devices::storage::storage_write(SdOwner::DivMmc, 98, in)); // правит одну копию
     // Следующие заказы вытесняют слоты по старшинству: правленая копия
     // уходит первой, если копий две.
@@ -1108,7 +1119,7 @@ void test_yield_does_not_fill_block_twice() {
     }
     CHECK(devices::storage::storage_emulator_read(SdOwner::DivMmc, 98, out));
     std::printf("  host read during the yield, then write: sector reads back %02X (want 5A)\n", out[0]);
-    CHECK_EQ(out[0], 0x5A);
+    CHECK_EQ(out[0], 0x5a);
 }
 
 // Носитель не принял сектор записи: отказ виден в строке sd: у стороны.
@@ -1117,10 +1128,10 @@ void test_write_failure_is_logged() {
     fresh_card();
     g_fail_write_lba = 600;
     write_block(600, 0x44);
-    g_fail_write_lba = 0xFFFFFFFFu;
+    g_fail_write_lba = 0xffffffffu;
     g_test_log[0]    = 0;
     devices::sd::sd_spi_log_stats();
-    const char* z = std::strstr(g_test_log, "zctrl cmd=");
+    const char* z = std::strstr(g_test_log, "sd: zctrl ");
     CHECK(z != nullptr);
     const char* w = z ? std::strstr(z, "wfail=") : nullptr;
     CHECK(w != nullptr && std::strtoul(w + 6, nullptr, 10) >= 1ul);
@@ -1162,18 +1173,18 @@ int read_first_byte(uint32_t lba) {
         sel(false);
         return -1;
     }
-    uint8_t t = 0xFF;
-    for (int polls = 0; polls < 0x4000 && t == 0xFF; ++polls)
-        t = x(0xFF);
-    if (t != 0xFE) {
+    uint8_t t = 0xff;
+    for (int polls = 0; polls < 0x4000 && t == 0xff; ++polls)
+        t = x(0xff);
+    if (t != 0xfe) {
         sel(false);
         return -1;
     }
-    const uint8_t first = x(0xFF);
+    const uint8_t first = x(0xff);
     for (int i = 1; i < 512 + 2; ++i)
-        x(0xFF);
+        x(0xff);
     sel(false);
-    x(0xFF);
+    x(0xff);
     return first;
 }
 
@@ -1200,12 +1211,12 @@ void test_media_swap_drops_slots() {
     sel(true);
     g_usb_present = false;
     for (int i = 0; i < 4; ++i)
-        x(0xFF);
+        x(0xff);
     for (uint32_t s = 0; s < 32; ++s)
         std::memset(g_usb_disk[s], 0x22, 512);
     g_usb_present = true;
     for (int i = 0; i < 4; ++i)
-        x(0xFF);
+        x(0xff);
     sel(false);
     // До новой инициализации чтение и запись сектора - idle и недопустимая
     // команда, как у настоящей карты; запись на носитель не уходит.
@@ -1214,7 +1225,7 @@ void test_media_swap_drops_slots() {
     CHECK_EQ(cmd(17, 10), 0x05u);
     CHECK_EQ(cmd(24, 20), 0x05u);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK_EQ(g_writes, writes);
     CHECK(init_card());
     CHECK_EQ(read_first_byte(10), 0x22);
@@ -1269,7 +1280,7 @@ void test_card_pending() {
     for (int i = 0; i < 4; ++i)
         devices::sd::sd_spi_task();
     sel(true);
-    CHECK_EQ(cmd(0, 0), 0xFF);
+    CHECK_EQ(cmd(0, 0), 0xff);
     sel(false);
 
     g_card_pending = true;
@@ -1308,10 +1319,10 @@ void test_card_swapped_same_size() {
     for (int i = 0; i < 4; ++i)
         devices::sd::sd_spi_task();
     sel(true);
-    x(0xFF); // такт хоста принимает смену
+    x(0xff); // такт хоста принимает смену
     CHECK_EQ(cmd(17, 10), 0x05u);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK(init_card());
     CHECK_EQ(read_first_byte(10), 0x44);
     CHECK(old_byte != 0x44);
@@ -1325,13 +1336,13 @@ void test_card_swapped_same_size() {
 void build_fat12_on_card() {
     std::memset(g_disk, 0, 128 * 512);
     uint8_t* b           = g_disk[0];
-    const uint8_t boot[] = {0xEB, 0x3C, 0x90, 'M', 'S', 'D', 'O', 'S', '5', '.', '0', 0x00, 0x02, 1, 1, 0, 1, 16, 0, 128, 0, 0xF8, 1, 0};
+    const uint8_t boot[] = {0xeb, 0x3c, 0x90, 'M', 'S', 'D', 'O', 'S', '5', '.', '0', 0x00, 0x02, 1, 1, 0, 1, 16, 0, 128, 0, 0xf8, 1, 0};
     std::memcpy(b, boot, sizeof(boot));
     b[0x26] = 0x29;
     std::memcpy(b + 0x36, "FAT12   ", 8);
     b[510]              = 0x55;
-    b[511]              = 0xAA;
-    const uint8_t fat[] = {0xF8, 0xFF, 0xFF, 0xFF, 0x0F}; // кластер 2 - конец цепочки
+    b[511]              = 0xaa;
+    const uint8_t fat[] = {0xf8, 0xff, 0xff, 0xff, 0x0f}; // кластер 2 - конец цепочки
     std::memcpy(g_disk[1], fat, sizeof(fat));
     uint8_t* e = g_disk[2];
     std::memcpy(e, "TEST    TXT", 11);
@@ -1437,16 +1448,16 @@ uint8_t zin(uint8_t port) {
 
 void zrelease() {
     zout(g_host.ctrl, g_host.desel);
-    zout(g_host.data, 0xFF);
+    zout(g_host.data, 0xff);
 }
 
 // sd_cmd: снять выбор, такт, выбрать, такт, шесть байт, до десяти IN.
 // CRC настоящий только у CMD0 и CMD8.
 bool zcmd(uint8_t c, uint32_t arg, uint8_t* r1) {
     zout(g_host.ctrl, g_host.desel);
-    zout(g_host.data, 0xFF);
+    zout(g_host.data, 0xff);
     zout(g_host.ctrl, g_host.sel);
-    zout(g_host.data, 0xFF);
+    zout(g_host.data, 0xff);
     zout(g_host.data, static_cast<uint8_t>(0x40 | c));
     for (int sh = 24; sh >= 0; sh -= 8)
         zout(g_host.data, static_cast<uint8_t>(arg >> sh));
@@ -1461,13 +1472,13 @@ bool zcmd(uint8_t c, uint32_t arg, uint8_t* r1) {
 bool zinit() {
     zout(g_host.ctrl, g_host.desel);
     for (int i = 0; i < 500; ++i)
-        zout(g_host.data, 0xFF);
-    uint8_t r = 0xFF;
+        zout(g_host.data, 0xff);
+    uint8_t r = 0xff;
     if (!zcmd(0, 0, &r) || r != 0x01) return false;
-    if (!zcmd(8, 0x1AA, &r) || r != 0x01) return false;
+    if (!zcmd(8, 0x1aa, &r) || r != 0x01) return false;
     zin(g_host.data);
     zin(g_host.data);
-    if (zin(g_host.data) != 0x01 || zin(g_host.data) != 0xAA) return false;
+    if (zin(g_host.data) != 0x01 || zin(g_host.data) != 0xaa) return false;
     for (int i = 0; i < 100; ++i) {
         if (!zcmd(55, 0, &r) || !zcmd(41, 0x40000000u, &r)) return false;
         if (r == 0) break;
@@ -1485,13 +1496,13 @@ bool zinit() {
 bool ztoken() {
     for (int i = 0; i < 0x4000; ++i) {
         const uint8_t t = zin(g_host.data);
-        if (t != 0xFF) return t == 0xFE;
+        if (t != 0xff) return t == 0xfe;
     }
     return false;
 }
 
 bool zread_sector(uint32_t lba, uint8_t* out) {
-    uint8_t r = 0xFF;
+    uint8_t r = 0xff;
     if (!zcmd(17, lba, &r) || r != 0 || !ztoken()) {
         zrelease();
         return false;
@@ -1507,7 +1518,7 @@ bool zread_sector(uint32_t lba, uint8_t* out) {
 // CMD18 на count секторов, каждый сверяется с носителем; CMD12, ожидание
 // 0xFF, отпуск шины.
 uint32_t zread_multi_bad(uint32_t lba, uint32_t count) {
-    uint8_t r = 0xFF;
+    uint8_t r = 0xff;
     if (!zcmd(18, lba, &r) || r != 0) {
         zrelease();
         return count;
@@ -1526,7 +1537,7 @@ uint32_t zread_multi_bad(uint32_t lba, uint32_t count) {
         if (std::memcmp(buf, g_disk[lba + s], 512) != 0) ++bad;
     }
     zcmd(12, 0, &r);
-    for (int i = 0; i < 0x4000 && zin(g_host.data) != 0xFF; ++i) {
+    for (int i = 0; i < 0x4000 && zin(g_host.data) != 0xff; ++i) {
     }
     zrelease();
     return bad;
@@ -1536,7 +1547,7 @@ uint32_t zread_multi_bad(uint32_t lba, uint32_t count) {
 // записью ячейки: в ячейке остаётся ответ последнего обмена, а не
 // более ранний ответ вытесненного.
 void hook_zc_write_ff() {
-    zout(kZcData, 0xFF);
+    zout(kZcData, 0xff);
 }
 
 void test_zcontroller_latch_not_overwritten() {
@@ -1545,7 +1556,7 @@ void test_zcontroller_latch_not_overwritten() {
     devices::sd::sd_spi_emu_init();
     devices::zcontroller::zcontroller_init();
     CHECK(zinit());
-    uint8_t r = 0xFF;
+    uint8_t r = 0xff;
     CHECK(zcmd(17, 1200, &r));
     CHECK_EQ(r, 0x00);
     CHECK(ztoken());
@@ -1562,7 +1573,7 @@ void test_zcontroller_latch_not_overwritten() {
 
 // То же у DivMMC: своя копия защёлки на 0xEB, основной путь esxDOS.
 void hook_divmmc_write_ff() {
-    zout(devices::divmmc_card::kPortData, 0xFF);
+    zout(devices::divmmc_card::kPortData, 0xff);
 }
 
 void test_divmmc_latch_not_overwritten() {
@@ -1571,9 +1582,9 @@ void test_divmmc_latch_not_overwritten() {
     devices::sd::sd_spi_emu_init();
     devices::divmmc_card::divmmc_card_init(true, false);
     constexpr uint8_t kData = devices::divmmc_card::kPortData;
-    g_host                  = HostPorts{kData, devices::divmmc_card::kPortCtrl, 0xFE, 0xFF};
+    g_host                  = HostPorts{kData, devices::divmmc_card::kPortCtrl, 0xfe, 0xff};
     CHECK(zinit());
-    uint8_t r = 0xFF;
+    uint8_t r = 0xff;
     CHECK(zcmd(17, 1300, &r));
     CHECK_EQ(r, 0x00);
     CHECK(ztoken());
@@ -1637,27 +1648,27 @@ void test_zcontroller_ports() {
     // после CRC (первый отдаёт итог обмена CRC), занятость идёт холостыми
     // обменами чтения порта.
     const uint32_t writes0 = g_writes;
-    uint8_t r              = 0xFF;
+    uint8_t r              = 0xff;
     CHECK(zcmd(24, 3100, &r));
     CHECK_EQ(r, 0x00);
-    zout(kZcData, 0xFF);
-    zout(kZcData, 0xFE);
+    zout(kZcData, 0xff);
+    zout(kZcData, 0xfe);
     for (int i = 0; i < 512; ++i)
-        zout(kZcData, static_cast<uint8_t>(0xA0 + (i & 0x0F)));
-    zout(kZcData, 0xFF);
-    zout(kZcData, 0xFF);
+        zout(kZcData, static_cast<uint8_t>(0xa0 + (i & 0x0f)));
+    zout(kZcData, 0xff);
+    zout(kZcData, 0xff);
     const uint8_t first = zin(kZcData);
     const uint8_t resp  = zin(kZcData);
     std::printf("  write through the latch: after CRC 0x%02X, then 0x%02X\n", first, resp);
-    CHECK_EQ(first, 0xFF);
-    CHECK_EQ(resp & 0x1F, 0x05);
+    CHECK_EQ(first, 0xff);
+    CHECK_EQ(resp & 0x1f, 0x05);
     int busy = 0;
     while (zin(kZcData) == 0x00 && busy < 100000)
         ++busy;
     zrelease();
     CHECK_EQ(g_writes, writes0 + 1u);
-    CHECK_EQ(g_disk[3100][0], 0xA0u);
-    CHECK_EQ(g_disk[3100][511], 0xAFu);
+    CHECK_EQ(g_disk[3100][0], 0xa0u);
+    CHECK_EQ(g_disk[3100][511], 0xafu);
     CHECK(zread_sector(3100, buf));
     CHECK(std::memcmp(buf, g_disk[3100], 512) == 0);
 }
@@ -1670,37 +1681,37 @@ void test_divmmc_two_cards() {
     fill_disk();
     g_usb_present = true;
     for (uint32_t i = 0; i < 512; ++i)
-        g_usb_disk[1000][i] = static_cast<uint8_t>(0xC0u ^ i);
+        g_usb_disk[1000][i] = static_cast<uint8_t>(0xc0u ^ i);
     devices::storage::storage_set_emulator_medium(SdOwner::DivMmc2, devices::hal::Medium::Usb);
     devices::storage::storage_init();
     devices::sd::sd_spi_emu_init();
     devices::divmmc_card::divmmc_card_init(true, true);
     constexpr uint8_t kData = devices::divmmc_card::kPortData;
     constexpr uint8_t kCtrl = devices::divmmc_card::kPortCtrl;
-    CHECK_EQ(g_port_rd[kData], 0xFFu);
+    CHECK_EQ(g_port_rd[kData], 0xffu);
 
     uint8_t buf[512];
-    g_host = HostPorts{kData, kCtrl, 0xFE, 0xFF};
+    g_host = HostPorts{kData, kCtrl, 0xfe, 0xff};
     CHECK(zinit());
     CHECK(zread_sector(1000, buf));
     CHECK(std::memcmp(buf, g_disk[1000], 512) == 0);
 
-    g_host = HostPorts{kData, kCtrl, 0xFD, 0xFF};
+    g_host = HostPorts{kData, kCtrl, 0xfd, 0xff};
     CHECK(zinit());
     CHECK(zread_sector(1000, buf));
     CHECK(std::memcmp(buf, g_usb_disk[1000], 512) == 0);
 
-    g_host = HostPorts{kData, kCtrl, 0xFC, 0xFF};
+    g_host = HostPorts{kData, kCtrl, 0xfc, 0xff};
     CHECK(zread_sector(1001, buf));
     CHECK(std::memcmp(buf, g_disk[1001], 512) == 0);
 
     // Вторая выключена: на её выборе машина видит 0xFF, первая работает.
     devices::sd::sd_spi_emu_init();
     devices::divmmc_card::divmmc_card_init(true, false);
-    g_host = HostPorts{kData, kCtrl, 0xFD, 0xFF};
+    g_host = HostPorts{kData, kCtrl, 0xfd, 0xff};
     CHECK(!zinit());
-    CHECK_EQ(g_port_rd[kData], 0xFFu);
-    g_host = HostPorts{kData, kCtrl, 0xFE, 0xFF};
+    CHECK_EQ(g_port_rd[kData], 0xffu);
+    g_host = HostPorts{kData, kCtrl, 0xfe, 0xff};
     CHECK(zinit());
     CHECK(zread_sector(1002, buf));
     CHECK(std::memcmp(buf, g_disk[1002], 512) == 0);
@@ -1713,12 +1724,12 @@ void test_divmmc_two_cards() {
 // посреди такта. Изображается крюком в часах - эмулятор спрашивает их
 // внутри разбора команды, и вложенный такт приходит ровно туда, куда на
 // плате приходит вытеснение.
-uint8_t g_nested_rx     = 0xFF;
+uint8_t g_nested_rx     = 0xff;
 uint32_t g_nested_calls = 0;
 
 void hook_nested_byte() {
     ++g_nested_calls;
-    g_nested_rx = devices::sd::sd_spi_byte(g_who, 0xFF);
+    g_nested_rx = devices::sd::sd_spi_byte(g_who, 0xff);
 }
 
 void test_reentrant_step() {
@@ -1729,8 +1740,8 @@ void test_reentrant_step() {
 
     // Шестой байт CMD17 доводит команду до ответа, а разбор спрашивает
     // часы: там и вклинивается чужой такт.
-    x(0xFF);
-    uint8_t f[6] = {0x40 | 17, 0, 0, 0x02, 0xBC, 0};
+    x(0xff);
+    uint8_t f[6] = {0x40 | 17, 0, 0, 0x02, 0xbc, 0};
     f[5]         = devices::sd::crc7(f, 5);
     for (int i = 0; i < 5; ++i)
         x(f[i]);
@@ -1743,18 +1754,18 @@ void test_reentrant_step() {
     // R1; вклинившемуся досталась защёлка - байт предыдущего обмена.
     // Фаза при этом цела: дальше идёт обычный токен и сектор, а не сдвиг.
     CHECK_EQ(r1, 0x00u);
-    CHECK_EQ(g_nested_rx, 0xFFu);
-    uint8_t t = 0xFF;
+    CHECK_EQ(g_nested_rx, 0xffu);
+    uint8_t t = 0xff;
     for (int p = 0; p < 0x4000; ++p) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
     }
-    CHECK_EQ(t, 0xFE);
+    CHECK_EQ(t, 0xfe);
     uint8_t buf[512];
     for (int i = 0; i < 512; ++i)
-        buf[i] = x(0xFF);
-    x(0xFF);
-    x(0xFF);
+        buf[i] = x(0xff);
+    x(0xff);
+    x(0xff);
     CHECK(std::memcmp(buf, g_disk[700], 512) == 0);
     sel(false);
 }
@@ -1776,24 +1787,24 @@ void test_media_change_is_published() {
     g_mono_hook = hook_shrink_media;
     // Ответа нет и блока нет: обмен оборван целиком, а не отдан
     // наполовину с несходящимся CRC.
-    CHECK_EQ(cmd(9, 0), 0xFFu);
+    CHECK_EQ(cmd(9, 0), 0xffu);
     CHECK_EQ(g_card_sectors, 2048u);
-    uint8_t t = 0xFF;
+    uint8_t t = 0xff;
     for (int p = 0; p < 64; ++p) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
     }
-    CHECK_EQ(t, 0xFFu);
+    CHECK_EQ(t, 0xffu);
 
     // Карта как только что вставленная: готовность снята, хост проходит
     // CMD0 и ACMD41 заново и получает уже новую ёмкость.
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK(init_card());
     sel(true);
     CHECK_EQ(cmd(17, 3000), devices::sd::kR1ParamErr); // за концом сжавшейся карты
     sel(false);
-    x(0xFF);
+    x(0xff);
     g_card_sectors = kDiskSectors;
 }
 
@@ -1807,7 +1818,7 @@ void test_write_does_not_block_other_side() {
     // цикл не пускаем, заказ записи остаётся висеть.
     g_task_enabled = false;
     CHECK_EQ(send_block(400, 0x11), 0x05u);
-    CHECK_EQ(x(0xFF), 0x00u); // своя сторона занята, как настоящая карта
+    CHECK_EQ(x(0xff), 0x00u); // своя сторона занята, как настоящая карта
     sel(false);
 
     // DivMMC в это же время обязан принять команду и отдать сектор.
@@ -1816,21 +1827,21 @@ void test_write_does_not_block_other_side() {
     sel(true);
     CHECK_EQ(cmd(17, 800), 0x00u);
     g_task_enabled = true;
-    uint8_t t      = 0xFF;
+    uint8_t t      = 0xff;
     for (int p = 0; p < 0x4000; ++p) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
         devices::sd::sd_spi_task();
     }
-    CHECK_EQ(t, 0xFE);
+    CHECK_EQ(t, 0xfe);
     uint8_t buf[512];
     for (int i = 0; i < 512; ++i)
-        buf[i] = x(0xFF);
-    x(0xFF);
-    x(0xFF);
+        buf[i] = x(0xff);
+    x(0xff);
+    x(0xff);
     CHECK(std::memcmp(buf, g_disk[800], 512) == 0);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK(sector_filled(400, 0x11));
 }
 
@@ -1854,34 +1865,34 @@ void test_write_reposts_waiting_read() {
     g_who              = SdOwner::ZController;
     sel(true);
     CHECK_EQ(cmd(24, 900), 0x00u);
-    x(0xFF);
-    x(0xFE);
+    x(0xff);
+    x(0xfe);
     for (int i = 0; i < 512; ++i)
         x(0x77);
     x(0x00);
     x(0x00);
-    x(0xFF);
+    x(0xff);
     sel(false);
     g_who          = keep;
     g_task_enabled = true;
     devices::sd::sd_spi_task(); // запись легла, слот ждущего погашен
 
-    uint8_t t = 0xFF;
+    uint8_t t = 0xff;
     for (int p = 0; p < 0x4000; ++p) {
-        t = x(0xFF);
-        if (t != 0xFF) break;
+        t = x(0xff);
+        if (t != 0xff) break;
         devices::sd::sd_spi_task();
     }
-    CHECK_EQ(t, 0xFE);
+    CHECK_EQ(t, 0xfe);
     uint8_t buf[512];
     for (int i = 0; i < 512; ++i)
-        buf[i] = x(0xFF);
-    x(0xFF);
-    x(0xFF);
+        buf[i] = x(0xff);
+    x(0xff);
+    x(0xff);
     // Отдан уже записанный сектор: заказ переставлен, а не отдан старый.
     CHECK_EQ(buf[0], 0x77u);
     sel(false);
-    x(0xFF);
+    x(0xff);
 }
 
 // (ж) Носитель стороны: чтение и запись одного хозяина идут на один и тот
@@ -1896,27 +1907,27 @@ void test_medium_follows_owner() {
     devices::storage::storage_set_emulator_medium(zc, devices::hal::Medium::Usb);
 
     uint8_t blk[512];
-    std::memset(blk, 0xA5, sizeof blk);
+    std::memset(blk, 0xa5, sizeof blk);
     CHECK(devices::storage::storage_write(dm, 100, blk));
-    CHECK_EQ(g_disk[100][0], 0xA5u);
+    CHECK_EQ(g_disk[100][0], 0xa5u);
     CHECK_EQ(g_usb_disk[100][0], 0x00u);
 
-    std::memset(blk, 0x5A, sizeof blk);
+    std::memset(blk, 0x5a, sizeof blk);
     CHECK(devices::storage::storage_write(zc, 101, blk));
-    CHECK_EQ(g_usb_disk[101][0], 0x5Au);
-    CHECK(g_disk[101][0] != 0x5A);
+    CHECK_EQ(g_usb_disk[101][0], 0x5au);
+    CHECK(g_disk[101][0] != 0x5a);
 
     // Записанное перечитывается тем же хозяином и тем же значением.
     uint8_t out[512];
     CHECK(devices::storage::storage_emulator_read(dm, 100, out));
-    CHECK_EQ(out[0], 0xA5u);
+    CHECK_EQ(out[0], 0xa5u);
     CHECK(devices::storage::storage_emulator_read(zc, 101, out));
-    CHECK_EQ(out[0], 0x5Au);
+    CHECK_EQ(out[0], 0x5au);
 
     // Сектор с одним номером на двух носителях - разные данные: кэш не
     // обязан их путать.
     CHECK(devices::storage::storage_emulator_read(zc, 100, out));
-    CHECK(out[0] != 0xA5);
+    CHECK(out[0] != 0xa5);
     g_usb_present = false;
 }
 
@@ -1933,7 +1944,7 @@ bool g_r1_override        = false;
 int g_data_resp_fake      = -1;    // ответ на данные записи вместо эмулятора
 bool g_busy_stuck         = false; // после ответа на данные MISO в нуле до снятия CS
 bool g_busy_now           = false;
-uint8_t g_prev_mosi       = 0xFF;
+uint8_t g_prev_mosi       = 0xff;
 uint32_t g_line_ns        = 0;
 
 // Карта старше SDHC поверх эмулятора, который отвечает как SDHC. Кадры
@@ -1957,35 +1968,35 @@ int g_stream_pos        = 0;
 
 uint8_t old_card_byte(uint8_t out, bool* handled) {
     *handled = true;
-    if (g_frame_n < 0 && g_prev_mosi == 0xFF && (out & 0xC0) == 0x40) g_frame_n = 0;
+    if (g_frame_n < 0 && g_prev_mosi == 0xff && (out & 0xc0) == 0x40) g_frame_n = 0;
     if (g_frame_n >= 0) {
         g_prev_mosi          = out;
         g_frame[g_frame_n++] = out;
-        if (g_frame_n < 6) return 0xFF;
+        if (g_frame_n < 6) return 0xff;
         g_frame_n         = -1;
-        const uint8_t cmd = g_frame[0] & 0x3F;
+        const uint8_t cmd = g_frame[0] & 0x3f;
         uint32_t arg      = (uint32_t{g_frame[1]} << 24) | (uint32_t{g_frame[2]} << 16) | (uint32_t{g_frame[3]} << 8) | g_frame[4];
         g_seen_arg[cmd]   = arg;
         if (cmd == 6 && g_cmd6_fn >= 0) {
             // R1, токен, 64 байта состояния, CRC16.
             uint8_t* st = g_stream + 2;
             std::memset(g_stream, 0, sizeof(g_stream));
-            g_stream[1]      = 0xFE;
+            g_stream[1]      = 0xfe;
             st[16]           = static_cast<uint8_t>(g_cmd6_fn);
             const uint16_t c = devices::sd::crc16(st, 64);
             g_stream[66]     = static_cast<uint8_t>(c >> 8);
             g_stream[67]     = static_cast<uint8_t>(c);
             g_stream_n       = 68;
             g_stream_pos     = 0;
-            return 0xFF;
+            return 0xff;
         }
         if ((g_cmd10_fails && cmd == 10) || cmd == g_fail_cmd) {
             g_fake_r1 = 0x05;
-            return 0xFF;
+            return 0xff;
         }
         if (g_card_sdsc && cmd == 8) {
             g_fake_r1 = 0x05;
-            return 0xFF;
+            return 0xff;
         }
         if (g_card_sdsc && (cmd == 17 || cmd == 18 || cmd == 24 || cmd == 25)) arg /= 512u;
         if (g_card_sdsc && cmd == 58) g_ocr_stage = 1;
@@ -1993,7 +2004,7 @@ uint8_t old_card_byte(uint8_t out, bool* handled) {
         uint8_t f[6] = {g_frame[0], static_cast<uint8_t>(arg >> 24), static_cast<uint8_t>(arg >> 16), static_cast<uint8_t>(arg >> 8), static_cast<uint8_t>(arg),
                         0};
         f[5]         = devices::sd::crc7(f, 5);
-        uint8_t in   = 0xFF;
+        uint8_t in   = 0xff;
         for (int i = 0; i < 6; ++i) {
             in = devices::sd::sd_spi_byte(SdOwner::ZController, f[i]);
             devices::sd::sd_spi_task();
@@ -2028,7 +2039,7 @@ uint8_t line_byte_raw(uint8_t out) {
     g_line_ns      += static_cast<uint32_t>(8000000000ull / g_test_spi_hz);
     g_test_time_us += g_line_ns / 1000u;
     g_line_ns      %= 1000u;
-    if (g_card_silent) return 0xFF;
+    if (g_card_silent) return 0xff;
     if (g_busy_now) return 0x00;
     if (g_card_sdsc || g_cmd10_fails || g_fail_cmd >= 0 || g_cmd8_bad_echo || g_cmd6_fn >= 0) {
         bool handled    = false;
@@ -2039,7 +2050,7 @@ uint8_t line_byte_raw(uint8_t out) {
         devices::sd::sd_spi_task();
         return old_card_fix(in);
     }
-    if (g_stuck_idle && g_prev_mosi == 0xFF && (out == (0x40 | 17) || out == (0x40 | 41) || out == (0x40 | 1))) {
+    if (g_stuck_idle && g_prev_mosi == 0xff && (out == (0x40 | 17) || out == (0x40 | 41) || out == (0x40 | 1))) {
         g_r1_override = true;
     }
     g_prev_mosi = out;
@@ -2050,7 +2061,7 @@ uint8_t line_byte_raw(uint8_t out) {
         in            = 0x01;
     }
     // Ответ на данные записи: младшие пять бит 0x05, у R1 таких в этом пути нет.
-    if (in != 0xFF && (in & 0x1F) == 0x05) {
+    if (in != 0xff && (in & 0x1f) == 0x05) {
         if (g_data_resp_fake >= 0) {
             in               = static_cast<uint8_t>(g_data_resp_fake);
             g_data_resp_fake = -1;
@@ -2088,7 +2099,7 @@ uint8_t line_byte(uint8_t out) {
 
 unsigned long log_num(const char* key) {
     const char* p = std::strstr(g_test_log, key);
-    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xFFFFFFFFul;
+    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xfffffffful;
 }
 
 // Счётчики драйвера - из его же строки "sd: носитель".
@@ -2169,13 +2180,13 @@ void test_card_driver() {
     CHECK_EQ(bad, 0u);
     uint8_t w[512];
     for (uint32_t i = 0; i < 512; ++i)
-        w[i] = static_cast<uint8_t>(i ^ 0x5A);
+        w[i] = static_cast<uint8_t>(i ^ 0x5a);
     CHECK(devices::sd::sd_card_write_sector(77, w));
     CHECK(std::memcmp(g_disk[77], w, 512) == 0);
     // За блоком - его CRC16, не пустышка: карта с включённой CRC проверяет.
     {
         uint8_t tail[2 + 512 + 2];
-        tail[0] = 0xFE;
+        tail[0] = 0xfe;
         std::memcpy(tail + 1, w, 512);
         const uint16_t crc = devices::sd::crc16(w, 512);
         tail[513]          = static_cast<uint8_t>(crc >> 8);
@@ -2219,7 +2230,7 @@ void test_card_driver() {
     CHECK(!ok);
     const uint32_t dt2 = timed_read(90, &ok);
     CHECK(!ok);
-    g_fail_read_lba    = 0xFFFFFFFFu;
+    g_fail_read_lba    = 0xffffffffu;
     const uint32_t dt3 = timed_read(91, &ok);
     CHECK(!ok);
     CHECK(!devices::sd::sd_card_write_sector(92, w));
@@ -2290,7 +2301,7 @@ void test_card_driver() {
     const uint32_t svc_t0 = g_test_time_us;
     CHECK(!card_read_ok(93));
     const uint32_t svc_us = g_test_time_us - svc_t0;
-    g_fail_read_lba       = 0xFFFFFFFFu;
+    g_fail_read_lba       = 0xffffffffu;
     devices::sd::sd_card_set_wait_service(nullptr, nullptr);
     std::printf("  service while waiting: %u calls in %u us, nested reads that went through %u\n", g_service_calls, svc_us, g_service_nested_ok);
     CHECK_EQ(g_service_nested_ok, 0ul);
@@ -2307,14 +2318,14 @@ struct WriteStats {
 
 unsigned long num_in(const char* text, const char* key) {
     const char* p = std::strstr(text, key);
-    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xFFFFFFFFul;
+    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xfffffffful;
 }
 
 WriteStats write_stats() {
     g_test_log[0] = 0;
     devices::sd::sd_card_log_health();
     const char* w = std::strstr(g_test_log, "sector write:");
-    WriteStats s{0xFFFFFFFFul, 0xFFFFFFFFul, 0xFFFFFFFFul, 0xFFFFFFFFul};
+    WriteStats s{0xfffffffful, 0xfffffffful, 0xfffffffful, 0xfffffffful};
     if (w == nullptr) return s;
     s.r1     = num_in(w, "write r1 ");
     s.data   = num_in(w, ", data ");
@@ -2334,7 +2345,7 @@ void test_card_write_failures() {
     CHECK(devices::sd::sd_card_init());
     uint8_t w[512];
     for (uint32_t i = 0; i < 512; ++i)
-        w[i] = static_cast<uint8_t>(i ^ 0xA5);
+        w[i] = static_cast<uint8_t>(i ^ 0xa5);
     const WriteStats s0 = write_stats();
 
     g_fail_cmd = 24;
@@ -2344,7 +2355,7 @@ void test_card_write_failures() {
     CHECK_EQ(s1.r1 - s0.r1, 1ul);
     CHECK(card_read_ok(151));
 
-    g_data_resp_fake = 0x0B; // CRC не сошёлся
+    g_data_resp_fake = 0x0b; // CRC не сошёлся
     CHECK(!devices::sd::sd_card_write_sector(152, w));
     CHECK_EQ(g_data_resp_fake, -1);
     const WriteStats s2 = write_stats();
@@ -2373,10 +2384,10 @@ void test_card_high_speed() {
     devices::sd::sd_spi_emu_init();
     CHECK(devices::sd::sd_card_init());
 
-    g_cmd6_fn     = 0x0F;
+    g_cmd6_fn     = 0x0f;
     g_seen_arg[6] = 0;
     CHECK_EQ(devices::sd::sd_card_set_speed(37500000u), 25000000u);
-    CHECK_EQ(g_seen_arg[6], 0x80FFFFF1u);
+    CHECK_EQ(g_seen_arg[6], 0x80fffff1u);
     CHECK_EQ(g_test_spi_hz, 25000000u);
 
     g_cmd6_fn = 0x01;
@@ -2388,9 +2399,9 @@ void test_card_high_speed() {
     g_seen_arg[6]   = 0;
     g_fail_read_lba = 1500;
     CHECK(!card_read_ok(1500));
-    g_fail_read_lba = 0xFFFFFFFFu;
+    g_fail_read_lba = 0xffffffffu;
     std::printf("  after reinit: CMD6 arg %08X, SCK %u Hz\n", g_seen_arg[6], g_test_spi_hz);
-    CHECK_EQ(g_seen_arg[6], 0x80FFFFF1u);
+    CHECK_EQ(g_seen_arg[6], 0x80fffff1u);
     CHECK_EQ(g_test_spi_hz, 37500000u);
     g_test_time_us += 2000000u;
     CHECK(card_read_ok(402));
@@ -2457,16 +2468,16 @@ void test_card_test_layout() {
     g_disk[0][446 + 13] = 4000 >> 8;
     uint8_t* const b    = g_disk[64];
     std::memset(b, 0, 512);
-    const uint8_t bpb[] = {0xEB, 0x3C, 0x90, 'M', 'S', 'D', 'O', 'S', '5', '.', '0', 0x00, 0x02, 1, 1, 0, 2, 0x00, 0x02, 4000 & 0xff, 4000 >> 8, 0xF8, 12, 0};
+    const uint8_t bpb[] = {0xeb, 0x3c, 0x90, 'M', 'S', 'D', 'O', 'S', '5', '.', '0', 0x00, 0x02, 1, 1, 0, 2, 0x00, 0x02, 4000 & 0xff, 4000 >> 8, 0xf8, 12, 0};
     std::memcpy(b, bpb, sizeof(bpb));
     std::memset(g_disk[65], 0, 512);
-    g_disk[65][0] = 0xF8;
-    g_disk[65][1] = g_disk[65][2] = 0xFF;
+    g_disk[65][0] = 0xf8;
+    g_disk[65][1] = g_disk[65][2] = 0xff;
     std::memset(g_disk[89], 0, 512);
     std::memcpy(g_disk[89], "README  TXT", 11);
     for (const uint32_t s : {0u, 64u}) {
         g_disk[s][510] = 0x55;
-        g_disk[s][511] = 0xAA;
+        g_disk[s][511] = 0xaa;
     }
     devices::sd::sd_spi_emu_init();
     static FATFS fs;
@@ -2506,7 +2517,7 @@ uint32_t devices::hal::spi_set_hz(uint32_t hz) {
 }
 
 void devices::hal::spi_select(bool on) {
-    wire(on ? 0x5E : 0x5D);
+    wire(on ? 0x5e : 0x5d);
     if (!on) g_busy_now = false;
     devices::sd::sd_spi_select(SdOwner::ZController, on);
 }
@@ -2552,7 +2563,7 @@ void test_card_old_kinds() {
     CHECK_EQ(g_seen_arg[18], 200u * 512u);
     CHECK(std::memcmp(run, g_disk[200], sizeof(run)) == 0);
     uint8_t w[512];
-    std::memset(w, 0x6B, sizeof(w));
+    std::memset(w, 0x6b, sizeof(w));
     CHECK(devices::sd::sd_card_write_sector(50, w));
     CHECK_EQ(g_seen_arg[24], 50u * 512u);
     CHECK(std::memcmp(g_disk[50], w, 512) == 0);
@@ -2567,8 +2578,8 @@ void test_sectors_from_csd() {
     // (32 ГБ, обычная SDHC-карта).
     csd[0] = 0x40; // structure = 1
     csd[7] = 0x00;
-    csd[8] = 0xF3;
-    csd[9] = 0xBF;
+    csd[8] = 0xf3;
+    csd[9] = 0xbf;
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 63897600u);
 
     // CSD v1: read_bl_len = 9 (512 Б), c_size = 3751, c_size_mult = 5.
@@ -2584,20 +2595,20 @@ void test_sectors_from_csd() {
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 480256u);
 
     // read_bl_len = 10 (1024 Б) - те же поля дают вдвое больше секторов.
-    csd[5] = 0x0A;
+    csd[5] = 0x0a;
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 960512u);
 
     // read_bl_len вне 9..11 - поля несогласованы, размер не определить.
     csd[5] = 0x08;
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 0u);
-    csd[5] = 0x0C;
+    csd[5] = 0x0c;
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 0u);
 
     // Неизвестная версия CSD - ноль, а не догадка.
     csd[5] = 0x09;
     csd[0] = 0x80; // structure = 2
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 0u);
-    csd[0] = 0xC0; // structure = 3
+    csd[0] = 0xc0; // structure = 3
     CHECK_EQ(devices::sd::sectors_from_csd(csd), 0u);
 }
 
@@ -2626,10 +2637,10 @@ void test_card_edges() {
     // такта данных.
     sel(true);
     CHECK_EQ(cmd(17, kDiskSectors), 0x40u);
-    CHECK_EQ(x(0xFF), 0xFFu);
-    CHECK_EQ(x(0xFF), 0xFFu);
+    CHECK_EQ(x(0xff), 0xffu);
+    CHECK_EQ(x(0xff), 0xffu);
     sel(false);
-    x(0xFF);
+    x(0xff);
 
     // Автомат после отказа жив: следующее обычное чтение проходит.
     CHECK(read_matches("after the failure by number", 500));
@@ -2656,7 +2667,7 @@ void test_card_edges() {
     CHECK_EQ(cmd(17, 0x10000000u), 0x40u);
     CHECK_EQ(cmd(24, 0x10000000u), 0x40u);
     sel(false);
-    x(0xFF);
+    x(0xff);
     CHECK_EQ(g_reads, reads_ceiling);
     g_card_sectors = kDiskSectors;
     devices::sd::sd_spi_emu_refresh_media();
@@ -2670,9 +2681,9 @@ void test_card_edges() {
 // времени в след и в свёртку не идут - они зависят от прошлых тестов.
 
 uint8_t wait_token() {
-    uint8_t t = 0xFF;
-    for (int p = 0; p < 0x4000 && t == 0xFF; ++p)
-        t = x(0xFF);
+    uint8_t t = 0xff;
+    for (int p = 0; p < 0x4000 && t == 0xff; ++p)
+        t = x(0xff);
     return t;
 }
 
@@ -2682,24 +2693,24 @@ void clock_bytes(int n, uint8_t b) {
 }
 
 void wait_not_busy() {
-    for (int i = 0; x(0xFF) == 0x00 && i < 100000; ++i) {
+    for (int i = 0; x(0xff) == 0x00 && i < 100000; ++i) {
     }
 }
 
 // Блок записи: токен, данные, CRC, ответ на данные.
 void host_block(uint8_t token, uint8_t seed) {
-    x(0xFF);
+    x(0xff);
     x(token);
     for (int i = 0; i < 512; ++i)
         x(static_cast<uint8_t>(seed + i * 3));
-    clock_bytes(2, 0xFF);
-    x(0xFF);
+    clock_bytes(2, 0xff);
+    x(0xff);
 }
 
 // Число из строки журнала после ключа key; key не найден - 0xFFFFFFFF.
 unsigned long num_after(const char* text, const char* key) {
     const char* p = text != nullptr ? std::strstr(text, key) : nullptr;
-    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xFFFFFFFFul;
+    return p ? std::strtoul(p + std::strlen(key), nullptr, 10) : 0xfffffffful;
 }
 
 // Свёртка строк следа без отметки времени ("  N ms ").
@@ -2723,7 +2734,7 @@ void test_emu_wire_golden() {
     g_who         = SdOwner::DivMmc;
     g_test_log[0] = 0;
     devices::sd::sd_spi_log_stats();
-    const char* dm0           = std::strstr(g_test_log, "| divmmc");
+    const char* dm0           = std::strstr(g_test_log, "sd: divmmc ");
     const unsigned long cmds0 = num_after(dm0, "cmd=");
     const unsigned long rd0   = num_after(dm0, "rd=");
     const unsigned long wf0   = num_after(dm0, "wfail=");
@@ -2735,90 +2746,90 @@ void test_emu_wire_golden() {
     cmd(17, 5); // до инициализации
     cmd(24, 5);
     cmd(0, 0);
-    cmd(8, 0x1AA);
-    clock_bytes(4, 0xFF);
+    cmd(8, 0x1aa);
+    clock_bytes(4, 0xff);
     cmd(58, 0);
-    clock_bytes(4, 0xFF);
+    clock_bytes(4, 0xff);
     cmd(55, 0);
     cmd(41, 0x40000000u);
     cmd(58, 0);
-    clock_bytes(4, 0xFF);
+    clock_bytes(4, 0xff);
     cmd(9, 0);
     wait_token();
-    clock_bytes(18, 0xFF);
+    clock_bytes(18, 0xff);
     cmd(10, 0);
     wait_token();
-    clock_bytes(18, 0xFF);
+    clock_bytes(18, 0xff);
     cmd(13, 0);
-    clock_bytes(1, 0xFF);
+    clock_bytes(1, 0xff);
     cmd(16, 512);
     cmd(16, 1024);
     cmd(59, 0);
     cmd(5, 0);
     cmd(55, 0);
     cmd(13, 0); // ACMD13 разбирается как CMD13
-    clock_bytes(1, 0xFF);
+    clock_bytes(1, 0xff);
     cmd(17, kDiskSectors);
-    clock_bytes(2, 0xFF);
+    clock_bytes(2, 0xff);
     // Одиночные подряд: второй - из упреждения.
     for (uint32_t lba = 100; lba < 102; ++lba) {
         cmd(17, lba);
         wait_token();
-        clock_bytes(514, 0xFF);
+        clock_bytes(514, 0xff);
     }
     // Пачка: два блока целиком, CMD12 посреди третьего.
     cmd(18, 200);
     for (int b = 0; b < 2; ++b) {
         wait_token();
-        clock_bytes(514, 0xFF);
+        clock_bytes(514, 0xff);
     }
     wait_token();
-    clock_bytes(100, 0xFF);
+    clock_bytes(100, 0xff);
     cmd(12, 0);
-    clock_bytes(4, 0xFF);
+    clock_bytes(4, 0xff);
     // Запись одиночная и статус.
     cmd(24, 300);
-    host_block(0xFE, 0x10);
+    host_block(0xfe, 0x10);
     wait_not_busy();
     cmd(13, 0);
-    clock_bytes(1, 0xFF);
+    clock_bytes(1, 0xff);
     // Пачка записи, третий блок за концом носителя.
     cmd(25, kDiskSectors - 2u);
     for (uint8_t b = 0; b < 3; ++b) {
-        host_block(0xFC, static_cast<uint8_t>(0x40 + b));
+        host_block(0xfc, static_cast<uint8_t>(0x40 + b));
         wait_not_busy();
     }
-    x(0xFD);
+    x(0xfd);
     wait_not_busy();
     cmd(13, 0);
-    clock_bytes(1, 0xFF);
+    clock_bytes(1, 0xff);
     cmd(24, kDiskSectors);
     // Снятие выбора посреди чтения.
     cmd(17, 400);
     wait_token();
-    clock_bytes(10, 0xFF);
+    clock_bytes(10, 0xff);
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
     cmd(17, 401);
     wait_token();
-    clock_bytes(514, 0xFF);
+    clock_bytes(514, 0xff);
     // Повторный выбор под незаписанным блоком: занята, пока цикл стоит.
     g_task_enabled = false;
     cmd(24, 310);
-    host_block(0xFE, 0x5A);
+    host_block(0xfe, 0x5a);
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
-    clock_bytes(20, 0xFF);
+    clock_bytes(20, 0xff);
     g_task_enabled = true;
     wait_not_busy();
     // Застревание: после CMD24 байты без токена.
     cmd(24, 320);
     clock_bytes(4200, 0x00);
-    x(0xFD);
+    x(0xfd);
     sel(false);
-    x(0xFF);
+    x(0xff);
     // Смена носителя: ёмкость меньше, карта снова не готова.
     g_card_sectors = 2048;
     devices::sd::sd_spi_task();
@@ -2829,11 +2840,11 @@ void test_emu_wire_golden() {
     cmd(41, 0x40000000u);
     cmd(9, 0);
     wait_token();
-    clock_bytes(18, 0xFF);
+    clock_bytes(18, 0xff);
     cmd(17, 3000);
-    clock_bytes(2, 0xFF);
+    clock_bytes(2, 0xff);
     sel(false);
-    x(0xFF);
+    x(0xff);
     // Вторая сторона: свой автомат с нуля, писатель носителя - первая.
     g_who = SdOwner::ZController;
     sel(true);
@@ -2843,11 +2854,11 @@ void test_emu_wire_golden() {
     sel(true);
     cmd(18, 60);
     wait_token();
-    clock_bytes(514, 0xFF);
+    clock_bytes(514, 0xff);
     wait_token();
-    clock_bytes(50, 0xFF);
+    clock_bytes(50, 0xff);
     sel(false);
-    x(0xFF);
+    x(0xff);
     sel(true);
     cmd(24, 60);
     sel(false);
@@ -2857,17 +2868,17 @@ void test_emu_wire_golden() {
     g_who     = SdOwner::ZController;
 
     std::printf("  wire hash %08X, writes %u\n", g_wire, g_writes - writes0);
-    CHECK_EQ(g_wire, 0xDAFF5422u);
+    CHECK_EQ(g_wire, 0xdaff5422u);
     CHECK_EQ(g_writes - writes0, 4u);
 
     g_test_log[0] = 0;
     devices::sd::sd_spi_log_trace_if_new();
     const uint32_t th = trace_hash(g_test_log);
     std::printf("  trace hash %08X\n", th);
-    CHECK_EQ(th, 0x2EC7D63Cu);
+    CHECK_EQ(th, 0x2ec7d63cu);
     g_test_log[0] = 0;
     devices::sd::sd_spi_log_stats();
-    const char* dm = std::strstr(g_test_log, "| divmmc");
+    const char* dm = std::strstr(g_test_log, "sd: divmmc ");
     CHECK(dm != nullptr);
     if (dm != nullptr) {
         std::printf("  divmmc cmd +%lu rd +%lu wfail +%lu last %lu\n", num_after(dm, "cmd=") - cmds0, num_after(dm, "rd=") - rd0, num_after(dm, "wfail=") - wf0,
@@ -2907,7 +2918,7 @@ void test_card_driver_wire_golden() {
     static uint8_t run[16 * 512];
     CHECK(devices::sd::sd_card_read_run(64, 16, run));
     CHECK(std::memcmp(run, g_disk[64], sizeof(run)) == 0);
-    std::memset(buf, 0x3D, sizeof(buf));
+    std::memset(buf, 0x3d, sizeof(buf));
     CHECK(devices::sd::sd_card_write_sector(77, buf));
     CHECK(card_read_ok(77));
     g_corrupt_blocks = 1;
@@ -2922,7 +2933,7 @@ void test_card_driver_wire_golden() {
     g_fail_read_lba = 90;
     CHECK(!card_read_ok(90));
     CHECK(!devices::sd::sd_card_read_run(88, 4, run));
-    g_fail_read_lba  = 0xFFFFFFFFu;
+    g_fail_read_lba  = 0xffffffffu;
     g_test_time_us  += 2000000u;
     CHECK(card_read_ok(90));
 
@@ -2949,8 +2960,8 @@ void test_card_driver_wire_golden() {
 
     const uint32_t faults = devices::sd::sd_card_faults() - faults0;
     std::printf("  wire hash %08X, log hash %08X, faults +%u\n", g_wire, logs, faults);
-    CHECK_EQ(g_wire, 0x6BC06B51u);
-    CHECK_EQ(logs, 0x48F5FEC9u);
+    CHECK_EQ(g_wire, 0x6bc06b51u);
+    CHECK_EQ(logs, 0x48f5fec9u);
     CHECK_EQ(faults, 11u);
 }
 
@@ -3000,7 +3011,7 @@ void test_storage_cache_golden() {
         rd(devices::storage::storage_emulator_read(dm, lba, out));
     devices::storage::storage_prefetch_step();
     rd(devices::storage::storage_emulator_read(dm, 48, out));
-    // Флешка, блок 8: блок с базой ноль не заказывается.
+    // Флешка, блок 8: блок с базой ноль - как любой другой.
     rd(devices::storage::storage_emulator_read(zc, 3, out));
     devices::storage::storage_prefetch_step();
     rd(devices::storage::storage_emulator_read(zc, 4, out));
@@ -3015,7 +3026,7 @@ void test_storage_cache_golden() {
     devices::storage::storage_prefetch_step_board();
     rd(devices::storage::storage_read_background(501, out));
     uint8_t blk[512];
-    std::memset(blk, 0x6E, sizeof(blk));
+    std::memset(blk, 0x6e, sizeof(blk));
     CHECK(devices::storage::storage_write_board(502, blk));
     rd(devices::storage::storage_read_background(502, out));
     rd(devices::storage::storage_tool_read(devices::hal::Medium::Usb, 20, out));
@@ -3023,7 +3034,7 @@ void test_storage_cache_golden() {
     rd(devices::storage::storage_tool_read(devices::hal::Medium::Usb, 21, out));
     // Записанное отдаёт блок 16..23, а не прежние данные: у флешки теста
     // блок 8 секторов, и блок 8..15 сектор 21 не держит.
-    CHECK_EQ(out[0], 0x6Eu);
+    CHECK_EQ(out[0], 0x6eu);
     // Хвост: последний блок не целиком на носителе.
     g_card_sectors = 4090;
     rd(devices::storage::storage_emulator_read(dm, 4081, out));
@@ -3045,10 +3056,10 @@ void test_storage_cache_golden() {
     for (int i = 0; i < 9; ++i)
         std::printf(" %lu", s1.v[i] - s0.v[i]);
     std::printf("\n");
-    CHECK_EQ(h, 0x9DFA1FA6u);
-    CHECK_EQ(g_reads - r0, 76u);
+    CHECK_EQ(h, 0x9dfa1fa6u);
+    CHECK_EQ(g_reads - r0, 83u);
     // board, divmmc, zctrl (попадания/промахи); из блока, наполнено, заранее.
-    const unsigned long want[9] = {4, 3, 16, 5, 3, 4, 22, 5, 5};
+    const unsigned long want[9] = {4, 3, 16, 5, 4, 3, 23, 6, 6};
     for (int i = 0; i < 9; ++i)
         CHECK_EQ(s1.v[i] - s0.v[i], want[i]);
     g_usb_present = false;

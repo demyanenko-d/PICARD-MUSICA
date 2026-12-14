@@ -57,6 +57,18 @@ void fw_scr_fill(u8 n);
 /** Полуряды как есть с порта: 0 в бите - нажата. */
 extern u8 fw_kbd_matrix[8];
 
+/* Клавиша матрицы - полуряд и маска разряда; FW_KBD_DOWN(FW_KBD_Q) -
+   нажата сейчас. */
+#define FW_KBD_CS    0, 0x01
+#define FW_KBD_A     1, 0x01
+#define FW_KBD_Q     2, 0x01
+#define FW_KBD_P     5, 0x01
+#define FW_KBD_O     5, 0x02
+#define FW_KBD_SPACE 7, 0x01
+#define FW_KBD_SS    7, 0x02
+#define FW_KBD_DOWN(key)        FW_KBD_DOWN_(key)
+#define FW_KBD_DOWN_(row, mask) (!(fw_kbd_matrix[row] & (mask)))
+
 /** Взять код из кольца; 0 - нажатий не было. */
 u8 fw_kbd_get(void);
 
@@ -83,8 +95,20 @@ void fw_irq_stop(void);
     Работает при запрещённых прерываниях и обязан уложиться в кадр. */
 extern void (*fw_irq_hook)(void);
 
+/* Биты порта 0x7FFD: страница окна 0xC000, экран 7, ПЗУ 48К, защёлка до
+   сброса. То же в fw_ports.inc. */
+#define P7FFD_PAGE_MASK 0x07
+#define P7FFD_SCREEN7   0x08
+#define P7FFD_ROM48     0x10
+#define P7FFD_LOCK      0x20
+
 /** Кадров с fw_irq_init. */
 extern u16 fw_ticks;
+
+/* Срок t в кадрах наступил: разность с ним по модулю счётчика не
+   отрицательна. Срок ставится не дальше половины оборота счётчика. */
+#define TICKS_REACHED16(t)     ((u16)(fw_ticks - (t)) < 0x8000u)
+#define TICKS_REACHED8(now, t) ((u8)((now) - (t)) < 0x80u)
 
 /** Подождать n кадров. */
 void fw_wait_frames(u8 n);

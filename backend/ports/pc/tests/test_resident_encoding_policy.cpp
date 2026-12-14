@@ -18,11 +18,11 @@ void test_8bit_always_raw8_but_still_subject_to_decimation() {
 
     // 8-битные исходники всегда Raw8 (mode), но правило децимации (>1 МБ и
     // >20 кГц) применяется к любому сэмплу независимо от битности.
-    const auto huge = decide_resident_encoding(/*is16bit=*/false, /*length_samples=*/50'000'000, /*c5_speed=*/96000);
+    const auto huge = decide_resident_encoding(/*is16bit=*/false, /*length_samples=*/50'000'000, /*c5_speed=*/96000, /*allow_raw16=*/false);
     CHECK(huge.mode == ResidentEncoding::Raw8);
     CHECK(huge.decimate); // большой и высокочастотный 8-бит - тоже децимируется
 
-    const auto tiny = decide_resident_encoding(false, 10, 8363);
+    const auto tiny = decide_resident_encoding(false, 10, 8363, /*allow_raw16=*/false);
     CHECK(tiny.mode == ResidentEncoding::Raw8);
     CHECK(!tiny.decimate); // маленький - не подпадает под порог размера
 }
@@ -33,7 +33,7 @@ void test_16bit_below_size_threshold_not_decimated() {
     // DPCM8-размер = length_samples + чекпоинты*2. Берём заведомо меньше
     // 1 МБ даже с учётом чекпоинтов, на высокой частоте (>20 кГц), чтобы
     // изолированно проверить порог размера, а не частоты.
-    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/500'000, /*c5_speed=*/44100);
+    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/500'000, /*c5_speed=*/44100, /*allow_raw16=*/false);
     CHECK(decision.mode == ResidentEncoding::Dpcm8);
     CHECK(!decision.decimate);
 }
@@ -44,7 +44,7 @@ void test_16bit_above_size_threshold_but_low_rate_not_decimated() {
     // >1 МБ по размеру, но частота ниже порога (20 кГц) - низкочастотный
     // сэмпл класса Amiga; децимация нарочно не применяется (не срезать и без
     // того скудные верха).
-    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/2'000'000, /*c5_speed=*/8363);
+    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/2'000'000, /*c5_speed=*/8363, /*allow_raw16=*/false);
     CHECK(decision.mode == ResidentEncoding::Dpcm8);
     CHECK(!decision.decimate);
 }
@@ -54,7 +54,7 @@ void test_16bit_above_both_thresholds_decimated() {
 
     // >1 МБ по размеру и >20 кГц - оба условия выполнены, децимация должна
     // сработать.
-    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/2'000'000, /*c5_speed=*/44100);
+    const auto decision = decide_resident_encoding(/*is16bit=*/true, /*length_samples=*/2'000'000, /*c5_speed=*/44100, /*allow_raw16=*/false);
     CHECK(decision.mode == ResidentEncoding::Dpcm8);
     CHECK(decision.decimate);
 }
@@ -72,10 +72,10 @@ void test_16bit_size_threshold_boundary() {
     const uint32_t just_below = static_cast<uint32_t>(kThresholdBytes * 0.99);
     const uint32_t just_above = static_cast<uint32_t>(kThresholdBytes * 1.01);
 
-    const auto below = decide_resident_encoding(true, just_below, 44100);
+    const auto below = decide_resident_encoding(true, just_below, 44100, /*allow_raw16=*/false);
     CHECK(!below.decimate);
 
-    const auto above = decide_resident_encoding(true, just_above, 44100);
+    const auto above = decide_resident_encoding(true, just_above, 44100, /*allow_raw16=*/false);
     CHECK(above.decimate);
 }
 
@@ -110,8 +110,8 @@ void test_raw16_and_exact_size_boundaries() {
     const auto r8 = decide_resident_encoding(false, 50'000'000, 96000, /*allow_raw16=*/true);
     CHECK(r8.mode == ResidentEncoding::Raw8);
     CHECK(r8.decimate);
-    CHECK(!decide_resident_encoding(false, kForceDownsampleSizeThresholdBytes, 44100).decimate);
-    CHECK(decide_resident_encoding(false, kForceDownsampleSizeThresholdBytes + 1, 44100).decimate);
+    CHECK(!decide_resident_encoding(false, kForceDownsampleSizeThresholdBytes, 44100, /*allow_raw16=*/false).decimate);
+    CHECK(decide_resident_encoding(false, kForceDownsampleSizeThresholdBytes + 1, 44100, /*allow_raw16=*/false).decimate);
 }
 
 // resolve_sample_index: диапазоны keymap, note_offset с прижимом к 119,
@@ -134,29 +134,23 @@ void test_resolve_sample_index() {
     song.sample_count     = 2;
     song.instruments      = ins;
     song.instrument_count = 3;
-    uint16_t idx          = 0xFFFF;
+    uint16_t idx          = 0xffff;
     uint8_t note          = 0;
-    bool unmapped         = false;
-    CHECK(resolve_sample_index(song, 1, 39, &idx, &note, &unmapped));
+    CHECK(resolve_sample_index(song, 1, 39, &idx, &note) == SampleLookup::Found);
     CHECK_EQ(idx, static_cast<uint16_t>(0));
     CHECK_EQ(note, static_cast<uint8_t>(39));
-    CHECK(!unmapped);
-    CHECK(resolve_sample_index(song, 1, 40, &idx, &note));
+    CHECK(resolve_sample_index(song, 1, 40, &idx, &note) == SampleLookup::Found);
     CHECK_EQ(idx, static_cast<uint16_t>(1));
     CHECK_EQ(note, static_cast<uint8_t>(52));
-    CHECK(!resolve_sample_index(song, 1, 80, &idx, &note, &unmapped)); // kNoSample
-    CHECK(unmapped);
-    CHECK(!resolve_sample_index(song, 1, 100, &idx, &note, &unmapped)); // индекс 5 за песней
-    CHECK(!unmapped);
-    CHECK(!resolve_sample_index(song, 0, 40, &idx, &note, &unmapped));
-    CHECK(unmapped);
-    CHECK(!resolve_sample_index(song, 4, 40, &idx, &note, &unmapped));
-    CHECK(unmapped);
-    CHECK(resolve_sample_index(song, 2, 5, &idx, &note)); // последний из одинаковых
+    CHECK(resolve_sample_index(song, 1, 80, &idx, &note) == SampleLookup::Unmapped);    // kNoSample
+    CHECK(resolve_sample_index(song, 1, 100, &idx, &note) == SampleLookup::OutOfRange); // индекс 5 за песней
+    CHECK(resolve_sample_index(song, 0, 40, &idx, &note) == SampleLookup::Unmapped);
+    CHECK(resolve_sample_index(song, 4, 40, &idx, &note) == SampleLookup::Unmapped);
+    CHECK(resolve_sample_index(song, 2, 5, &idx, &note) == SampleLookup::Found); // последний из одинаковых
     CHECK_EQ(idx, static_cast<uint16_t>(1));
-    CHECK(resolve_sample_index(song, 2, 115, &idx, &note)); // 115 + 12 - прижим к 119
+    CHECK(resolve_sample_index(song, 2, 115, &idx, &note) == SampleLookup::Found); // 115 + 12 - прижим к 119
     CHECK_EQ(note, static_cast<uint8_t>(119));
-    CHECK(resolve_sample_index(song, 3, 60, &idx, &note));
+    CHECK(resolve_sample_index(song, 3, 60, &idx, &note) == SampleLookup::Found);
     CHECK_EQ(idx, static_cast<uint16_t>(1));
     CHECK_EQ(note, static_cast<uint8_t>(60));
 }

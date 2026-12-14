@@ -11,10 +11,13 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/sequencer/song_duration.h"
 #include "core/model/song.h"
 #include "core/io/byte_source.h"
 #include "core/memory/track_memory.h"
+
 #include "player/load/progressive_loader.h" // PlanArrays
 #include "player/load/sample_prefetch.h"
 
@@ -37,7 +40,7 @@ void session_loader_set_bank(const soundsinth::midi::bank::Bank* bank);
 // треку и на плате занимает секунды, а цикл Core1 всё это время не
 // крутится: эмулятор карты стоит, и заказ сектора от esxDOS ждёт конца.
 // Ставит сеанс машины; у ПК пусто.
-void session_loader_set_service(soundsinth::engine::ServiceFn fn, void* user);
+void session_loader_set_service(util::ServiceFn fn, void* user);
 
 inline constexpr uint8_t kLoaderCount = 5;
 

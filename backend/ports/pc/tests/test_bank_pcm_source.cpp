@@ -98,9 +98,9 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     static memory::PsramStore store_a;
     static memory::PsramStore store_b;
     memory::psram_create(store_a);
-    (void)memory::psram_freeze_pattern_zone(store_a); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store_a); // паттернов нет: блок трека - сэмплам
     memory::psram_create(store_b);
-    (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store_b); // паттернов нет: блок трека - сэмплам
 
     uint32_t checked = 0, with_checkpoints = 0;
     const uint32_t count = direct.header->sample_count;
@@ -112,9 +112,9 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
         feed.run_end = s.pcm_offset + s.pcm_packed_bytes;
 
         memory::psram_reset_track(store_a);
-        (void)memory::psram_freeze_pattern_zone(store_a); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(store_a); // паттернов нет: блок трека - сэмплам
         memory::psram_reset_track(store_b);
-        (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(store_b); // паттернов нет: блок трека - сэмплам
         uint16_t cp_a = memory::kPageChainEnd, cp_b = memory::kPageChainEnd;
         const uint16_t fa = midi::bank::bank_make_resident(direct, decode_table(direct), static_cast<uint16_t>(i), store_a, &cp_a);
         const uint16_t fb = midi::bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(i), store_b, &cp_b);
@@ -191,18 +191,18 @@ void test_bank_tables_only_from_file() {
     static memory::PsramStore store_a;
     static memory::PsramStore store_b;
     memory::psram_create(store_a);
-    (void)memory::psram_freeze_pattern_zone(store_a); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store_a); // паттернов нет: блок трека - сэмплам
     memory::psram_create(store_b);
-    (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store_b); // паттернов нет: блок трека - сэмплам
 
     uint32_t checked = 0;
     for (uint32_t i = 0; i < whole.header->sample_count; i += 53) {
         const midi::bank::BankSample& s = whole.samples[i];
         if (s.pcm_bytes == 0) continue;
         memory::psram_reset_track(store_a);
-        (void)memory::psram_freeze_pattern_zone(store_a); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(store_a); // паттернов нет: блок трека - сэмплам
         memory::psram_reset_track(store_b);
-        (void)memory::psram_freeze_pattern_zone(store_b); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(store_b); // паттернов нет: блок трека - сэмплам
         const uint16_t fa = midi::bank::bank_make_resident(whole, decode_table(whole), static_cast<uint16_t>(i), store_a, nullptr);
         const uint16_t fb = midi::bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store_b, nullptr);
         CHECK(fa != memory::kPageChainEnd);
@@ -245,13 +245,13 @@ void test_bank_checkpoints_match_sequential_decode(const char* bank_path) {
 
     static memory::PsramStore store;
     memory::psram_create(store);
-    (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
     uint32_t samples = 0, points = 0, bad_count = 0, bad_points = 0, failed = 0;
     for (uint32_t i = 0; i < head.sample_count; ++i) {
         const midi::bank::BankSample& s = sd.samples[i];
         if (s.resident_encoding != static_cast<uint8_t>(soundsinth::model::ResidentEncoding::Dpcm8)) continue;
         memory::psram_reset_track(store);
-        (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
         uint16_t cp_first    = memory::kPageChainEnd;
         const uint16_t first = midi::bank::bank_make_resident(sd, decode_table(sd), static_cast<uint16_t>(i), store, &cp_first);
         if (first == memory::kPageChainEnd) {
@@ -337,9 +337,9 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
 
     static memory::PsramStore store;
     memory::psram_create(store);
-    (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
     memory::psram_reset_track(store);
-    (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
     const uint32_t free_before = memory::psram_free_page_count(store);
     g_serve_calls              = 0;
     bool read_failed           = false;
@@ -353,7 +353,7 @@ void test_bank_pcm_source_read_failure(const char* bank_path) {
 
     // Исправный источник: причина не взводится.
     memory::psram_reset_track(store);
-    (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
     Feed ok{direct.pcm, direct.header->pcm_bytes, 0, 0};
     chunked.pcm_source = midi::bank::BankPcmSource{feed_read, &ok};
     CHECK(midi::bank::bank_make_resident(chunked, decode_table(chunked), static_cast<uint16_t>(idx), store, &cp, &read_failed) != memory::kPageChainEnd);
@@ -386,13 +386,13 @@ void test_bank_open_rejects_bad_header(const char* bank_path) {
         const bool ok   = midi::bank::bank_open(copy.data(), static_cast<uint32_t>(copy.size()), out, &err);
         return !ok && err != nullptr && !out.valid();
     };
-    CHECK(rejects([](midi::bank::BankHeader& h) { h.presets_offset = 0x7FFFFFF0u; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.presets_offset = 0x7ffffff0u; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.layers_offset = h.pcm_offset; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.instruments_offset = h.pcm_offset + 16u; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.samples_offset = h.pcm_offset - 4u; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.model_offset = h.pcm_offset - 4u; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.sample_count = 65535; }));
-    CHECK(rejects([](midi::bank::BankHeader& h) { h.keymap_count = 0xFFFFFFFFu; }));
+    CHECK(rejects([](midi::bank::BankHeader& h) { h.keymap_count = 0xffffffffu; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.pcm_offset = 40; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { h.magic ^= 1u; }));
     CHECK(rejects([](midi::bank::BankHeader& h) { ++h.version; }));

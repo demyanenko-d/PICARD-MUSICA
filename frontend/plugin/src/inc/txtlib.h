@@ -22,21 +22,14 @@ static inline uint8_t get_content_width(const wc_window_t *win) {
     return (w ? w : FS_SCREEN_COLS) - 4U;
 }
 
+// Макросы, а не static inline: SDCC выпускает тела static inline
+// отдельно, даже когда их никто не зовёт.
 /** Инициализировать буфер: записать ёмкость, len=0. Один раз на буфер. */
-static inline void buf_init(char *buf, uint8_t capacity) {
-    buf[0] = capacity;
-    buf[1] = 0;
-}
-
+#define buf_init(buf, capacity) ((buf)[0] = (capacity), (buf)[1] = 0)
 /** Очистить буфер: len=0, ёмкость не меняется. */
-static inline void buf_clear(char *buf) {
-    buf[1] = 0;
-}
-
+#define buf_clear(buf) ((buf)[1] = 0)
 /** Текущая длина буфера в символах. */
-static inline uint8_t buf_len(const char *buf) {
-    return buf[1];
-}
+#define buf_len(buf) ((uint8_t)(buf)[1])
 
 /**
  * Дописать строку с нулём в конце; не влезшее отбрасывается. Возвращает,

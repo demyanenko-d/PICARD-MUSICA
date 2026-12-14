@@ -10,14 +10,10 @@
 
 #include <cstdint>
 
+#include "core/chiptune/cmd_sink.h"
 #include "core/cpu/m68k.h"
 
 namespace soundsinth::chiptune {
-
-struct SndhSink {
-    void* self;
-    void (*write)(void* self, uint32_t sample, const uint8_t* bytes, uint32_t n);
-};
 
 class Sndh {
 public:
@@ -26,6 +22,7 @@ public:
     static constexpr uint32_t kLoad        = 0x40000; // адрес загрузки файла, как у psgplay
     static constexpr uint32_t kDefaultSecs = 180;
     static constexpr uint32_t kTextBytes   = 72;
+    static constexpr uint32_t kMaxSongs    = 32; // песен с длительностью в TIME и FRMS
 
     static bool sniff(const uint8_t* d, uint32_t size);
     // Байт ОЗУ машины под файл этой длины (от 1 МБ, не больше 4 МБ); 0 -
@@ -36,7 +33,7 @@ public:
     bool open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub = 0);
     // Кусок игры длиной в период PLAY (сам PLAY зовёт прерывание): записи
     // YM в sink; начальное состояние - в первом куске.
-    void frame(const SndhSink& sink);
+    void frame(const CmdSink& sink);
     uint32_t period_samples() const;
 
     uint32_t rate() const { return rate_; }
@@ -61,6 +58,9 @@ private:
         uint64_t next    = 0;   // срабатывание: такт 68000 * kMfpHz
         uint64_t step    = 0;   // единиц на отсчёт счётчика; 0 - стоит
         uint32_t channel = 0;   // канал MFP: A 13, B 8, C 5, D 4
+
+        // Перезагрузка счётчика: 0 в регистре данных - 256.
+        uint32_t reload() const { return data != 0 ? data : 256u; }
     };
 
     static uint8_t read8(void* self, uint32_t addr);
@@ -83,6 +83,12 @@ private:
     bool call(uint32_t addr, uint32_t budget);
     void play_timer(uint32_t which, uint32_t hz);
     void emit(uint8_t reg, uint8_t v);
+    void boot_tos(uint32_t ram_bytes, uint32_t size);
+    bool run_init();
+    void setup_play();
+    uint32_t gemdos(uint16_t fn, uint32_t args);
+    uint32_t bios(uint16_t fn, uint32_t args);
+    bool xbios(uint16_t fn, uint32_t args, uint16_t saved, uint32_t& d0);
     void ret_trap(uint32_t d0);
     void rte();
     void play_gate();
@@ -98,27 +104,41 @@ private:
     void dma_stop();
     void dma_active(bool on);
     uint64_t dma_deadline() const;
-    void dma_emit(uint8_t flags, int8_t l, int8_t r, uint64_t when);
+    void log_ste(uint8_t kind, int8_t l, int8_t r, uint8_t psg, uint64_t when);
+    void log_dma_sample(int8_t l, int8_t r, uint64_t when);
+    void log_lmc(int8_t l, int8_t r, uint64_t when);
     void microwire();
-    void microwire_said();
+    void microwire_logged();
 
     static constexpr uint32_t kMfpHz = 2457600;
 
     cpu::M68k cpu_;
-    const SndhSink* sink_ = nullptr;
-    uint8_t* ram_         = nullptr;
-    uint64_t base_        = 0;      // тактов до начала периода
-    uint32_t period_      = 160256; // тактов в куске (период PLAY)
-    uint32_t rate_        = 50;
-    uint32_t periods_     = 0;
-    uint32_t sub_ = 1, subs_ = 1, def_sub_ = 1;
-    uint32_t time_s_[32] = {}, frames_[32] = {};
+    const CmdSink* sink_        = nullptr;
+    uint8_t* ram_               = nullptr;
+    uint64_t base_              = 0;      // тактов до начала периода
+    uint32_t period_            = 160256; // тактов в куске (период PLAY)
+    uint32_t rate_              = 50;
+    uint32_t periods_           = 0;
+    uint32_t sub_               = 1;
+    uint32_t subs_              = 1;
+    uint32_t def_sub_           = 1;
+    uint32_t time_s_[kMaxSongs] = {};
+    uint32_t frames_[kMaxSongs] = {};
     Timer timer_[4];
-    uint16_t ier_ = 0, ipr_ = 0, isr_ = 0, imr_ = 0; // как у MFP после сброса
-    uint8_t vr_ = 0x40, gpip_ = 0xFF;
+    // как у MFP после сброса
+    uint16_t ier_ = 0;
+    uint16_t ipr_ = 0;
+    uint16_t isr_ = 0;
+    uint16_t imr_ = 0;
+    uint8_t vr_   = 0x40;
+    uint8_t gpip_ = 0xff;
     // PLAY: таймер тега (0 A .. 3 D, 4 - VBL) и делитель частоты прерываний.
-    uint32_t play_on_ = 4, play_div_ = 1, play_cnt_ = 0;
-    uint64_t vbl_next_ = 0, hz_next_ = 0; // в тактах от начала
+    uint32_t play_on_  = 4;
+    uint32_t play_div_ = 1;
+    uint32_t play_cnt_ = 0;
+    // в тактах от начала
+    uint64_t vbl_next_  = 0;
+    uint64_t hz_next_   = 0;
     bool vbl_pending_   = false;
     uint32_t heap_      = 0; // Malloc: следующий свободный адрес
     uint8_t sel_        = 0;
@@ -127,29 +147,41 @@ private:
     uint32_t dma_touch_ = 0;
     // DMA: регистры по номеру (0xFF8901 + 2 * номер): действующие и записанные
     // машиной (действуют со старта или повтора кадра).
-    uint8_t dma_regs_[17] = {}, dma_hold_[17] = {};
-    uint32_t dma_base_ = 0, dma_counter_ = 0, dma_end_ = 0;
-    uint64_t dma_next_   = 0; // следующий отсчёт: такт от начала, Q16
-    uint32_t dma_f0_     = 0; // доля отсчёта выхода в начале периода, 1/32
-    uint32_t dma_lim_    = 0; // отсчётов выхода в периоде
-    int8_t dma_fifo_[8]  = {};
-    uint8_t dma_fifo_at_ = 0, dma_fifo_n_ = 0;
-    int8_t dma_out_[2] = {}, dma_said_[2] = {}; // выход и записанное в журнал
-    bool dma_on_ = false;                       // кадр играет (TAI, GPIP7)
-    uint8_t aer_ = 0, ddr_ = 0;
-    uint8_t lmc_[6]      = {1, 6, 6, 40, 20, 20}; // LMC1992: смеситель (YM слышен), тембр, громкости 0 дБ
-    uint8_t lmc_said_[3] = {0, 0, 1};             // в журнале: ослабление слева и справа (дБ), YM в смеси
+    uint8_t dma_regs_[17] = {};
+    uint8_t dma_hold_[17] = {};
+    uint32_t dma_base_    = 0;
+    uint32_t dma_counter_ = 0;
+    uint32_t dma_end_     = 0;
+    uint64_t dma_next_    = 0; // следующий отсчёт: такт от начала, Q16
+    uint32_t dma_f0_      = 0; // доля отсчёта выхода в начале периода, 1/32
+    uint32_t dma_lim_     = 0; // отсчётов выхода в периоде
+    int8_t dma_fifo_[8]   = {};
+    uint8_t dma_fifo_at_  = 0;
+    uint8_t dma_fifo_n_   = 0;
+    // выход и записанное в журнал
+    int8_t dma_out_[2]     = {};
+    int8_t dma_logged_[2]  = {};
+    bool dma_on_           = false; // кадр играет (TAI, GPIP7)
+    uint8_t aer_           = 0;
+    uint8_t ddr_           = 0;
+    uint8_t lmc_[6]        = {1, 6, 6, 40, 20, 20}; // LMC1992: смеситель (YM слышен), тембр, громкости 0 дБ
+    uint8_t lmc_logged_[3] = {0, 0, 1};             // в журнале: ослабление слева и справа (дБ), YM в смеси
     // Microwire STE (громкость LMC1992): данные 0xFF8922, маска 0xFF8924.
-    uint16_t mw_data_ = 0, mw_mask_ = 0;
+    uint16_t mw_data_ = 0;
+    uint16_t mw_mask_ = 0;
     int64_t mw_now() const;
     uint32_t mw_shift() const;
     // Dosound: адрес сценария (0 - стоит), ожидание в тиках, рабочий байт.
-    uint32_t ds_ptr_ = 0, ds_wait_ = 0, hz_ticks_ = 0;
-    uint8_t ds_temp_ = 0;
+    uint32_t ds_ptr_   = 0;
+    uint32_t ds_wait_  = 0;
+    uint32_t hz_ticks_ = 0;
+    uint8_t ds_temp_   = 0;
     // Такт Microwire (1 МГц) начала передачи: 16 мкс маска и данные
     // читаются повёрнутыми, записи не принимаются (как у psgplay).
-    int64_t mw_at_          = -100;
-    char title_[kTextBytes] = {}, composer_[kTextBytes] = {}, year_[kTextBytes] = {};
+    int64_t mw_at_             = -100;
+    char title_[kTextBytes]    = {};
+    char composer_[kTextBytes] = {};
+    char year_[kTextBytes]     = {};
 };
 
 } // namespace soundsinth::chiptune

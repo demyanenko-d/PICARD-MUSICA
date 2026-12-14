@@ -7,8 +7,7 @@ namespace soundsinth::chips {
 
 namespace {
 
-constexpr int32_t kIndexShift[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
-constexpr int32_t kVolume[16]    = {0x20, 0x16, 0x10, 0x0b, 0x08, 0x06, 0x04, 0x03, 0x02, 0, 0, 0, 0, 0, 0, 0};
+constexpr int32_t kVolume[16] = {0x20, 0x16, 0x10, 0x0b, 0x08, 0x06, 0x04, 0x03, 0x02, 0, 0, 0, 0, 0, 0, 0};
 
 } // namespace
 
@@ -47,9 +46,8 @@ int32_t Okim6295::next() {
         if (!v.playing) continue;
         const uint32_t nibble  = (rom(v.base + v.sample / 2u) >> (((v.sample & 1u) << 2) ^ 4u)) & 15u;
         v.signal              += diff_[v.step * 16 + static_cast<int32_t>(nibble)];
-        v.signal               = v.signal > 2047 ? 2047 : v.signal < -2048 ? -2048 : v.signal;
-        v.step                += kIndexShift[nibble & 7u];
-        v.step                 = v.step > 48 ? 48 : v.step < 0 ? 0 : v.step;
+        v.signal               = util::clamp_i32(v.signal, -2048, 2047);
+        v.step                 = oki_step(v.step, nibble);
         sum                   += v.signal * v.volume / 2;
         if (++v.sample >= v.count) v.playing = false;
     }
@@ -62,9 +60,8 @@ void Okim6295::command(uint8_t data) {
         for (Voice& v : v_) {
             if ((voices & 1u) != 0) {
                 const uint32_t base  = static_cast<uint32_t>(command_) * 8u;
-                const uint32_t start = ((static_cast<uint32_t>(rom(base)) << 16) | (static_cast<uint32_t>(rom(base + 1u)) << 8) | rom(base + 2u)) & 0x3ffffu;
-                const uint32_t stop =
-                    ((static_cast<uint32_t>(rom(base + 3u)) << 16) | (static_cast<uint32_t>(rom(base + 4u)) << 8) | rom(base + 5u)) & 0x3ffffu;
+                const uint32_t start = rom24(base);
+                const uint32_t stop  = rom24(base + 3u);
                 if (start < stop) {
                     // Играющий голос новой командой не перезапускается.
                     if (!v.playing) {

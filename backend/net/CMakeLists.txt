@@ -11,7 +11,4 @@ target_include_directories(soundsinth_net PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(soundsinth_net PUBLIC platform soundsinth_util soundsinth_devices)
 target_compile_features(soundsinth_net PUBLIC cxx_std_17)
 
-target_compile_options(soundsinth_net PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_net)

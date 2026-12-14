@@ -11,6 +11,11 @@
 namespace soundsinth::memory {
 
 inline constexpr uint32_t kPsramPageBytes = 1024;
+
+// Страниц на bytes байт, вверх до целой страницы.
+inline constexpr uint32_t psram_pages_for(uint32_t bytes) {
+    return (bytes + kPsramPageBytes - 1u) / kPsramPageBytes;
+}
 // Физический размер чипа. Хранилищу трека достаётся чип без истории
 // журнала и образов ПЗУ, при банке с карты - ещё без его таблиц.
 inline constexpr uint32_t kPsramChipBytes = 8u * 1024u * 1024u;
@@ -94,8 +99,14 @@ void psram_alloc_shrink(PsramAlloc& a, PsramBlock& block, uint16_t pages);
 // ничего не портит.
 void psram_alloc_free(PsramAlloc& a, PsramBlock& block);
 
-// Свободных страниц всего.
-uint16_t psram_alloc_free_pages(const PsramAlloc& a);
+// Страниц в отмеченных блоках.
+inline uint32_t psram_kept_pages(const PsramAlloc& a) {
+    uint32_t pages = 0;
+    for (const PsramBlock& b : a.keep) {
+        pages += b.pages;
+    }
+    return pages;
+}
 
 // Занята ли страница. Для сверки учёта в тестах.
 inline bool psram_alloc_page_busy(const PsramAlloc& a, uint16_t page) {

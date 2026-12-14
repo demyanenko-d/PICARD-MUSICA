@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 namespace platform {
 
 void usb_host_task();
@@ -23,7 +25,7 @@ void usb_host_task_in_wait();
 // Чем занять ожидание обмена с флешкой. Стек асинхронный, а носитель
 // читается вызовом, который возвращается с данными: ожидание крутит виток
 // стека и зовёт это. Без него шина замирает на каждом секторе.
-void usb_host_set_wait_service(void (*fn)(void*), void* user);
+void usb_host_set_wait_service(util::ServiceFn fn, void* user);
 
 // Чего ждут настройки: клавиатуры на шине машины и флешки как носителя.
 // Ставит применение настроек до подъёма хоста. Клавиатура без флага
@@ -37,9 +39,40 @@ inline constexpr uint8_t kUsbRoleMouse    = 1u << 1;
 inline constexpr uint8_t kUsbRoleGamepad  = 1u << 2;
 inline constexpr uint8_t kUsbRoleDisk     = 1u << 3;
 inline constexpr uint8_t kUsbRoleHub      = 1u << 4;
+enum class UsbSpeed : uint8_t { Full, Low, High, Count };
+
+// Имена роли (один бит kUsbRole*, 0 - не взят) и скорости: одни и те же
+// слова на экранах конфигуратора и в файле проверки.
+inline const char* usb_role_name(uint8_t role) {
+    switch (role) {
+        case kUsbRoleKeyboard:
+            return "KEYBOARD";
+        case kUsbRoleMouse:
+            return "MOUSE";
+        case kUsbRoleGamepad:
+            return "GAMEPAD";
+        case kUsbRoleDisk:
+            return "DISK";
+        case kUsbRoleHub:
+            return "HUB";
+        default:
+            return "NONE";
+    }
+}
+inline const char* usb_speed_name(UsbSpeed speed) {
+    switch (speed) {
+        case UsbSpeed::Low:
+            return "LOW";
+        case UsbSpeed::High:
+            return "HIGH";
+        default:
+            return "FULL";
+    }
+}
+
 struct UsbDevice {
     uint8_t addr;
-    uint8_t speed; // 0 full, 1 low, 2 high
+    UsbSpeed speed;
     uint16_t vid;
     uint16_t pid;
     uint8_t roles;

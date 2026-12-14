@@ -13,9 +13,6 @@ namespace devices::hal {
 
 inline constexpr uint32_t kSectorBytes = 512;
 
-// Обслужить шину, пока ждём носитель. user - контекст того, кто ставит.
-using WaitServiceFn = void (*)(void* user);
-
 // Сектор kSectorBytes по LBA через контекст user: карта, флешка, образ на ПК.
 using SectorReadFn  = bool (*)(void* user, uint32_t lba, uint8_t* dst);
 using SectorWriteFn = bool (*)(void* user, uint32_t lba, const uint8_t* src);
@@ -33,6 +30,8 @@ struct MediaExtent {
 // Носителей два, и они не взаимозаменяемы: карта на своей шине есть
 // всегда, флешка появляется и исчезает вместе с разъёмом.
 enum class Medium : uint8_t { Card, Usb };
+inline constexpr uint32_t kMediumCount = 2;
+static_assert(static_cast<uint32_t>(Medium::Usb) + 1u == kMediumCount, "a count per medium");
 
 // Поднять карту. Повторный вызов - переинициализация. Флешку поднимать
 // нечем: она появляется сама, когда её воткнут.

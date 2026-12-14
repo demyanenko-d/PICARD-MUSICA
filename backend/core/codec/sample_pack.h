@@ -10,13 +10,11 @@
 #include <cstdint>
 
 #include "core/codec/dpcm8.h"
-#include "core/model/instrument.h" // ResidentEncoding - один enum на весь путь (загрузчик -> каталог -> голос)
+#include "core/model/instrument.h" // model::ResidentEncoding - один enum на весь путь (загрузчик -> каталог -> голос)
 #include "core/memory/psram_store.h"
 #include "core/memory/sample_cache_catalog.h"
 
 namespace soundsinth::codec {
-
-using soundsinth::model::ResidentEncoding;
 
 struct PackResult {
     uint16_t first_page       = memory::kPageChainEnd;
@@ -33,7 +31,7 @@ struct PackResult {
 
 class SamplePacker {
 public:
-    SamplePacker(memory::PsramStore& psram, ResidentEncoding mode, bool decimate = false);
+    SamplePacker(memory::PsramStore& psram, model::ResidentEncoding mode, bool decimate = false);
 
     // samples/count - очередной кусок распакованных моно-отсчётов в
     // исходной разрядности файла, без расширения *256:
@@ -50,7 +48,7 @@ public:
     // правилу mode. Звать до первого add_samples. Если поток не дошёл до
     // loop_end, finish() отказывает: дескриптор уже описывает развёрнутый
     // сэмпл.
-    void set_loop_unroll(soundsinth::model::LoopUnroll mode, uint32_t loop_start, uint32_t loop_end);
+    void set_loop_unroll(model::LoopUnroll mode, uint32_t loop_start, uint32_t loop_end);
 
     // Звать один раз, и при отказе тоже: цепочку надо опубликовать или
     // освободить. Выталкивает непарный отсчёт прореживания и пришивает
@@ -63,8 +61,9 @@ private:
     bool pack(const int16_t* samples, uint32_t count);
     // Кодирует count отсчётов в текущую цепочку как есть.
     bool write(const int16_t* samples, uint32_t count);
-    // Обратный проход петли (set_loop_unroll).
-    bool write_unroll();
+    // Обратный проход петли (set_loop_unroll) видом mode; unroll_ снимает
+    // вызывающий - дальше пишется обычным путём.
+    bool write_unroll(model::LoopUnroll mode);
     // Отсчёты first..first+count-1 из уже записанной цепочки.
     void read_back(uint32_t first, uint32_t count, int16_t* out);
     // Следующая страница данных, если текущей нет или она заполнена.
@@ -72,10 +71,10 @@ private:
     // Новая страница в конец цепочки first..current.
     bool link_new_page(uint16_t& first, uint16_t& current);
     // Точки куска - в цепочку точек.
-    bool append_checkpoints(const codec::dpcm8::Dpcm8Checkpoint* points, uint32_t count);
+    bool append_checkpoints(const dpcm8::Dpcm8Checkpoint* points, uint32_t count);
 
     memory::PsramStore& psram_;
-    ResidentEncoding mode_;
+    model::ResidentEncoding mode_;
     bool decimate_;
     bool has_pending_          = false;
     int16_t pending_           = 0;
@@ -84,11 +83,11 @@ private:
     uint16_t cp_page_          = memory::kPageChainEnd;
     uint32_t cp_pos_           = 0;
 
-    soundsinth::model::LoopUnroll unroll_ = soundsinth::model::LoopUnroll::None; // None - разворота нет или он записан
-    uint32_t unroll_start_                = 0;
-    uint32_t unroll_end_                  = 0;
+    model::LoopUnroll unroll_ = model::LoopUnroll::None; // None - разворота нет или он записан
+    uint32_t unroll_start_    = 0;
+    uint32_t unroll_end_      = 0;
 
-    codec::dpcm8::Dpcm8State state_; // только в Dpcm8
+    dpcm8::Dpcm8State state_; // только в Dpcm8
     uint32_t total_samples_ = 0;
 
     uint16_t first_page_   = memory::kPageChainEnd;

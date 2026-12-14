@@ -16,6 +16,7 @@
 #include "core/memory/track_memory.h"
 #include "devices/hal/z80_ports.h"
 #include "machine/gs/gs_bridge.h"
+#include "machine/gs/gs_bridge_state.h"
 #include "player/base/config.h"
 #include "devices/gs/gs_device.h"
 #include "machine/gs/fx_player.h"
@@ -74,7 +75,7 @@ bool setup() {
 
 // Привести мост в исходное: сброс карты и возврат области треку.
 void quiesce() {
-    cmd(0xF3);
+    cmd(0xf3);
     machine::gs::bridge_poll();
     machine::gs::bridge_release_buffer();
     machine::gs::bridge_poll();
@@ -87,7 +88,7 @@ void load_fx_sample(uint32_t bytes) {
     cmd(0x38);
     for (uint32_t i = 0; i < bytes; ++i)
         dat(static_cast<uint8_t>(0x40 + (i & 0x0f)));
-    cmd(0xD2);
+    cmd(0xd2);
     machine::gs::bridge_poll();
 }
 
@@ -118,7 +119,7 @@ void module_after_fx_releases_the_load_hold() {
     cmd(0x30);
     for (uint32_t i = 0; i < 100; ++i)
         dat(static_cast<uint8_t>(i));
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     CHECK(!player::state::g_load_in_progress.load(std::memory_order_acquire));
@@ -133,14 +134,14 @@ void reset_mid_stream_releases_the_load_hold() {
     cmd(0x38);
     dat(0x11);
     dat(0x22);
-    cmd(0xF3); // сброс, #D2 не придёт никогда
+    cmd(0xf3); // сброс, #D2 не придёт никогда
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     CHECK(!player::state::g_load_in_progress.load(std::memory_order_acquire));
 }
 
 // Сброс карты гасит играющие голоса эффектов. Иначе следующий сэмпл
-// ляжет под играющим голосом, а канал модуля останется немым.
+// ляжет под играющим голосом.
 void reset_silences_effect_voices() {
     if (!setup()) return;
     quiesce();
@@ -158,19 +159,7 @@ void reset_silences_effect_voices() {
         return;
     }
 
-    // Эффект отнимает канал только у модуля карты, не у чужого трека, и
-    // только при SOUNDSINTH_GS_FX_SEPARATE=0: иначе он звучит своими голосами.
-    const uint64_t quirks        = player::state::g_song.quirks;
-    player::state::g_song.quirks = 0;
-    const uint32_t foreign       = machine::gs::bridge_fx_mute_mask();
-    player::state::g_song.quirks = soundsinth::model::kQuirkGsModule;
-    const uint32_t own           = machine::gs::bridge_fx_mute_mask();
-    player::state::g_song.quirks = quirks;
-    std::printf("  effect mutes: foreign track %u, GS module %u\n", foreign, own);
-    CHECK_EQ(foreign, 0u);
-    CHECK_EQ(own, SOUNDSINTH_GS_FX_SEPARATE != 0 ? 0u : static_cast<uint32_t>(sounding));
-
-    cmd(0xF3);
+    cmd(0xf3);
     machine::gs::bridge_poll();
     render();
     CHECK_EQ(static_cast<int>(machine::gs::fx_player().active_mask()), 0);
@@ -214,9 +203,9 @@ void stop_all_then_launch() {
     for (int i = 0; i < 4; ++i)
         play_current();
     render();
-    CHECK_EQ(static_cast<int>(machine::gs::fx_player().active_mask()), 0x0F);
-    dat(0xFF);
-    cmd(0x3A);
+    CHECK_EQ(static_cast<int>(machine::gs::fx_player().active_mask()), 0x0f);
+    dat(0xff);
+    cmd(0x3a);
     play_current();
     render();
     CHECK_EQ(static_cast<int>(machine::gs::fx_player().active_mask()), 0x01);
@@ -245,11 +234,11 @@ void launch_waits_for_sample_bytes() {
     load_fx_sample(256);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
-    cmd(0xF3);
+    cmd(0xf3);
     cmd(0x38);
     for (uint32_t i = 0; i < 64; ++i)
         dat(0x80); // тишина беззнакового сэмпла
-    cmd(0xD2);
+    cmd(0xd2);
     play_current();
     CHECK_EQ(render_level(), 0u);
     machine::gs::bridge_poll();
@@ -272,7 +261,7 @@ void torn_sample_keeps_the_next_in_place() {
     cmd(0x38);
     for (uint32_t i = 0; i < 64; ++i)
         dat(0x80); // тишина беззнакового сэмпла
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     play_current();
@@ -291,7 +280,7 @@ void returned_area_forgets_samples() {
     machine::gs::bridge_release_buffer();
     // Следующий поток модуля отрезает область заново.
     cmd(0x30);
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     dat(0x01);
@@ -341,7 +330,7 @@ std::string send_module(const std::vector<uint8_t>& m) {
         if ((i & 1023u) == 1023u) machine::gs::bridge_poll();
     }
     g_test_log[0] = 0; // журнал - только итог приёма
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 8; ++i)
         machine::gs::bridge_poll();
     return g_test_log;
@@ -383,7 +372,7 @@ void refused_reserve_lets_the_player_go() {
     const uint8_t held = test_z80_port_read_value(kPortCom);
     for (uint32_t i = 0; i < 64; ++i)
         dat(static_cast<uint8_t>(i));
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     const uint8_t after = test_z80_port_read_value(kPortCom);
@@ -429,15 +418,15 @@ void card_reset_forgets_the_module() {
     // Громкость модуля #2A - усилением трека: половина шкалы - половина.
     CHECK_EQ(machine::gs::bridge_track_gain(), 4096u);
     dat(0x20);
-    cmd(0x2A);
+    cmd(0x2a);
     CHECK_EQ(machine::gs::bridge_track_gain(), 2048u);
     dat(0x40);
-    cmd(0x2A);
+    cmd(0x2a);
     const uint32_t g0 = player::state::g_song_generation.load();
     cmd(0x31);
     const uint32_t g1 = player::state::g_song_generation.load();
     player::state::g_teardown_requested.store(false);
-    cmd(0xF3);
+    cmd(0xf3);
     const bool teardown = player::state::g_teardown_requested.load();
     cmd(0x31);
     const uint32_t g2 = player::state::g_song_generation.load();
@@ -449,7 +438,7 @@ void card_reset_forgets_the_module() {
 
     // Трек платы на паузе, модуля нет: опрос карты паузу не трогает.
     player::state::g_playback_paused.store(true);
-    cmd(0xF3);
+    cmd(0xf3);
     cmd(0x31);
     const bool still = player::state::g_playback_paused.load();
     std::printf("  board track paused, #F3 and #31 from a program: paused %d\n", still ? 1 : 0);
@@ -559,7 +548,7 @@ void rx_layout_places_samples_on_pages() {
     h[952]     = 0;
     h[953]     = 2;
     h[954]     = 1;
-    h[955]     = 0xFF; // конец таблицы порядка
+    h[955]     = 0xff; // конец таблицы порядка
     auto words = [&](int i, uint16_t w) {
         h[20 + 30 * i + 22] = static_cast<uint8_t>(w >> 8);
         h[20 + 30 * i + 23] = static_cast<uint8_t>(w);
@@ -602,13 +591,13 @@ void rx_layout_places_samples_on_pages() {
 void writes_wait_for_the_poll() {
     if (!setup()) return;
     quiesce();
-    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0x7E);
+    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0x7e);
     test_z80_port_write(kPortDat, 0x55);
-    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xFE);
+    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xfe);
     test_z80_port_write(kPortCom, 0x20);
-    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xFF);
+    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xff);
     machine::gs::bridge_poll();
-    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xFE);
+    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xfe);
 }
 
 // Ответ команды уходит машине чтениями порта данных: каждое чтение
@@ -620,11 +609,11 @@ void answers_reach_the_data_port() {
     cmd(0x20); // объём памяти, три байта младшим вперёд
     uint32_t total = 0;
     for (int i = 0; i < 3; ++i) {
-        CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xFE);
+        CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0xfe);
         total |= static_cast<uint32_t>(test_z80_port_read(kPortDat)) << (8 * i);
     }
     CHECK_EQ(total, devices::gs::kDeclaredRamBytes);
-    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0x7E);
+    CHECK_EQ(static_cast<int>(test_z80_port_read_value(kPortCom)), 0x7e);
     cmd(0x23);
     test_z80_port_write(kPortCom, 0x20); // запись в очереди, разбора нет
     CHECK_EQ(static_cast<int>(test_z80_port_read(kPortDat)), static_cast<int>(devices::gs::kDeclaredPages));
@@ -695,7 +684,7 @@ void module_log_lines_keep_their_text() {
     for (uint32_t i = 0; i < 5000; ++i)
         dat(static_cast<uint8_t>(i));
     g_test_log[0] = 0;
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 8; ++i)
         machine::gs::bridge_poll();
     log = g_test_log;
@@ -737,21 +726,21 @@ void midi_file_over_the_bridge() {
     // Две дорожки с именами, ноты каждые 24 тика при 96 на четверть.
     std::vector<uint8_t> mid = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0, 96};
     for (int t = 0; t < 2; ++t) {
-        std::vector<uint8_t> tr = {0x00, 0xFF, 0x03, 5, 'T', 'r', 'k', ' ', static_cast<uint8_t>('A' + t)};
+        std::vector<uint8_t> tr = {0x00, 0xff, 0x03, 5, 'T', 'r', 'k', ' ', static_cast<uint8_t>('A' + t)};
         for (uint8_t n = 0; n < 40; ++n) {
             tr.insert(tr.end(), {24, static_cast<uint8_t>(0x90 | t), static_cast<uint8_t>(48 + n), 100});
             tr.insert(tr.end(), {12, static_cast<uint8_t>(0x80 | t), static_cast<uint8_t>(48 + n), 0});
         }
-        tr.insert(tr.end(), {0x00, 0xFF, 0x2F, 0x00});
+        tr.insert(tr.end(), {0x00, 0xff, 0x2f, 0x00});
         mid.insert(mid.end(), {'M', 'T', 'r', 'k', 0, 0, static_cast<uint8_t>(tr.size() >> 8), static_cast<uint8_t>(tr.size())});
         mid.insert(mid.end(), tr.begin(), tr.end());
     }
     body[0x62d] = 96;
     body[0x62e] = 0;
-    body[0x63c] = 0xFF;
+    body[0x63c] = 0xff;
     body[0x76b] = 14;
     body[0x7bc] = 2;
-    body[0x853] = static_cast<uint8_t>(mid.size() & 0xFF);
+    body[0x853] = static_cast<uint8_t>(mid.size() & 0xff);
     body[0x854] = static_cast<uint8_t>(mid.size() >> 8);
 
     quiesce();
@@ -761,7 +750,7 @@ void midi_file_over_the_bridge() {
     for (uint8_t byte : body) {
         dat(byte);
         cmd(0x19);
-        cmd(0x1B);
+        cmd(0x1b);
     }
     dat(0x00);
     cmd(0x13);
@@ -771,12 +760,14 @@ void midi_file_over_the_bridge() {
     for (uint8_t byte : mid)
         dat(byte);
     g_test_log[0] = 0;
-    cmd(0xD2);
+    cmd(0xd2);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     const std::string log = g_test_log;
     CHECK(log_has(log, "gs: midi accepted - # B, ppqn #, tracks # of #, first at # | len field #, skipped #, stop at #, frame # B\n"));
     CHECK(log_has(log, "gs: midi not offered - no bank in flash, nothing would sound\n"));
+    // Приём закончен: опрос больше не гоняет пустой перенос из кольца.
+    CHECK(!machine::gs::bridge::s_stats.module_started);
 
     // То же расписание здесь: порции обязаны совпасть байт в байт.
     machine::gs::MidiSched ref;
@@ -813,7 +804,7 @@ void midi_file_over_the_bridge() {
     g_test_log[0] = 0;
     machine::gs::bridge_log_stats();
     CHECK(log_has(g_test_log, "gs: blob ## crc # | midi active # ready #, tracks #, frames # (empty #), bytes #\n"));
-    cmd(0xF3);
+    cmd(0xf3);
     quiesce();
 }
 

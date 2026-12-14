@@ -77,18 +77,17 @@ static_assert(pio_words(port_join_program_instructions, paging_filter_program_in
 
 // Номера управляющих линий зашиты в wait gpio программ PIO: смена пина
 // должна ломать сборку, а не шину.
-static_assert(PIN_M1_N == Z80_M1_N_GPIO && PIN_WR_N == Z80_WR_N_GPIO && PIN_RD_N == Z80_RD_N_GPIO && PIN_IORQ_N == Z80_IORQ_N_GPIO &&
-                  PIN_MREQ_N == Z80_MREQ_N_GPIO,
+static_assert(kPinM1N == Z80_M1_N_GPIO && kPinWrN == Z80_WR_N_GPIO && kPinRdN == Z80_RD_N_GPIO && kPinIorqN == Z80_IORQ_N_GPIO && kPinMreqN == Z80_MREQ_N_GPIO,
               "the Z80 line numbers disagree with the wait gpio in ports.pio and memory.pio");
-static_assert(PIN_M1_N == TRDOS_Z80_M1_N_GPIO && PIN_WR_N == TRDOS_Z80_WR_N_GPIO && PIN_RD_N == TRDOS_Z80_RD_N_GPIO && PIN_MREQ_N == TRDOS_Z80_MREQ_N_GPIO,
+static_assert(kPinM1N == TRDOS_Z80_M1_N_GPIO && kPinWrN == TRDOS_Z80_WR_N_GPIO && kPinRdN == TRDOS_Z80_RD_N_GPIO && kPinMreqN == TRDOS_Z80_MREQ_N_GPIO,
               "the Z80 line numbers disagree with the wait gpio in trdos.pio");
-static_assert(PIN_M1_N == PENTAGON_Z80_M1_N_GPIO && PIN_WR_N == PENTAGON_Z80_WR_N_GPIO && PIN_RD_N == PENTAGON_Z80_RD_N_GPIO &&
-                  PIN_MREQ_N == PENTAGON_Z80_MREQ_N_GPIO,
+static_assert(kPinM1N == PENTAGON_Z80_M1_N_GPIO && kPinWrN == PENTAGON_Z80_WR_N_GPIO && kPinRdN == PENTAGON_Z80_RD_N_GPIO &&
+                  kPinMreqN == PENTAGON_Z80_MREQ_N_GPIO,
               "the Z80 line numbers disagree with the wait gpio in pentagon.pio");
 // Сдвиги снимков пинов в rom_detect и bus_wr считаются от A0 и A8.
-static_assert(PIN_A0 == A0_GPIO && PIN_A8 == A8_GPIO, "the address pins disagree with A0_GPIO and A8_GPIO in ports.pio and memory.pio");
+static_assert(kPinA0 == A0_GPIO && kPinA8 == A8_GPIO, "the address pins disagree with A0_GPIO and A8_GPIO in ports.pio and memory.pio");
 // Окно выводов блока, который ведёт DOS_N, - 16..47.
-static_assert(PIN_DOS_N >= 16u && PIN_DOS_N <= 47u, "DOS_N is outside the pin window of the audio block");
+static_assert(kPinDosN >= 16u && kPinDosN <= 47u, "DOS_N is outside the pin window of the audio block");
 
 // --- Общее для всех режимов: пины и каналы DMA ---
 //
@@ -103,13 +102,13 @@ namespace {
 // границу блока: для входа пин не обязан принадлежать этому PIO. Подтяжки
 // нужных линий ставит вызывающий.
 void bus_inputs_to_sio() {
-    for (uint pin = PIN_M1_N; pin <= PIN_MREQ_N; ++pin) {
+    for (uint pin = kPinM1N; pin <= kPinMreqN; ++pin) {
         gpio_init(pin);
         gpio_set_function(pin, GPIO_FUNC_SIO);
         gpio_set_dir(pin, GPIO_IN);
         gpio_disable_pulls(pin);
     }
-    for (uint pin = PIN_A0; pin < PIN_A0 + ADDR_LINES; ++pin) {
+    for (uint pin = kPinA0; pin < kPinA0 + kAddrLines; ++pin) {
         gpio_init(pin);
         gpio_set_function(pin, GPIO_FUNC_SIO);
         gpio_set_dir(pin, GPIO_IN);
@@ -122,14 +121,14 @@ void bus_inputs_to_sio() {
 // Ток 12 мА и быстрый фронт, и у OE_N: с умолчанием (4 мА, медленный) уровень
 // не успевает к защёлкиванию, и Z80 изредка берёт 0xFF.
 void data_pins_to_pio(PIO pio) {
-    for (uint pin = PIN_D0; pin < PIN_D0 + DATA_LINES; ++pin) {
+    for (uint pin = kPinD0; pin < kPinD0 + kDataLines; ++pin) {
         pio_gpio_init(pio, pin);
         gpio_set_dir(pin, GPIO_IN);
         gpio_set_drive_strength(pin, GPIO_DRIVE_STRENGTH_12MA);
         gpio_set_slew_rate(pin, GPIO_SLEW_RATE_FAST);
     }
-    gpio_set_drive_strength(PIN_BUFF_OE_N, GPIO_DRIVE_STRENGTH_12MA);
-    gpio_set_slew_rate(PIN_BUFF_OE_N, GPIO_SLEW_RATE_FAST);
+    gpio_set_drive_strength(kPinBuffOeN, GPIO_DRIVE_STRENGTH_12MA);
+    gpio_set_slew_rate(kPinBuffOeN, GPIO_SLEW_RATE_FAST);
 }
 
 // Передача OE_N от SIO к PIO без глитча: иначе в момент передачи pindir
@@ -142,8 +141,8 @@ void data_pins_to_pio(PIO pio) {
 // 3. Только теперь пин передаётся PIO: уровень из шага 1 без глитча.
 void oe_handoff(PIO pio, uint sm, uint side_set) {
     pio_sm_exec_wait_blocking(pio, sm, pio_encode_nop() | side_set);
-    pio_sm_set_pindirs_with_mask(pio, sm, (1u << PIN_BUFF_OE_N), (1u << PIN_BUFF_OE_N) | (0xffu << PIN_D0));
-    pio_gpio_init(pio, PIN_BUFF_OE_N);
+    pio_sm_set_pindirs_with_mask(pio, sm, (1u << kPinBuffOeN), (1u << kPinBuffOeN) | (0xffu << kPinD0));
+    pio_gpio_init(pio, kPinBuffOeN);
 }
 
 // Выдающий канал цепочки: DREQ нет (его запускает цепочка или запись в
@@ -215,21 +214,21 @@ enum class BringUp : uint8_t { RomEmulation, PortsOnly };
 void setup_gpio(BringUp mode) {
     bus_inputs_to_sio();
 
-    gpio_pull_up(PIN_RD_N);
+    gpio_pull_up(kPinRdN);
     if (mode == BringUp::PortsOnly) {
-        gpio_pull_up(PIN_IORQ_N);
-        gpio_pull_up(PIN_WR_N);
+        gpio_pull_up(kPinIorqN);
+        gpio_pull_up(kPinWrN);
     } else {
-        gpio_pull_up(PIN_MREQ_N);
+        gpio_pull_up(kPinMreqN);
     }
 
     // OE_N - SIO в единице, пока автомат не настроен; передача пина PIO -
     // oe_handoff в rom_emu_init.
-    gpio_init(PIN_BUFF_OE_N);
-    gpio_put(PIN_BUFF_OE_N, 1);
-    gpio_set_dir(PIN_BUFF_OE_N, GPIO_OUT);
+    gpio_init(kPinBuffOeN);
+    gpio_put(kPinBuffOeN, 1);
+    gpio_set_dir(kPinBuffOeN, GPIO_OUT);
 
-    data_pins_to_pio(PIO_SERVE);
+    data_pins_to_pio(kPioServe);
 }
 
 } // namespace
@@ -246,48 +245,48 @@ void setup_bus_wr(BringUp mode) {
     m33_hw->demcr    |= M33_DEMCR_TRCENA_BITS;
     m33_hw->dwt_ctrl |= M33_DWT_CTRL_CYCCNTENA_BITS;
 
-    pio_sm_claim(PIO_WATCH, SM_BUS_WRITE);
+    pio_sm_claim(kPioWatch, kSmBusWrite);
     auto wake = pis_interrupt0;
     if (mode == BringUp::PortsOnly) {
-        bus_wr_ports_program_init(PIO_WATCH, SM_BUS_WRITE, pio_add_program(PIO_WATCH, &bus_wr_ports_program));
+        bus_wr_ports_program_init(kPioWatch, kSmBusWrite, pio_add_program(kPioWatch, &bus_wr_ports_program));
     } else {
-        bus_wr_program_init(PIO_WATCH, SM_BUS_WRITE, pio_add_program(PIO_WATCH, &bus_wr_program));
-        wake = static_cast<pio_interrupt_source>(pis_sm0_rx_fifo_not_empty + SM_BUS_WRITE);
+        bus_wr_program_init(kPioWatch, kSmBusWrite, pio_add_program(kPioWatch, &bus_wr_program));
+        wake = static_cast<pio_interrupt_source>(pis_sm0_rx_fifo_not_empty + kSmBusWrite);
     }
 
-    const uint irq = pio_get_irq_num(PIO_WATCH, 0);
-    pio_set_irq0_source_enabled(PIO_WATCH, wake, true);
+    const uint irq = pio_get_irq_num(kPioWatch, 0);
+    pio_set_irq0_source_enabled(kPioWatch, wake, true);
     irq_set_exclusive_handler(irq, bus_wr_isr);
     // Выше чтения портов: запись должна успеть до чтения того же байта, около
     // 1.7 мкс - ПЗУ DivMMC проверяет ОЗУ (inc (hl) / cp (hl) по 0x3D00).
-    irq_set_priority(irq, IRQ_PRIO_BUS_WR);
+    irq_set_priority(irq, kIrqPrioBusWr);
     irq_set_enabled(irq, true);
 
-    pio_sm_set_enabled(PIO_WATCH, SM_BUS_WRITE, true);
+    pio_sm_set_enabled(kPioWatch, kSmBusWrite, true);
 }
 
 void setup_trap() {
     // rom_trap в pio0 рядом с детектором чтения (8 команд с отсевом A14/A15):
     // адрес выборки ниже 0x4000 - в очередь, её забирает канал, не ядро.
-    const uint off = pio_add_program(PIO_DETECT, &rom_trap_program);
-    pio_sm_claim(PIO_DETECT, SM_ROM_TRAP);
-    rom_trap_program_init(PIO_DETECT, SM_ROM_TRAP, off, PIN_A0);
+    const uint off = pio_add_program(kPioDetect, &rom_trap_program);
+    pio_sm_claim(kPioDetect, kSmRomTrap);
+    rom_trap_program_init(kPioDetect, kSmRomTrap, off, kPinA0);
 
     // Оба склейщика в блоке звука: пины шины им нужны только A8..A13 (база
     // GPIO 16 стоит с загрузки платы). Места там хватает именно в режиме
     // DivMMC: решатель DOS заводится только без него - дисковая система одна.
-    const uint off_join = pio_add_program(PIO_AUDIO, &trap_join_program);
-    s_sm_trap_join      = static_cast<int>(pio_claim_unused_sm(PIO_AUDIO, true));
+    const uint off_join = pio_add_program(kPioAudio, &trap_join_program);
+    s_sm_trap_join      = static_cast<int>(pio_claim_unused_sm(kPioAudio, true));
     const auto join_sm  = static_cast<uint>(s_sm_trap_join);
-    trap_join_program_init(PIO_AUDIO, join_sm, off_join, PIN_A8, PIN_A8 + 5u, reinterpret_cast<uintptr_t>(s_trap_lo),
+    trap_join_program_init(kPioAudio, join_sm, off_join, kPinA8, kPinA8 + 5u, reinterpret_cast<uintptr_t>(s_trap_lo),
                            reinterpret_cast<uintptr_t>(trap_page_map()));
 
     // Разборщик маршрута и второй уровень: читает запись первого уровня и
     // либо дописывает её старшими битами адреса, либо отдаёт как есть.
-    const uint off_route = pio_add_program(PIO_AUDIO, &trap_route_program);
-    s_sm_trap_route      = static_cast<int>(pio_claim_unused_sm(PIO_AUDIO, true));
+    const uint off_route = pio_add_program(kPioAudio, &trap_route_program);
+    s_sm_trap_route      = static_cast<int>(pio_claim_unused_sm(kPioAudio, true));
     const auto route_sm  = static_cast<uint>(s_sm_trap_route);
-    trap_route_program_init(PIO_AUDIO, route_sm, off_route, PIN_A8);
+    trap_route_program_init(kPioAudio, route_sm, off_route, kPinA8);
 
     s_dma_trap_in      = dma_claim_unused_channel(true);
     s_dma_trap_addr    = dma_claim_unused_channel(true);
@@ -301,7 +300,7 @@ void setup_trap() {
 
     // Слово варианта - в очередь детектора; до первого трапа стоит на слове
     // "выйти" (подстановки по трапу нет).
-    setup_data_channel(ch_word, &PIO_DETECT->txf[SM_ROM_DETECT], DMA_SIZE_32);
+    setup_data_channel(ch_word, &kPioDetect->txf[kSmRomDetect], DMA_SIZE_32);
     // Отметка сработавшего трапа: по окончании слова его адрес (read_addr
     // канала слова, без приращения) - в s_trap_last. Пустой триггер канал
     // слова не запускает, отметку тоже.
@@ -316,32 +315,32 @@ void setup_trap() {
     // Второй уровень: разборщик -> указатель на слово -> триггер канала
     // слова (ноль - стоп). Ставится раньше первого: первый кладёт в очередь
     // разборщика, и к тому времени тот должен быть обслужен.
-    setup_chain(static_cast<uint>(s_dma_trap_addr2), static_cast<uint>(s_dma_trap_entry2), &PIO_AUDIO->rxf[route_sm], &dma_hw->ch[ch_word].al3_read_addr_trig,
-                pio_get_dreq(PIO_AUDIO, route_sm, false), DMA_SIZE_32);
+    setup_chain(static_cast<uint>(s_dma_trap_addr2), static_cast<uint>(s_dma_trap_entry2), &kPioAudio->rxf[route_sm], &dma_hw->ch[ch_word].al3_read_addr_trig,
+                pio_get_dreq(kPioAudio, route_sm, false), DMA_SIZE_32);
     // Первый уровень: склейщик -> запись карты -> очередь разборщика.
-    setup_chain(static_cast<uint>(s_dma_trap_addr), static_cast<uint>(s_dma_trap_entry), &PIO_AUDIO->rxf[join_sm], &PIO_AUDIO->txf[route_sm],
-                pio_get_dreq(PIO_AUDIO, join_sm, false), DMA_SIZE_32);
+    setup_chain(static_cast<uint>(s_dma_trap_addr), static_cast<uint>(s_dma_trap_entry), &kPioAudio->rxf[join_sm], &kPioAudio->txf[route_sm],
+                pio_get_dreq(kPioAudio, join_sm, false), DMA_SIZE_32);
     // Адрес выборки: rom_trap -> склейщик. Устроен как адресный канал
     // цепочки (высокий приоритет, сам перевзводится), запускается сразу.
-    setup_addr_channel(ch_in, &PIO_AUDIO->txf[join_sm], &PIO_DETECT->rxf[SM_ROM_TRAP], pio_get_dreq(PIO_DETECT, SM_ROM_TRAP, false));
+    setup_addr_channel(ch_in, &kPioAudio->txf[join_sm], &kPioDetect->rxf[kSmRomTrap], pio_get_dreq(kPioDetect, kSmRomTrap, false));
     dma_channel_start(ch_in);
 
-    pio_sm_set_enabled(PIO_AUDIO, join_sm, true);
-    pio_sm_set_enabled(PIO_AUDIO, route_sm, true);
-    pio_sm_set_enabled(PIO_DETECT, SM_ROM_TRAP, true);
+    pio_sm_set_enabled(kPioAudio, join_sm, true);
+    pio_sm_set_enabled(kPioAudio, route_sm, true);
+    pio_sm_set_enabled(kPioDetect, kSmRomTrap, true);
 }
 
 // hold - склейщик с удержанием чтения (/WAIT), только TR-DOS: в прочих
 // режимах /WAIT ставится программно (wait_late).
 void setup_ports(BringUp mode, bool hold = false) {
-    pio_sm_claim(PIO_WATCH, SM_PORT_DETECT);
+    pio_sm_claim(kPioWatch, kSmPortDetect);
     if (rom_emu_enabled()) {
-        port_detect_program_init(PIO_WATCH, SM_PORT_DETECT, pio_add_program(PIO_WATCH, &port_detect_program), PIN_RD_N, PIN_A0,
+        port_detect_program_init(kPioWatch, kSmPortDetect, pio_add_program(kPioWatch, &port_detect_program), kPinRdN, kPinA0,
                                  reinterpret_cast<uintptr_t>(s_porttab));
     } else {
         // Флаг DOS - IRQ блока pio0.
         dos_ports_enable();
-        port_detect_dos_program_init(PIO_WATCH, SM_PORT_DETECT, pio_add_program(PIO_WATCH, &port_detect_dos_program), PIN_RD_N, PIN_A0,
+        port_detect_dos_program_init(kPioWatch, kSmPortDetect, pio_add_program(kPioWatch, &port_detect_dos_program), kPinRdN, kPinA0,
                                      reinterpret_cast<uintptr_t>(bus_porttab_dos), PIO_SM0_EXECCTRL_STATUS_N_VALUE_IRQ_PREVPIO | IRQ_DOS);
     }
 
@@ -349,17 +348,17 @@ void setup_ports(BringUp mode, bool hold = false) {
     // окне базы GPIO 16, которую ставит i2s_sink_set_block_base до этого
     // места. Запускает склейщик очередь, а не шина, линии управления ему не
     // нужны - в блоках с базой 0 места под программу не осталось.
-    s_sm_port_join     = static_cast<int>(pio_claim_unused_sm(PIO_AUDIO, true));
+    s_sm_port_join     = static_cast<int>(pio_claim_unused_sm(kPioAudio, true));
     const uint join_sm = static_cast<uint>(s_sm_port_join);
     if (hold) {
-        port_join_hold_program_init(PIO_AUDIO, join_sm, pio_add_program(PIO_AUDIO, &port_join_hold_program), PIN_A8, PIN_WAIT_N);
+        port_join_hold_program_init(kPioAudio, join_sm, pio_add_program(kPioAudio, &port_join_hold_program), kPinA8, kPinWaitN);
         // /WAIT: уровень 0 и вход, пока вывод не отдан блоку -
         // удержание тянет линию только направлением.
-        pio_sm_set_pins_with_mask64(PIO_AUDIO, join_sm, 0, 1ull << PIN_WAIT_N);
-        pio_sm_set_pindirs_with_mask64(PIO_AUDIO, join_sm, 0, 1ull << PIN_WAIT_N);
+        pio_sm_set_pins_with_mask64(kPioAudio, join_sm, 0, 1ull << kPinWaitN);
+        pio_sm_set_pindirs_with_mask64(kPioAudio, join_sm, 0, 1ull << kPinWaitN);
         s_hold_up = true;
     } else {
-        port_join_program_init(PIO_AUDIO, join_sm, pio_add_program(PIO_AUDIO, &port_join_program), PIN_A8);
+        port_join_program_init(kPioAudio, join_sm, pio_add_program(kPioAudio, &port_join_program), kPinA8);
     }
 
     s_dma_port_addr = dma_claim_unused_channel(true);
@@ -372,20 +371,20 @@ void setup_ports(BringUp mode, bool hold = false) {
     // нет, канал берётся свой.
     if (mode == BringUp::PortsOnly) {
         s_dma_byte_data = dma_claim_unused_channel(true);
-        setup_data_channel(s_dma_byte_data, &PIO_SERVE->txf[SM_SERVE], DMA_SIZE_8);
+        setup_data_channel(s_dma_byte_data, &kPioServe->txf[kSmServe], DMA_SIZE_8);
     }
 
     // Уровень 1: детектор дал &porttab[порт]; оттуда читается запись и
     // уходит склейщику. Нулевую он отбрасывает сам - так решается "порт не
     // наш".
-    setup_chain(s_dma_port_addr, s_dma_port_ptr, &PIO_WATCH->rxf[SM_PORT_DETECT], &PIO_AUDIO->txf[join_sm], pio_get_dreq(PIO_WATCH, SM_PORT_DETECT, false),
+    setup_chain(s_dma_port_addr, s_dma_port_ptr, &kPioWatch->rxf[kSmPortDetect], &kPioAudio->txf[join_sm], pio_get_dreq(kPioWatch, kSmPortDetect, false),
                 DMA_SIZE_32);
 
     // Уровень 2: склейщик дал адрес ячейки, запись в триггерный регистр
     // запускает выдачу байта.
-    setup_addr_channel(s_dma_port_join, &dma_hw->ch[s_dma_byte_data].al3_read_addr_trig, &PIO_AUDIO->rxf[join_sm], pio_get_dreq(PIO_AUDIO, join_sm, false));
+    setup_addr_channel(s_dma_port_join, &dma_hw->ch[s_dma_byte_data].al3_read_addr_trig, &kPioAudio->rxf[join_sm], pio_get_dreq(kPioAudio, join_sm, false));
     dma_channel_start(s_dma_port_join);
-    pio_sm_set_enabled(PIO_AUDIO, join_sm, true);
+    pio_sm_set_enabled(kPioAudio, join_sm, true);
 
     // Сигнал о состоявшемся чтении - по завершению переноса у канала
     // адреса. Фильтр "только наши порты" даёт железо: склейщик отдаёт адрес,
@@ -394,14 +393,14 @@ void setup_ports(BringUp mode, bool hold = false) {
     //
     // Своя линия DMA_IRQ: линию звука занимает драйвер I2S
     // (irq_set_exclusive_handler, приоритет планировщика).
-    dma_irqn_set_channel_enabled(DMA_IRQ_INDEX_PORT_RD, s_dma_port_join, true);
-    irq_set_exclusive_handler(DMA_IRQ_NUM(DMA_IRQ_INDEX_PORT_RD), port_rd_isr);
+    dma_irqn_set_channel_enabled(kDmaIrqIndexPortRd, s_dma_port_join, true);
+    irq_set_exclusive_handler(DMA_IRQ_NUM(kDmaIrqIndexPortRd), port_rd_isr);
     // Ниже записи: следующее чтение порта карты Z80 сделает не раньше чем
     // через несколько команд.
-    irq_set_priority(DMA_IRQ_NUM(DMA_IRQ_INDEX_PORT_RD), IRQ_PRIO_PORT_RD);
-    irq_set_enabled(DMA_IRQ_NUM(DMA_IRQ_INDEX_PORT_RD), true);
+    irq_set_priority(DMA_IRQ_NUM(kDmaIrqIndexPortRd), kIrqPrioPortRd);
+    irq_set_enabled(DMA_IRQ_NUM(kDmaIrqIndexPortRd), true);
 
-    pio_sm_set_enabled(PIO_WATCH, SM_PORT_DETECT, true);
+    pio_sm_set_enabled(kPioWatch, kSmPortDetect, true);
 }
 
 } // namespace
@@ -414,10 +413,10 @@ namespace {
 //
 // Буфер ввода включён: Errata E9 не грозит, линия подтянута машиной.
 void nmi_line_to_input() {
-    gpio_put(PIN_NMI_N, 0);
-    gpio_set_dir(PIN_NMI_N, GPIO_IN);
-    gpio_disable_pulls(PIN_NMI_N);
-    gpio_set_input_enabled(PIN_NMI_N, true);
+    gpio_put(kPinNmiN, 0);
+    gpio_set_dir(kPinNmiN, GPIO_IN);
+    gpio_disable_pulls(kPinNmiN);
+    gpio_set_input_enabled(kPinNmiN, true);
 }
 
 // Окно включения TR-DOS: выборка команды по адресу 0x3Dxx. Значимый только
@@ -428,52 +427,51 @@ constexpr uint8_t kTrDosWindowHi = 0x3d;
 // без дисковой системы блок свободен. Нет места - строка в журнал, слежения
 // нет.
 void setup_reset_watch() {
-    if (!pio_can_add_program(PIO_DETECT, &reset_watch_program)) {
+    if (!pio_can_add_program(kPioDetect, &reset_watch_program)) {
         debug_log("bus: no room in pio0 for the machine reset watch\n");
         return;
     }
-    const uint off   = pio_add_program(PIO_DETECT, &reset_watch_program);
-    s_sm_reset_watch = static_cast<int>(pio_claim_unused_sm(PIO_DETECT, true));
+    const uint off   = pio_add_program(kPioDetect, &reset_watch_program);
+    s_sm_reset_watch = static_cast<int>(pio_claim_unused_sm(kPioDetect, true));
     const auto sm    = static_cast<uint>(s_sm_reset_watch);
     // 50 тактов Z80 на 3.5 МГц, проход - два такта автомата.
     constexpr uint64_t kZ80Hz     = 3500000u;
     constexpr uint64_t kZ80Cycles = 50u;
     const auto passes             = static_cast<uint32_t>(static_cast<uint64_t>(clock_get_hz(clk_sys)) * kZ80Cycles / kZ80Hz / 2u);
-    reset_watch_program_init(PIO_DETECT, sm, off, PIN_M1_N, passes);
-    pio_sm_set_enabled(PIO_DETECT, sm, true);
+    reset_watch_program_init(kPioDetect, sm, off, kPinM1N, passes);
+    pio_sm_set_enabled(kPioDetect, sm, true);
     debug_logf("bus: machine reset watch on, pio0 sm %u, %" PRIu32 " passes\n", sm, passes);
 }
 
 // Ответчик шины rom_serve с передачей OE_N: один на порты и память.
 // Запускать последним, после всех, кто кладёт ему байты.
 void setup_serve() {
-    const uint off_serve = pio_add_program(PIO_SERVE, &rom_serve_program);
-    pio_sm_claim(PIO_SERVE, SM_SERVE);
-    rom_serve_program_init(PIO_SERVE, SM_SERVE, off_serve, PIN_BUFF_OE_N, PIN_RD_N, PIN_D0);
+    const uint off_serve = pio_add_program(kPioServe, &rom_serve_program);
+    pio_sm_claim(kPioServe, kSmServe);
+    rom_serve_program_init(kPioServe, kSmServe, off_serve, kPinBuffOeN, kPinRdN, kPinD0);
 
     // Покой - единица, шина к МК: ноль автомат выставляет сам на время
     // выдачи байта. Отданный нулём, буфер стоит открытым наружу до первой
     // выдачи, и без DivMMC ждать её не от кого - машина не может прочитать
     // своё ПЗУ и не доходит до наших портов.
-    oe_handoff(PIO_SERVE, SM_SERVE, pio_encode_sideset_opt(1, 1));
+    oe_handoff(kPioServe, kSmServe, pio_encode_sideset_opt(1, 1));
 }
 
 // Чтение памяти: детектор и rom_join, четыре канала двух цепочек, запуск
 // по порядку. База детектора - из s_page_variant: звать после divmmc_reset.
 void setup_memory_read() {
     // Путь по цепочкам DMA.
-    const uint off_detect = pio_add_program(PIO_DETECT, &rom_detect_program);
-    const uint off_join   = pio_add_program(PIO_DETECT, &rom_join_program);
+    const uint off_detect = pio_add_program(kPioDetect, &rom_detect_program);
+    const uint off_join   = pio_add_program(kPioDetect, &rom_join_program);
 
-    pio_sm_claim(PIO_DETECT, SM_ROM_DETECT);
-    pio_sm_claim(PIO_DETECT, SM_ROM_JOIN);
+    pio_sm_claim(kPioDetect, kSmRomDetect);
+    pio_sm_claim(kPioDetect, kSmRomJoin);
 
     // База - выбранного варианта: его выставил divmmc_reset.
     // ROM_BLK_N с этого места ведёт детектор: младший разряд базы варианта.
-    rom_detect_program_init(PIO_DETECT, SM_ROM_DETECT, off_detect, PIN_RD_N, PIN_A8, PIN_ROM_BLK_N,
-                            reinterpret_cast<uintptr_t>(&s_pagetabs[s_page_variant][0][0]));
+    rom_detect_program_init(kPioDetect, kSmRomDetect, off_detect, kPinRdN, kPinA8, kPinRomBlkN, reinterpret_cast<uintptr_t>(&s_pagetabs[s_page_variant][0][0]));
     // ROM_BLK_N ведут оба: детектор по варианту, склейщик по странице (3Dxx).
-    rom_join_program_init(PIO_DETECT, SM_ROM_JOIN, off_join, PIN_A0, PIN_ROM_BLK_N);
+    rom_join_program_init(kPioDetect, kSmRomJoin, off_join, kPinA0, kPinRomBlkN);
 
     dma_over_cores();
 
@@ -483,11 +481,11 @@ void setup_memory_read() {
     s_dma_byte_data = dma_claim_unused_channel(true);
 
     // Уровень 1: детектор просит запись таблицы, ответ уходит rom_join.
-    setup_chain(s_dma_tab_addr, s_dma_tab_data, &PIO_DETECT->rxf[SM_ROM_DETECT], &PIO_DETECT->txf[SM_ROM_JOIN], pio_get_dreq(PIO_DETECT, SM_ROM_DETECT, false),
+    setup_chain(s_dma_tab_addr, s_dma_tab_data, &kPioDetect->rxf[kSmRomDetect], &kPioDetect->txf[kSmRomJoin], pio_get_dreq(kPioDetect, kSmRomDetect, false),
                 DMA_SIZE_32);
     // Уровень 2: rom_join просит байт, ответ уходит rom_serve. Байт, а не
     // слово: страницы сырые, готовые слова стоили бы 32 КБ за каждые 8.
-    setup_chain(s_dma_byte_addr, s_dma_byte_data, &PIO_DETECT->rxf[SM_ROM_JOIN], &PIO_SERVE->txf[SM_SERVE], pio_get_dreq(PIO_DETECT, SM_ROM_JOIN, false),
+    setup_chain(s_dma_byte_addr, s_dma_byte_data, &kPioDetect->rxf[kSmRomJoin], &kPioServe->txf[kSmServe], pio_get_dreq(kPioDetect, kSmRomJoin, false),
                 DMA_SIZE_8);
 
     // Порядок запуска, а не одновременность: автоматы в разных блоках, а
@@ -495,9 +493,9 @@ void setup_memory_read() {
     // синхронно в pio0, rom_serve - после них: до этого места идёт передача
     // OE_N в PIO без глитча; запущенный раньше, он работает с ненастроенной
     // линией буфера и выводит мусор на шину.
-    pio_enable_sm_mask_in_sync(PIO_DETECT, (1u << SM_ROM_DETECT) | (1u << SM_ROM_JOIN));
+    pio_enable_sm_mask_in_sync(kPioDetect, (1u << kSmRomDetect) | (1u << kSmRomJoin));
 
-    pio_sm_set_enabled(PIO_SERVE, SM_SERVE, true);
+    pio_sm_set_enabled(kPioServe, kSmServe, true);
 }
 
 } // namespace
@@ -523,7 +521,7 @@ void rom_emu_init() {
 
     // Все записи - "не наша": и в вариантах, которые не заполняются. Дыры
     // не трогаются - в них карты трапов.
-    for (uint32_t vi = 0; vi < PAGE_TAB_VARIANTS; ++vi) {
+    for (uint32_t vi = 0; vi < kPageTabVariants; ++vi) {
         if (pagetab_is_hole(vi)) continue;
         for (auto& half : s_pagetabs[vi]) {
             for (uint32_t& e : half) {
@@ -561,19 +559,19 @@ namespace {
 void setup_pentagon_read() {
     s_pentagon_word = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pentagon_rom_block()) >> kPentagonWordShift);
 
-    const uint off_rom   = pio_add_program(PIO_DETECT, &pentagon_rom_program);
-    const uint off_enter = pio_add_program(PIO_DETECT, &dos_enter_program);
-    pio_sm_claim(PIO_DETECT, SM_PENTAGON_ROM);
-    pio_sm_claim(PIO_DETECT, SM_DOS_ENTER);
-    pentagon_rom_program_init(PIO_DETECT, SM_PENTAGON_ROM, off_rom, PIN_A0, PIN_RD_N, s_pentagon_word);
+    const uint off_rom   = pio_add_program(kPioDetect, &pentagon_rom_program);
+    const uint off_enter = pio_add_program(kPioDetect, &dos_enter_program);
+    pio_sm_claim(kPioDetect, kSmPentagonRom);
+    pio_sm_claim(kPioDetect, kSmDosEnter);
+    pentagon_rom_program_init(kPioDetect, kSmPentagonRom, off_rom, kPinA0, kPinRdN, s_pentagon_word);
     pentagon_state_after_reset();
-    dos_enter_program_init(PIO_DETECT, SM_DOS_ENTER, off_enter, PIN_A0, PIN_M1_N, kTrDosWindowHi);
+    dos_enter_program_init(kPioDetect, kSmDosEnter, off_enter, kPinA0, kPinM1N, kTrDosWindowHi);
 
     dma_over_cores();
     s_dma_byte_addr = dma_claim_unused_channel(true);
     s_dma_byte_data = dma_claim_unused_channel(true);
-    setup_chain(s_dma_byte_addr, s_dma_byte_data, &PIO_DETECT->rxf[SM_PENTAGON_ROM], &PIO_SERVE->txf[SM_SERVE],
-                pio_get_dreq(PIO_DETECT, SM_PENTAGON_ROM, false), DMA_SIZE_8);
+    setup_chain(s_dma_byte_addr, s_dma_byte_data, &kPioDetect->rxf[kSmPentagonRom], &kPioServe->txf[kSmServe], pio_get_dreq(kPioDetect, kSmPentagonRom, false),
+                DMA_SIZE_8);
 }
 
 // Фильтр 7FFD в pio2 и кольцо снимков записи в порт. Канал кольца берёт
@@ -581,11 +579,11 @@ void setup_pentagon_read() {
 // отдаёт это же слово фильтру. Кольца у обоих одного размера и шага, и
 // идут они в ногу. Звать после setup_bus_wr.
 void setup_paging_filter() {
-    const uint off = pio_add_program(PIO_AUDIO, &paging_filter_program);
-    const uint sm  = pio_claim_unused_sm(PIO_AUDIO, true);
-    paging_filter_program_init(PIO_AUDIO, sm, off, s_pentagon_word >> 1);
+    const uint off = pio_add_program(kPioAudio, &paging_filter_program);
+    const uint sm  = pio_claim_unused_sm(kPioAudio, true);
+    paging_filter_program_init(kPioAudio, sm, off, s_pentagon_word >> 1);
     // Слово базы фильтра - в очередь автомата отдачи.
-    setup_fifo_channel(dma_claim_unused_channel(true), &PIO_DETECT->txf[SM_PENTAGON_ROM], &PIO_AUDIO->rxf[sm], pio_get_dreq(PIO_AUDIO, sm, false));
+    setup_fifo_channel(dma_claim_unused_channel(true), &kPioDetect->txf[kSmPentagonRom], &kPioAudio->rxf[sm], pio_get_dreq(kPioAudio, sm, false));
 
     constexpr uint kRingBits = 7;
     static_assert((1u << kRingBits) == kWrRingBytes, "the DMA ring is the size of the write ring");
@@ -594,45 +592,45 @@ void setup_paging_filter() {
     const auto ch_rng = static_cast<uint>(s_dma_wr_ring);
 
     dma_channel_config_t cp = dma_channel_get_default_config(ch_cp);
-    channel_config_set_dreq(&cp, pio_get_dreq(PIO_AUDIO, sm, true));
+    channel_config_set_dreq(&cp, pio_get_dreq(kPioAudio, sm, true));
     channel_config_set_read_increment(&cp, true);
     channel_config_set_write_increment(&cp, false);
     channel_config_set_ring(&cp, false, kRingBits);
     channel_config_set_transfer_data_size(&cp, DMA_SIZE_32);
     channel_config_set_chain_to(&cp, ch_cp);
-    dma_channel_configure(ch_cp, &cp, &PIO_AUDIO->txf[sm], s_wr_ring, 1, false);
+    dma_channel_configure(ch_cp, &cp, &kPioAudio->txf[sm], s_wr_ring, 1, false);
 
     dma_channel_config_t rc = dma_channel_get_default_config(ch_rng);
-    channel_config_set_dreq(&rc, pio_get_dreq(PIO_WATCH, SM_BUS_WRITE, false));
+    channel_config_set_dreq(&rc, pio_get_dreq(kPioWatch, kSmBusWrite, false));
     channel_config_set_read_increment(&rc, false);
     channel_config_set_write_increment(&rc, true);
     channel_config_set_ring(&rc, true, kRingBits);
     channel_config_set_transfer_data_size(&rc, DMA_SIZE_32);
     channel_config_set_chain_to(&rc, ch_cp);
-    dma_channel_configure(ch_rng, &rc, s_wr_ring, &PIO_WATCH->rxf[SM_BUS_WRITE], dma_encode_transfer_count_with_self_trigger(1), true);
+    dma_channel_configure(ch_rng, &rc, s_wr_ring, &kPioWatch->rxf[kSmBusWrite], dma_encode_transfer_count_with_self_trigger(1), true);
 
-    pio_sm_set_enabled(PIO_AUDIO, sm, true);
+    pio_sm_set_enabled(kPioAudio, sm, true);
 }
 
 // Вывод DOS_N - автомат в pio2 по флагу DOS блока pio0.
 void setup_dos_drive() {
-    pio_set_gpio_base(PIO_AUDIO, 16);
-    const uint off      = pio_add_program(PIO_AUDIO, &dos_drive_program);
-    const uint drive_sm = pio_claim_unused_sm(PIO_AUDIO, true);
-    dos_drive_program_init(PIO_AUDIO, drive_sm, off, PIN_DOS_N);
-    pio_sm_set_enabled(PIO_AUDIO, drive_sm, true);
+    pio_set_gpio_base(kPioAudio, 16);
+    const uint off      = pio_add_program(kPioAudio, &dos_drive_program);
+    const uint drive_sm = pio_claim_unused_sm(kPioAudio, true);
+    dos_drive_program_init(kPioAudio, drive_sm, off, kPinDosN);
+    pio_sm_set_enabled(kPioAudio, drive_sm, true);
 }
 
 // Сброс машины без reset_watch: спады M1 считает PWM (вход B у GPIO3).
 // Выход пина PWM запрещён перекрытием: линию M1 ведёт процессор. Вход пина
 // видят все блоки сразу, автоматы PIO читают его как прежде.
 void setup_m1_counter() {
-    const uint slice = pwm_gpio_to_slice_num(PIN_M1_N);
+    const uint slice = pwm_gpio_to_slice_num(kPinM1N);
     pwm_config c     = pwm_get_default_config();
     pwm_config_set_clkdiv_mode(&c, PWM_DIV_B_FALLING);
     pwm_config_set_clkdiv(&c, 1.0f);
-    gpio_set_oeover(PIN_M1_N, GPIO_OVERRIDE_LOW);
-    gpio_set_function(PIN_M1_N, GPIO_FUNC_PWM);
+    gpio_set_oeover(kPinM1N, GPIO_OVERRIDE_LOW);
+    gpio_set_function(kPinM1N, GPIO_FUNC_PWM);
     pwm_init(slice, &c, true);
 }
 
@@ -648,12 +646,12 @@ void bring_up_pentagon() {
     setup_paging_filter();
     if (s_pentagon_drive_dos) setup_dos_drive();
     setup_m1_counter();
-    pio_enable_sm_mask_in_sync(PIO_DETECT, (1u << SM_PENTAGON_ROM) | (1u << SM_DOS_ENTER));
-    pio_sm_set_enabled(PIO_SERVE, SM_SERVE, true);
+    pio_enable_sm_mask_in_sync(kPioDetect, (1u << kSmPentagonRom) | (1u << kSmDosEnter));
+    pio_sm_set_enabled(kPioServe, kSmServe, true);
     // Машина в сбросе платы - ПЗУ сразу. Работает (RESET_SIGNAL=0) - по её
     // первому сбросу: подменить ПЗУ под исполняемым кодом - мусор на экране.
-    if (gpio_get_out_level(PIN_RESET_N)) {
-        gpio_put(PIN_ROM_BLK_N, 0);
+    if (gpio_get_out_level(kPinResetN)) {
+        gpio_put(kPinRomBlkN, 0);
     } else {
         s_rom_take_on_reset = true;
         debug_log("bus: Pentagon ROM waits for the machine reset - the machine runs (RESET_SIGNAL=0)\n");
@@ -668,38 +666,38 @@ void bring_up_pentagon() {
 // pio0 не помещается.
 void setup_trdos() {
     trdos_state_after_reset();
-    const uint off_fetch = pio_add_program(PIO_DETECT, &trdos_fetch_program);
-    pio_sm_claim(PIO_DETECT, SM_TRDOS_FETCH);
-    trdos_fetch_program_init(PIO_DETECT, SM_TRDOS_FETCH, off_fetch, PIN_A0, PIN_M1_N, nav_page() != nullptr ? kNavEntry : kNavNoEntry);
+    const uint off_fetch = pio_add_program(kPioDetect, &trdos_fetch_program);
+    pio_sm_claim(kPioDetect, kSmTrdosFetch);
+    trdos_fetch_program_init(kPioDetect, kSmTrdosFetch, off_fetch, kPinA0, kPinM1N, nav_page() != nullptr ? kNavEntry : kNavNoEntry);
 
     // Окно выводов блока - общее со звуком, и значение у них одно.
-    pio_set_gpio_base(PIO_AUDIO, 16);
-    const uint gate_sm = pio_claim_unused_sm(PIO_AUDIO, true);
+    pio_set_gpio_base(kPioAudio, 16);
+    const uint gate_sm = pio_claim_unused_sm(kPioAudio, true);
     // Рядом Beta Disk машины: DOS_N ведёт его триггер, флаг DOS - по линии.
     if (s_trdos_ext) {
-        gpio_pull_up(PIN_DOS_N);
-        gpio_set_dir(PIN_DOS_N, GPIO_IN);
-        dos_follow_program_init(PIO_AUDIO, gate_sm, pio_add_program(PIO_AUDIO, &dos_follow_program), PIN_DOS_N);
+        gpio_pull_up(kPinDosN);
+        gpio_set_dir(kPinDosN, GPIO_IN);
+        dos_follow_program_init(kPioAudio, gate_sm, pio_add_program(kPioAudio, &dos_follow_program), kPinDosN);
         debug_log("bus: TR-DOS follows the DOS_N line of the machine Beta Disk\n");
     } else {
-        trdos_gate_program_init(PIO_AUDIO, gate_sm, pio_add_program(PIO_AUDIO, &trdos_gate_program), PIN_A8, kTrDosWindowHi);
+        trdos_gate_program_init(kPioAudio, gate_sm, pio_add_program(kPioAudio, &trdos_gate_program), kPinA8, kTrDosWindowHi);
         setup_dos_drive();
     }
     setup_m1_counter();
     s_trdos_up = true;
-    pio_sm_set_enabled(PIO_AUDIO, gate_sm, true);
+    pio_sm_set_enabled(kPioAudio, gate_sm, true);
 }
 
 // Отдача ПЗУ навигатора: цепочка одна - автомат отдаёт готовый адрес байта.
 // Без навигатора автомат заведён тот же, флага ему не ставит никто.
 void setup_trdos_read() {
-    const uint off = pio_add_program(PIO_DETECT, &trdos_nav_program);
-    pio_sm_claim(PIO_DETECT, SM_TRDOS_NAV);
-    trdos_nav_program_init(PIO_DETECT, SM_TRDOS_NAV, off, PIN_A0, PIN_RD_N, PIN_ROM_BLK_N, nav_prepare());
+    const uint off = pio_add_program(kPioDetect, &trdos_nav_program);
+    pio_sm_claim(kPioDetect, kSmTrdosNav);
+    trdos_nav_program_init(kPioDetect, kSmTrdosNav, off, kPinA0, kPinRdN, kPinRomBlkN, nav_prepare());
     dma_over_cores();
     s_dma_byte_addr = dma_claim_unused_channel(true);
     s_dma_byte_data = dma_claim_unused_channel(true);
-    setup_chain(s_dma_byte_addr, s_dma_byte_data, &PIO_DETECT->rxf[SM_TRDOS_NAV], &PIO_SERVE->txf[SM_SERVE], pio_get_dreq(PIO_DETECT, SM_TRDOS_NAV, false),
+    setup_chain(s_dma_byte_addr, s_dma_byte_data, &kPioDetect->rxf[kSmTrdosNav], &kPioServe->txf[kSmServe], pio_get_dreq(kPioDetect, kSmTrdosNav, false),
                 DMA_SIZE_8);
 }
 
@@ -708,15 +706,15 @@ void setup_trdos_read() {
 // выдачи байта - общий с памятью. Подтяжки - и памяти, и портов.
 void bring_up_trdos() {
     setup_gpio(BringUp::RomEmulation);
-    gpio_pull_up(PIN_IORQ_N);
-    gpio_pull_up(PIN_WR_N);
+    gpio_pull_up(kPinIorqN);
+    gpio_pull_up(kPinWrN);
     setup_serve();
     setup_trdos_read();
     setup_bus_wr(BringUp::RomEmulation);
     setup_ports(BringUp::RomEmulation, true);
     setup_trdos();
-    pio_enable_sm_mask_in_sync(PIO_DETECT, (1u << SM_TRDOS_NAV) | (1u << SM_TRDOS_FETCH));
-    pio_sm_set_enabled(PIO_SERVE, SM_SERVE, true);
+    pio_enable_sm_mask_in_sync(kPioDetect, (1u << kSmTrdosNav) | (1u << kSmTrdosFetch));
+    pio_sm_set_enabled(kPioServe, kSmServe, true);
     debug_logf("bus: TR-DOS, image navigator %s\n", nav_page() != nullptr ? "on" : "off");
 }
 
@@ -729,7 +727,7 @@ void bring_up_ports_only() {
     dma_over_cores();
     setup_bus_wr(BringUp::PortsOnly);
     setup_ports(BringUp::PortsOnly);
-    pio_sm_set_enabled(PIO_SERVE, SM_SERVE, true);
+    pio_sm_set_enabled(kPioServe, kSmServe, true);
     if (reset_watch_enabled()) setup_reset_watch();
 }
 } // namespace
@@ -737,14 +735,14 @@ void bring_up_ports_only() {
 void plugin_ports_init(machine::protocol::HostProtocol& protocol) {
     s_protocol = &protocol;
 
-    s_wr_table[PORT_DAT] = port_write_dat;
+    s_wr_table[kBusPortDat] = port_write_dat;
     // Порт команд хост и читает, и пишет (команды) - регистрируются оба
     // направления.
-    s_wr_table[PORT_CMD] = port_write_cmd;
+    s_wr_table[kBusPortCmd] = port_write_cmd;
     // Выставление кадра отдаётся протоколу: он решает, что выставить, платформа -
     // как (кодирует слова и публикует статус последним).
     protocol.set_arm(&arm_frame, nullptr, &hide_frame);
-    port_set_read(PORT_CMD, machine::protocol::HostProtocol::kStNone);
+    port_set_read(kBusPortCmd, machine::protocol::HostProtocol::kStNone);
 
     // С эмуляцией ПЗУ путь портов поднял rom_emu_init.
     if (rom_emu_enabled()) return;

@@ -9,6 +9,10 @@
 
 namespace soundsinth::audio {
 
+// Усиление трека, Q12: kTrackGainUnity - как есть.
+inline constexpr uint32_t kTrackGainShift = 12;
+inline constexpr uint16_t kTrackGainUnity = 1u << kTrackGainShift;
+
 // Шина источников звука: суммирует активные SoundSource в общий
 // аккумулятор int32 (Q24.8, kMixFracBits), один раз округляет до целых и
 // насыщает до int16. Без нормализации; лимитер и мягкое насыщение
@@ -51,7 +55,7 @@ public:
         rendered_frames_ = 0;
         end_frame_       = 0;
         end_fade_        = 0;
-        track_gain_      = 4096;
+        track_gain_      = kTrackGainUnity;
         level_ms_        = 0;
         auto_log_        = 0;
         level_lp_l_      = 0;
@@ -216,7 +220,7 @@ public:
 
 private:
     static constexpr int32_t kUnityGain = 32768; // Q15
-    static constexpr uint32_t kFadeOff  = 0xFFFFFFFFu;
+    static constexpr uint32_t kFadeOff  = 0xffffffffu;
     // Цель авторегулировки - средний квадрат в единицах int16: -20 дБ от
     // полной шкалы.
     static constexpr uint32_t kAutoTargetMs = 10737418u;
@@ -285,7 +289,7 @@ private:
     int32_t comp_threshold_                        = SOUNDSINTH_MIDI_COMPRESSOR_THRESHOLD;
     int32_t comp_amount_                           = SOUNDSINTH_MIDI_COMPRESSOR_AMOUNT;
     int32_t gain_                                  = kUnityGain;
-    uint16_t track_gain_                           = 4096;
+    uint16_t track_gain_                           = kTrackGainUnity;
     uint32_t limited_frames_                       = 0;
     uint32_t min_gain_                             = kUnityGain;
     // ФВЧ: коэффициент Q30 (0 - выключен), один на трек и источники машины.

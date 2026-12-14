@@ -37,7 +37,7 @@
 RESULT  .equ    0xA000
 TABLE   .equ    0xA200          ; кластер+размер на файл, по 8 байт
 MAXFILE .equ    16
-DBGMARK .equ    0x33            ; метка времени для эмулятора, не бордюр
+        .include "../fw_ports.inc"
 
         .area   _DATA
 ts_count:       .ds     1

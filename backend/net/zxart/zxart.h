@@ -24,29 +24,24 @@
 //
 // Все вызовы - из одного потока с диском.
 
-#include <cstddef>
 #include <cstdint>
-
-#include "platform/memory.h"
 
 namespace net::zxart {
 
 inline constexpr uint32_t kGapMs             = 300;
 inline constexpr uint32_t kRequestsPerMinute = 120;
+inline constexpr uint32_t kWindowMs          = 60000; // окно счёта запросов
 inline constexpr uint32_t kRetryMs           = 30000;
 inline constexpr uint32_t kBlockMs           = 300000;
 inline constexpr uint32_t kQuietMs           = 20000; // без байтов ответа - отказ
 inline constexpr uint32_t kQueueMs           = 5000;  // ждать очереди дольше - отказ
 inline constexpr uint32_t kRetries           = 2;     // повторов файла или страницы листинга после обрыва
 
-// Начать GET пути на zxart.ee. false - транспорт занят, запрос будет
-// повторён. Принятый запрос транспорт завершает ровно одним вызовом
-// zxart_http_end. Каждый запрос несёт непустой User-Agent: без него сайт
-// блокирует адрес сразу.
-// stream - тело забирать не быстрее zxart_http_room (файл в окно диска).
-using HttpGet = bool (*)(const char* path, bool stream);
-// Бросить начатый запрос без вызова zxart_http_end.
-using HttpCancel = void (*)();
+// Запросы на zxart.ee идут через net::hal::net_http_get; отказ - транспорт
+// занят, запрос будет повторён. Принятый запрос транспорт завершает ровно
+// одним вызовом zxart_http_end, брошенный net_http_cancel - без него.
+// Каждый запрос несёт непустой User-Agent: без него сайт блокирует адрес
+// сразу. Файл идёт потоком: тело не быстрее zxart_http_room.
 
 struct Stats {
     uint32_t requests;
@@ -72,11 +67,11 @@ struct Stats {
 inline constexpr uint32_t kCacheBytes    = 160u * 1024u;
 inline constexpr uint32_t kPrefetchBatch = 10;
 
-// Состояние работы - память от порта, kStateBytes, кратна 8. cache -
-// kCacheBytes или nullptr: без кэша нет и предзагрузки. to_write - адрес
-// записи в cache от порта.
+// Состояние работы - память от порта, kStateBytes, адрес выровнен на 8. cache -
+// kCacheBytes в PSRAM (запись - через platform::psram_write_alias) или
+// nullptr: без кэша нет и предзагрузки.
 inline constexpr uint32_t kStateBytes = 896;
-void zxart_init(HttpGet get, HttpCancel cancel, uint8_t* state, uint8_t* cache = nullptr, platform::WriteAliasFn to_write = nullptr);
+void zxart_init(uint8_t* state, uint8_t* cache = nullptr);
 
 // Текущий год - последний каталог в years. Транспорт может взять его из
 // заголовка Date ответа.

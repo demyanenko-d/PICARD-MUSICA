@@ -30,6 +30,7 @@
 #include <string.h>
 #include "ui.h"
 #include "../common/bus_client.h"
+#include "obj/track_meta.h"
 
 extern const u8 ui_deck[];      /* экран 6912 байт, PackBits */
 extern const u8 ui_seg7[];      /* 0-9 : /, по 15 байт: строки 1..15 */
@@ -72,6 +73,7 @@ void vu_tick(void);
 #define A_PLAYING   0x30        /* чёрным по жёлтому */
 #define A_CURSOR    0x07        /* белым по чёрному */
 #define A_CURSOR_PLAYING 0x06   /* жёлтым по чёрному */
+#define A_VERSION   A_CURSOR    /* номера версий под лампой */
 #define A_DIR       0x29        /* каталог и образ TRD/SCL: синим по голубому */
 #define A_DECK      0x38        /* кнопки: чёрные чернила по белой бумаге */
 #define A_RED       0x3A        /* горящая кнопка - чернила цветом */
@@ -93,6 +95,13 @@ void vu_tick(void);
 #define REPEAT_COL  15          /* значок до x = 133: правый край по R, как динамик по L */
 #define CLOCK_COL   17          /* 11 знакомест: мм:сс/мм:сс */
 #define CPU_COL     12
+#define CPU_LABEL_ROW 1         /* подпись CPU: знакоместа 10..12, красная при >= 90% */
+#define CPU_LABEL_COL 10
+#define LAMP_ROW    7           /* лампа связи с платой */
+#define LAMP_COL    1
+#define VERSION_COL 28          /* версии плеера и платы: x = 224..255, y = 50..54 */
+#define VERSION_Y   50
+#define VERSION_BYTES 4
 #define CH_COL      15
 #define BAR_X       138         /* прогресс: x = 138..220, y = 19..20 */
 #define BAR_W       83
@@ -101,6 +110,10 @@ void vu_tick(void);
 #define CHIP_ROW    3           /* строка чипов: x = 72..223 */
 #define CHIP_X      72
 #define CHIP_W      152
+#define CHIP_CLEAR_COL  (CHIP_X / 8 - 1)    /* с хвостом глифа левее x = 72 */
+#define CHIP_CLEAR_COLS ((CHIP_X + CHIP_W) / 8 - CHIP_CLEAR_COL)
+#define CHIP_TEXT_MAX   (CHIP_W / 6 + 1)    /* символов до x = 224 при сдвиге 4..5 */
+#define CHIP_STEP_FRAMES 50     /* сдвиг строки чипов на пиксель */
 #define TYPE_ROW    6
 
 /* Номер плеера: пункт PLAYER строки сведений и надпись на деке. */
@@ -119,6 +132,8 @@ static const u8 s_dot[8] = {0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01};
 /* Высокая память 0xB7C0..0xBAFF: метаданные трека и состояние анимации.
    Буфер и таблицы точек - 0xBB00..0xBB67. */
 #define TAGS        6           /* 0x10..0x14; 0x17 и 0x18 - одно место */
+#define TAG_SLOT_PROGRAM 5      /* место 0x17 (программа) и 0x18 (где модуль чипа) */
+_Static_assert(TAG_SLOT_PROGRAM == TRACK_TEXT_TAGS && TAGS == TRACK_TEXT_TAGS + 1, "text tags, then the program slot");
 #define TAG_LEN     80
 #define CHIPS       8
 typedef struct {
@@ -287,15 +302,14 @@ static void pair4(u8 col, u8 v)
  * Знаки 3x5 на y = 66..70, по два в байт, белым: бумага сквозь чернила,
  * байт - инверсия глифов. Слева каталоги и файлы, справа место курсора.
  * Пишутся только байты, где пара знаков сменилась: шаг курсора - обычно
- * один байт. */
-#define PLATE_L_COL   1
-#define PLATE_L_CHARS 24
-#define PLATE_R_COL   25
+ * один байт. Знакоместа половин - в ui6.s. */
+#define PLATE_L_CHARS 24        /* и в ui6.s */
 #define PLATE_R_CHARS 12
 
 /* Знаки плашки, что на экране, вывод пар и число в цифры. */
 extern u8 plate_want[PLATE_L_CHARS + PLATE_R_CHARS], plate_have[PLATE_L_CHARS + PLATE_R_CHARS];
-void plate_put(u8 col, u8 idx);
+void plate_put_left(void);
+void plate_put_right(void);
 u8 *plate_dec(u16 v, u8 *d);
 
 static u8 *plate_word(u8 *d, u16 v, const u8 *word, u8 len)
@@ -316,7 +330,7 @@ void ui_plate_counts(u16 dirs, u16 files)
     if (dirs && files) { *d++ = F35_SPACE; *d++ = F35_SPACE; }
     if (files) d = plate_word(d, files, s_files, sizeof(s_files));
     memset(d, F35_SPACE, (u8)(plate_want + PLATE_L_CHARS - d));
-    plate_put(PLATE_L_COL, 0);
+    plate_put_left();
 }
 
 void ui_plate_pos(u16 pos, u16 total)
@@ -331,7 +345,7 @@ void ui_plate_pos(u16 pos, u16 total)
     k = (u8)(d - n);
     memset(plate_want + PLATE_L_CHARS, F35_SPACE, (u8)(PLATE_R_CHARS - k));
     memcpy(plate_want + PLATE_L_CHARS + PLATE_R_CHARS - k, n, k);
-    plate_put(PLATE_R_COL, PLATE_L_CHARS);
+    plate_put_right();
 }
 
 /* мм:сс/мм:сс; неизвестная длительность - 00:00. Рисуются только
@@ -358,6 +372,9 @@ static void draw_clock(u8 pm, u8 ps, u8 dm, u8 ds)
    чётного x). Строки 19 и 20 - в одном знакоместе, вторая на 256 дальше.
    Края полосы (x 136..137 и 221..223) не трогаются. */
 #define BAR_BYTES ((BAR_X + BAR_W - 1) / 8 - BAR_X / 8 + 1)
+/* Биты края в первом и последнем байте полосы, которые остаются. */
+#define BAR_KEEP_FIRST ((u8)~(0xFFu >> (BAR_X & 7)))
+#define BAR_KEEP_LAST  ((u8)(0xFFu >> ((BAR_X + BAR_W - 1) % 8 + 1)))
 static const u8 s_lead[9] = {0x00, 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFF};
 
 static void draw_bar(u8 solid, u8 dotted)
@@ -368,7 +385,7 @@ static void draw_bar(u8 solid, u8 dotted)
         u8 s = sb > lo ? (u8)(sb - lo) : 0, d = db > lo ? (u8)(db - lo) : 0, keep, b;
         if (s > 8) s = 8;
         if (d > 8) d = 8;
-        keep = c == 0 ? (u8)~(0xFFu >> (BAR_X & 7)) : c == BAR_BYTES - 1 ? (u8)(0xFFu >> ((BAR_X + BAR_W - 1) % 8 + 1)) : 0;
+        keep = c == 0 ? BAR_KEEP_FIRST : c == BAR_BYTES - 1 ? BAR_KEEP_LAST : 0;
         b = (u8)((s_lead[s] | (s_lead[d] & 0x55)) & (u8)~keep);
         p[0] = (u8)((p[0] & keep) | b);
         p[256] = (u8)((p[256] & keep) | b);
@@ -456,6 +473,7 @@ static void type_line(const char *s)
 
 enum { IT_TITLE, IT_AUTHOR, IT_GAME, IT_SYSTEM, IT_DATE, IT_PROGRAM, IT_FORMAT, IT_CHIPS, IT_FILE, IT_COUNT,
        IT_BOARD = IT_COUNT, IT_PLAYER, IT_KEYS, IT_ALARM, IT_VOLUME, IT_AUTO };
+_Static_assert(IT_TITLE == 0 && IT_PROGRAM == TAG_SLOT_PROGRAM, "tag items index the tag slots");
 
 static const char *const s_labels[] = {
     "TITLE", "AUTHOR", "GAME", "SYSTEM", "DATE", "PROGRAM", "FORMAT", "CHIPS", "FILE",
@@ -492,8 +510,9 @@ static u8 s_in, s_out;          /* шагов подъёма: въезд и ух
 static volatile bool_t s_paused;    /* главный цикл готовит пункт */
 static volatile bool_t s_need_next; /* пункт кончился, нужен следующий */
 static u16 s_shifts;            /* сдвигов влево: хвост длинного пункта */
-/* Справка по H: 1 - строка ждёт ухода пункта, 2 - на экране. Прерванный
-   пункт и клавиша круга - чтобы круг пошёл дальше с них. */
+/* Справка по H: HELP_PENDING - строка ждёт ухода пункта, HELP_SHOWN - на
+   экране. Прерванный пункт и клавиша круга - чтобы круг пошёл дальше с них. */
+enum { HELP_OFF, HELP_PENDING, HELP_SHOWN };
 static u8 s_help, s_help_key, s_help_next, s_resume, s_resume_key; /* с нуля: без начальных значений */
 static u8 s_lift;               /* кадров на ряд подъёма: у справки 1 */
 static u16 s_timer;
@@ -595,18 +614,18 @@ static bool_t item_text(u8 it)
     case IT_FORMAT: {
         /* Метка и версия формата у всей музыки; у трекера, .mid и MP3 за
            ними числа BCD по 4 байта, за каждым подпись. */
-        const char *const *f = HI->klass == 2 ? s_params_mid : HI->klass == 4 ? s_params_mp3 : s_params_trk;
+        const char *const *f = HI->klass == TRACK_CLASS_MIDI ? s_params_mid : HI->klass == TRACK_CLASS_AUDIO ? s_params_mp3 : s_params_trk;
         const u8 *p = HI->params;
         d = put_format(d);
         if (d == HI->text) return FALSE;
-        if (HI->klass == 3 || HI->params_len < 12) break;
+        if (HI->klass == TRACK_CLASS_CHIP || HI->params_len < 12) break;
         d = put_str(d, "  ");
         for (; *f; ++f, p += 4) {
             d = put_bcd(d, p);
             d = put_str(d, *f);
         }
         /* Третье число MP3 - каналы: стерео не пишется, у одного - MONO. */
-        if (HI->klass == 4 && p[0] == 1 && !p[1] && !p[2] && !p[3]) d = put_str(d, " MONO");
+        if (HI->klass == TRACK_CLASS_AUDIO && p[0] == 1 && !p[1] && !p[2] && !p[3]) d = put_str(d, " MONO");
         break;
     }
     case IT_CHIPS:
@@ -640,6 +659,8 @@ static bool_t item_text(u8 it)
    кадра), потом 3 секунды. Уходит пункт вверх, так же по ряду. */
 #define DOTS_COLS   74
 #define LIFT_FRAMES 3
+#define ITEM_HOLD_SHORT 250     /* кадров стоит короткий пункт: 5 с */
+#define ITEM_HOLD_LONG  150     /* длинный и хвост длинного: 3 с */
 
 static void start_item(u8 it)
 {
@@ -657,14 +678,14 @@ static void start_item(u8 it)
     s_in = 7;
     s_out = 7;
     s_shifts = cols > DOTS_COLS ? cols - DOTS_COLS : 0;
-    s_timer = cols > DOTS_COLS ? 150 : 250;
-    s_lift = s_help == 2 || it >= IT_VOLUME ? 1 : LIFT_FRAMES;
+    s_timer = cols > DOTS_COLS ? ITEM_HOLD_LONG : ITEM_HOLD_SHORT;
+    s_lift = s_help == HELP_SHOWN || it == IT_VOLUME || it == IT_AUTO ? 1 : LIFT_FRAMES;
     s_acc = s_lift - 1;         /* первый ряд - в следующем кадре */
     s_need_next = FALSE;
     s_paused = FALSE;
     /* У MP3 (класс 4) на месте игры - альбом; у чипа (класс 3) на месте
        программы - где модуль нашёлся в файле (тип 0x18). */
-    type_line(it == IT_GAME && HI->klass == 4 ? "ALBUM" : it == IT_PROGRAM && HI->klass == 3 ? "FOUND" : s_labels[it]);
+    type_line(it == IT_GAME && HI->klass == TRACK_CLASS_AUDIO ? "ALBUM" : it == IT_PROGRAM && HI->klass == TRACK_CLASS_CHIP ? "FOUND" : s_labels[it]);
 }
 
 /* Следующий непустой пункт круга. */
@@ -672,14 +693,14 @@ static void next_item(void)
 {
     u8 it = s_item, n;
     s_paused = TRUE;            /* item_text меняет текст, который читает кадр */
-    if (s_help == 1) {
-        s_help = 2;
+    if (s_help == HELP_PENDING) {
+        s_help = HELP_SHOWN;
         s_key = s_help_key;
         start_item(IT_KEYS);
         return;
     }
-    if (s_help == 2) {
-        s_help = 0;
+    if (s_help == HELP_SHOWN) {
+        s_help = HELP_OFF;
         it = s_resume;
         s_key = s_resume_key;
     }
@@ -720,7 +741,7 @@ static void info_frame(void)
         if (s_acc < 2) return;
         s_acc = 0;
         dots_hscroll(next_column());
-        if (--s_shifts == 0) s_timer = 150; /* хвост дочитать: 3 секунды */
+        if (--s_shifts == 0) s_timer = ITEM_HOLD_LONG; /* хвост дочитать */
         return;
     }
     if (s_out) {
@@ -755,6 +776,11 @@ static void meta_clear(void)
     s_chips_dirty = TRUE;
 }
 
+/* Строка кадра 0x1B - блоками по META_BLOCK_BYTES; номер META_LAST_BLOCK -
+   последний блок, его место за предыдущим. */
+#define META_BLOCK_BYTES 16u
+#define META_LAST_BLOCK  15
+
 void plat_track_meta(const u8 *frame)
 {
     u8 type = (u8)(frame[0] & 0x7F), blk = (u8)(frame[1] >> 4), len = (u8)((frame[1] & 0x0F) + 1);
@@ -767,34 +793,35 @@ void plat_track_meta(const u8 *frame)
     /* Блоки строки идут по порядку, последний - номер 15: его место - за
        предыдущим. Повтор кадра ложится на то же место. */
     if (type != s_line_type) { s_line_type = type; s_line_next = 0; }
-    if (blk != 15) { off = (u8)(blk * 16u); s_line_next = (u8)(blk + 1); }
-    else off = (u8)(s_line_next * 16u);
+    if (blk != META_LAST_BLOCK) { off = (u8)(blk * META_BLOCK_BYTES); s_line_next = (u8)(blk + 1); }
+    else off = (u8)(s_line_next * META_BLOCK_BYTES);
 
-    if (type == 0x01) {
+    if (type == TRACK_META_FORMAT) {
         draw_format((const char *)data, 4);
         HI->klass = data[4];
         for (i = 0; i < 4; ++i) HI->fmt[i] = (char)data[i];
         HI->ver[0] = data[5];
         HI->ver[1] = data[6];
-    } else if (type == 0x02) {
+    } else if (type == TRACK_META_PARAMS) {
         for (i = 0; i < len; ++i) HI->params[i] = data[i];
         HI->params_len = len;
-    } else if ((type >= 0x10 && type <= 0x14) || type == 0x17 || type == 0x18) {
+    } else if ((type >= TRACK_META_TAG_FIRST && type < TRACK_META_TAG_FIRST + TRACK_TEXT_TAGS) || type == TRACK_META_PROGRAM ||
+               type == TRACK_META_FOUND) {
         /* 0x18 - где модуль чипа в файле: место программы, у чипа её нет. */
-        slot = type >= 0x17 ? 5 : (u8)(type - 0x10);
+        slot = type >= TRACK_META_PROGRAM ? TAG_SLOT_PROGRAM : (u8)(type - TRACK_META_TAG_FIRST);
         {
             char *d = TAG(slot) + off;
             for (i = 0; i < len && off + i < TAG_LEN; ++i) *d++ = (char)data[i];
         }
         /* Блок за TAG_LEN не пишется - и длину не двигает. */
         if (off < TAG_LEN && (u8)(off + i) > HI->tag_len[slot]) HI->tag_len[slot] = (u8)(off + i);
-        if (slot == 5) s_chips_dirty = TRUE;
-    } else if (type == 0x19) {
+        if (slot == TAG_SLOT_PROGRAM) s_chips_dirty = TRUE;
+    } else if (type == TRACK_META_CHIP_LINE) {
         /* Чипы с частотами: блоки строки подряд, лишнее за 64 байтами - мимо. */
         for (i = 0; i < len && off + i < sizeof(s_chip_line); ++i) s_chip_line[off + i] = (char)data[i];
         if ((u8)(off + i) > s_chip_line_len) s_chip_line_len = (u8)(off + i);
-    } else if (type >= 0x20 && type < 0x20 + CHIPS) {
-        slot = (u8)(type - 0x20);
+    } else if (type >= TRACK_META_CHIP && type < TRACK_META_CHIP + CHIPS) {
+        slot = (u8)(type - TRACK_META_CHIP);
         {
             char *d = CHIP(slot);
             for (i = 0; i < 11 && data[i]; ++i) *d++ = (char)data[i];
@@ -820,10 +847,10 @@ static bool_t s_chip_back;
 static void chips_draw(void)
 {
     u8 x = (u8)(CHIP_X - s_chip_px);
-    clear6(CHIP_ROW, 8, 20, 0);
+    clear6(CHIP_ROW, CHIP_CLEAR_COL, CHIP_CLEAR_COLS, 0);
     /* Символов до x = 224: (224 - x) / 6. */
-    if (s_chip_len) text6(x, CHIP_ROW, HI->chips + s_chip_ch, (u8)(s_chip_px < 4 ? 25 : 26));
-    clear6(CHIP_ROW, 8, 1, 0);  /* левый край: часть глифа левее x = 72 */
+    if (s_chip_len) text6(x, CHIP_ROW, HI->chips + s_chip_ch, (u8)(s_chip_px < 4 ? CHIP_TEXT_MAX - 1 : CHIP_TEXT_MAX));
+    clear6(CHIP_ROW, CHIP_CLEAR_COL, 1, 0); /* левый край: часть глифа левее x = 72 */
 }
 
 static void chips_build(void)
@@ -831,17 +858,17 @@ static void chips_build(void)
     char *d = HI->chips;
     u8 i;
     s_chips_dirty = FALSE;
-    if (HI->klass == 3) {
+    if (HI->klass == TRACK_CLASS_CHIP) {
         for (i = 0; i < CHIPS; ++i) {
             if (!*CHIP(i) || (u8)(d - HI->chips) > 48) continue;
             if (d != HI->chips) *d++ = ' ';
             if (HI->chip_cnt[i] > 1) { *d++ = (char)('0' + HI->chip_cnt[i]); *d++ = 'x'; }
             d = put_str(d, CHIP(i));
         }
-    } else if (HI->klass == 1) {
+    } else if (HI->klass == TRACK_CLASS_TRACKER) {
         {
-            const char *t = TAG(5);
-            for (i = 0; i < HI->tag_len[5] && i < 40; ++i) *d++ = *t++;
+            const char *t = TAG(TAG_SLOT_PROGRAM);
+            for (i = 0; i < HI->tag_len[TAG_SLOT_PROGRAM] && i < 40; ++i) *d++ = *t++;
         }
     }
     *d = 0;
@@ -860,7 +887,7 @@ static void chips_tick(u8 frames)
     if (s_chips_dirty) chips_build();
     if (!s_chip_max) return;
     s_chip_timer = (u8)(s_chip_timer + frames);
-    if (s_chip_timer < 50) return;
+    if (s_chip_timer < CHIP_STEP_FRAMES) return;
     s_chip_timer = 0;
     if (s_chip_back) {
         if (s_chip_px-- == 0) { s_chip_px = 5; --s_chip_ch; }
@@ -903,7 +930,7 @@ static void draw_version(void)
 {
     char t[12], *d = t;
     const char *p = bus_board_name;
-    u8 row[5][4], y, x, k, g, w = 0;
+    u8 row[5][VERSION_BYTES], y, x, k, g, w = 0;
     const char *c;
     d = put_str(d, UI_VERSION);
     if (bus_board_found) {
@@ -916,7 +943,7 @@ static void draw_version(void)
     *d = 0;
     for (c = t; *c; ++c) w = (u8)(w + (*c == '.' ? 2u : 4u));
     memset(row, 0, sizeof(row));
-    x = (u8)((32u - (w - 1u)) / 2u + 1u);
+    x = (u8)((VERSION_BYTES * 8u - (w - 1u)) / 2u + 1u);
     for (c = t; *c; ++c) {
         if (*c == '.' || *c == '|') {
             if (*c == '|') ++x;
@@ -932,8 +959,8 @@ static void draw_version(void)
         }
         x += 4;
     }
-    for (y = 0; y < 5; ++y) memcpy(scr(28, (u8)(50u + y)), row[y], 4);
-    memset(&ATTR(6, 28), 0x07, 4);
+    for (y = 0; y < 5; ++y) memcpy(scr(VERSION_COL, (u8)(VERSION_Y + y)), row[y], VERSION_BYTES);
+    memset(&ATTR(VERSION_Y / 8, VERSION_COL), A_VERSION, VERSION_BYTES);
 }
 
 void ui_init(void)
@@ -1191,7 +1218,7 @@ void ui_set_file(const char *name, u32 size)
     size_format(size);
     draw_tail();
     s_alarm = 0;
-    s_help = 0;
+    s_help = HELP_OFF;
     meta_clear();
     s_seq = bus_track_seq;
     s_item = IT_PROGRAM;        /* следующим - FILE: FORMAT и CHIPS после meta_clear пусты */
@@ -1229,11 +1256,11 @@ void ui_alarm(const char *text)
 void ui_help(void)
 {
     s_paused = TRUE;
-    if (!s_help) {
+    if (s_help == HELP_OFF) {
         s_resume = s_item;
         s_resume_key = s_key;
     }
-    s_help = 1;
+    s_help = HELP_PENDING;
     /* С PLAY: HELP - в конце круга. */
     s_help_key = (u8)((s_help_next + 1u) % KEYS_N);
     s_help_next = s_help_key;
@@ -1298,7 +1325,7 @@ void ui_update(void)
 
     if (bus_board_found != s_lamp) {
         s_lamp = bus_board_found;
-        ATTR(7, 1) = s_lamp ? A_LAMP_ON : A_LAMP_OFF;
+        ATTR(LAMP_ROW, LAMP_COL) = s_lamp ? A_LAMP_ON : A_LAMP_OFF;
         draw_version();
     }
 
@@ -1306,7 +1333,7 @@ void ui_update(void)
     chips_tick(frames);
 
     /* По кадру гашения, не по frames: тот считает и кадры до вспышки. */
-    if (s_flash_col && (u8)(now - s_flash_end) < 0x80) {
+    if (s_flash_col && TICKS_REACHED8(now, s_flash_end)) {
         btn(s_flash_col, A_DECK);
         s_flash_col = 0;
     }
@@ -1359,7 +1386,9 @@ void ui_update(void)
             u8 a = bus_cpu >= 90 ? A_CPU_HOT : A_PANEL;
             s_cpu = bus_cpu;
             pair4(CPU_COL, bus_cpu);
-            ATTR(1, 10) = a; ATTR(1, 11) = a; ATTR(1, 12) = a;
+            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL) = a;
+            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL + 1) = a;
+            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL + 2) = a;
         }
         if (bus_voices != s_ch) {
             s_ch = bus_voices;

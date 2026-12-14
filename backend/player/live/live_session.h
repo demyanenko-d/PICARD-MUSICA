@@ -30,16 +30,16 @@ struct LiveSink {
 // Источник живого MIDI: на шине - копия записей в порт A AY (ay_midi_tap),
 // у устройства без шины - свой вход.
 struct LiveInput {
-    void* self;
+    void* user;
     // Разобрать накопленное; sink nullptr - выбросить. Возврат - сообщений,
     // SysEx тоже. Зовётся из тика движка: реализация в SRAM.
-    uint32_t (*drain)(void* self, const LiveSink* sink);
+    uint32_t (*drain)(void* user, const LiveSink* sink);
     // Разбор - с чистого листа: хвост прошлого потока не выйдет в следующем.
-    void (*reset)(void* self);
+    void (*reset)(void* user);
     // Сеанс начался: счётчики сеанса у источника - с нуля.
-    void (*begin)(void* self);
+    void (*begin)(void* user);
     // Строка счётчиков: active - сеанс идёт, events - сообщений до режима.
-    void (*log)(void* self, bool active, uint32_t events);
+    void (*log)(void* user, bool active, uint32_t events);
 };
 
 // Источник живого MIDI: звать до первого опроса. Без него режим не
@@ -78,9 +78,9 @@ bool stream_detected();
 // догрузка Core1: Core0 просит, Core1 на своём проходе закрывает сеанс,
 // гасит догрузку и подтверждает. Просьба, снятая выходом из режима,
 // подтверждения не получает.
-void request_track_memory();
-bool wants_track_memory();
-void grant_track_memory();
+void track_memory_request();
+bool track_memory_requested();
+void track_memory_grant();
 bool track_memory_granted();
 
 // Сколько миллисекунд не было событий (для таймаута выхода).

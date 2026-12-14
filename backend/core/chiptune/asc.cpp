@@ -2,24 +2,31 @@
 #include "core/chiptune/asc.h"
 
 #include <cstring>
+#include <iterator>
+#include <type_traits>
+
+#include "util/le_bytes.h"
 
 namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint32_t kList      = 64; // таблица сэмплов или орнаментов: 32 слова
-constexpr uint32_t kId        = 63;
-constexpr uint32_t kRows      = 64;
-constexpr uint32_t kUndefined = ~0u;
-constexpr char kIdText[]      = "ASM COMPILATION OF ";
-
-uint16_t le16(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
+constexpr uint32_t kList = 64; // таблица сэмплов или орнаментов: 32 слова
+constexpr uint32_t kId   = 63;
+constexpr uint32_t kRows = 64;
+// Команда огибающей без формы или без периода.
+constexpr int32_t kNoEnvType = 0xff;
+constexpr int32_t kNoEnvTone = -1;
+// Команды 0xF8, 0xFA, 0xFC, 0xFE - огибающая формы cmd & 0x0F (8, 10, 12, 14).
+constexpr bool is_envelope_type(uint32_t cmd) {
+    return (cmd & 0xf9u) == 0xf8u;
 }
+// Скольжение копится в 1/16 периода тона и в 1/256 шага шума.
+constexpr int32_t kSlideScale      = 16;
+constexpr int32_t kNoiseSlideScale = 256;
+constexpr char kIdText[]           = "ASM COMPILATION OF ";
 
-int32_t clamp(int32_t v, int32_t lo, int32_t hi) {
-    return v < lo ? lo : v > hi ? hi : v;
-}
+using util::le16;
 
 // Знаковое 5-битное поле младших бит.
 int32_t sign5(uint8_t b) {
@@ -30,16 +37,16 @@ int32_t sign5(uint8_t b) {
 struct Layout {
     uint32_t min_size, max_size, tempo_off, loop_off, pat_off, len_off;
 };
-constexpr Layout kLayout[2] = {{255, 0x2400, 0, ~0u, 1, 7}, {256, 0x3A00, 0, 1, 2, 8}};
+constexpr Layout kLayout[2] = {{255, 0x2400, 0, ~0u, 1, 7}, {256, 0x3a00, 0, 1, 2, 8}};
 
 // Виды команд ячейки.
-enum Cmd : uint8_t { Envelope, EnvelopeOn, EnvelopeOff, Noise, ContSample, ContOrnament, Gliss, Slide, SlideNote, AmpSlide, BreakSample };
+enum class Cmd : uint8_t { Envelope, EnvelopeOn, EnvelopeOff, Noise, ContSample, ContOrnament, Gliss, Slide, SlideNote, AmpSlide, BreakSample };
 
 } // namespace
 
 struct Asc::Cell {
     struct Command {
-        uint8_t type;
+        Cmd type;
         int32_t p1, p2;
     };
     int32_t note   = -1;
@@ -50,18 +57,21 @@ struct Asc::Cell {
     int16_t tempo  = -1;
     uint32_t count = 0;
     Command cmd[12];
+    static_assert(std::extent_v<decltype(cmd)> >= static_cast<uint32_t>(Cmd::BreakSample) + 1u, "a cell holds one command of each kind");
 
-    Command* find(uint8_t type) {
+    // Без данных: только период или 0x56..0x5D.
+    bool empty() const { return enabled < 0 && note < 0 && sample < 0 && orn < 0 && volume < 0 && count == 0; }
+    Command* find(Cmd type) {
         for (uint32_t i = 0; i < count; ++i) {
             if (cmd[i].type == type) return &cmd[i];
         }
         return nullptr;
     }
-    void add(uint8_t type, int32_t p1 = 0, int32_t p2 = 0) {
-        if (count < sizeof(cmd) / sizeof(cmd[0])) cmd[count++] = {type, p1, p2};
+    void add(Cmd type, int32_t p1 = 0, int32_t p2 = 0) {
+        if (count < std::size(cmd)) cmd[count++] = {type, p1, p2};
     }
     // Повтор вида заменяет прежнюю команду и встаёт в конец.
-    void put(uint8_t type, int32_t p1 = 0, int32_t p2 = 0) {
+    void put(Cmd type, int32_t p1 = 0, int32_t p2 = 0) {
         uint32_t w = 0;
         for (uint32_t i = 0; i < count; ++i) {
             if (cmd[i].type != type) cmd[w++] = cmd[i];
@@ -71,38 +81,32 @@ struct Asc::Cell {
     }
 };
 
-int32_t Asc::sniff(const uint8_t* d, uint32_t size) {
+int32_t Asc::sniff(const uint8_t* data, uint32_t size) {
     for (int32_t v = 0; v < 2; ++v) {
         const Layout& l = kLayout[v];
         if (size < l.min_size) continue;
         const uint32_t n = size < l.max_size ? size : l.max_size;
         // Начало файла: старший байт смещения паттернов 0, смещения
         // сэмплов и орнаментов ограничены.
-        const uint32_t pat = le16(d + l.pat_off), smp = le16(d + l.pat_off + 2), orn = le16(d + l.pat_off + 4);
-        const uint32_t len = d[l.len_off], loop = v != 0 ? d[l.loop_off] : 0u;
-        if (d[0] < 3 || d[0] > 0x32 || loop > 0x63 || len < 1 || len > 0x64) continue;
-        const bool tables = (pat & 0xFF) >= 0x09u + v && (pat & 0xFF) <= 0xABu + v && pat <= 0xFF && smp >> 8 <= (v != 0 ? 0x35u : 0x21u) &&
+        const uint32_t pat = le16(data + l.pat_off), smp = le16(data + l.pat_off + 2), orn = le16(data + l.pat_off + 4);
+        const uint32_t len = data[l.len_off], loop = v != 0 ? data[l.loop_off] : 0u;
+        if (data[0] < 3 || data[0] > 0x32 || loop > 0x63 || len < 1 || len > 0x64) continue;
+        const bool tables = (pat & 0xffu) >= 0x09u + v && (pat & 0xffu) <= 0xabu + v && pat <= 0xff && smp >> 8 <= (v != 0 ? 0x35u : 0x21u) &&
                             orn >> 8 <= (v != 0 ? 0x37u : 0x22u);
         if (!tables) continue;
         const uint32_t header = l.len_off + 1u + len;
         bool positions        = true;
         for (uint32_t i = 0; i < len; ++i) {
-            positions = positions && d[l.len_off + 1 + i] < 32;
+            positions = positions && data[l.len_off + 1 + i] < 32;
         }
         if (!positions) continue;
         // Области: заголовок, идентификатор, паттерны, сэмплы, орнаменты, конец.
-        const bool id          = header + kId <= n && std::memcmp(d + header, kIdText, sizeof(kIdText) - 1) == 0;
-        const uint32_t addr[6] = {0, id ? header : kUndefined, pat, smp, orn, n};
-        auto area              = [&addr](uint32_t a) {
-            uint32_t best = kUndefined;
-            for (uint32_t j = 0; j < 6; ++j) {
-                if (j != a && addr[j] != kUndefined && addr[j] >= addr[a] && addr[j] - addr[a] < best) best = addr[j] - addr[a];
-            }
-            return best;
-        };
-        if (header > area(0) || area(5) != kUndefined || (id && area(1) < kId)) continue;
-        if (smp < pat || area(3) == kUndefined || area(3) < kList || smp + kList > n || le16(d + smp) != kList) continue;
-        if (orn < smp || area(4) == kUndefined || area(4) < kList || orn + kList > n || le16(d + orn) < kList) continue;
+        const bool id = header + kId <= n && std::memcmp(data + header, kIdText, sizeof(kIdText) - 1) == 0;
+        enum { Header, Id, Patterns, Samples, Orns, End, Count };
+        const uint32_t addr[Count] = {0, id ? header : kUndefined, pat, smp, orn, n};
+        if (header > area_size(addr, Header) || area_size(addr, End) != kUndefined || (id && area_size(addr, Id) < kId)) continue;
+        if (smp < pat || !area_fits(addr, Samples, kList) || smp + kList > n || le16(data + smp) != kList) continue;
+        if (orn < smp || !area_fits(addr, Orns, kList) || orn + kList > n || le16(data + orn) < kList) continue;
         return v;
     }
     return -1;
@@ -111,7 +115,7 @@ int32_t Asc::sniff(const uint8_t* d, uint32_t size) {
 // Служебная область; учитывается и в конце задействованных данных.
 bool Asc::service(uint32_t at, uint32_t bytes) {
     if (!ranges_.add(at, bytes, size_)) return false;
-    end_ = at + bytes > end_ ? at + bytes : end_;
+    extend_end(end_, at + bytes);
     return true;
 }
 
@@ -125,9 +129,9 @@ Asc::Object Asc::object(uint32_t offset, uint32_t line_bytes) const {
     for (uint32_t i = 0; i < (avail < lim ? avail : lim); ++i) {
         const uint8_t b = o.lines[i * line_bytes];
         o.size          = i + 1;
-        if ((b & 0x80) != 0) o.loop = i;
-        if ((b & 0x40) != 0) o.limit = i;
-        if ((b & 0x20) != 0) break;
+        if ((b & 0x80u) != 0) o.loop = i;
+        if ((b & 0x40u) != 0) o.limit = i;
+        if ((b & 0x20u) != 0) break;
     }
     return o;
 }
@@ -147,64 +151,64 @@ uint32_t Asc::decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool&
             cell.enabled = 1;
             if (env) {
                 const int32_t tone = static_cast<int32_t>(arg());
-                if (Cell::Command* e = cell.find(Envelope)) {
+                if (Cell::Command* e = cell.find(Cmd::Envelope)) {
                     e->p2 = tone;
                 } else {
-                    cell.add(Envelope, 0xFF, tone);
+                    cell.add(Cmd::Envelope, kNoEnvType, tone);
                 }
             }
             break;
         }
-        if (cmd <= 0x5D) break;
-        if (cmd == 0x5E) {
-            cell.put(BreakSample);
+        if (cmd <= 0x5d) break;
+        if (cmd == 0x5e) {
+            cell.put(Cmd::BreakSample);
             break;
         }
-        if (cmd == 0x5F) {
+        if (cmd == 0x5f) {
             cell.enabled = 0;
             break;
         }
-        if (cmd <= 0x9F) {
+        if (cmd <= 0x9f) {
             period = cmd - 0x60;
-        } else if (cmd <= 0xBF) {
-            cell.sample = static_cast<int8_t>(cmd - 0xA0);
-        } else if (cmd <= 0xDF) {
-            cell.orn = static_cast<int8_t>(cmd - 0xC0);
-        } else if (cmd <= 0xEF) {
-            cell.volume = static_cast<int8_t>(cmd == 0xE0 ? 15u : cmd - 0xE0);
-            env         = cmd == 0xE0;
-            cell.put(env ? EnvelopeOn : EnvelopeOff);
-        } else if (cmd == 0xF0) {
+        } else if (cmd <= 0xbf) {
+            cell.sample = static_cast<int8_t>(cmd - 0xa0);
+        } else if (cmd <= 0xdf) {
+            cell.orn = static_cast<int8_t>(cmd - 0xc0);
+        } else if (cmd <= 0xef) {
+            cell.volume = static_cast<int8_t>(cmd == 0xe0 ? 15u : cmd - 0xe0);
+            env         = cmd == 0xe0;
+            cell.put(env ? Cmd::EnvelopeOn : Cmd::EnvelopeOff);
+        } else if (cmd == 0xf0) {
             const int32_t v = static_cast<int32_t>(arg());
-            if (Cell::Command* c = cell.find(Noise)) {
+            if (Cell::Command* c = cell.find(Cmd::Noise)) {
                 c->p1 = v;
             } else {
-                cell.add(Noise, v);
+                cell.add(Cmd::Noise, v);
             }
-        } else if (cmd <= 0xF3) {
-            if ((cmd & 1u) != 0) cell.put(ContSample);
-            if ((cmd & 2u) != 0) cell.put(ContOrnament);
-        } else if (cmd == 0xF4) {
+        } else if (cmd <= 0xf3) {
+            if ((cmd & 1u) != 0) cell.put(Cmd::ContSample);
+            if ((cmd & 2u) != 0) cell.put(Cmd::ContOrnament);
+        } else if (cmd == 0xf4) {
             cell.tempo = static_cast<int16_t>(arg());
-        } else if (cmd <= 0xF6) {
-            cell.put(Gliss, 0, (cmd == 0xF5 ? -16 : 16) * static_cast<int32_t>(arg()));
-        } else if (cmd == 0xF7 || cmd == 0xF9) {
+        } else if (cmd <= 0xf6) {
+            cell.put(Cmd::Gliss, 0, (cmd == 0xf5 ? -16 : 16) * static_cast<int32_t>(arg()));
+        } else if (cmd == 0xf7 || cmd == 0xf9) {
             const int32_t steps = static_cast<int8_t>(arg());
             if (at < size_ && data_[at] <= 0x55) {
-                cell.add(SlideNote, cmd == 0xF7 ? 1 : 0, steps);
+                cell.add(Cmd::SlideNote, cmd == 0xf7 ? 1 : 0, steps);
             } else {
-                cell.add(Slide, 0, steps);
+                cell.add(Cmd::Slide, 0, steps);
             }
-            if (cmd == 0xF7) cell.put(ContSample);
-        } else if ((cmd & 0xF9u) == 0xF8) {
-            if (Cell::Command* e = cell.find(Envelope)) {
-                e->p1 = static_cast<int32_t>(cmd & 15u);
+            if (cmd == 0xf7) cell.put(Cmd::ContSample);
+        } else if (is_envelope_type(cmd)) {
+            if (Cell::Command* e = cell.find(Cmd::Envelope)) {
+                e->p1 = static_cast<int32_t>(cmd & 0x0fu);
             } else {
-                cell.add(Envelope, static_cast<int32_t>(cmd & 15u), -1);
+                cell.add(Cmd::Envelope, static_cast<int32_t>(cmd & 0x0fu), kNoEnvTone);
             }
-        } else if (cmd == 0xFB) {
+        } else if (cmd == 0xfb) {
             const uint32_t step = arg();
-            cell.put(AmpSlide, static_cast<int32_t>(step & 31u), (step & 32u) != 0 ? -1 : 1);
+            cell.put(Cmd::AmpSlide, static_cast<int32_t>(step & 0x1fu), (step & 0x20u) != 0 ? -1 : 1);
         }
     }
     return at;
@@ -213,7 +217,7 @@ uint32_t Asc::decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool&
 // Проход по паттерну: конец - канал A ждёт ячейку и видит 0xFF, либо ждущий
 // канал за концом данных; длина не меньше 1. -1 - аргумент за концом данных,
 // иначе номер строки на выходе.
-int32_t Asc::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns) {
+int32_t Asc::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
     const uint32_t entry = pat_off_ + pattern * 6u;
     if (entry + 6u > size_) return -1;
     uint32_t at[3], start[3], period[3] = {}, counter[3] = {};
@@ -233,7 +237,7 @@ int32_t Asc::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t
         line     += skip;
         bool has  = true;
         for (uint32_t c = 0; c < 3 && has; ++c) {
-            if (counter[c] == 0 && (at[c] >= size_ || (c == 0 && data_[at[c]] == 0xFF))) has = false;
+            if (counter[c] == 0 && (at[c] >= size_ || (c == 0 && data_[at[c]] == 0xff))) has = false;
         }
         if (!has) {
             ended = true;
@@ -257,8 +261,8 @@ int32_t Asc::scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t
             counter[c] = period[c];
             // Скорость - свойство строки: последний по каналам код 0xF4.
             if (cell.tempo >= 0) rows.tempo[r] = static_cast<uint8_t>(cell.tempo);
-            if (used_samples != nullptr && cell.sample >= 0) *used_samples |= 1u << cell.sample;
-            if (used_orns != nullptr && cell.orn >= 0) *used_orns |= 1u << cell.orn;
+            if (use != nullptr && cell.sample >= 0) use->samples |= 1u << cell.sample;
+            if (use != nullptr && cell.orn >= 0) use->orns |= 1u << cell.orn;
         }
     }
     rows.size = ended ? (line > 1 ? line : 1u) : last + 1u;
@@ -285,12 +289,12 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
     for (uint32_t i = 0; i < data[l.len_off]; ++i) {
         used |= 1u << data[l.len_off + 1 + i];
     }
-    uint32_t used_samples = 1u << 0, used_orns = 1u << 0;
+    ScanUse use{1u << 0, 1u << 0};
     bool any = false;
     for (uint32_t p = 0; p < 32; ++p) {
         if ((used & (1u << p)) == 0) continue;
         if (!service(pat_off_ + 6u * p, 6)) return false;
-        const int32_t lines = scan(p, rows_, &used_samples, &used_orns);
+        const int32_t lines = scan(p, rows_, &use);
         if (lines < 0) return false;
         any = any || lines >= 1;
     }
@@ -299,7 +303,7 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
     // кратное длине строки.
     const uint32_t smp = le16(data + l.pat_off + 2), orn = le16(data + l.pat_off + 4);
     for (uint32_t k = 0; k < 2; ++k) {
-        const uint32_t base = k == 0 ? smp : orn, line = k == 0 ? 3u : 2u, mask = k == 0 ? used_samples : used_orns;
+        const uint32_t base = k == 0 ? smp : orn, line = k == 0 ? 3u : 2u, mask = k == 0 ? use.samples : use.orns;
         if (!service(base, kList)) return false;
         uint32_t prev = le16(data + base) - line;
         for (uint32_t i = 0; i < 32; ++i) {
@@ -311,7 +315,7 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
             if (k == 0 && o.lines == nullptr) return false; // сэмпл обязан быть в данных
             (k == 0 ? samples_ : orns_)[i] = o;
             const uint32_t stop            = base + cur + o.size * line;
-            end_                           = o.lines != nullptr && stop > end_ ? stop : end_;
+            if (o.lines != nullptr) extend_end(end_, stop);
         }
     }
     if (end_ < l.min_size) return false;
@@ -322,11 +326,11 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
 
 void Asc::enter(uint32_t pos) {
     pos_ = pos;
-    scan(data_[kLayout[version_].len_off + 1 + pos], rows_, nullptr, nullptr);
-    line_ = row_ = quirk_ = 0;
+    scan(data_[kLayout[version_].len_off + 1 + pos], rows_, nullptr);
+    line_ = row_ = tick_ = 0;
     if (rows_.count != 0 && rows_.line[0] == 0 && rows_.tempo[0] != 0) tempo_ = rows_.tempo[0];
     const uint32_t loop = version_ != 0 ? data_[1] : 0u;
-    if (pos == loop && loop_temp_ == 0) loop_temp_ = tempo_;
+    if (pos == loop && loop_tempo_ == 0) loop_tempo_ = tempo_;
 }
 
 void Asc::Slider::set(int32_t s, int32_t range) {
@@ -347,7 +351,7 @@ void Asc::Slider::update() {
 // Ячейка на первом кадре строки.
 void Asc::new_cell(Chan& c, const Cell& cell) {
     // Ячейка без данных (только период или 0x56..0x5D) скольжений не снимает.
-    if (cell.enabled < 0 && cell.note < 0 && cell.sample < 0 && cell.orn < 0 && cell.volume < 0 && cell.count == 0) return;
+    if (cell.empty()) return;
     if (cell.enabled >= 0) c.enabled = cell.enabled != 0;
     c.vol_count   = 0;
     c.slide.steps = 0;
@@ -355,51 +359,51 @@ void Asc::new_cell(Chan& c, const Cell& cell) {
     for (uint32_t i = 0; i < cell.count; ++i) {
         const Cell::Command& k = cell.cmd[i];
         switch (k.type) {
-            case Envelope:
-                if (k.p1 != 0xFF) {
-                    regs_.r[13] = static_cast<uint8_t>(k.p1);
-                    regs_.env   = true;
+            case Cmd::Envelope:
+                if (k.p1 != kNoEnvType) {
+                    regs_.r[kAyRegEnvShape] = static_cast<uint8_t>(k.p1);
+                    regs_.env               = true;
                 }
-                if (k.p2 != -1) {
-                    env_tone_   = static_cast<uint32_t>(k.p2);
-                    regs_.r[11] = static_cast<uint8_t>(env_tone_ & 0xFFu);
-                    regs_.r[12] = static_cast<uint8_t>(env_tone_ >> 8);
+                if (k.p2 != kNoEnvTone) {
+                    env_tone_ = static_cast<uint32_t>(k.p2);
+                    regs_.set_env_period(env_tone_);
                 }
                 break;
-            case EnvelopeOn:
+            case Cmd::EnvelopeOn:
                 c.envelope = true;
                 break;
-            case EnvelopeOff:
+            case Cmd::EnvelopeOff:
                 c.envelope = false;
                 break;
-            case Noise:
+            case Cmd::Noise:
                 c.base_noise = k.p1;
                 break;
-            case ContSample:
+            case Cmd::ContSample:
                 cont_smp = true;
                 break;
-            case ContOrnament:
+            case Cmd::ContOrnament:
                 cont_orn = true;
                 break;
-            case Gliss:
+            case Cmd::Gliss:
                 c.slide.glissade = k.p2;
                 c.slide.steps    = -1;
                 break;
-            case Slide:
-                c.slide.set(k.p2, c.slide.sliding / 16 * 16);
+            case Cmd::Slide:
+                c.slide.set(k.p2, c.slide.sliding / kSlideScale * kSlideScale);
                 break;
-            case SlideNote: {
-                const int32_t cur = c.slide.sliding / 16 * 16;
+            case Cmd::SlideNote: {
+                const int32_t cur = c.slide.sliding / kSlideScale * kSlideScale;
                 const int32_t range =
-                    cell.note >= 0 ? -16 * (note_period(kAsm, cell.note) - note_period(kAsm, static_cast<int32_t>(c.note))) + (k.p1 != 0 ? cur : 0) : cur;
+                    cell.note >= 0 ? -kSlideScale * (note_period(kAsm, cell.note) - note_period(kAsm, static_cast<int32_t>(c.note))) + (k.p1 != 0 ? cur : 0)
+                                   : cur;
                 c.slide.set(k.p2, range);
                 break;
             }
-            case AmpSlide:
+            case Cmd::AmpSlide:
                 c.vol_count = c.vol_delay = static_cast<uint32_t>(k.p1);
                 c.vol_step                = k.p2;
                 break;
-            case BreakSample:
+            case Cmd::BreakSample:
                 c.brk = true;
                 break;
             default:
@@ -415,8 +419,8 @@ void Asc::new_cell(Chan& c, const Cell& cell) {
         if (!cont_smp) {
             c.cur_sample = c.sample;
             c.pos_smp    = 0;
-            c.vol_addon = c.deviation = 0;
-            c.brk                     = false;
+            c.vol_addon = c.tone_offset = 0;
+            c.brk                       = false;
         }
         if (!cont_orn) {
             c.cur_orn    = c.orn;
@@ -428,9 +432,9 @@ void Asc::new_cell(Chan& c, const Cell& cell) {
 }
 
 void Asc::frame(ChipRegs& out) {
-    regs_.env  = false;
-    regs_.r[7] = 0;
-    if (quirk_ == 0) {
+    regs_.env            = false;
+    regs_.r[kAyRegMixer] = 0;
+    if (tick_ == 0) {
         if (line_ == 0) {
             for (Chan& c : ch_) {
                 c.base_noise = 0;
@@ -453,8 +457,8 @@ void Asc::frame(ChipRegs& out) {
         synth(ch_[i], i);
     }
     out = regs_;
-    if (++quirk_ < tempo_) return;
-    quirk_ = 0;
+    if (++tick_ < tempo_) return;
+    tick_ = 0;
     if (++line_ < rows_.size) {
         if (row_ < rows_.count && rows_.line[row_] == line_ && rows_.tempo[row_] != 0) tempo_ = rows_.tempo[row_];
         return;
@@ -465,7 +469,7 @@ void Asc::frame(ChipRegs& out) {
         return;
     }
     ++loops_;
-    const uint32_t saved = loop_temp_, loop = version_ != 0 ? data_[1] : 0u;
+    const uint32_t saved = loop_tempo_, loop = version_ != 0 ? data_[1] : 0u;
     enter(loop < len ? loop : 0u);
     if (saved != 0) tempo_ = saved;
 }
@@ -474,7 +478,7 @@ void Asc::frame(ChipRegs& out) {
 void Asc::synth(Chan& c, uint32_t index) {
     uint8_t* regs = regs_.r;
     if (!c.enabled) {
-        regs[8 + index] = 0;
+        regs[kAyRegVolumeA + index] = 0;
         return;
     }
     const Object& smp = samples_[c.cur_sample];
@@ -494,29 +498,28 @@ void Asc::synth(Chan& c, uint32_t index) {
         c.vol_count  = c.vol_delay;
     }
     c.vol_addon            = clamp(c.vol_addon + (command == 2 ? -1 : command == 3 ? 1 : 0), -15, 15);
-    c.deviation           += static_cast<int8_t>(s1);
+    c.tone_offset         += static_cast<int8_t>(s1);
     c.note_addon           = static_cast<int8_t>(c.note_addon + (o != nullptr ? static_cast<int8_t>(o[1]) : 0));
     const int8_t ht        = static_cast<int8_t>(static_cast<int8_t>(c.note) + c.note_addon);
     const int32_t half     = clamp(ht, 0, 0x55);
     const int32_t sliding  = c.slide.sliding;
-    const uint32_t tone    = static_cast<uint32_t>(note_period(kAsm, half) + c.deviation + sliding / 16) & 0xFFFu;
-    regs[2 * index]        = static_cast<uint8_t>(tone & 0xFFu);
-    regs[2 * index + 1]    = static_cast<uint8_t>(tone >> 8);
-    regs[8 + index]        = static_cast<uint8_t>((c.volume + 1u) * static_cast<uint32_t>(clamp(c.vol_addon + static_cast<int32_t>(s2 >> 4), 0, 15)) / 16u);
-    if (c.envelope && env_enable) regs[8 + index] |= 0x10u;
+    const uint32_t tone    = static_cast<uint32_t>(note_period(kAsm, half) + c.tone_offset + sliding / kSlideScale) & 0xfffu;
+    regs_.set_tone(index, tone);
+    regs[kAyRegVolumeA + index] =
+        static_cast<uint8_t>((c.volume + 1u) * static_cast<uint32_t>(clamp(c.vol_addon + static_cast<int32_t>(s2 >> 4), 0, 15)) / 16u);
+    if (c.envelope && env_enable) regs[kAyRegVolumeA + index] |= kAyVolumeEnvelope;
     c.noise += o != nullptr ? sign5(o[0]) : 0;
-    if ((s2 & 1u) != 0) regs[7] |= static_cast<uint8_t>(1u << index);
+    if ((s2 & 1u) != 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
     if (noise_mask && env_enable) {
         env_tone_ += static_cast<uint32_t>(sign5(s0));
-        regs[11]   = static_cast<uint8_t>(env_tone_ & 0xFFu);
-        regs[12]   = static_cast<uint8_t>(env_tone_ >> 8);
+        regs_.set_env_period(env_tone_);
     } else {
         c.noise += sign5(s0);
     }
     if (!noise_mask) {
-        regs[6] = static_cast<uint8_t>(static_cast<uint32_t>(c.noise + sliding / 256) & 31u);
+        regs[kAyRegNoise] = static_cast<uint8_t>(static_cast<uint32_t>(c.noise + sliding / kNoiseSlideScale) & 0x1fu);
     } else {
-        regs[7] |= static_cast<uint8_t>(8u << index);
+        regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << index);
     }
     c.slide.update();
     if (c.pos_smp++ >= smp.limit) {

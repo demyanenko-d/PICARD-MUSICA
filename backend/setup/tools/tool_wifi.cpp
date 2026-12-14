@@ -55,7 +55,7 @@ void AtTerminal::feed(const uint8_t* p, uint32_t n) {
             flush_part();
             continue;
         }
-        part_[part_n_++] = player::config::ascii_printable(c) ? static_cast<char>(c) : '?';
+        part_[part_n_++] = ascii_or_q(c);
         if (part_n_ == kToolTextCols) flush_part();
     }
     // Начатая строка видна сразу: приглашение ">" приходит без перевода.
@@ -78,7 +78,7 @@ bool AtTerminal::key(uint8_t k) {
     if (k == kToolKeyUp || k == kToolKeyDown) {
         // На краю списка стоит.
         if (k == kToolKeyUp && preset_ > 0) --preset_;
-        if (k == kToolKeyDown && preset_ + 1 < static_cast<int>(kPresetCount)) ++preset_;
+        if (k == kToolKeyDown && preset_ + 1 < kPresetCount) ++preset_;
         if (preset_ < 0) preset_ = 0;
         std::snprintf(in_, sizeof(in_), "%s", kPresets[preset_]);
         in_n_ = static_cast<uint32_t>(std::strlen(in_));
@@ -93,7 +93,7 @@ bool AtTerminal::key(uint8_t k) {
         std::memcpy(sent_, in_, in_n_ + 1u);
         flush_part();
         char line[kToolTextCols + 1];
-        std::snprintf(line, sizeof(line), "> %.26s", sent_);
+        std::snprintf(line, sizeof(line), "> %.*s", static_cast<int>(kToolTextCols - 2u), sent_);
         push(line, static_cast<uint32_t>(std::strlen(line)), kToolCyan);
         in_n_  = 0;
         in_[0] = 0;

@@ -20,6 +20,8 @@ DOTS_TAB  .equ  0xBB50          ; таблицы A, B, C по 8 байт
 _ui_hi    ==    0xB7C0          ; HiRam экрана (ui.c), до 0xBAFF
 SCALE23   .equ  0xBF00          ; x * 23 / 256: уровень в пиксели
 DOTS_ROWS .equ  7
+DOTS_STRIDE .equ 10            ; байт буфера на строку точек
+DOTS_CELLS  .equ 28            ; знакомест строки на экране
 DOTS_Y0   .equ  35
 
         .area   _UIBANK
@@ -55,7 +57,7 @@ init_tail:
 ;; void dots_clear(void)
 _dots_clear::
         ld      hl, #DOTS_PAD
-        ld      b, #DOTS_ROWS * 10 + 1
+        ld      b, #DOTS_ROWS * DOTS_STRIDE + 1
 clear_loop:
         ld      (hl), #0
         inc     hl
@@ -91,7 +93,7 @@ put_row:
         ld      (de), a
 put_next:
         ld      a, e
-        add     a, #10
+        add     a, #DOTS_STRIDE
         ld      e, a
         djnz    put_row
         ret
@@ -119,7 +121,7 @@ row_addr:
 ;; Строка экрана с HL пуста, рамка x = 0 на месте. Портит A, B, L.
 row_blank:
         xor     a
-        ld      b, #28
+        ld      b, #DOTS_CELLS
 blank_loop:
         ld      (hl), a
         inc     l
@@ -150,7 +152,10 @@ draw_row:
         call    row_blank
         jr      draw_row_end
 draw_text:
-        ld      e, a            ; DE = DOTS_BUF + 10 * строка
+        ld      e, a            ; DE = DOTS_BUF + DOTS_STRIDE * строка
+        .ifne   DOTS_STRIDE - 10
+        .error  1               ; умножение ниже - на 10
+        .endif
         add     a, a
         add     a, a
         add     a, e
@@ -183,7 +188,7 @@ draw_group:
         ; знакоместо 27 - последнее: от байта 9 буфера только A
         ld      a, l
         and     #0x1F
-        cp      #28
+        cp      #DOTS_CELLS
         jr      z, draw_text_end
         ; B: точки 2, 3, 4
         ld      a, (de)
@@ -229,7 +234,7 @@ hs_row:
         push    af
         call    row_addr
         ld      a, l
-        or      #27
+        or      #DOTS_CELLS - 1
         ld      l, a            ; знакоместо 27
         ld      c, a
         xor     a               ; справа втекают нули
@@ -284,7 +289,7 @@ lift_row:
         push    af
         call    row_addr        ; куда
         ex      de, hl
-        ld      bc, #28
+        ld      bc, #DOTS_CELLS
         ldir
         pop     af
         add     a, #2
@@ -305,6 +310,17 @@ SPEC_ROWS .equ  23
 _bus_spec_max  ==  0xBAE0       ; 16 байт, пишет bus_client
 _bus_level_max ==  0xBAF0       ; 2 байта
 ST_ODD    .equ  0xBAF2
+; Массивы spec_h, spec_peak, spec_hold идут подряд с 0xBA20: соседний
+; массив той же полосы - бит или XOR младшего байта адреса.
+SPEC_PEAK_BIT .equ 4            ; L: spec_h -> spec_peak; за spec_h - бит 4
+PEAK_TO_HOLD  .equ (SPEC_PA ^ SPEC_DA) & 0xFF   ; 0x3i -> 0x4i
+HOLD_TO_H     .equ (SPEC_DA ^ SPEC_HA) & 0xFF   ; 0x4i -> 0x2i
+        .ifne   (SPEC_HA & 0xFF) - 0x20
+        .error  1               ; адреса массивов спектра сдвинулись
+        .endif
+        .ifne   (SPEC_PA - SPEC_HA - 16) | (SPEC_DA - SPEC_PA - 16)
+        .error  1
+        .endif
 HI_CLR    .equ  SPEC_HA         ; чистит dots_init, до конца страницы 0xBA
 HI_CLR_N  .equ  0xBB00 - HI_CLR
 
@@ -326,69 +342,17 @@ _spec_tick::
         ld      hl, #_bus_spec_max
         xor     a
         or      (hl)
+        .rept   15
         inc     l
         or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
+        .endm
         jr      nz, st_go
         ld      l, #<SPEC_PA
         or      (hl)
+        .rept   15
         inc     l
         or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
-        inc     l
-        or      (hl)
+        .endm
         ret     z
 st_go:
         ld      hl, #SPEC_HA
@@ -411,18 +375,18 @@ st_h0:
 st_h1:
         ld      e, a
         ; пик: не ниже высоты; выше - стоит, потом падает через кадр
-        set     4, l            ; spec_peak
+        set     SPEC_PEAK_BIT, l
         ld      d, (hl)
         cp      d
         ld      a, l
         jr      c, st_below
         ld      d, e
-        xor     #0x70           ; 0x3i -> 0x4i: spec_hold
+        xor     #PEAK_TO_HOLD   ; spec_hold
         ld      l, a
         ld      (hl), #25
         jr      st_peak
 st_below:
-        xor     #0x70
+        xor     #PEAK_TO_HOLD
         ld      l, a
         ld      a, (hl)
         or      a
@@ -436,14 +400,14 @@ st_fall:
         dec     d
 st_peak:
         ld      a, l
-        xor     #0x60           ; 0x4i -> 0x2i: spec_h
+        xor     #HOLD_TO_H      ; spec_h
         ld      l, a
         ld      a, (hl)
         cp      e
         jr      nz, st_draw
-        set     4, l
+        set     SPEC_PEAK_BIT, l
         ld      a, (hl)
-        res     4, l
+        res     SPEC_PEAK_BIT, l
         cp      d
         jr      z, st_next
 st_draw:
@@ -454,15 +418,15 @@ st_draw:
         ld      a, l
         and     #0x0F
         srl     a               ; знакоместо i / 2; CY - нечётная полоса
-        ld      (st_col + 1), a
+        ld      (st_col_imm), a
         ld      c, #0x30
         jr      nc, st_d1
         ld      c, #0x03
 st_d1:
-        set     4, l
+        set     SPEC_PEAK_BIT, l
         ld      a, (hl)
-        ld      (st_od + 1), a  ; прошлый пик
-        res     4, l
+        ld      (st_od_imm), a  ; прошлый пик
+        res     SPEC_PEAK_BIT, l
         ld      a, (hl)         ; прошлая высота
         cp      e
         jr      z, st_pk
@@ -473,7 +437,7 @@ st_d2:
         ld      b, a            ; подъём: строки [прошлая, новая)
         ld      a, e
 st_d3:
-        ld      (st_hi + 1), a
+        ld      (st_hi_imm), a
         call    st_addr
 st_row:
         ; точка есть: строка ниже высоты или строка пика
@@ -495,7 +459,7 @@ st_set:
 st_up:
         inc     b
         ld      a, b
-st_hi:
+st_hi_imm = . + 1
         cp      #0              ; верх отрезка, вписан выше
         jr      z, st_pk
         ld      a, h
@@ -514,7 +478,7 @@ st_pk:
         ; Пик не ниже высоты. Прошлая строка пика выше новой высоты - гаснет,
         ; ниже или на ней - уже точка полосы. Новая строка пика выше полосы -
         ; горит; на верху полосы (подъём, D = E) её нарисовал отрезок.
-st_od:
+st_od_imm = . + 1
         ld      a, #0           ; прошлый пик, вписан выше
         cp      d
         jr      z, st_store
@@ -543,13 +507,13 @@ st_store:
         pop     hl
         pop     bc
         ld      (hl), e
-        set     4, l
+        set     SPEC_PEAK_BIT, l
         ld      (hl), d
-        res     4, l
+        res     SPEC_PEAK_BIT, l
 st_next:
         inc     c
         inc     l
-        bit     4, l            ; 0x30 - полос больше нет
+        bit     SPEC_PEAK_BIT, l ; 0x30 - полос больше нет
         jp      z, st_band
         ld      hl, #_bus_spectrum
         ld      de, #_bus_spec_max
@@ -569,7 +533,7 @@ st_addr:
         ld      a, (hl)
         inc     hl
         ld      h, (hl)
-st_col:
+st_col_imm = . + 1
         or      #0
         ld      l, a
         ret

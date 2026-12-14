@@ -39,4 +39,8 @@ typedef int16_t  i16;
 typedef uint32_t u32;
 typedef int32_t  i32;
 
+/* Число макроса строкой: STR(10) -> "10". */
+#define STR_(x) #x
+#define STR(x)  STR_(x)
+
 #endif /* TYPES_H */

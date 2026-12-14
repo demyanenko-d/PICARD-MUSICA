@@ -18,10 +18,7 @@ target_link_libraries(soundsinth_media PRIVATE fatfs)
 # без этого переходник в сборку не попадает вовсе.
 target_link_libraries(fatfs PRIVATE soundsinth_media)
 target_compile_features(soundsinth_media PUBLIC cxx_std_17)
-target_compile_options(soundsinth_media PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_media)
 
 # Эмуляторы устройств ZX поверх носителей: карта для машины (SPI),
 # Z-Controller, DivMMC, Beta Disk, General Sound, USB HID на портах.
@@ -57,12 +54,7 @@ target_link_libraries(soundsinth_devices PRIVATE fatfs)
 target_link_libraries(soundsinth_devices PUBLIC hidparser)
 target_compile_features(soundsinth_devices PUBLIC cxx_std_17)
 
-# Исключений и RTTI в коде устройств нет, а на МК они стоят
-# unwind-таблиц и type_info.
-target_compile_options(soundsinth_devices PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_devices)
 
 # Код Beta Disk: компоновщик переносит библиотеку целиком в банки 8-15 ОЗУ
 # DivMMC. Зависимость с soundsinth_devices взаимная.
@@ -73,10 +65,7 @@ add_library(soundsinth_bdi STATIC
 )
 target_link_libraries(soundsinth_bdi PUBLIC soundsinth_devices)
 target_link_libraries(soundsinth_devices PUBLIC soundsinth_bdi)
-target_compile_options(soundsinth_bdi PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_bdi)
 
 # Диск: сборка дорожек и образ на носителе - вне горячего пути.
 set_source_files_properties(bdi/disk.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")

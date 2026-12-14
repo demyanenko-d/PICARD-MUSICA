@@ -209,7 +209,7 @@ void VoiceMixer::collect_tails() {
 
 // Горячий путь каждого батча.
 SOUNDSINTH_HOT_PATH_ATTR("vm_mix")
-void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, uint32_t i, uint32_t batch, uint32_t reverb_frames) {
+void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, uint32_t at, uint32_t batch, uint32_t reverb_frames) {
     // Голос снаружи, отсчёт внутри: чтения одного голоса из PSRAM идут подряд,
     // у кэша XIP меньше конфликтных промахов. Сумма та же побитово.
     constexpr uint32_t kVoiceRenderChunk = SOUNDSINTH_AUDIO_BUFFER_FRAMES; // обычный батч и так не длиннее
@@ -237,8 +237,8 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             const uint32_t n    = (r.tail_remaining < room) ? r.tail_remaining : room;
             for (uint32_t j = 0; j < n; ++j) {
                 const int32_t c = tail_curve_q15(r.tail_remaining - j - 1, ramp_samples);
-                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[i + from + j],
-                                  &out_r[i + from + j]);
+                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c),
+                                  &out_l[at + from + j], &out_r[at + from + j]);
             }
             r.tail_remaining = static_cast<uint8_t>(r.tail_remaining - n);
             if (r.tail_remaining == 0) {
@@ -263,8 +263,8 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
                 v.active            = false;
                 for (uint32_t j = 0; j < got; ++j) {
                     const int32_t c = tail_curve_q15(wr.wave_remaining - j - 1, ramp_samples);
-                    mix_native_sample(voice_scratch[j], scale_by_curve_q15(wr.tail_start_gain_l, c), scale_by_curve_q15(wr.tail_start_gain_r, c), &out_l[i + j],
-                                      &out_r[i + j]);
+                    mix_native_sample(voice_scratch[j], scale_by_curve_q15(wr.tail_start_gain_l, c), scale_by_curve_q15(wr.tail_start_gain_r, c),
+                                      &out_l[at + j], &out_r[at + j]);
                 }
                 if (got > 0) wr.last_output = voice_scratch[got - 1];
                 wr.wave_remaining = static_cast<uint8_t>(wr.wave_remaining - got);
@@ -304,8 +304,8 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             uint32_t n = (r.tail_remaining < batch) ? r.tail_remaining : batch;
             for (uint32_t j = 0; j < n; ++j) {
                 const int32_t c = tail_curve_q15(r.tail_remaining - j - 1, ramp_samples);
-                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[i + j],
-                                  &out_r[i + j]);
+                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[at + j],
+                                  &out_r[at + j]);
             }
             r.tail_remaining = static_cast<uint8_t>(r.tail_remaining - n);
             if (r.tail_remaining == 0) {
@@ -320,7 +320,7 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             if (chunk > kVoiceRenderChunk) chunk = kVoiceRenderChunk;
             uint32_t produced = chunk;
             if (v.stream) {
-                std::memcpy(voice_scratch, stream_base + v.first_page * stream_stride + done, chunk * sizeof(int16_t));
+                std::memcpy(voice_scratch, stream_base + v.stream_channel() * stream_stride + done, chunk * sizeof(int16_t));
             } else {
                 produced = voice_render(v, psram, voice_scratch, chunk);
             }
@@ -341,7 +341,7 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
                 int32_t gl = r.gain_l;
                 int32_t gr = r.gain_r;
                 for (uint32_t e = j + n; j < e; ++j) {
-                    mix_native_sample(voice_scratch[j], clamp_ramp_gain(gl, gain_l), clamp_ramp_gain(gr, gain_r), &out_l[i + done + j], &out_r[i + done + j]);
+                    mix_native_sample(voice_scratch[j], clamp_ramp_gain(gl, gain_l), clamp_ramp_gain(gr, gain_r), &out_l[at + done + j], &out_r[at + done + j]);
                     gl += r.step_l;
                     gr += r.step_r;
                 }
@@ -353,14 +353,14 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             }
             // Остальное - постоянная громкость.
             for (; j < produced; ++j) {
-                mix_native_sample(voice_scratch[j], gain_l, gain_r, &out_l[i + done + j], &out_r[i + done + j]);
+                mix_native_sample(voice_scratch[j], gain_l, gain_r, &out_l[at + done + j], &out_r[at + done + j]);
             }
 
             // Только голоса с посылом; не дальше reverb_frames - иначе запись за буфер.
             // Оба посыла - одним проходом: отсчёт голоса читается раз, а не по
             // разу на шину.
-            if ((send_q16 | cho_q16) != 0 && i + done < reverb_frames) {
-                const uint32_t base = i + done;
+            if ((send_q16 | cho_q16) != 0 && at + done < reverb_frames) {
+                const uint32_t base = at + done;
                 uint32_t take       = reverb_frames - base;
                 if (take > produced) take = produced;
                 const int16_t* __restrict src = voice_scratch;

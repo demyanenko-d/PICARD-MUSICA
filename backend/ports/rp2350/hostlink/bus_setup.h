@@ -25,17 +25,17 @@ namespace rp2350::hostlink {
 // Поля снимка порта ввода (gpio_get_all, слово bus_wr): адрес A0..A15, его
 // младший байт (номер порта) и данные D0..D7.
 __force_inline uint16_t addr_of(uint32_t gpio) {
-    return static_cast<uint16_t>((gpio >> PIN_A0) & 0xffffu);
+    return static_cast<uint16_t>((gpio >> kPinA0) & 0xffffu);
 }
 __force_inline uint8_t port_of(uint32_t gpio) {
-    return static_cast<uint8_t>((gpio >> PIN_A0) & 0xffu);
+    return static_cast<uint8_t>((gpio >> kPinA0) & 0xffu);
 }
 __force_inline uint8_t data_of(uint32_t gpio) {
-    return static_cast<uint8_t>((gpio >> PIN_D0) & 0xffu);
+    return static_cast<uint8_t>((gpio >> kPinD0) & 0xffu);
 }
 // Запись в память, а не в порт: в цикле памяти IORQ_N высокий.
 __force_inline bool is_memory_write(uint32_t gpio) {
-    return (gpio & (1u << PIN_IORQ_N)) != 0u;
+    return (gpio & (1u << kPinIorqN)) != 0u;
 }
 
 // Дождаться конца идущего цикла чтения памяти (MREQ_N и RD_N оба низкие).
@@ -48,7 +48,7 @@ __force_inline bool is_memory_write(uint32_t gpio) {
 // дольше чтение не бывает.
 inline constexpr uint32_t kWaitReadEndLimit = 128u;
 static __force_inline void wait_memory_read_end() {
-    constexpr uint32_t kReadMask = (1u << PIN_MREQ_N) | (1u << PIN_RD_N);
+    constexpr uint32_t kReadMask = (1u << kPinMreqN) | (1u << kPinRdN);
     for (uint32_t n = 0; n < kWaitReadEndLimit && (gpio_get_all() & kReadMask) == 0u; ++n) {
         tight_loop_contents();
     }
@@ -59,8 +59,8 @@ static __force_inline void wait_memory_read_end() {
 // базы в X детектора, он же ROM_BLK_N: подстановка - чётные номера, без неё -
 // нечётные. Групп три, номеров вчетверо больше банков: нечётных на
 // шестнадцать больше нужного.
-inline constexpr uint32_t PAGE_TAB_BANKS    = 16;
-inline constexpr uint32_t PAGE_TAB_VARIANTS = 4 * PAGE_TAB_BANKS;
+inline constexpr uint32_t kPageTabBanks    = 16;
+inline constexpr uint32_t kPageTabVariants = 4 * kPageTabBanks;
 
 // Заполнить регион в заданном варианте таблицы. Варианты заготовлены,
 // чтобы переключение подстановки стоило одной записи регистра.
@@ -71,7 +71,7 @@ void rom_emu_fill_pages(uint32_t variant, uint32_t region, const void* page);
 // машине ради знакогенератора.
 void rom_emu_set_fetch_page(uint32_t variant, uint32_t page, const void* mem);
 
-// Выбрать вариант таблицы страниц 0..PAGE_TAB_VARIANTS-1: слово в очередь
+// Выбрать вариант таблицы страниц 0..kPageTabVariants-1: слово в очередь
 // детектора кладётся всегда.
 void rom_emu_select_pages(uint32_t variant);
 
@@ -112,14 +112,14 @@ uint32_t last_memory_read_ptr();
 
 // --- 1. Раскладка ---
 //
-// Номера портов протокола, пины, производные от PIN_A0, и размеры таблиц,
+// Номера портов протокола, пины, производные от kPinA0, и размеры таблиц,
 // на которые ссылаются границы массивов ниже.
 
 // Имена по роли, а не по адресу (0x63 и 0x67); одно определение на
 // прошивку.
-inline constexpr uint8_t PORT_CMD = SOUNDSINTH_BUS_PORT_CMD;
-inline constexpr uint8_t PORT_DAT = SOUNDSINTH_BUS_PORT_DAT;
-inline constexpr uint PIN_A8      = PIN_A0 + 8; // GPIO 16
+inline constexpr uint8_t kBusPortCmd = SOUNDSINTH_BUS_PORT_CMD;
+inline constexpr uint8_t kBusPortDat = SOUNDSINTH_BUS_PORT_DAT;
+inline constexpr uint kPinA8         = kPinA0 + 8; // GPIO 16
 
 // Варианты заготовлены: после записи в 0xE3 следующая команда читает новый
 // банк через полмикросекунды, а перезапись региона (64 записи) не успевает:
@@ -131,15 +131,15 @@ inline constexpr uint PIN_A8      = PIN_A0 + 8; // GPIO 16
 // текущем банке.
 //
 // Половины варианта по M1: выборка команды и чтение данных.
-inline constexpr uint32_t PAGE_TAB_HALVES = 2;
-inline constexpr uint32_t kFetchHalf      = 0;
-inline constexpr uint32_t kDataHalf       = 1;
+inline constexpr uint32_t kPageTabHalves = 2;
+inline constexpr uint32_t kFetchHalf     = 0;
+inline constexpr uint32_t kDataHalf      = 1;
 // Страниц по 256 байт на 0x0000-0x3FFF и в регионе 8 КБ. divmmc оперирует
 // регионами; гранула таблицы мельче, чтобы отделить окно 0x3Dxx от
 // знакогенератора.
-inline constexpr uint32_t PAGES_PER_TABLE  = 0x4000u / 256u;
-inline constexpr uint32_t PAGES_PER_REGION = 32;
-inline constexpr uint32_t PAGE_TAB_REGIONS = PAGES_PER_TABLE / PAGES_PER_REGION;
+inline constexpr uint32_t kPagesPerTable  = 0x4000u / 256u;
+inline constexpr uint32_t kPagesPerRegion = 32;
+inline constexpr uint32_t kPageTabRegions = kPagesPerTable / kPagesPerRegion;
 // Запись таблицы: (база страницы >> 8) << 1 | ROM_BLK_N. Своя страница -
 // разряд ноль: склейщик гасит им ПЗУ машины в этом же цикле (окно 3Dxx без
 // подстановки). Чужая - только единица: ПЗУ машины остаётся, база ноль.
@@ -201,7 +201,7 @@ extern PortWriteFn s_wr_table[256];
 extern PortReadFn s_rd_done_table[256];
 
 // Чтение ПЗУ: таблицы страниц и каналы двух уровней
-extern uint32_t s_pagetabs[PAGE_TAB_VARIANTS][PAGE_TAB_HALVES][PAGES_PER_TABLE];
+extern uint32_t s_pagetabs[kPageTabVariants][kPageTabHalves][kPagesPerTable];
 extern uint32_t s_page_variant;
 extern int s_dma_tab_addr;
 extern int s_dma_tab_data;
@@ -244,13 +244,13 @@ inline constexpr uint32_t kWrRingBytes = kWrRingWords * sizeof(uint32_t);
 extern uint32_t s_wr_ring[kWrRingWords];
 extern int s_dma_wr_ring;
 
-// Нечётные варианты таблицы страниц старше 2 * PAGE_TAB_BANKS DivMMC не
+// Нечётные варианты таблицы страниц старше 2 * kPageTabBanks DivMMC не
 // выбирает никогда (variant_of): 16 кусков по 512 Б, каждый выровнен на 512.
 // В них лежат подтаблицы трапов (по четыре на кусок) и карта страниц
 // трапов: им нужно выравнивание 128, и отдельные массивы стоили бы 3.2 КБ.
-inline constexpr uint32_t kPageTabHoleFirst = 2u * PAGE_TAB_BANKS + 1u;
-inline constexpr uint32_t kPageTabHoles     = (PAGE_TAB_VARIANTS - kPageTabHoleFirst + 1u) / 2u;
-inline constexpr uint32_t kPageTabHoleWords = PAGE_TAB_HALVES * PAGES_PER_TABLE;
+inline constexpr uint32_t kPageTabHoleFirst = 2u * kPageTabBanks + 1u;
+inline constexpr uint32_t kPageTabHoles     = (kPageTabVariants - kPageTabHoleFirst + 1u) / 2u;
+inline constexpr uint32_t kPageTabHoleWords = kPageTabHalves * kPagesPerTable;
 inline constexpr uint32_t kTrapSubsPerHole  = kPageTabHoleWords / kTrapSubEntries;
 inline constexpr uint32_t kTrapPageMapHole  = kTrapSubTables / kTrapSubsPerHole;
 static_assert(kTrapSubTables % kTrapSubsPerHole == 0u, "trap sub-tables fill whole page table holes");

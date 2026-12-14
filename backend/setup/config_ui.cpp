@@ -17,7 +17,9 @@ using namespace ui;
 using namespace pages;
 
 // Таблица клавиш: индексы в строке от x = 1.
-constexpr uint32_t TB_CELL1 = 8, TB_CELL2 = 19, TB_CELL_W = 9;
+constexpr uint32_t kTbCell1 = 8;
+constexpr uint32_t kTbCell2 = 19;
+constexpr uint32_t kTbCellW = 9;
 
 const char kFootMain[]  = "\x18\x19-MOVE  ENTER/SPACE-SELECT";
 const char kFootSub[]   = "\x18\x19-MOVE  ENTER-SELECT  ESC-BACK";
@@ -37,6 +39,11 @@ bool stops(const MenuItemDesc& it) {
 }
 
 // Значение поля текстом.
+// Текстовое поле-секрет (пароль): min у текста - признак секрета.
+bool is_secret(const player::config::PageFieldInfo& fi) {
+    return fi.min != 0;
+}
+
 const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) {
     const player::config::PageFieldInfo fi = player::config::config_field_info(f);
     const uint8_t v                        = player::config::config_field_value(s, f);
@@ -46,7 +53,7 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) 
         case player::config::PageKind::Text: {
             const char* t = player::config::config_field_text(s, f);
             if (t[0] == 0) return "-";
-            if (fi.min == 0) return t;
+            if (!is_secret(fi)) return t;
             // Секрет - звёздочками по длине.
             const uint32_t n = len_of(t);
             std::memset(buf, '*', n);
@@ -59,20 +66,14 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) 
         case player::config::PageKind::Choice: {
             const player::config::NameTable t = player::config::names_of(fi.kind);
             for (uint32_t n = 0; n < t.count; ++n) {
-                if (t.items[n].value == v) return player::config::config_choice_name(s, fi.kind, n);
+                if (t.items[n].value == v) return player::config::config_choice_name(fi.kind, n);
             }
             break;
         }
         default:
             break;
     }
-    // Число десятичным без ведущих нулей.
-    char* q = buf;
-    if (v >= 100) *q++ = static_cast<char>('0' + v / 100);
-    if (v >= 10) *q++ = static_cast<char>('0' + v / 10 % 10);
-    *q++ = static_cast<char>('0' + v % 10);
-    *q   = 0;
-    return buf;
+    return number(v, buf);
 }
 
 player::config::RomArea area_of(const MenuItemDesc& it) {
@@ -132,7 +133,7 @@ void ConfigUi::start(const player::config::Settings& saved, const ConfigUiHost& 
 }
 
 bool ConfigUi::active(uint8_t f) const {
-    return f == player::config::kNoField || (f < 64u && ((player::config::settings_active_mask(shown_) >> f) & 1u) != 0);
+    return f == player::config::kNoField || (f < player::config::kActiveMaskBits && ((player::config::settings_active_mask(shown_) >> f) & 1u) != 0);
 }
 
 bool ConfigUi::changed(uint8_t f) const {
@@ -188,10 +189,14 @@ void ConfigUi::go_back() {
 
 // draft_ - выбор человека, shown_ (показ и SAVE) - он же после settings_clamp:
 // поправка clamp в draft_ не пишется, иначе остаётся и после отмены причины.
-void ConfigUi::set_value(uint8_t f, uint8_t v) {
-    player::config::config_field_set(draft_, f, v);
+void ConfigUi::reclamp() {
     shown_ = draft_;
     player::config::settings_clamp(shown_);
+}
+
+void ConfigUi::set_value(uint8_t f, uint8_t v) {
+    player::config::config_field_set(draft_, f, v);
+    reclamp();
 }
 
 void ConfigUi::set_text(uint8_t f, const char* s) {
@@ -199,8 +204,7 @@ void ConfigUi::set_text(uint8_t f, const char* s) {
     const player::config::PageFieldInfo fi = player::config::config_field_info(f);
     std::memset(dst, 0, fi.max + 1u);
     std::strncpy(dst, s, fi.max);
-    shown_ = draft_;
-    player::config::settings_clamp(shown_);
+    reclamp();
 }
 
 void ConfigUi::activate() {
@@ -230,7 +234,7 @@ void ConfigUi::activate() {
             dlg_ = &tool_;
             break;
         case T::RomImage: {
-            const auto a = static_cast<player::config::RomArea>(it.menu);
+            const auto a = area_of(it);
             if (!player::config::rom_stage_ready()) break;
             file_.open(platform::rom_area_bytes(a), &take_rom, const_cast<MenuItemDesc*>(&it));
             dlg_ = &file_;
@@ -238,8 +242,7 @@ void ConfigUi::activate() {
         }
         case T::Preset:
             player::config::settings_preset(draft_, static_cast<player::config::Preset>(it.menu));
-            shown_ = draft_;
-            player::config::settings_clamp(shown_);
+            reclamp();
             go_back();
             break;
         case T::KeyRow:
@@ -255,7 +258,6 @@ void ConfigUi::activate() {
 
 void ConfigUi::edit_field(uint8_t f) {
     if (!active(f)) return;
-    field_                                 = f;
     const player::config::PageFieldInfo fi = player::config::config_field_info(f);
     const uint8_t v                        = player::config::config_field_value(shown_, f);
     switch (fi.page_kind) {
@@ -267,15 +269,16 @@ void ConfigUi::edit_field(uint8_t f) {
             dlg_ = &list_;
             break;
         case player::config::PageKind::Number:
-            number_.open(v);
+            number_.open(f, v);
             dlg_ = &number_;
             break;
         case player::config::PageKind::Key:
             if (host_.capture_arm != nullptr) host_.capture_arm();
+            key_.open(f, col_);
             dlg_ = &key_;
             break;
         case player::config::PageKind::Text:
-            text_.open(player::config::config_field_text(shown_, f));
+            text_.open(f, player::config::config_field_text(shown_, f));
             dlg_ = &text_;
             break;
     }
@@ -286,12 +289,14 @@ uint32_t ConfigUi::stamp() const {
 }
 
 void ConfigUi::poll() {
-    if (dlg_ == &tool_ && tool_.file_asked() != ToolFile::None && tool_file_buffer() != nullptr) {
-        // Младшие 4 бита - вид геймпада, старшие - номер профиля.
-        const auto kind = static_cast<devices::hid::PadKind>(tool_.file_kind() & 0x0fu);
+    // Буфер файла ставит редактор геймпада на время своего экрана; без него
+    // просьбу инструмента о файле исполнять нечем.
+    const bool file_ready = tool_file_buffer() != nullptr;
+    if (dlg_ == &tool_ && tool_.file_asked() != ToolFile::None && file_ready) {
+        const auto kind = static_cast<devices::hid::PadKind>(file_kind_pad(tool_.file_kind()));
         if (tool_.file_asked() == ToolFile::Save) {
             char name[devices::hid::kPadFileNameMax];
-            devices::hid::pad_file_name(kind, static_cast<uint8_t>(tool_.file_kind() >> 4), name);
+            devices::hid::pad_file_name(kind, file_kind_profile(tool_.file_kind()), name);
             file_.open_save(tool_file_buffer(), devices::hid::kPadFileBytes, ".jmap", name);
         } else {
             file_.open(devices::hid::kPadFileBytes, &take_pad, nullptr, ".jmap");
@@ -322,31 +327,31 @@ void ConfigUi::key(uint8_t k) {
 
     const bool table = kMenus[menu_].kind == MenuKind::KeyTable;
     switch (k) {
-        case KEY_UP:
+        case kToolKeyUp:
             move_cursor(-1, cursor_);
             return;
-        case KEY_DOWN:
+        case kToolKeyDown:
             move_cursor(1, cursor_);
             return;
-        case KEY_LEFT:
-        case KEY_RIGHT:
+        case kToolKeyLeft:
+        case kToolKeyRight:
             // В таблице клавиш - колонки, в остальных меню - начало и конец.
             if (table) {
-                col_ = k == KEY_RIGHT ? 1u : 0u;
-            } else if (k == KEY_LEFT) {
+                col_ = k == kToolKeyRight ? 1u : 0u;
+            } else if (k == kToolKeyLeft) {
                 move_cursor(1, -1);
             } else {
                 move_cursor(-1, kMenus[menu_].count);
             }
             return;
-        case KEY_ENTER:
-        case KEY_SPACE:
+        case kToolKeyEnter:
+        case kToolKeySpace:
             activate();
             return;
-        case KEY_ESC:
+        case kToolKeyEsc:
             go_back();
             return;
-        case KEY_DEL: {
+        case kToolKeyDel: {
             // В таблице забой чистит клавишу, в остальных местах - назад.
             if (!table) {
                 go_back();
@@ -364,42 +369,140 @@ void ConfigUi::key(uint8_t k) {
     if ((k | 0x20) == 'q') exit_ = ConfigUiExit::Discard;
 }
 
-void ConfigUi::render(TermGrid& g) const {
-    Pen p{g};
-    const MenuDesc& m = kMenus[menu_];
+namespace {
 
-    // Рамка, строка 0 - за ПЗУ.
+// Рамка, строка 0 - за ПЗУ.
+void render_frame(Pen& p, TermGrid& g) {
     std::memset(g.ch[0], ' ', kTermCols);
-    std::memset(g.at[0], A_N, kTermCols);
-    p.attr = A_N;
-    frame_row(p, kRowFrameTop, CH_TL, CH_TR, CH_H);
-    frame_row(p, kRowFrameBot, CH_BL, CH_BR, CH_H);
-    frame_row(p, kRowSep, CH_VL, CH_VR, CH_H1);
+    std::memset(g.at[0], kAttrNormal, kTermCols);
+    p.attr = kAttrNormal;
+    frame_row(p, kRowFrameTop, kChTl, kChTr, kChH);
+    frame_row(p, kRowFrameBot, kChBl, kChBr, kChH);
+    frame_row(p, kRowSep, kChVl, kChVr, kChH1);
     for (uint32_t y = kRowList; y < kRowFrameBot; ++y) {
         if (y == kRowSep) continue;
         p.at(0, y);
-        p.putc(CH_V);
-        p.at(31, y);
-        p.putc(CH_V);
+        p.putc(kChV);
+        p.at(kTermCols - 1u, y);
+        p.putc(kChV);
     }
+}
+
+// Подсказка к пункту под курсором: три строки по 30, перенос по пробелу.
+void render_help(Pen& p, const char* h) {
+    if (h == nullptr) h = "";
+    p.attr = kAttrNormal;
+    for (uint32_t y = kRowHelp; y < kRowHelp + kHelpRows; ++y) {
+        while (*h == ' ') {
+            ++h;
+        }
+        const uint32_t b = wrap_len(h, kInner);
+        p.at(kFrameX, y);
+        for (uint32_t i = 0; i < b; ++i) {
+            p.putc(static_cast<uint8_t>(h[i]));
+        }
+        p.spaces(kInner - b);
+        h += b;
+        if (*h == '\n') ++h;
+    }
+}
+
+} // namespace
+
+// Главный экран - пустая строка; подменю - имя по центру, под ним черта и
+// пустая строка.
+void ConfigUi::render_title(Pen& p) const {
     RowBuf rb;
     rb.clear();
     if (depth_ == 0) {
-        rb.print(p, kRowList, A_N);
-    } else {
-        // Имя подменю по центру, под ним черта и пустая строка.
-        char own[kInner + 1];
-        const bool full     = dlg_ != nullptr && dlg_->full_screen();
-        const char* title   = full && dlg_->title(own, sizeof(own)) ? own : full ? m.items[cursor_].label : m.title;
-        const uint32_t len  = len_of(title) < kInner ? len_of(title) : kInner;
-        const uint32_t left = (kInner - len) / 2u;
-        p.at(1, kRowList);
-        p.spaces(left);
-        p.puts_max(title, kInner);
-        p.spaces(kInner - len - left);
-        frame_row(p, kRowList + 1u, CH_VL, CH_VR, CH_H1);
-        rb.print(p, kRowList + 2u, A_N);
+        rb.print(p, kRowList, kAttrNormal);
+        return;
     }
+    char own[kInner + 1];
+    const bool full     = dlg_ != nullptr && dlg_->full_screen();
+    const char* title   = full && dlg_->title(own, sizeof(own)) ? own : full ? item_of(menu_, cursor_).label : kMenus[menu_].title;
+    const uint32_t len  = len_of(title) < kInner ? len_of(title) : kInner;
+    const uint32_t left = (kInner - len) / 2u;
+    p.at(kFrameX, kRowList);
+    p.spaces(left);
+    p.puts_max(title, kInner);
+    p.spaces(kInner - len - left);
+    frame_row(p, kRowList + 1u, kChVl, kChVr, kChH1);
+    rb.print(p, kRowList + 2u, kAttrNormal);
+}
+
+// Пункт i меню в строке y.
+void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
+    const MenuItemDesc& mi = item_of(menu_, static_cast<uint8_t>(i));
+    RowBuf rb;
+    rb.clear();
+    if (mi.type == T::Header) {
+        rb.left("KEY 1", kTbCell1, kTbCellW);
+        rb.left("KEY 2", kTbCell2, kTbCellW);
+        rb.print(p, y, kAttrSubmenu);
+        return;
+    }
+    char vb[TextDialog::kTextMax + 8];
+    const bool sel   = i == cursor_;
+    const uint8_t f  = item_field(mi);
+    const bool rom   = mi.type == T::RomImage;
+    const bool act   = rom ? player::config::rom_stage_ready() : active(f);
+    const uint8_t ra = sel ? (act ? kAttrBar : kAttrBarDim) : (act ? kAttrNormal : kAttrDim);
+    uint32_t v_start = 0;
+    uint32_t v_len   = 0;
+    if (mi.type != T::Blank) {
+        if (sel) {
+            rb.b[0]          = static_cast<char>(kChSelLeft);
+            rb.b[kInner - 1] = static_cast<char>(kChSelRight);
+        }
+        const uint32_t lab = rb.left(mi.label, 1, kMenuLabelMax);
+        const bool sub     = mi.type == T::Submenu || mi.type == T::Tool;
+        if (sub) rb.b[kInner - 2] = '>';
+        if (mi.type == T::Field || rom || (sub && f != player::config::kNoField)) {
+            // Значение прижато вправо к краю перед ">", не левее метки.
+            const char* v    = rom ? rom_text(mi) : value_text(shown_, f, vb);
+            uint32_t len     = len_of(v);
+            const uint32_t c = kInner - 3u;
+            const uint32_t e = lab + 2u;
+            uint32_t start   = c >= len ? c - len : 0u;
+            if (c < len || start < e) {
+                len   = c - e;
+                start = e;
+            }
+            v_start = start;
+            v_len   = len;
+            std::memcpy(rb.b + start, v, len);
+        } else if (mi.type == T::KeyRow) {
+            rb.left(value_text(shown_, f, vb), kTbCell1, kTbCellW);
+            rb.left(value_text(shown_, static_cast<uint8_t>(f + 1u), vb), kTbCell2, kTbCellW);
+            if (sel && act) {
+                const uint32_t b        = col_ == 0 ? kTbCell1 - 1u : kTbCell2 - 1u;
+                rb.b[b]                 = '[';
+                rb.b[b + kTbCellW + 1u] = ']';
+            }
+        }
+    }
+    rb.print(p, y, ra);
+    // Пометки поверх: ячейка, изменённое значение, знак подменю.
+    if (mi.type == T::KeyRow) {
+        if (sel) {
+            if (act) p.attr_run(col_ == 0 ? kTbCell1 : kTbCell2, y, kTbCellW + 2u, kAttrCell);
+        } else {
+            if (changed(f)) p.attr_run(kTbCell1 + 1u, y, kTbCellW, kAttrChanged);
+            if (changed(static_cast<uint8_t>(f + 1u))) p.attr_run(kTbCell2 + 1u, y, kTbCellW, kAttrChanged);
+        }
+        return;
+    }
+    if (sel) return;
+    if (mi.type == T::Tool || mi.type == T::Submenu) p.attr_run(kInner - 1u, y, 1, kAttrSubmenu);
+    if (v_len != 0 && (rom ? rom_staged(mi) : changed(f))) p.attr_run(v_start + 1u, y, v_len, kAttrChanged);
+}
+
+void ConfigUi::render(TermGrid& g) const {
+    Pen p{g};
+    const MenuDesc& m = kMenus[menu_];
+    render_frame(p, g);
+    render_title(p);
 
     // Окно на весь экран под заголовком - вместо списка.
     const MenuItemDesc& it = item_of(menu_, cursor_);
@@ -414,111 +517,24 @@ void ConfigUi::render(TermGrid& g) const {
     const uint32_t first = scroll ? top_ : 0u;
     const uint32_t shown = scroll ? rows - 2u : m.count;
     const uint32_t top   = kRowList + kListRows - rows + (scroll ? 1u : 0u);
+    RowBuf rb;
     if (scroll) {
-        rb.clear();
-        if (first != 0) std::memcpy(rb.b + (kInner - 3u) / 2u, "---", 3);
-        rb.print(p, top - 1u, A_N);
-        rb.clear();
-        if (first + shown < m.count) std::memcpy(rb.b + (kInner - 3u) / 2u, "---", 3);
-        rb.print(p, top + shown, A_N);
+        scroll_mark(rb.b, kInner, first != 0);
+        rb.print(p, top - 1u, kAttrNormal);
+        scroll_mark(rb.b, kInner, first + shown < m.count);
+        rb.print(p, top + shown, kAttrNormal);
     }
-    char vb[TextDialog::kTextMax + 8];
     for (uint32_t i = first; i < first + shown; ++i) {
-        const MenuItemDesc& mi = m.items[i];
-        const uint32_t y       = top + (i - first);
-        rb.clear();
-        if (mi.type == T::Header) {
-            rb.left("KEY 1", TB_CELL1, TB_CELL_W);
-            rb.left("KEY 2", TB_CELL2, TB_CELL_W);
-            rb.print(p, y, A_HDR);
-            continue;
-        }
-        const bool sel   = i == cursor_;
-        const uint8_t f  = item_field(mi);
-        const bool rom   = mi.type == T::RomImage;
-        const bool act   = rom ? player::config::rom_stage_ready() : active(f);
-        const uint8_t ra = sel ? (act ? A_BAR : A_BAR_DIM) : (act ? A_N : A_DIM);
-        uint32_t v_start = 0, v_len = 0;
-        if (mi.type != T::Blank) {
-            if (sel) {
-                rb.b[0]          = static_cast<char>(CH_SEL_L);
-                rb.b[kInner - 1] = static_cast<char>(CH_SEL_R);
-            }
-            const uint32_t lab = rb.left(mi.label, 1, kMenuLabelMax);
-            const bool sub     = mi.type == T::Submenu || mi.type == T::Tool;
-            if (sub) rb.b[kInner - 2] = '>';
-            if (mi.type == T::Field || rom || (sub && f != player::config::kNoField)) {
-                // Значение прижато вправо к краю перед ">", не левее метки.
-                const char* v    = rom ? rom_text(mi) : value_text(shown_, f, vb);
-                uint32_t len     = len_of(v);
-                const uint32_t c = kInner - 3u, e = lab + 2u;
-                uint32_t start = c >= len ? c - len : 0u;
-                if (c < len || start < e) {
-                    len   = c - e;
-                    start = e;
-                }
-                v_start = start;
-                v_len   = len;
-                std::memcpy(rb.b + start, v, len);
-            } else if (mi.type == T::KeyRow) {
-                rb.left(value_text(shown_, f, vb), TB_CELL1, TB_CELL_W);
-                rb.left(value_text(shown_, static_cast<uint8_t>(f + 1u), vb), TB_CELL2, TB_CELL_W);
-                if (sel && act) {
-                    const uint32_t b         = col_ == 0 ? TB_CELL1 - 1u : TB_CELL2 - 1u;
-                    rb.b[b]                  = '[';
-                    rb.b[b + TB_CELL_W + 1u] = ']';
-                }
-            }
-        }
-        rb.print(p, y, ra);
-        // Пометки поверх: ячейка, изменённое значение, знак подменю.
-        if (mi.type == T::KeyRow) {
-            if (sel) {
-                if (act) p.attr_run(col_ == 0 ? TB_CELL1 : TB_CELL2, y, TB_CELL_W + 2u, A_CELL);
-            } else {
-                if (changed(f)) p.attr_run(TB_CELL1 + 1u, y, TB_CELL_W, A_CHG);
-                if (changed(static_cast<uint8_t>(f + 1u))) p.attr_run(TB_CELL2 + 1u, y, TB_CELL_W, A_CHG);
-            }
-            continue;
-        }
-        if (sel) continue;
-        if (mi.type == T::Tool || mi.type == T::Submenu) p.attr_run(kInner - 1u, y, 1, A_SUB);
-        if (v_len != 0 && (rom ? rom_staged(mi) : changed(f))) p.attr_run(v_start + 1u, y, v_len, A_CHG);
+        render_item(p, i, top + (i - first));
     }
     rb.clear();
     for (uint32_t y = top + shown + (scroll ? 1u : 0u); y < kRowList + kListRows; ++y) {
-        rb.print(p, y, A_N);
+        rb.print(p, y, kAttrNormal);
     }
+    render_help(p, it.help);
 
-    // Подсказка к пункту под курсором: три строки по 30, перенос по пробелу.
-    const char* h = it.help;
-    if (h == nullptr) h = "";
-    p.attr = A_N;
-    for (uint32_t y = kRowHelp; y < kRowHelp + kHelpRows; ++y) {
-        uint32_t b = 0, e = 0;
-        for (; h[b] != 0; ++b) {
-            if (b == kInner) {
-                // Слово, что кончилось ровно на краю, остаётся в строке.
-                if (e != 0 && h[b] != ' ' && h[b] != 0) b = e;
-                break;
-            }
-            if (h[b] == ' ') e = b;
-        }
-        p.at(1, y);
-        for (uint32_t i = 0; i < b; ++i) {
-            p.putc(static_cast<uint8_t>(h[i]));
-        }
-        p.spaces(kInner - b);
-        h += b;
-        while (*h == ' ') {
-            ++h;
-        }
-    }
-
-    // Нижняя строка по месту.
+    // Нижняя строка по месту; окно поверх.
     const char* foot = depth_ == 0 ? kFootMain : m.kind == MenuKind::KeyTable ? kFootTable : kFootSub;
-
-    // Окно поверх.
     if (dlg_ != nullptr) foot = dlg_->render(*this, p, it.label);
     footer(p, foot);
 }

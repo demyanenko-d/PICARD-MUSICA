@@ -26,7 +26,7 @@ set_source_files_properties(config/config.cpp config/config_store.cpp config/con
                             config/rom_areas.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
 # Корень включений - родительский каталог: пути вида
-# "player/state/shared_state.h" разрешаются от backend/.
+# "player/state/playback.h" разрешаются от backend/.
 target_include_directories(soundsinth_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # Носители - напрямую: банк с карты и настройки читают тома сами.
 target_link_libraries(soundsinth_player PUBLIC platform soundsinth_core soundsinth_media)
@@ -41,9 +41,4 @@ else()
     target_sources(soundsinth_player PRIVATE live/live_session_off.cpp bank/banks_off.cpp)
 endif()
 
-# Исключений и RTTI в этом коде нет, а на МК они стоят
-# unwind-таблиц и type_info.
-target_compile_options(soundsinth_player PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_player)

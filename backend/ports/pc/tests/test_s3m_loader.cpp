@@ -32,12 +32,12 @@ std::vector<uint8_t> build_synthetic_s3m(const std::vector<uint8_t>* rows = null
     std::vector<uint8_t> f;
     auto put8  = [&](uint8_t v) { f.push_back(v); };
     auto put16 = [&](uint16_t v) {
-        f.push_back(static_cast<uint8_t>(v & 0xFF));
+        f.push_back(static_cast<uint8_t>(v & 0xff));
         f.push_back(static_cast<uint8_t>(v >> 8));
     };
     auto put32 = [&](uint32_t v) {
         for (int i = 0; i < 4; ++i)
-            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
     };
     auto align16 = [&]() {
         while (f.size() % 16 != 0)
@@ -48,7 +48,7 @@ std::vector<uint8_t> build_synthetic_s3m(const std::vector<uint8_t>* rows = null
     const char* name = "S3MTEST";
     for (int i = 0; i < 28; ++i)
         put8(i < 7 ? static_cast<uint8_t>(name[i]) : 0);
-    put8(0x1A);    // dosEof
+    put8(0x1a);    // dosEof
     put8(0x10);    // fileType
     put16(0);      // reserved1 (2 байта, как одно u16 - байты те же)
     put16(1);      // ordNum
@@ -74,7 +74,7 @@ std::vector<uint8_t> build_synthetic_s3m(const std::vector<uint8_t>* rows = null
     put8(0);
     put8(1); // channels[0..1] - 2 активных канала
     for (int i = 2; i < 32; ++i)
-        put8(0xFF);
+        put8(0xff);
     CHECK_EQ(f.size(), static_cast<size_t>(0x60));
 
     put8(0); // order[0] = паттерн 0
@@ -148,15 +148,15 @@ std::vector<uint8_t> build_synthetic_s3m(const std::vector<uint8_t>* rows = null
     // --- Backpatch ---
     const uint16_t sample_pp  = static_cast<uint16_t>(sample_header_offset / 16);
     const uint16_t pattern_pp = static_cast<uint16_t>(pattern_offset / 16);
-    f[sample_pp_pos]          = static_cast<uint8_t>(sample_pp & 0xFF);
+    f[sample_pp_pos]          = static_cast<uint8_t>(sample_pp & 0xff);
     f[sample_pp_pos + 1]      = static_cast<uint8_t>(sample_pp >> 8);
-    f[pattern_pp_pos]         = static_cast<uint8_t>(pattern_pp & 0xFF);
+    f[pattern_pp_pos]         = static_cast<uint8_t>(pattern_pp & 0xff);
     f[pattern_pp_pos + 1]     = static_cast<uint8_t>(pattern_pp >> 8);
 
     const uint32_t data_paragraph = static_cast<uint32_t>(sample_data_offset / 16);
-    f[data_pointer_pos]           = static_cast<uint8_t>((data_paragraph >> 16) & 0xFF); // dataPointer[0] = P_high
-    f[data_pointer_pos + 1]       = static_cast<uint8_t>(data_paragraph & 0xFF);         // dataPointer[1] = P_low
-    f[data_pointer_pos + 2]       = static_cast<uint8_t>((data_paragraph >> 8) & 0xFF);  // dataPointer[2] = P_mid
+    f[data_pointer_pos]           = static_cast<uint8_t>((data_paragraph >> 16) & 0xff); // dataPointer[0] = P_high
+    f[data_pointer_pos + 1]       = static_cast<uint8_t>(data_paragraph & 0xff);         // dataPointer[1] = P_low
+    f[data_pointer_pos + 2]       = static_cast<uint8_t>((data_paragraph >> 8) & 0xff);  // dataPointer[2] = P_mid
 
     return f;
 }
@@ -196,8 +196,7 @@ void test_synthetic_exact() {
     CHECK_EQ(sd.c5_speed, 8363u);
     CHECK_EQ(sd.default_volume, static_cast<uint8_t>(64));
 
-    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count, song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
 
     reader.read_row(0, cells);
@@ -283,7 +282,7 @@ void test_muted_channel() {
         const bool ok     = tracker::s3m::load(mbs.as_byte_source(), mem, song, &error);
         CHECK(ok);
         if (ok) {
-            codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
+            codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
                                         song.patterns[0].channel_count);
             soundsinth::model::PatternCell cells[2];
             reader.read_row(0, cells);
@@ -314,19 +313,18 @@ void test_s8x_panning() {
     CHECK(it != file.end());
     if (it == file.end()) return;
     it[2] = 19; // 'S'
-    it[3] = 0x8C;
+    it[3] = 0x8c;
     io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
     memory::TrackMemory mem;
     memory::track_memory_create(mem);
     Song song;
     const char* error = nullptr;
     CHECK(tracker::s3m::load(mbs.as_byte_source(), mem, song, &error));
-    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count, song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
     reader.read_row(0, cells);
     CHECK(cells[0].effect.type == Effect::SetPanning4Bit);
-    CHECK_EQ(cells[0].effect.param, static_cast<uint8_t>(0xC));
+    CHECK_EQ(cells[0].effect.param, static_cast<uint8_t>(0xc));
     memory::track_memory_destroy(mem);
 }
 
@@ -363,7 +361,7 @@ void test_header_fields() {
     }
     {
         std::vector<uint8_t> f = build_synthetic_s3m();
-        f[0x33]                = 0xB0; // стерео
+        f[0x33]                = 0xb0; // стерео
         f[0x40]                = 0x00; // L1
         f[0x41]                = 0x08; // R1
         S3mLoaded a(f);
@@ -391,14 +389,14 @@ void test_header_fields() {
     {
         // Нота 0xFE - Note-Off: ячейка строки 0 канала 0 (note+instr, эффект C).
         std::vector<uint8_t> f = build_synthetic_s3m();
-        const uint8_t cell[5]  = {0xA0, 0x40, 0x01, 0x03, 0x15};
+        const uint8_t cell[5]  = {0xa0, 0x40, 0x01, 0x03, 0x15};
         auto it                = std::search(f.begin(), f.end(), std::begin(cell), std::end(cell));
         CHECK(it != f.end());
-        if (it != f.end()) *(it + 1) = 0xFE;
+        if (it != f.end()) *(it + 1) = 0xfe;
         S3mLoaded a(f);
         CHECK(a.ok);
         const soundsinth::model::Pattern& pat = a.song.patterns[0];
-        codec::PatternReader reader(memory::psram_pattern_ptr(a.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_track_ptr(a.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         soundsinth::model::PatternCell cells[32];
         reader.read_row(0, cells);
         CHECK_EQ(cells[0].note, soundsinth::model::kNoteOff);
@@ -420,7 +418,7 @@ void test_effect_letters() {
         {1, 6, Effect::SetSpeed, 6},
         {2, 3, Effect::PositionJump, 3},
         {3, 0x15, Effect::PatternBreak, 15},
-        {4, 0x0F, Effect::VolumeSlide, 0x0F},
+        {4, 0x0f, Effect::VolumeSlide, 0x0f},
         {5, 0x12, Effect::PortaDown, 0x12},
         {6, 0x12, Effect::PortaUp, 0x12},
         {7, 0x20, Effect::TonePorta, 0x20},
@@ -430,7 +428,7 @@ void test_effect_letters() {
         {11, 0x02, Effect::VibratoVolSlide, 0x02},
         {12, 0x20, Effect::TonePortaVolSlide, 0x20},
         {13, 0x30, Effect::SetChannelVolume, 0x30},
-        {14, 0xF1, Effect::ChannelVolumeSlide, 0xF1},
+        {14, 0xf1, Effect::ChannelVolumeSlide, 0xf1},
         {15, 0x10, Effect::SampleOffset, 0x10},
         {16, 0x02, Effect::PanningSlide, 0x02},
         {17, 0x13, Effect::Retrigger, 0x13},
@@ -450,14 +448,14 @@ void test_effect_letters() {
         {19, 0x42, Effect::SetTremoloWaveform, 2},
         {19, 0x53, Effect::SetPanbrelloWaveform, 3},
         {19, 0x62, Effect::FinePatternDelay, 2},
-        {19, 0x8C, Effect::SetPanning4Bit, 0xC},
+        {19, 0x8c, Effect::SetPanning4Bit, 0xc},
         {19, 0x91, Effect::SoundControl, 1},
-        {19, 0xA2, Effect::HighOffset, 2},
-        {19, 0xB3, Effect::PatternLoop, 3},
-        {19, 0xC4, Effect::NoteCut, 4},
-        {19, 0xD5, Effect::NoteDelay, 5},
-        {19, 0xE6, Effect::PatternDelay, 6},
-        {19, 0xF7, Effect::SetActiveMidiMacro, 7},
+        {19, 0xa2, Effect::HighOffset, 2},
+        {19, 0xb3, Effect::PatternLoop, 3},
+        {19, 0xc4, Effect::NoteCut, 4},
+        {19, 0xd5, Effect::NoteDelay, 5},
+        {19, 0xe6, Effect::PatternDelay, 6},
+        {19, 0xf7, Effect::SetActiveMidiMacro, 7},
         {19, 0x05, Effect::None, 0},
         {19, 0x75, Effect::None, 0},
     };
@@ -477,7 +475,7 @@ void test_effect_letters() {
     CHECK(m.ok);
     if (!m.ok) return;
     const soundsinth::model::Pattern& pat = m.song.patterns[0];
-    codec::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
     uint32_t bad = 0;
     for (size_t row = 0; row < kRows; ++row) {
         soundsinth::model::PatternCell cells[32];
@@ -499,8 +497,8 @@ void test_effect_letters() {
 // стандартного сэмпла. Данные - последние в файле, указатель на них тот же.
 std::vector<uint8_t> s3m_with_sample(uint8_t sample_flags, uint16_t ffi, const std::vector<uint8_t>& data) {
     std::vector<uint8_t> f = build_synthetic_s3m();
-    f[0x2A]                = static_cast<uint8_t>(ffi & 0xFF);
-    f[0x2B]                = static_cast<uint8_t>(ffi >> 8);
+    f[0x2a]                = static_cast<uint8_t>(ffi & 0xff);
+    f[0x2b]                = static_cast<uint8_t>(ffi >> 8);
     const size_t header    = (f[0x61] | (f[0x62] << 8)) * 16u; // парапоинтер сэмпла - сразу за order
     f[header + 31]         = sample_flags;
     f.resize(f.size() - 6);
@@ -517,7 +515,7 @@ void test_16bit_and_stereo_samples() {
         std::vector<uint8_t> data;
         for (int16_t x : v) {
             const uint16_t w = ffi == 2 ? static_cast<uint16_t>(x + 32768) : static_cast<uint16_t>(x);
-            data.push_back(static_cast<uint8_t>(w & 0xFF));
+            data.push_back(static_cast<uint8_t>(w & 0xff));
             data.push_back(static_cast<uint8_t>(w >> 8));
         }
         S3mLoaded m(s3m_with_sample(0x04, ffi, data));
@@ -590,10 +588,10 @@ void test_st3_combined_fine_slides_quirk() {
     const Case cases[] = {{0x1301, 1, true}, {0x1301, 0, false}, {0x1300, 0, true}, {0x1320, 1, false}};
     for (const Case& c : cases) {
         std::vector<uint8_t> f = build_synthetic_s3m();
-        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xFF);
+        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xff);
         f[0x29]                = static_cast<uint8_t>(c.cwtv >> 8);
         const size_t header    = (f[0x61] | (f[0x62] << 8)) * 16u;
-        f[header + 40]         = static_cast<uint8_t>(c.gus & 0xFF);
+        f[header + 40]         = static_cast<uint8_t>(c.gus & 0xff);
         f[header + 41]         = static_cast<uint8_t>(c.gus >> 8);
         S3mLoaded m(f);
         CHECK(m.ok);
@@ -620,7 +618,7 @@ void test_c5_limits_and_reserved_notes() {
     };
     for (const Case& c : cases) {
         std::vector<uint8_t> f = build_synthetic_s3m();
-        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xFF);
+        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xff);
         f[0x29]                = static_cast<uint8_t>(c.cwtv >> 8);
         const size_t header    = (f[0x61] | (f[0x62] << 8)) * 16u;
         for (int i = 0; i < 4; ++i)
@@ -630,14 +628,14 @@ void test_c5_limits_and_reserved_notes() {
         CHECK_EQ(m.song.samples[0].c5_speed, c.want);
     }
     std::vector<uint8_t> f = build_synthetic_s3m();
-    const uint8_t cell[5]  = {0xA0, 0x40, 0x01, 0x03, 0x15};
+    const uint8_t cell[5]  = {0xa0, 0x40, 0x01, 0x03, 0x15};
     auto it                = std::search(f.begin(), f.end(), std::begin(cell), std::end(cell));
     CHECK(it != f.end());
-    if (it != f.end()) *(it + 1) = 0xF5;
+    if (it != f.end()) *(it + 1) = 0xf5;
     S3mLoaded m(f);
     CHECK(m.ok);
     const soundsinth::model::Pattern& pat = m.song.patterns[0];
-    codec::PatternReader reader(memory::psram_pattern_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(m.mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
     soundsinth::model::PatternCell cells[32];
     reader.read_row(0, cells);
     CHECK_EQ(cells[0].note, soundsinth::model::kNoteNone);

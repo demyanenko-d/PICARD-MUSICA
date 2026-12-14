@@ -23,6 +23,7 @@
 #include "platform/compiler.h"
 #include "platform/log.h"
 #include "platform/log_rings.h"
+#include "platform/mono_time.h"
 #include "platform/os.h"
 #include "util/log_history.h"
 
@@ -92,11 +93,11 @@ void platform::log_wait_ready() {
     }
 }
 
-bool platform::in_isr() {
+bool platform::log_in_isr() {
     return __get_current_exception() != 0;
 }
 
-uint32_t platform::core_id() {
+uint32_t platform::log_core_id() {
     return get_core_num();
 }
 
@@ -112,12 +113,9 @@ void platform::log_writer_unlock() {
 
 // --- Расписание ---
 
-extern "C" uint32_t __StackOneBottom, __StackOneTop, __StackBottom, __StackTop;
-
 namespace {
 
 using rp2350::stack_unpainted_bytes;
-using rp2350::ticks_for_us;
 
 // Хэндл app_task - для запаса её стека в строке stack free:.
 TaskHandle_t s_app_task = nullptr;
@@ -131,7 +129,7 @@ void log_core1_liveness() {
     static uint32_t s_seen_us = 0;
     static bool s_stalled     = false;
     const uint32_t loops      = machine::g_core1_loops.load(std::memory_order_relaxed);
-    const uint32_t now        = time_us_32();
+    const uint32_t now        = platform::mono_us();
     if (loops != s_seen) {
         if (s_stalled) {
             debug_logf("core1: alive again after %" PRIu32 " ms\n", (now - s_seen_us) / 1000u);
@@ -200,49 +198,54 @@ void log_core1_loop_rate(uint32_t now_ms) {
 // Периодические строки log_task - по времени: проход длится от тика до 10
 // мс по потоку лога. gs: и sd: с divmmc: разнесены со stack free:, чтобы не идти
 // пачкой.
-constexpr uint32_t kStackPeriodMs = 1000u * SOUNDSINTH_LOG_RARITY;
-constexpr uint32_t kSlowPeriodMs  = 4u * kStackPeriodMs;
-constexpr uint32_t kGsFirstMs     = 1000;
-constexpr uint32_t kSdFirstMs     = 3000;
+constexpr uint32_t kStackPeriodMs   = 1000u * SOUNDSINTH_LOG_RARITY;
+constexpr uint32_t kSlowPeriodMs    = 4u * kStackPeriodMs;
+constexpr uint32_t kGsFirstMs       = 1000;
+constexpr uint32_t kSdFirstMs       = 3000;
+constexpr uint32_t kLiveFirstMs     = 2000; // строка живого режима: первая и дальше
+constexpr uint32_t kLivePeriodMs    = 5000;
+constexpr uint32_t kDrainChunkBytes = 64; // байт колец за проход, не больше места в TX FIFO
 
 // Настал ли срок at (с заворотом счёта мс).
 bool due(uint32_t now, uint32_t at) {
     return static_cast<int32_t>(now - at) >= 0;
 }
 
+} // namespace
+
 // Потребитель колец лога: в UART пишет только она. За проход - сколько
 // влезет в TX FIFO, без ожидания (на 115200 уходит 11-12 байт в мс).
-void log_task(void* /*arg*/) {
-    uint32_t stack_at = kStackPeriodMs;
-    uint32_t gs_at    = kGsFirstMs;
-    uint32_t sd_at    = kSdFirstMs;
+void rp2350::log_task(void* /*arg*/) {
+    uint32_t stack_at   = kStackPeriodMs;
+    uint32_t devices_at = kGsFirstMs;
+    uint32_t sd_at      = kSdFirstMs;
     // Живой режим - своим сроком и отдельно от плотного блока карты: там
     // строки не влезают в кольцо лога.
-    uint32_t live_at = 2000;
+    uint32_t live_at = kLiveFirstMs;
     for (;;) {
         // Полный блок истории - сжать до выдачи: здесь, а не в выдаче байта,
         // которую зовут и обработчики отказа. Выдача - не больше места в
         // сыром блоке: хвост прохода за полным блоком ушёл бы в потери.
-        const uint32_t t0     = time_us_32();
+        const uint32_t t0     = platform::mono_us();
         const uint32_t packed = util::log_history_service();
         if (packed != 0) {
             static uint32_t s_pack_max = 0;
-            const uint32_t us          = time_us_32() - t0;
+            const uint32_t us          = platform::mono_us() - t0;
             s_pack_max                 = us > s_pack_max ? us : s_pack_max;
             debug_logf("log: history block %" PRIu32 " packed %" PRIu32 " of %" PRIu32 " B in %" PRIu32 " us (max %" PRIu32 ")\n",
                        util::log_history_info().seq - 1u, packed, util::kLogRawBytes, us, s_pack_max);
         }
         // Выгрести и доложить о потерях самого журнала.
         const uint32_t room = util::log_history_room();
-        const bool pending  = platform::log_service(room < 64u ? room : 64u);
+        const bool pending  = platform::log_service(room < kDrainChunkBytes ? room : kDrainChunkBytes);
         // Очереди шины: сброс машины по M1, фронты сигналов, опоздания выдачи
         // байта (FIFO на четыре). Забирать часто, а log_task просыпается чаще всех.
         rp2350::hostlink::bus_queues_poll();
         log_core1_liveness();
-        const uint32_t now = to_ms_since_boot(get_absolute_time());
+        const uint32_t now = platform::mono_ms();
         // Эмуляция GS: печать, только когда с ней говорили.
-        if (due(now, gs_at)) {
-            gs_at = now + kSlowPeriodMs;
+        if (due(now, devices_at)) {
+            devices_at = now + kSlowPeriodMs;
             machine::gs::bridge_log_stats();
             machine::live::ay_live_log_stats();
             machine::live::saa_live_log_stats();
@@ -280,11 +283,11 @@ void log_task(void* /*arg*/) {
         devices::sd::sd_spi_log_trace_if_new();
 
         if (player::live::session_active() && due(now, live_at)) {
-            live_at = now + 5000;
+            live_at = now + kLivePeriodMs;
             player::live::session_log_stats();
         } else if (machine::live::tap_seen() != 0 && due(now, live_at)) {
             // Записи в порты AY идут, а живой режим не включился.
-            live_at = now + 5000;
+            live_at = now + kLivePeriodMs;
             player::live::ay_tap_log_stats();
         }
         if (due(now, stack_at)) {
@@ -295,17 +298,11 @@ void log_task(void* /*arg*/) {
 
         // Осталось в кольцах - через 2 тика (1 мс; FIFO на 32 байта
         // пустеет за 2.8 мс), пусто - через 10 мс.
-        vTaskDelay(pending ? 2u : ticks_for_us(10000));
+        vTaskDelay(pending ? ticks_for_us(1000) : ticks_for_us(10000));
     }
 }
 
-} // namespace
-
 namespace rp2350 {
-
-void log_task(void* arg) {
-    ::log_task(arg);
-}
 
 void log_task_set_app_handle(TaskHandle_t h) {
     s_app_task = h;

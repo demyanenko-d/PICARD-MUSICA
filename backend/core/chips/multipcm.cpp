@@ -17,6 +17,9 @@ constexpr double kBaseTimes[64] = {0,       0,       0,      0,      6222.95, 49
                                    13.92,   12.15,   9.75,   8.12,   6.98,    6.08,    4.90,    4.08,    3.49,    3.04,    2.49,    2.13,    1.90,
                                    1.72,    1.41,    1.18,   1.04,   0.91,    0.73,    0.59,    0.50,    0.45,    0.45,    0.45,    0.45};
 constexpr double kAr2Dr         = 14.32833;
+// Времена огибающих - в миллисекундах на опорной частоте kRefRateHz.
+constexpr double kRefRateHz = 44100.0;
+constexpr double kTlRampMs  = 78.2; // перелив TL
 
 constexpr float kLfoFreq[8] = {0.168f, 2.019f, 3.196f, 4.206f, 5.215f, 5.888f, 6.224f, 7.066f};   // Гц
 constexpr float kPScale[8]  = {0.0f, 3.378f, 5.065f, 6.750f, 10.114f, 20.170f, 40.180f, 79.307f}; // центы
@@ -72,12 +75,12 @@ void MultiPcm::init(uint32_t clock, ReadFn read, ReadFn masked, void* ctx) {
         pan_gain_[p][1] = rp;
     }
     for (uint32_t i = 4; i < 64; i++) {
-        ar_step_[i] = static_cast<uint32_t>(static_cast<float>(0x400u << kEgShift) / (kBaseTimes[i] * 44100.0 / 1000.0));
-        dr_step_[i] = static_cast<uint32_t>(static_cast<float>(0x400u << kEgShift) / (kBaseTimes[i] * kAr2Dr * 44100.0 / 1000.0));
+        ar_step_[i] = static_cast<uint32_t>(static_cast<float>(0x400u << kEgShift) / (kBaseTimes[i] * kRefRateHz / 1000.0));
+        dr_step_[i] = static_cast<uint32_t>(static_cast<float>(0x400u << kEgShift) / (kBaseTimes[i] * kAr2Dr * kRefRateHz / 1000.0));
     }
     ar_step_[0x3f] = 0x400u << kEgShift;
-    tl_steps_[0]   = static_cast<int32_t>(-static_cast<float>(0x80u << kShift) / (78.2 * 44100.0 / 1000.0));
-    tl_steps_[1]   = static_cast<int32_t>(static_cast<float>(0x80u << kShift) / (78.2 * 2 * 44100.0 / 1000.0));
+    tl_steps_[0]   = static_cast<int32_t>(-static_cast<float>(0x80u << kShift) / (kTlRampMs * kRefRateHz / 1000.0));
+    tl_steps_[1]   = static_cast<int32_t>(static_cast<float>(0x80u << kShift) / (kTlRampMs * 2 * kRefRateHz / 1000.0));
     for (uint32_t i = 0; i < 0x400; i++) {
         const float db = static_cast<float>(-(96.0 - (96.0 * static_cast<float>(i) / static_cast<float>(0x400))));
         lin2exp_[i]    = static_cast<uint16_t>(static_cast<int32_t>(std::pow(10.0, db / 20.0) * static_cast<float>(1u << kShift)));
@@ -117,7 +120,7 @@ MultiPcm::Sample MultiPcm::sample(uint32_t id) const {
 }
 
 void MultiPcm::eg_calc(Slot& s) const {
-    int32_t octave = static_cast<int32_t>(((s.regs[3] >> 4) - 1u) & 0x0fu);
+    int32_t octave = static_cast<int32_t>(octave_bits(s));
     if ((octave & 8) != 0) octave -= 16;
     const int32_t rate = s.smp.krs != 0x0f ? (octave + s.smp.krs) * 2 + ((s.regs[3] >> 3) & 1) : 0;
     auto get           = [&](const uint32_t* steps, uint32_t val) {
@@ -177,14 +180,14 @@ void MultiPcm::write_slot(Slot& s, uint32_t reg, uint8_t data) {
             s.pan = (data >> 4) & 0x0fu;
             break;
         case 1: {
-            const Sample smp = sample(s.regs[1] + ((s.regs[2] & 1u) << 8));
+            const Sample smp = sample(sample_id(s));
             write_slot(s, 6, smp.lfovib);
             write_slot(s, 7, smp.am);
             break;
         }
         case 2:
         case 3: {
-            const uint32_t oct   = ((s.regs[3] >> 4) - 1u) & 0x0fu;
+            const uint32_t oct   = octave_bits(s);
             const uint32_t index = ((s.regs[3] & 0x0fu) << 6) | (s.regs[2] >> 2);
             const float fcent    = static_cast<float>(static_cast<double>(rate_) * (1024.0 + static_cast<float>(index)) / 1024.0);
             uint32_t pitch       = static_cast<uint32_t>(static_cast<float>(1u << kShift) * fcent);
@@ -198,7 +201,7 @@ void MultiPcm::write_slot(Slot& s, uint32_t reg, uint8_t data) {
         }
         case 4:
             if ((data & 0x80u) != 0) {
-                uint32_t id = s.regs[1] + ((s.regs[2] & 1u) << 8);
+                uint32_t id = sample_id(s);
                 if (bank_ != 0 && id >= 0x100) id &= 0xffu;
                 s.smp     = sample(id);
                 s.playing = true;

@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+#include "core/midi/midi_codes.h"
+
 #include "core/model/effect.h"
 
 namespace soundsinth::midi {
@@ -24,8 +26,8 @@ namespace soundsinth::midi {
 // On (F0 43 1n 4C 00 00 7E 00 F7) возвращают умолчание.
 inline void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_channel) {
     auto reset_default = [&]() {
-        for (uint32_t i = 0; i < 16; ++i) {
-            drum_channel[i] = (i == 9);
+        for (uint32_t i = 0; i < kChannels; ++i) {
+            drum_channel[i] = (i == kDrumChannel);
         }
     };
     if (len >= 4 && s[0] == 0x7e && s[2] == 0x09 && (s[3] == 0x01 || s[3] == 0x03)) {
@@ -39,8 +41,8 @@ inline void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_chann
         }
         if ((s[5] & 0xf0u) == 0x10 && s[6] == 0x15) {
             const uint8_t n  = static_cast<uint8_t>(s[5] & 0x0fu);
-            const uint8_t ch = n == 0 ? 9 : (n <= 9 ? static_cast<uint8_t>(n - 1) : n);
-            if (ch < 16) drum_channel[ch] = s[7] != 0;
+            const uint8_t ch = n == 0 ? kDrumChannel : (n <= 9 ? static_cast<uint8_t>(n - 1) : n);
+            if (ch < kChannels) drum_channel[ch] = s[7] != 0;
         }
         return;
     }
@@ -49,7 +51,7 @@ inline void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_chann
             reset_default();
             return;
         }
-        if (s[3] == 0x08 && s[5] == 0x07 && s[4] < 16) drum_channel[s[4]] = s[6] != 0;
+        if (s[3] == 0x08 && s[5] == 0x07 && s[4] < kChannels) drum_channel[s[4]] = s[6] != 0;
     }
 }
 

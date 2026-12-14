@@ -241,6 +241,9 @@ SOUNDSINTH_NOINLINE void finish_module() {
 SOUNDSINTH_NOINLINE void finish_midi() {
     const Received rx = drain_received();
     s_parse.midi_len  = s_rx.len;
+    // Приём закончен: без этого bridge_poll звал бы пустой drain_ring на
+    // каждом обороте всю песню. Счёт приёма .mid в журнал не идёт.
+    s_stats.module_started = false;
     // Приём обязан быть целым, как у модуля: переполнение, потеря в кольце
     // или пустой поток - отказ. Файл длиннее kMidiWorkAt лёг бы под рабочую
     // область расписания, и её очистка стёрла бы его хвост. Нулевая длина

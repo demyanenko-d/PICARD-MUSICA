@@ -7,14 +7,9 @@
 // Открытый midi.ssb с хоста не трогать: цепочки кластеров FatFs станут
 // неверными.
 
-#include "core/midi/bank_reader.h"
+#include "util/service.h"
 
-// Путь в корне карты без префикса тома: том по умолчанию - карта
-// (kVolumeCard). Формат 8.3, чтобы файл был виден и без поддержки длинных
-// имён.
-#ifndef SOUNDSINTH_BANK_SD_PATH
-#define SOUNDSINTH_BANK_SD_PATH "/midi.ssb"
-#endif
+#include "core/midi/bank_reader.h"
 
 namespace player::bank {
 
@@ -28,6 +23,6 @@ namespace player::bank {
 bool bank_sd_open(soundsinth::midi::bank::Bank& out);
 
 // Обслуживание машины между кусками чтения; nullptr - нечего обслуживать.
-void bank_sd_set_service(void (*service)());
+void bank_sd_set_service(util::ServiceFn service, void* user);
 
 } // namespace player::bank

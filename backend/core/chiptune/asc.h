@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -21,38 +21,49 @@ public:
     bool open(const uint8_t* data, uint32_t size);
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
-    uint32_t version() const { return version_; }
+    // Версия формата в BCD (bcd_version): ASC 0.0 или 1.0.
+    uint16_t version() const { return bcd_version(version_, 0); }
     // Название (author = false) или автор из идентификатора; пустая строка -
     // поля нет.
     void text(bool author, char* out, uint32_t cap) const;
 
 private:
     struct Slider {
-        int32_t sliding = 0, glissade = 0, steps = 0; // steps < 0 - без конца
+        int32_t sliding  = 0;
+        int32_t glissade = 0;
+        int32_t steps    = 0; // < 0 - без конца
         void set(int32_t s, int32_t range);
         void update();
     };
     struct Chan {
-        bool enabled = false, envelope = false, brk = false;
-        uint32_t volume    = 15;
-        int32_t vol_addon  = 0;
-        uint32_t vol_delay = 0;
-        int32_t vol_step   = 0;
-        uint32_t vol_count = 0;
-        int32_t base_noise = 0;
-        int32_t noise      = 0;
-        uint32_t note      = 0;
-        int8_t note_addon  = 0;
-        uint32_t sample = 0, cur_sample = 0, pos_smp = 0;
-        uint32_t orn = 0, cur_orn = 0, pos_orn = 0;
-        int32_t deviation = 0;
+        bool enabled        = false;
+        bool envelope       = false;
+        bool brk            = false;
+        uint32_t volume     = 15;
+        int32_t vol_addon   = 0;
+        uint32_t vol_delay  = 0;
+        int32_t vol_step    = 0;
+        uint32_t vol_count  = 0;
+        int32_t base_noise  = 0;
+        int32_t noise       = 0;
+        uint32_t note       = 0;
+        int8_t note_addon   = 0;
+        uint32_t sample     = 0;
+        uint32_t cur_sample = 0;
+        uint32_t pos_smp    = 0;
+        uint32_t orn        = 0;
+        uint32_t cur_orn    = 0;
+        uint32_t pos_orn    = 0;
+        int32_t tone_offset = 0;
         Slider slide;
     };
     // Сэмпл (строка 3 байта) или орнамент (2 байта): строки, их число,
     // петля Loop..Limit.
     struct Object {
         const uint8_t* lines = nullptr;
-        uint32_t size = 0, loop = 0, limit = 0;
+        uint32_t size        = 0;
+        uint32_t loop        = 0;
+        uint32_t limit       = 0;
     };
     struct Rows {
         uint32_t size  = 0;
@@ -64,7 +75,7 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns);
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use);
     uint32_t decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool& broken) const;
     Object object(uint32_t offset, uint32_t line_bytes) const;
     bool service(uint32_t at, uint32_t bytes);
@@ -82,9 +93,14 @@ private:
     Object samples_[32];
     Object orns_[32];
 
-    uint32_t pos_ = 0, line_ = 0, row_ = 0, quirk_ = 0, tempo_ = 3, loops_ = 0;
-    uint32_t loop_temp_ = 0; // скорость на первом входе в позицию петли
-    uint32_t env_tone_  = 0;
+    uint32_t pos_        = 0;
+    uint32_t line_       = 0;
+    uint32_t row_        = 0;
+    uint32_t tick_       = 0;
+    uint32_t tempo_      = 3;
+    uint32_t loops_      = 0;
+    uint32_t loop_tempo_ = 0; // скорость на первом входе в позицию петли
+    uint32_t env_tone_   = 0;
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;

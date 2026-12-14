@@ -16,6 +16,9 @@
 
 #include <cstdint>
 
+#include "core/chips/ay_chip.h"
+#include "core/midi/midi_codes.h"
+
 namespace soundsinth::midi {
 
 // --- Последовательный поток 8N1 по одному биту на запись ---
@@ -62,16 +65,16 @@ private:
 // Запись в порт AY, как её кладёт плата: kAyWriteSelect - запись в #FFFD (выбор
 // регистра), иначе в #BFFD (данные), младший байт - значение.
 inline constexpr uint16_t kAyWriteSelect = 0x100u;
-inline constexpr uint8_t kAyRegPortA     = 14;
 inline constexpr uint8_t kMidiOutBit     = 1u << 2;
+using chips::kAyRegPortA;
 
 class AyPortA {
 public:
-    void reset() { reg_ = 0xFF; }
+    void reset() { reg_ = 0xff; }
 
     // Запись в порт AY. true - бит линии MIDI (в line).
     bool feed(uint16_t write, bool& line) {
-        const auto value = static_cast<uint8_t>(write & 0xFFu);
+        const auto value = static_cast<uint8_t>(write & 0xffu);
         if (write & kAyWriteSelect) {
             reg_ = value;
             return false;
@@ -82,7 +85,7 @@ public:
     }
 
 private:
-    uint8_t reg_ = 0xFF;
+    uint8_t reg_ = 0xff;
 };
 
 // --- Сообщения MIDI ---
@@ -141,20 +144,15 @@ private:
     uint32_t skipped_          = 0;
 };
 
-// Длина данных сообщения канала по старшему полубайту статуса.
-constexpr uint8_t midi_data_bytes(uint8_t status) {
-    const uint8_t hi = status & 0xF0u;
-    return (hi == 0xC0u || hi == 0xD0u) ? 1u : 2u;
-}
-
 // Сообщение обратно в байты канала: статус со старшим полубайтом и каналом,
 // два байта данных. Питч-бенд - младшие семь бит, потом старшие.
 inline void midi_event_bytes(const MidiEvent& e, uint8_t& status, uint8_t& d1, uint8_t& d2) {
-    static constexpr uint8_t kHi[] = {0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0};
+    static constexpr uint8_t kHi[] = {kStatusNoteOff, kStatusNoteOn,          kStatusPolyPressure, kStatusControl,
+                                      kStatusProgram, kStatusChannelPressure, kStatusPitchBend};
     status                         = static_cast<uint8_t>(kHi[static_cast<uint8_t>(e.kind)] | e.channel);
     if (e.kind == MidiKind::PitchBend) {
-        d1 = static_cast<uint8_t>(e.value & 0x7fu);
-        d2 = static_cast<uint8_t>((e.value >> 7) & 0x7fu);
+        d1 = static_cast<uint8_t>(e.value & kDataMask);
+        d2 = static_cast<uint8_t>((e.value >> 7) & kDataMask);
     } else {
         d1 = e.a;
         d2 = e.b;

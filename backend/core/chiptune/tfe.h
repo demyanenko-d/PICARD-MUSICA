@@ -37,31 +37,42 @@ private:
 
     // Курсор: позиция, строка, кадр строки, темпы.
     struct Cursor {
-        uint32_t pos = 0, line = 0, quirk = 0;
-        uint32_t even = 0, odd = 0, period = 0, counter = 0;
+        uint32_t pos     = 0;
+        uint32_t line    = 0;
+        uint32_t tick    = 0;
+        uint32_t even    = 0;
+        uint32_t odd     = 0;
+        uint32_t period  = 0;
+        uint32_t counter = 0;
     };
     struct Chan {
-        int32_t instrument = -1; // номер инструмента, -1 - не загружен
-        uint32_t algorithm = kNoValue;
-        uint32_t tl[4]     = {};
-        int32_t note       = -1;   // в 1/32 полутона, -1 - нет
-        int32_t volume     = 0xF8; // в 1/8
-        bool tone_change   = false;
-        bool volume_change = false;
-        uint32_t arp_pos   = 0;
-        uint32_t arp[3]    = {};
-        uint32_t arp_value = 0;
-        bool slide_on      = false;
-        int32_t slide_up = 0, slide_down = 0;
-        bool vib_on      = false;
-        uint32_t vib_pos = 0, vib_speed = 0;
-        int32_t vib_depth = 0, vib_value = 0;
-        bool vslide_on    = false;
-        int32_t vslide_up = 0, vslide_down = 0;
+        int32_t instrument   = -1; // номер инструмента, -1 - не загружен
+        uint32_t algorithm   = kNoValue;
+        uint32_t tl[4]       = {};
+        int32_t note         = -1;   // в 1/32 полутона, -1 - нет
+        int32_t volume       = 0xf8; // в 1/8
+        bool tone_change     = false;
+        bool volume_change   = false;
+        uint32_t arp_pos     = 0;
+        uint32_t arp[3]      = {};
+        uint32_t arp_value   = 0;
+        bool slide_on        = false;
+        int32_t slide_up     = 0;
+        int32_t slide_down   = 0;
+        bool vib_on          = false;
+        uint32_t vib_pos     = 0;
+        uint32_t vib_speed   = 0;
+        int32_t vib_depth    = 0;
+        int32_t vib_value    = 0;
+        bool vslide_on       = false;
+        int32_t vslide_up    = 0;
+        int32_t vslide_down  = 0;
         bool porta_on        = false;
         int32_t porta_step   = 0;
         int32_t porta_target = -1;
-        uint32_t retrig = kNoValue, cut = kNoValue, delay = kNoValue;
+        uint32_t retrig      = kNoValue;
+        uint32_t cut         = kNoValue;
+        uint32_t delay       = kNoValue;
     };
     struct Cmd;
     struct Cell;

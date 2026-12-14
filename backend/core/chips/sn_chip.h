@@ -65,6 +65,16 @@ public:
 
 private:
     static constexpr uint64_t kNever = ~0ull;
+    static constexpr uint32_t kTones = 3; // каналы 0-2 - тоны
+    static constexpr uint32_t kNoise = 3; // канал шума
+    // Регистр 6 (шум): разряд 2 - белый шум, разряды 0-1 - частота; 3 - от
+    // тона 2.
+    static constexpr uint16_t kNoiseWhite     = 4;
+    static constexpr uint16_t kNoiseRateMask  = 3;
+    static constexpr uint16_t kNoiseRateTone2 = 3;
+
+    // Период канала для счёта событий: 0 - как 1.
+    uint32_t period(uint32_t c) const { return period_[c] ? period_[c] : 1u; }
 
     void step_to(uint64_t t);
     void emit(uint64_t t);
@@ -76,8 +86,10 @@ private:
     void update_activity();
     int32_t level(uint32_t c) const;
 
-    SnVariant v_{};
-    uint32_t tap1_ = 0, tap2_ = 0, feedback_ = 0;
+    SnVariant v_       = {};
+    uint32_t tap1_     = 0;
+    uint32_t tap2_     = 0;
+    uint32_t feedback_ = 0;
 
     uint64_t now_ = 0;
 
@@ -89,19 +101,19 @@ private:
     uint32_t period_[kChannels] = {};
     uint64_t next_[kChannels]   = {};
     uint8_t bit_[kChannels]     = {};
-    bool avg_[3]                = {};
+    bool tone_mean_[kTones]     = {};
     bool on_[kChannels]         = {}; // события канала ставятся: он слышен
     uint32_t lfsr_              = 0;
 
     // Белый шум средним по отсчёту: кусок с такта start_, шум учтён до такта
     // from_, площадь единиц area_; edge_ - отсчёт батча, на границе которого
     // кладётся очередное среднее.
-    bool flat_      = false;
-    uint32_t edge_  = 0;
-    uint32_t batch_ = 0;
-    uint64_t start_ = 0;
-    uint64_t from_  = 0;
-    uint64_t area_  = 0;
+    bool noise_mean_ = false;
+    uint32_t edge_   = 0;
+    uint32_t batch_  = 0;
+    uint64_t start_  = 0;
+    uint64_t from_   = 0;
+    uint64_t area_   = 0;
 
     BlepOut<kChannels, kMaxBatch> out_;
 };

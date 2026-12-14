@@ -76,7 +76,10 @@ struct AppArgs {
     // --no-limiter - выключить лимитер и мягкое насыщение даже там, где
     // загрузчик их просит: перегруз обрезается полкой. Нужно, чтобы отделить
     // их вклад от свойств материала.
-    bool no_limiter = false;
+    bool no_limiter      = false;
+    uint8_t ay_stereo    = 0;       // модули AY: 0 ACB, 1 ABC, 2 моно (config::AyStereo)
+    bool ay_ym           = false;   // модули AY: уровни YM2149
+    const char* save_log = nullptr; // модули чипов: журнал VGM в этот файл
     // --linear-interp - линейная интерполяция даже там, где загрузчик
     // просит эрмитову (kQuirkHermiteInterpolation, .mid): для сравнения на
     // слух и замером.

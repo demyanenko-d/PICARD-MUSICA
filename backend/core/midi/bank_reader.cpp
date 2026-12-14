@@ -157,7 +157,7 @@ SOUNDSINTH_NOINLINE Pages fill_pages(const Bank& b, const BankSample& s, BankUnp
     uint32_t page_no = 0;
     while (done < total) {
         if (b.serve) b.serve(b.serve_user);
-        const uint16_t page = memory::psram_alloc_page(psram);
+        const uint16_t page = memory::psram_take_page(psram);
         if (page == memory::kPageChainEnd) {
             // Не влезло - вернуть занятое, половина сэмпла не нужна.
             if (first != memory::kPageChainEnd) memory::psram_free_chain(psram, first);
@@ -203,7 +203,7 @@ uint16_t bank_make_resident(const Bank& b, const BankDecodeTable* table, uint16_
     // Место - до распаковки: fill_pages берёт по странице на каждые
     // kPsramPageBytes прогона, и отказ на середине распаковывал бы зря, а
     // повтор после вытеснения - ещё раз.
-    const uint32_t need_pages = (s.pcm_bytes + memory::kPsramPageBytes - 1u) / memory::kPsramPageBytes;
+    const uint32_t need_pages = memory::psram_pages_for(s.pcm_bytes);
     if (memory::psram_free_page_count(psram) < need_pages) return memory::kPageChainEnd;
 
     // Предел - конец прогона и не дальше конца зоны PCM.

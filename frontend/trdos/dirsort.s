@@ -18,13 +18,13 @@ ATTR_DIR  .equ  0x10
 NAME_OFS  .equ  9
 
         .area   _DATA
-ds_gapb:  .ds   2               ; шаг в байтах таблицы
-ds_pend:  .ds   2               ; адрес указателя записи n - 1
-ds_pi:    .ds   2
-ds_pjg:   .ds   2
-ds_tmp:   .ds   2
-ds_gap:   .ds   2               ; где мы в таблице шагов
-ds_tick:  .ds   1               ; кадр последнего _dir_sort_tick
+ds_gap_bytes: .ds   2           ; шаг в байтах таблицы
+ds_pend:      .ds   2           ; адрес указателя записи n - 1
+ds_ptr_i:     .ds   2           ; указатель записи i
+ds_ptr_j_gap: .ds   2           ; указатель записи i + шаг
+ds_moving:    .ds   2           ; переставляемый указатель
+ds_gap_next:  .ds   2           ; где мы в таблице шагов
+ds_tick:      .ds   1           ; кадр последнего _dir_sort_tick
 
         .area   _CODE
 
@@ -46,16 +46,16 @@ ds_pass:
         ld      a, d
         or      e
         jr      z, ds_done
-        ld      (ds_gap), hl
+        ld      (ds_gap_next), hl
         ex      de, hl
         add     hl, hl
-        ld      (ds_gapb), hl
+        ld      (ds_gap_bytes), hl
         ex      de, hl
         ld      hl, #0xFFFE
         or      a
         sbc     hl, de          ; указатель записи i = шаг
 ds_i:
-        ld      (ds_pi), hl
+        ld      (ds_ptr_i), hl
         ld      a, (_fw_ticks)
         ld      hl, #ds_tick
         cp      (hl)
@@ -63,49 +63,49 @@ ds_i:
         ld      (hl), a
         call    _dir_sort_tick
 ds_i_cmp:
-        ld      hl, (ds_pi)
+        ld      hl, (ds_ptr_i)
         ld      de, (ds_pend)
         or      a
         sbc     hl, de
         jr      c, ds_next_gap  ; i >= n
-        ld      hl, (ds_pi)
+        ld      hl, (ds_ptr_i)
         ld      e, (hl)
         inc     hl
         ld      d, (hl)
-        ld      (ds_tmp), de
-        ld      ix, (ds_pi)
+        ld      (ds_moving), de
+        ld      ix, (ds_ptr_i)
 ds_j:
         push    ix              ; j - шаг: адрес выше на шаг
         pop     hl
-        ld      bc, (ds_gapb)
+        ld      bc, (ds_gap_bytes)
         add     hl, bc
         jr      c, ds_place     ; j < шага
-        ld      (ds_pjg), hl
+        ld      (ds_ptr_j_gap), hl
         ld      e, (hl)
         inc     hl
         ld      d, (hl)
         ex      de, hl
-        ld      de, (ds_tmp)
+        ld      de, (ds_moving)
         call    ent_after
         jr      nc, ds_place
-        ld      hl, (ds_pjg)
+        ld      hl, (ds_ptr_j_gap)
         ld      a, (hl)
         ld      0(ix), a
         inc     hl
         ld      a, (hl)
         ld      1(ix), a
-        ld      ix, (ds_pjg)
+        ld      ix, (ds_ptr_j_gap)
         jr      ds_j
 ds_place:
-        ld      de, (ds_tmp)
+        ld      de, (ds_moving)
         ld      0(ix), e
         ld      1(ix), d
-        ld      hl, (ds_pi)
+        ld      hl, (ds_ptr_i)
         dec     hl
         dec     hl
         jr      ds_i
 ds_next_gap:
-        ld      hl, (ds_gap)
+        ld      hl, (ds_gap_next)
         jp      ds_pass
 ds_done:
         pop     ix

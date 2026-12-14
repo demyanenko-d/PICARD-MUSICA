@@ -17,10 +17,7 @@
 //
 // Все вызовы - из одного потока: и чтение секторов, и доставка данных.
 
-#include <cstddef>
 #include <cstdint>
-
-#include "platform/memory.h"
 
 #include "devices/hal/media.h"
 
@@ -129,9 +126,9 @@ struct Stats {
     uint32_t placeholders;    // отдано заглушек каталога
 };
 
-// mem - kMemoryBytes, to_write - адрес записи в неё от порта. false - памяти
-// мало, диск не поднят.
-bool vdisk_init(uint8_t* mem, uint32_t bytes, platform::WriteAliasFn to_write);
+// mem - kMemoryBytes в PSRAM (запись - через platform::psram_write_alias).
+// false - памяти мало, диск не поднят.
+bool vdisk_init(uint8_t* mem, uint32_t bytes);
 
 // Сектор тома. Pending - данных ещё нет, повторить позже.
 //
@@ -155,6 +152,8 @@ void vdisk_list_end(bool ok);
 // больше room; false - приём брошен (машина перешла к другому файлу),
 // соединение закрывается без end.
 bool vdisk_file_begin(Key file);
+// kRoomUnlimited - файл не принимается, предела нет.
+inline constexpr uint32_t kRoomUnlimited = UINT32_MAX;
 uint32_t vdisk_file_room();
 bool vdisk_file_data(const uint8_t* p, uint32_t n);
 void vdisk_file_end(bool ok);

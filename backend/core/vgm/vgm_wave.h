@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Обвязка чипов плеера VGM: волновые и прямоугольные чипы приставок - NES
 // APU (с FDS), HuC6280, Game Boy, Virtual Boy, WonderSwan, Atari POKEY.
-#pragma once
 
 #include <cstdint>
 #include <type_traits>
@@ -17,69 +18,69 @@
 
 namespace soundsinth::vgm {
 
-using soundsinth::chips::GbApu;
-using soundsinth::chips::Huc6280;
-using soundsinth::chips::NesApu;
-using soundsinth::chips::Pokey;
-using soundsinth::chips::PokeyHw;
-using soundsinth::chips::Vsu;
-using soundsinth::chips::WsAudio;
+using chips::GbApu;
+using chips::Huc6280;
+using chips::NesApu;
+using chips::Pokey;
+using chips::PokeyHw;
+using chips::Vsu;
+using chips::WsAudio;
 
 // NES APU: регистр - первый байт команды без разряда 7 (второй чип), память
 // DMC - записи в память вида 0xC2. Счёт на частоте вход / 4.
-struct Nes : Unit {
+struct NesApuUnit : Unit {
     NesApu chip;
     Box<1> box;
     const Blocks& blocks;
     uint32_t last = 0;
 
-    Nes(const Unit& u, const Blocks& b);
-    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) { reg8_write(*this, at, a, b); }
+    NesApuUnit(const Unit& u, const Blocks& b);
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 
 // HuC6280 (PC Engine): регистр - младшие 4 разряда первого байта команды,
 // разряд 7 - второй чип. Счёт сразу на частоте выхода, стерео.
-struct Huc : Unit {
+struct Huc6280Unit : Unit {
     Huc6280 chip;
 
-    Huc(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate, spec.ym); }
-    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t);
+    Huc6280Unit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate, spec.ym); }
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 
 // Game Boy: регистр - первый байт команды без разряда 7 (второй чип). Счёт
 // на частоте вход / 64, стерео.
-struct Dmg : Unit {
+struct DmgUnit : Unit {
     GbApu chip;
     Box<2> box;
 
-    Dmg(const Unit& u, const Blocks&) : Unit(u) {
+    DmgUnit(const Unit& u, const Blocks&) : Unit(u) {
         chip.init(spec.clock, spec.ym);
         set_span(*this, 64);
     }
-    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) { reg8_write(*this, at, a, b); }
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 
 // Virtual Boy VSU: команда - порт (разряд 7 - второй чип), регистр, данные.
 // Счёт на частоте вход / 120, к выходу - прямой между отсчётами.
-struct VirtualBoy : Unit {
+struct VsuUnit : Unit {
     Vsu chip;
     Lerp<2> lerp;
 
-    VirtualBoy(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock); }
-    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t d) { reg16_write(*this, at, a, b, d); }
+    VsuUnit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock); }
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) { reg16_write(*this, at, a, b, d); }
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 
 // WonderSwan: 0xBC - порт 0x80 + первый байт (разряд 7 - второй чип), 0xC6 -
 // запись в ОЗУ волн (адрес в 15 разрядах, разряд 15 - второй чип). Счёт сразу
 // на частоте выхода.
-struct Wonder : Unit {
+struct WonderSwanUnit : Unit {
     WsAudio chip;
 
-    Wonder(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate); }
+    WonderSwanUnit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate); }
     void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d);
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
@@ -102,7 +103,7 @@ struct PokeyHwOut {
 struct NoPokeyHwOut {};
 
 template <class C>
-struct AtariT : Unit {
+struct PokeyBaseUnit : Unit {
     static constexpr bool kHw = std::is_same_v<C, PokeyHw>;
     C chip;
     [[no_unique_address]] std::conditional_t<kHw, PokeyHwOut, NoPokeyHwOut> out;
@@ -112,15 +113,15 @@ struct AtariT : Unit {
     int32_t held        = 0;     // его уровень - до записи
     bool lead           = false; // остаток - начальная выдержка, уровень текущий
 
-    AtariT(const Unit& u, const Blocks&);
-    void write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t);
+    PokeyBaseUnit(const Unit& u, const Blocks&);
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
     void run(int32_t* l, int32_t* r, uint32_t n);
 
 private:
     // Сумма уровня по времени за need долей (1/44100 такта).
     int64_t take(uint32_t need);
 };
-using Atari   = AtariT<Pokey>;
-using AtariHw = AtariT<PokeyHw>;
+using PokeyUnit   = PokeyBaseUnit<Pokey>;
+using PokeyHwUnit = PokeyBaseUnit<PokeyHw>;
 
 } // namespace soundsinth::vgm

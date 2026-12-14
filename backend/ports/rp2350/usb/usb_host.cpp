@@ -3,7 +3,7 @@
 //
 // Классы - отдельными файлами: HID, геймпад, Xbox, флешка. Ядру от класса нужна только строка таблицы kUsbModules.
 
-#include "usb_host.h"
+#include "usb/usb_host.h"
 
 #include <cinttypes>
 #include <cstddef>
@@ -25,23 +25,13 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 #include "platform/usb_host.h"
+#include "util/hex.h"
 
-#include "hw_config.h" // IRQ_PRIO_USB
+#include "hw_config.h" // kIrqPrioUsb
 #include "hal/host_signals.h"
-#include "usb_internal.h"
-#include "usb_msc.h"
-#include "xbox_host.h"
-
-// Счётчики драйвера хоста TinyUSB: обмены, оборванные сроком, подключения
-// и отключения, обрезанные управляющие запросы.
-extern "C" volatile uint32_t soundsinth_hcd_ctrl_timeouts;
-extern "C" volatile uint32_t soundsinth_hcd_conn_low;
-extern "C" volatile uint32_t soundsinth_hcd_conn_full;
-extern "C" volatile uint32_t soundsinth_hcd_disconn;
-extern "C" volatile uint32_t soundsinth_hcd_rx_timeouts;
-extern "C" volatile uint32_t soundsinth_hcd_rx_timeouts_kept;
-extern "C" volatile uint32_t soundsinth_hcd_ctrl_cut_req;
-extern "C" volatile uint32_t soundsinth_hcd_ctrl_cut_value;
+#include "usb/usb_internal.h"
+#include "usb/usb_msc.h"
+#include "usb/xbox_host.h"
 
 // Отказы TU_ASSERT в стеке (CFG_TUSB_DEBUG_BREAKPOINT) и адрес возврата
 // последнего - в функцию с проверкой, addr2line по .elf. Пишет только Core1.
@@ -67,21 +57,27 @@ uint32_t s_task_max_us = 0;
 
 // Чем занять ожидание внутри стека. Ставит цикл того ядра, которое ведёт
 // шину; до установки ожидания просто крутятся.
-void (*s_wait_service)(void*) = nullptr;
-void* s_wait_user             = nullptr;
+util::ServiceFn s_wait_service = nullptr;
+void* s_wait_user              = nullptr;
 
 // Классы хоста. Новый класс - строка.
 const UsbModule* const kUsbModules[] = {&kHidModule, &kPadModule, &kXboxModule, &kMscModule};
 
+// Тёплый перезапуск. Перезапуск сторожем (вход в конфигуратор, выход из
+// него) CHIP_RESET не обновляет, и HAD_POR от включения держится через все
+// такие перезапуски; их видно по причине в регистре сторожа.
+bool warm_restart() {
+    return (powman_hw->chip_reset & POWMAN_CHIP_RESET_HAD_POR_BITS) == 0u || watchdog_hw->reason != 0u;
+}
+
 } // namespace
 
 uint16_t hex_bytes(char* out, size_t cap, const uint8_t* p, uint16_t n) {
-    static const char kHex[] = "0123456789ABCDEF";
-    const size_t fit         = cap == 0 ? 0 : (cap - 1u) / 3u;
+    const size_t fit = cap == 0 ? 0 : (cap - 1u) / 3u;
     if (n > fit) n = static_cast<uint16_t>(fit);
     for (uint16_t i = 0; i < n; ++i) {
-        out[i * 3u]      = kHex[p[i] >> 4];
-        out[i * 3u + 1u] = kHex[p[i] & 0x0fu];
+        out[i * 3u]      = util::hex_digit(p[i] >> 4u);
+        out[i * 3u + 1u] = util::hex_digit(p[i]);
         out[i * 3u + 2u] = ' ';
     }
     if (cap != 0) out[n * 3u] = '\0';
@@ -193,7 +189,7 @@ void host_init() {
         return;
     }
     // Приоритет - после подъёма: обработчик регистрирует он.
-    irq_set_priority(USBCTRL_IRQ, hostlink::IRQ_PRIO_USB);
+    irq_set_priority(USBCTRL_IRQ, hostlink::kIrqPrioUsb);
     // После подъёма: до него контроллер не в режиме хоста и шину не ведёт.
     // До первого витка стека: событие подключения лежит в очереди и
     // разбирается позже, так что перечисление начнётся уже по сброшенной
@@ -201,11 +197,8 @@ void host_init() {
     bus_reset();
     s_up_us       = platform::mono_us();
     s_settle_open = true;
-    // Повтор сторожим только после тёплого перезапуска. Перезапуск сторожем
-    // (вход в конфигуратор, выход из него) CHIP_RESET не обновляет, и HAD_POR
-    // от включения держится через все такие перезапуски; их видно по причине
-    // в регистре сторожа.
-    s_retry_armed = (powman_hw->chip_reset & POWMAN_CHIP_RESET_HAD_POR_BITS) == 0u || watchdog_hw->reason != 0u;
+    // Повтор сторожим только после тёплого перезапуска.
+    s_retry_armed = warm_restart();
     // Метка времени: от сброса до готовности хоста - это наша загрузка, а
     // дальше идёт перечисление, которым правит устройство.
     debug_logf("usb: host up on the built-in controller, t=%" PRIu32 " ms\n", s_up_us / 1000u);
@@ -239,7 +232,7 @@ void enum_watch(uint32_t now) {
     uint8_t stage = 0;
     uint32_t ms   = 0;
     soundsinth_enum_state(&daddr, &stage, &ms);
-    if (daddr == 0xFFu || ms <= 2000u) return;
+    if (daddr == 0xffu || ms <= 2000u) return;
     EnumStuck& e = s_enum_stuck;
     e.daddr      = daddr;
     e.stage      = stage;
@@ -307,22 +300,14 @@ SOUNDSINTH_ALWAYS_INLINE void retry_host_if_short() {
     if (s_retry_armed) retry_host_check();
 }
 
-// Тик платы, не стека USB: сроки сброса и NMI машины и перезапуск платы по
-// F12 и Win+F12 (host_signals_tick). Идёт витком USB и только им; долгие
-// ожидания загрузки крутят его через usb_host_task_in_wait.
-SOUNDSINTH_ALWAYS_INLINE void board_tick() {
-    rp2350::hal::host_signals_tick();
-}
-
-} // namespace
-
-namespace {
 bool s_in_task = false; // виток идёт: ожидания внутри стека могут позвать ожидание загрузки
 
 SOUNDSINTH_ALWAYS_INLINE void host_task_body() {
     if (!s_host_up) {
-        // Стек не поднят: остаётся тик платы.
-        board_tick();
+        // Стек не поднят: остаётся тик платы - сроки сброса и NMI машины,
+        // перезапуск по F12 и Win+F12. Идёт витком USB и только им; долгие
+        // ожидания загрузки крутят его через usb_host_task_in_wait.
+        rp2350::hal::host_signals_tick();
         return;
     }
     const uint32_t start = platform::mono_us();
@@ -336,7 +321,7 @@ SOUNDSINTH_ALWAYS_INLINE void host_task_body() {
     // разбирает контроллер целиком.
     retry_host_if_short();
     // После стека: сброс и NMI подаёт клавиатура этим же витком.
-    board_tick();
+    rp2350::hal::host_signals_tick();
     // Виток крутит ядро шины: сколько он занял, столько шина не получала
     // кооперативного обслуживания. Прерывания при этом идут - стек собран без
     // операционной системы и ничего не маскирует.
@@ -359,11 +344,6 @@ void yield_to_bus() {
     if (s_wait_service != nullptr) s_wait_service(s_wait_user);
 }
 
-void set_wait_service(void (*fn)(void*), void* user) {
-    s_wait_service = fn;
-    s_wait_user    = user;
-}
-
 void host_log_health() {
     debug_logf("usb: host task max %" PRIu32 " us\n", s_task_max_us);
     // Подключения корневого порта по скорости и отключения с загрузки: много
@@ -375,7 +355,8 @@ void host_log_health() {
                soundsinth_hcd_rx_timeouts_kept, soundsinth_enum_failed, static_cast<unsigned>(soundsinth_enum_fail_stage), soundsinth_enum_retried,
                soundsinth_enum_bad);
     // Чей обмен ловит RX timeout (тип 0 control, 3 interrupt) и перечисление,
-    // вставшее на одном шаге: только когда такое было за период.
+    // вставшее на одном шаге: только когда такое было за период. Раскладка
+    // слов soundsinth_hcd_* - в host/soundsinth_diag.h.
     {
         static uint32_t s_rx_seen    = 0;
         static uint32_t s_stuck_seen = 0;
@@ -467,8 +448,9 @@ void platform::usb_host_task_in_wait() {
     rp2350::usb::host_task();
 }
 
-void platform::usb_host_set_wait_service(void (*fn)(void*), void* user) {
-    rp2350::usb::set_wait_service(fn, user);
+void platform::usb_host_set_wait_service(util::ServiceFn fn, void* user) {
+    rp2350::usb::s_wait_service = fn;
+    rp2350::usb::s_wait_user    = user;
 }
 
 void platform::usb_host_expect(bool keyboard, bool medium) {
@@ -485,7 +467,7 @@ uint32_t platform::usb_host_devices(UsbDevice* out, uint32_t max) {
         d.addr = addr;
         tuh_vid_pid_get(addr, &d.vid, &d.pid);
         const tusb_speed_t speed = tuh_speed_get(addr);
-        d.speed                  = speed == TUSB_SPEED_LOW ? 1 : speed == TUSB_SPEED_HIGH ? 2 : 0;
+        d.speed                  = speed == TUSB_SPEED_LOW ? UsbSpeed::Low : speed == TUSB_SPEED_HIGH ? UsbSpeed::High : UsbSpeed::Full;
         for (const rp2350::usb::UsbModule* m : rp2350::usb::kUsbModules) {
             if (m->roles != nullptr) d.roles |= m->roles(addr);
         }

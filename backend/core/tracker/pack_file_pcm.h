@@ -6,6 +6,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/model/instrument.h"
 
 namespace soundsinth::tracker {
@@ -26,7 +28,7 @@ char* load_reason_buffer();
 // Обслуживание цикла Core1 (шина, эмулятор карты) раз на кусок в 4096
 // отсчётов: без него перекодировка большого сэмпла держит Core1 до 4.5 с.
 // nullptr - обслуживать нечем (ПК).
-void pack_file_pcm_set_service(void (*fn)(void* user), void* user);
+void pack_file_pcm_set_service(util::ServiceFn fn, void* user);
 
 // Чтение с sd.file_offset кусками по 4096 отсчётов, перевод по sd.encoding
 // (Pcm8, Pcm16 - по sd.signed_pcm; XmDelta8, XmDelta16 - сумма дельт с

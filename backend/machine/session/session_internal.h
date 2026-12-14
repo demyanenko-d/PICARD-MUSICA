@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "platform/compiler.h"
+#include "util/single_writer.h"
 
 #include "core/sample_rate.h"
 
@@ -26,7 +27,12 @@ inline MinSec to_min_sec(uint32_t frames) {
 // Оборот цикла Core1 или его ожидания: по g_core1_loops журнал Core0
 // отличает занятый Core1 от стоящего.
 SOUNDSINTH_ALWAYS_INLINE void count_core1_loop() {
-    g_core1_loops.store(g_core1_loops.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
+    util::single_writer_add(g_core1_loops, 1u);
+}
+
+// Шаг цикла Core1 для журнала: на каком шаге он стоит.
+SOUNDSINTH_ALWAYS_INLINE void mark_core1_step(Core1Step s) {
+    g_core1_step.store(s, std::memory_order_relaxed);
 }
 
 // Прогресс загрузки сэмплов хосту (kStPsramStats): всего, в очереди, загружено.
@@ -69,7 +75,7 @@ void report_load_failure(SessionOrchestrator& orch);
 // Отказ загрузки сэмпла по плану.
 void log_load_failure(const SessionOrchestrator& orch, uint16_t idx, const char* reason);
 void log_tracker_load_stats();
-// Отказы загрузки без плана (сэмплов больше kProgressiveMaxSamples): одна
+// Отказы загрузки без плана (сэмплов больше kProgressiveSamplesMax): одна
 // строка после цикла - первый отказ и сколько всего. Строка на каждый отказ
 // переполнила бы кольцо лога: сэмплов там сотни.
 struct UnplannedFailures {
@@ -79,7 +85,7 @@ struct UnplannedFailures {
 };
 void log_unplanned_failures(const UnplannedFailures& f, uint16_t total);
 void log_evictions(const SessionOrchestrator& orch, uint16_t pos);
-void log_session_link(SessionOrchestrator& orch, const protocol::HostProtocol::Counters& c, const char* when);
+void log_session_link(const protocol::HostProtocol::Counters& c, const char* when);
 // План кончился: итог связи и догрузки.
 void finish_plan(SessionOrchestrator& orch);
 void log_host_presence(bool here);
@@ -90,7 +96,7 @@ struct PrefetchReport {
     uint16_t samples;
     uint16_t positions;
     uint32_t prefetch_ms;
-    int failed;
+    uint16_t failed;
     uint32_t teardown_ms;
     uint32_t plan_ms;
 };

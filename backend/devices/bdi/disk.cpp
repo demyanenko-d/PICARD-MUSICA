@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "util/single_writer.h"
 namespace devices::bdi {
 
 // --- Дорожка MFM ---
@@ -152,7 +153,7 @@ Track* MediaDisk::cylinder(int cyl) {
 // Записанная сторона - уже в дорожке цилиндра; в сектора её разбирает цикл.
 void MediaDisk::written(int cyl, int side) {
     if (ro_ || cyl_.load(std::memory_order_acquire) != cyl) return;
-    writes_[side].store(writes_[side].load(std::memory_order_relaxed) + 1u, std::memory_order_release);
+    util::single_writer_add(writes_[side], 1u, std::memory_order_release);
 }
 
 namespace {
@@ -279,7 +280,7 @@ bool MediaDisk::open(ImageFormat fmt, const hal::SectorIo& io, const MediaExtent
     run(kSecPerTrack, 0, 0, size, ext, extents);
     Run& r = b_->runs[0];
     uint8_t head[9];
-    if (size < 9 || !file_bytes(r, 0, head, 9, false) || std::memcmp(head, "SINCLAIR", 8) != 0 || head[8] > kSetFiles) return false;
+    if (size < 9 || !file_bytes(r, 0, head, 9, false) || std::memcmp(head, kSclSignature, kSclFiles) != 0 || head[8] > kSetFiles) return false;
     for (uint32_t i = 0; i < head[8]; i++) {
         uint8_t e[kEntryBytes];
         if (!file_bytes(r, 9 + kEntryBytes * i, e, kEntryBytes, false)) return false;
@@ -393,7 +394,10 @@ bool MediaDisk::service() {
     for (; t != q_head_.load(std::memory_order_acquire); q_tail_.store(++t, std::memory_order_release)) {
         const Pending& p   = b_->queue[t % kQueue];
         const Run* const r = run_of(p.v);
-        if (r == nullptr || !file_bytes(*r, r->skip + (p.v - r->first) * kSecBytes, const_cast<uint8_t*>(p.data), kSecBytes, true)) write_errors_++;
+        if (r == nullptr || !file_bytes(*r, r->skip + (p.v - r->first) * kSecBytes, const_cast<uint8_t*>(p.data), kSecBytes, true)) {
+            if (p.v / (2u * kSecPerTrack) == static_cast<uint32_t>(cyl)) stale_ |= 1u << (p.v % (2u * kSecPerTrack));
+            write_errors_++;
+        }
     }
     if (!next) return back;
     // Очередь пуста: всё записанное уже в файле. За краем образа -
@@ -412,6 +416,7 @@ bool MediaDisk::service() {
         }
     }
     build(want, bad);
+    stale_ = bad;
     cyl_.store(want, std::memory_order_release);
     return true;
 }
@@ -428,8 +433,9 @@ void MediaDisk::settle(int cyl) {
 }
 
 // Дорожка по разметке TR-DOS - 16 разных секторов 1..16 по 256 Б этого
-// цилиндра и стороны, все CRC верны, метки данных обычные: сектора - в файл
-// через очередь, без места в файле - в ячейки, и в stage. Иначе - копия
+// цилиндра и стороны, все CRC верны, метки данных обычные: сектора, отличные
+// от stage или не записанные на носитель, - в файл через очередь, без места в
+// файле - в ячейки, и все - в stage. Иначе - копия
 // дорожки в cells.
 void MediaDisk::apply(int cyl, int side) {
     const int t     = cyl * 2 + side;
@@ -458,8 +464,12 @@ void MediaDisk::apply(int cyl, int side) {
         const TrackId& f   = tr.id[k];
         const uint32_t v   = disk_sector(cyl, side, f.r);
         uint8_t* const src = stage_sector(side, f.r);
+        const uint32_t bit = 1u << (side * kSecPerTrack + f.r - 1u);
+        bool same          = (stale_ & bit) == 0;
         for (uint32_t i = 0; i < kSecBytes; i++) {
-            src[i] = tr.at(f.dam + 1u + i);
+            const uint8_t b = tr.at(f.dam + 1u + i);
+            same            = same && src[i] == b;
+            src[i]          = b;
         }
         // Ячейка есть - в ячейку; места нет ни в файле, ни в ячейках -
         // ошибка; иначе - в очередь записи.
@@ -473,8 +483,10 @@ void MediaDisk::apply(int cyl, int side) {
             write_errors_++;
             continue;
         }
+        if (same) continue; // на носителе уже эти байты
         const uint32_t h = q_head_.load(std::memory_order_relaxed);
         if (h - q_tail_.load(std::memory_order_acquire) == kQueue) {
+            stale_ |= bit; // повторить при следующем разборе стороны
             write_errors_++;
             continue;
         }
@@ -482,6 +494,7 @@ void MediaDisk::apply(int cyl, int side) {
         p.v        = static_cast<uint16_t>(v);
         std::memcpy(p.data, src, kSecBytes);
         q_head_.store(h + 1, std::memory_order_release);
+        stale_ &= ~bit;
     }
 }
 

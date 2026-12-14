@@ -2,6 +2,7 @@
 #include "setup/tools/tools_service.h"
 
 #include <new>
+#include <iterator>
 
 #include "platform/mono_time.h"
 
@@ -49,24 +50,15 @@ struct ToolMem {
     Tool* of(ToolId t) {
         Tool* const by_id[] = {nullptr, &card_info, &board_info, &usb_info, &card_check, &usb_check, nullptr,  &speed,
                                &hid,    &psram,     &audio,      &pads,     &log_usb,    nullptr,    &log_card};
-        static_assert(sizeof(by_id) / sizeof(by_id[0]) == kToolCount, "one tool per ToolId");
+        static_assert(std::size(by_id) == kToolCount, "one tool per ToolId");
         const auto i = static_cast<uint8_t>(t);
         return i < kToolCount ? by_id[i] : nullptr;
-    }
-    // Остановить всё, что идёт, без отрисовки: Close, Del и уход на экран
-    // другого ядра. Каждая утилита гасит только своё идущее.
-    void stop_all() {
-        Tool* const all[] = {&speed, &psram, &audio, &card_info};
-        for (Tool* t : all) {
-            t->stop();
-        }
     }
 };
 
 // Занята при первом экране и дальше не сходит.
-ToolMem* s_mem   = nullptr;
-ToolId s_open    = ToolId::None; // экран, который ведёт Core1
-uint32_t s_drawn = 0;
+ToolMem* s_mem = nullptr;
+ToolId s_open  = ToolId::None; // экран, который ведёт Core1
 
 bool tool_mem_take(soundsinth::memory::TrackScratch& scratch) {
     if (s_mem == nullptr) {
@@ -76,8 +68,10 @@ bool tool_mem_take(soundsinth::memory::TrackScratch& scratch) {
     return s_mem != nullptr;
 }
 
+// Открытую утилиту остановить без отрисовки: Close, Del, Open без Close и
+// уход на экран другого ядра.
 void close_open() {
-    s_mem->stop_all();
+    if (Tool* t = s_mem->of(s_open); t != nullptr) t->stop();
     s_open = ToolId::None;
 }
 
@@ -109,7 +103,7 @@ void serve(uint8_t* page, soundsinth::memory::TrackScratch& scratch) {
         if (k == kToolKeyOpen) {
             // Open без Close: идущее - остановить, иначе остаются тон, пауза
             // журнала и тайминг теста.
-            if (s_open != ToolId::None) s_mem->stop_all();
+            close_open();
             s_open = tool;
             scr.state(ToolState::Ready);
             if (t != nullptr) {
@@ -117,7 +111,6 @@ void serve(uint8_t* page, soundsinth::memory::TrackScratch& scratch) {
             } else {
                 scr.clear();
             }
-            s_drawn = platform::mono_ms();
             scr.publish();
             continue;
         }
@@ -139,11 +132,6 @@ void serve(uint8_t* page, soundsinth::memory::TrackScratch& scratch) {
     }
     if (s_open == ToolId::None || t == nullptr) return;
     t->step(scr);
-    if (t->redraw_ms() == 0) return;
-    const uint32_t now = platform::mono_ms();
-    if (now - s_drawn < t->redraw_ms()) return;
-    s_drawn = now;
-    if (t->redraw(scr)) scr.publish();
 }
 
 } // namespace

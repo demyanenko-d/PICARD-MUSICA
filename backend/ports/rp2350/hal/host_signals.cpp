@@ -30,7 +30,7 @@
 #include "machine/live/ay_live.h"
 #include "machine/live/saa_live.h"
 
-#include "bus.h"
+#include "hostlink/bus.h"
 
 namespace {
 
@@ -109,7 +109,7 @@ void devices::hal::host_reset_request() {
     // Уровень читается после снятия: в режиме DISKSYS=TRDOS вывод отдан
     // автомату dos_drive, и запись в регистр SIO до вывода не доходит -
     // единица здесь означает, что признак действительно снят.
-    debug_logf("signal: machine reset, DOS_N=%u\n", gpio_get(rp2350::hostlink::PIN_DOS_N) ? 1u : 0u);
+    debug_logf("signal: machine reset, DOS_N=%u\n", gpio_get(rp2350::hostlink::kPinDosN) ? 1u : 0u);
 }
 
 void devices::hal::host_nmi_request() {
@@ -119,7 +119,7 @@ void devices::hal::host_nmi_request() {
     // Линия монтажная: её тянет вниз кнопка, а мы - переводом вывода в
     // выход. Защёлка выхода стоит в нуле с загрузки, поэтому вверх линия
     // не идёт никогда и встречно кнопке не работает.
-    gpio_set_dir(rp2350::hostlink::PIN_NMI_N, GPIO_OUT);
+    gpio_set_dir(rp2350::hostlink::kPinNmiN, GPIO_OUT);
     debug_log("signal: NMI\n");
 }
 
@@ -170,7 +170,7 @@ void host_signals_allow_reset(bool allow) {
 // настройка и опрос лежат во флеше.
 void host_button_tick() {
     if (SOUNDSINTH_NMI_BUTTON == 0) return;
-    constexpr uint kPin = rp2350::hostlink::PIN_BOOT_JUMPER;
+    constexpr uint kPin = rp2350::hostlink::kPinBootJumper;
     if (!s_button_init) {
         s_button_init = true;
         gpio_init(kPin);
@@ -222,7 +222,7 @@ void SOUNDSINTH_HOT_PATH(host_signals_tick)() {
     // Меню навигатора: музыка ждёт выхода из него.
     player::state::set_nmi_mute(rp2350::hostlink::nav_open());
     if (s_nmi_held && expired(s_nmi_until)) {
-        gpio_set_dir(rp2350::hostlink::PIN_NMI_N, GPIO_IN);
+        gpio_set_dir(rp2350::hostlink::kPinNmiN, GPIO_IN);
         s_nmi_held = false;
     }
 }

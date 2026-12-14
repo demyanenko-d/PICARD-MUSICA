@@ -64,7 +64,7 @@ SOUNDSINTH_NOINLINE void log_load_failure(const SessionOrchestrator& orch, uint1
     // чтение короткое.
     std::snprintf(m, sizeof(m),
                   "sample %u NOT loaded (failure #%u%s): %s [pages free %" PRIu32 "/%" PRIu32 ", slots used %" PRIu32 "/%u, window missed %" PRIu32 "]\n", idx,
-                  orch.track.plan.plan_failed, orch.current_bus_source->aborted() ? ", ABORTED by track change" : "", reason ? reason : "?",
+                  orch.track.plan.plan_failed, orch.current_bus_source->aborted() ? ", ABORTED by track change" : "", reason != nullptr ? reason : "?",
                   soundsinth::memory::psram_free_page_count(player::state::g_track_memory.psram),
                   // Фактическое число страниц, а не константа: граница зон подвижная,
                   // по константе свободных выходит больше, чем всего.
@@ -84,7 +84,8 @@ SOUNDSINTH_NOINLINE void log_tracker_load_stats() {
 
 SOUNDSINTH_NOINLINE void log_unplanned_failures(const UnplannedFailures& f, uint16_t total) {
     char m[256];
-    std::snprintf(m, sizeof(m), "samples NOT loaded: %" PRIu32 " of %u, first %u: %s\n", f.count, total, f.first, f.first_reason ? f.first_reason : "?");
+    std::snprintf(m, sizeof(m), "samples NOT loaded: %" PRIu32 " of %u, first %u: %s\n", f.count, total, f.first,
+                  f.first_reason != nullptr ? f.first_reason : "?");
     debug_log(m);
 }
 
@@ -95,7 +96,7 @@ SOUNDSINTH_NOINLINE void log_evictions(const SessionOrchestrator& orch, uint16_t
     const soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
     std::snprintf(m, sizeof(m), "evict: total %u at order pos %u, reloaded %u, past the map cap %u, pages free %" PRIu32 "%s\n", orch.track.plan.evicted, pos,
                   orch.track.plan.reloaded, orch.track.plan.evict_capped, soundsinth::memory::psram_free_page_count(psram),
-                  psram.free_list_broken ? ", FREE LIST CORRUPTED" : "");
+                  soundsinth::memory::psram_free_list_broken(psram) ? ", FREE LIST CORRUPTED" : "");
     debug_log(m);
 }
 
@@ -103,29 +104,29 @@ SOUNDSINTH_NOINLINE void log_evictions(const SessionOrchestrator& orch, uint16_t
 // "сбоев не было" отличается от "диагностика выключена". Раз на сессию: на
 // конце плана, в отказе или, если сессию сменили раньше, на старте
 // следующей.
-SOUNDSINTH_NOINLINE void log_session_link(SessionOrchestrator& orch, const protocol::HostProtocol::Counters& c, const char* when) {
+SOUNDSINTH_NOINLINE void log_session_link(const protocol::HostProtocol::Counters& c, const char* when) {
     char sm[224];
     std::snprintf(sm, sizeof(sm),
                   "window check (%s): frame failures %" PRIu32 ", gave up %" PRIu32 ", unknown %" PRIu32 ", lost byte %" PRIu32 ", short done %" PRIu32
                   ", overflow data/done/arg %" PRIu32 "/%" PRIu32 "/%" PRIu32 ", events lost %" PRIu32 "\n",
                   when, c.naks, c.nak_giveups, c.unknown, c.data_short, c.short_done, c.data_overflow, c.done_overflow, c.arg_overflow, c.events_lost);
     debug_log(sm);
-    orch.link_reported = true;
 }
 
 // План кончился. Сброса кэша XIP нет: кэш у ядер общий, мимо кэша PSRAM не
 // читает никто, а xip_cache_clean_all() из-за обхода errata E11 инвалидирует
 // весь кэш с кодом Core0 - под звук щелчки.
 SOUNDSINTH_NOINLINE void finish_plan(SessionOrchestrator& orch) {
-    log_session_link(orch, orch.protocol.session_counters(), "planned set loaded");
+    log_session_link(orch.protocol.session_counters(), "planned set loaded");
+    orch.link_reported = true;
     char m[256];
     const soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
     std::snprintf(m, sizeof(m),
                   "background prefetch done: %u samples, %u failures, evicted %u, pages free %" PRIu32 "/%" PRIu32 "%s, longest step %" PRIu32
                   " ms (sample %u), t=%" PRIu32 " ms\n",
                   orch.track.plan.plan_count, orch.track.plan.plan_failed, orch.track.plan.evicted, soundsinth::memory::psram_free_page_count(psram),
-                  soundsinth::memory::psram_sample_page_count(psram), psram.free_list_broken ? ", FREE LIST CORRUPTED" : "", orch.track.longest_step_us / 1000u,
-                  orch.track.longest_step_sample, platform::mono_ms());
+                  soundsinth::memory::psram_sample_page_count(psram), soundsinth::memory::psram_free_list_broken(psram) ? ", FREE LIST CORRUPTED" : "",
+                  orch.track.longest_step_us / 1000u, orch.track.longest_step_sample, platform::mono_ms());
     debug_log(m);
 }
 
@@ -175,7 +176,7 @@ void log_midi_stats() {}
 SOUNDSINTH_NOINLINE void log_prefetch(const SessionOrchestrator& orch, const PrefetchReport& r) {
     // map - байт карты позиций; 0 - карты нет, вытеснение по last_use.
     const player::load::UseMap& m = orch.track.plan.use_map;
-    debug_logf("prefetch: %u of %u samples, %u order pos, %" PRIu32 " ms, failed %d, teardown waited %" PRIu32 " ms, plan %" PRIu32 " ms, map %" PRIu32
+    debug_logf("prefetch: %u of %u samples, %u order pos, %" PRIu32 " ms, failed %u, teardown waited %" PRIu32 " ms, plan %" PRIu32 " ms, map %" PRIu32
                " B, t=%" PRIu32 " ms\n",
                r.samples, orch.track.plan.plan_count, r.positions, r.prefetch_ms, r.failed, r.teardown_ms, r.plan_ms,
                m.words != nullptr ? player::load::use_map_bytes(m) : 0u, platform::mono_ms());

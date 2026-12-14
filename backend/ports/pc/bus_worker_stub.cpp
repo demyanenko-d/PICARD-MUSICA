@@ -50,9 +50,7 @@ bool devices::hal::z80_port_dos_cell(uint8_t, const uint8_t*) {
 
 void devices::hal::z80_port_dos_route(uint8_t, const uint8_t*) {}
 
-void devices::hal::z80_port_dos_on_read_done(PortReadDoneFn fn) {
-    (void)fn;
-}
+void devices::hal::z80_port_dos_on_read_done(PortReadDoneFn) {}
 
 bool devices::hal::z80_dos_active() {
     return false;

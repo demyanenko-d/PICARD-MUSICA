@@ -290,7 +290,7 @@ const char* build_instruments(Song& out, memory::TrackMemory& mem, const bank::B
 }
 
 void Converter::reset_for_replay(uint32_t held_bytes, uint32_t pending_bytes, uint8_t start_tempo, uint8_t global_volume) {
-    for (uint32_t i = 0; i < 16; ++i) {
+    for (uint32_t i = 0; i < kChannels; ++i) {
         mch[i] = MidiChannel{};
     }
     for (uint32_t i = 0; i < kMaxChannels; ++i) {
@@ -418,18 +418,18 @@ void Converter::release_channel(uint8_t c, uint8_t at_delay, bool hard) {
 }
 
 void Converter::release_note(uint8_t mch, uint8_t note, uint8_t at_delay, bool hard) {
-    uint8_t* slot = held + (mch * 128 + note) * kMaxLayers;
+    uint8_t* slot = held + (mch * kNotes + note) * kMaxLayers;
     for (uint32_t k = 0; k < kMaxLayers; ++k) {
         const uint8_t c = slot[k];
         if (c >= kMaxChannels) continue;
         release_channel(c, at_delay, hard);
         slot[k] = 0xff;
     }
-    pending[mch * 128 + note] = 0;
+    pending[mch * kNotes + note] = 0;
 }
 
 void Converter::forget_channel(uint32_t c) {
-    if (tch[c].midi >= 16 || tch[c].note >= 128) return;
+    if (tch[c].midi >= kChannels || tch[c].note >= kNotes) return;
     uint8_t* other = held + (tch[c].midi * 128 + tch[c].note) * kMaxLayers;
     for (uint32_t k = 0; k < kMaxLayers; ++k) {
         if (other[k] == c) other[k] = 0xff;
@@ -458,7 +458,7 @@ void Converter::begin_row() {
         // Отложенная громкость - в колонку, которую не заняла панорама; значение
         // по текущим CC7/CC11, а не по тем, что были при откладывании.
         if (tch[c].pend_vol) {
-            if (tch[c].midi >= 16 || tch[c].note == 0xff) {
+            if (tch[c].midi >= kChannels || tch[c].note == 0xff) {
                 tch[c].pend_vol = false;
             } else {
                 refresh_volume(c);
@@ -545,7 +545,7 @@ uint32_t Converter::select_layers(uint8_t bank_no, uint8_t program, uint8_t note
 
 void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
     mt                 = at_mt;
-    const uint8_t kind = e.status >> 4, ch = e.status & 0x0fu;
+    const uint8_t kind = e.status & kKindMask, ch = e.status & kChannelMask;
     if (e.status == kMasterVolumeStatus) {
         // Общая громкость 0..127 -> шкала движка 0..128, по квадрату (40 lg),
         // как velocity и CC7/CC11 в громкости ячейки. Линейная шкала даёт
@@ -556,8 +556,8 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
     } else if (e.status == kEffectParamStatus) {
         if (e.d1 < static_cast<uint32_t>(FxParam::Count)) want_fx[e.d1] = static_cast<uint8_t>(e.d2 & 0x7fu);
     } else if (e.status == kDrumChannelStatus) {
-        if (e.d1 < 16) drum_channel[e.d1] = e.d2 != 0;
-    } else if (kind == 0xe) {
+        if (e.d1 < kChannels) drum_channel[e.d1] = e.d2 != 0;
+    } else if (kind == kStatusPitchBend) {
         // Питч-бенд: 14 бит со смещением 8192 -> 1/64 полутона; величина
         // абсолютная - SetPitchOffset, а не портаменто.
         const int32_t raw = (static_cast<int32_t>(e.d2) << 7 | static_cast<int32_t>(e.d1)) - 8192;
@@ -569,46 +569,46 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
             if (tch[c].midi != ch || (tch[c].note == 0xff && tch[c].quiet_at <= mt)) continue;
             if (tch[c].bend != mch[ch].bend) put_bend(c, mch[ch].bend);
         }
-    } else if (kind == 0xd) {
+    } else if (kind == kStatusChannelPressure) {
         mch[ch].pressure = e.d1;
-    } else if (kind == 0xc) {
+    } else if (kind == kStatusProgram) {
         mch[ch].program = e.d1;
-    } else if (kind == 0xb) {
-        if (e.d1 == 0) {
+    } else if (kind == kStatusControl) {
+        if (e.d1 == cc::kBankSelect) {
             mch[ch].bank_msb = e.d2;
-        } else if (e.d1 == 10) {
+        } else if (e.d1 == cc::kPan) {
             mch[ch].cc10 = e.d2;
             for (uint32_t c = 0; c < kMaxChannels; ++c) {
                 if (tch[c].midi != ch || tch[c].note == 0xff) continue;
                 put_pan(c, channel_pan(c, e.d2));
             }
-        } else if (e.d1 == 1) {
+        } else if (e.d1 == cc::kModulation) {
             mch[ch].cc1 = e.d2;
-        } else if (e.d1 == 91) {
+        } else if (e.d1 == cc::kReverb) {
             mch[ch].cc91 = e.d2;
-        } else if (e.d1 == 93) {
+        } else if (e.d1 == cc::kChorus) {
             mch[ch].cc93 = e.d2;
-        } else if (e.d1 == 5) {
+        } else if (e.d1 == cc::kPortamentoTime) {
             mch[ch].porta_time = e.d2;
-        } else if (e.d1 == 65) {
+        } else if (e.d1 == cc::kPortamento) {
             mch[ch].porta_on = e.d2 >= 64 ? 1 : 0;
-        } else if (e.d1 == 100) {
+        } else if (e.d1 == cc::kRpnLsb) {
             mch[ch].rpn_lsb = e.d2;
-        } else if (e.d1 == 101) {
+        } else if (e.d1 == cc::kRpnMsb) {
             mch[ch].rpn_msb = e.d2;
         }
         // Выбор NRPN снимает выбор RPN (как OpenMPT): Data Entry параметра NRPN
         // (вибрато, срез, настройки ударных GS) иначе переписывал диапазон бенда.
-        else if (e.d1 == 98 || e.d1 == 99) {
+        else if (e.d1 == cc::kNrpnLsb || e.d1 == cc::kNrpnMsb) {
             mch[ch].rpn_msb = kRpnNone;
             mch[ch].rpn_lsb = kRpnNone;
-        } else if (e.d1 == 6 && mch[ch].rpn_msb == kRpnPitchBendRange && mch[ch].rpn_lsb == kRpnPitchBendRange) {
+        } else if (e.d1 == cc::kDataEntry && mch[ch].rpn_msb == kRpnPitchBendRange && mch[ch].rpn_lsb == kRpnPitchBendRange) {
             // RPN 0 - диапазон питч-бенда в полутонах. Умолчание GM 2; без чтения
             // широкий бенд играл бы узким. Ноль означает ноль: канал с ним
             // бенду не поддаётся, как у эталонного SF2-синтезатора.
             mch[ch].bend_range = e.d2;
-        } else if (e.d1 == 7 || e.d1 == 11) {
-            if (e.d1 == 7) {
+        } else if (e.d1 == cc::kVolume || e.d1 == cc::kExpression) {
+            if (e.d1 == cc::kVolume) {
                 mch[ch].cc7 = e.d2;
             } else {
                 mch[ch].cc11 = e.d2;
@@ -616,52 +616,52 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
             for (uint32_t c = 0; c < kMaxChannels; ++c) {
                 if (tch[c].midi == ch && tch[c].note != 0xff) refresh_volume(c);
             }
-        } else if (e.d1 == 64) {
+        } else if (e.d1 == cc::kSustain) {
             const bool on = e.d2 >= 64;
             if (mch[ch].sustain && !on) {
-                for (uint32_t n = 0; n < 128; ++n) {
-                    if (pending[ch * 128 + n]) release_note(ch, static_cast<uint8_t>(n), delay);
+                for (uint32_t n = 0; n < kNotes; ++n) {
+                    if (pending[ch * kNotes + n]) release_note(ch, static_cast<uint8_t>(n), delay);
                 }
             }
             mch[ch].sustain = on ? 1 : 0;
-        } else if (e.d1 == 121) {
+        } else if (e.d1 == cc::kResetAll) {
             // Reset All Controllers. Педаль снимается здесь: удержанные ноты
             // уходят, как при её отпускании.
             mch[ch].reset_controllers();
             if (mch[ch].sustain) {
                 mch[ch].sustain = 0;
-                for (uint32_t n = 0; n < 128; ++n) {
-                    if (pending[ch * 128 + n]) release_note(ch, static_cast<uint8_t>(n), delay);
+                for (uint32_t n = 0; n < kNotes; ++n) {
+                    if (pending[ch * kNotes + n]) release_note(ch, static_cast<uint8_t>(n), delay);
                 }
             }
             // Сброшенную экспрессию - звучащим каналам.
             for (uint32_t c = 0; c < kMaxChannels; ++c) {
                 if (tch[c].midi == ch && tch[c].note != 0xff) refresh_volume(c);
             }
-        } else if (e.d1 == 120 || e.d1 == 123) {
+        } else if (e.d1 == cc::kAllSoundOff || e.d1 == cc::kAllNotesOff) {
             // CC120 глушит сразу, CC123 отпускает с релизом; снимается каждая
             // нота канала, и под педалью. Слои снимаются поштучно (обрыв по
             // классу, скольжение), поэтому проверка первого слоя оставила бы
             // висеть второй.
-            const bool hard = e.d1 == 120;
-            for (uint32_t n = 0; n < 128; ++n) {
+            const bool hard = e.d1 == cc::kAllSoundOff;
+            for (uint32_t n = 0; n < kNotes; ++n) {
                 release_note(ch, static_cast<uint8_t>(n), delay, hard);
             }
         }
-    } else if ((kind == 0x9 && e.d2 == 0) || kind == 0x8) {
+    } else if ((kind == kStatusNoteOn && e.d2 == 0) || kind == kStatusNoteOff) {
         // Под педалью нота не гаснет, а ждёт её отпускания.
         if (mch[ch].sustain) {
-            pending[ch * 128 + e.d1] = 1;
+            pending[ch * kNotes + e.d1] = 1;
         } else {
             release_note(ch, e.d1, delay);
         }
-    } else if (kind == 0x9) {
+    } else if (kind == kStatusNoteOn) {
         // Клавиша снова нажата - пометка pending снимается: иначе следующее
         // отпускание педали гасит свежую ноту с нажатой клавишей (педаль
         // перехватывают мгновенно: CC64=0 и через миллисекунду 127).
-        pending[ch * 128 + e.d1] = 0;
-        const uint8_t bank_no    = drum_channel[ch] ? 128 : mch[ch].bank_msb;
-        uint8_t* slot            = held + (ch * 128 + e.d1) * kMaxLayers;
+        pending[ch * kNotes + e.d1] = 0;
+        const uint8_t bank_no       = drum_channel[ch] ? 128 : mch[ch].bank_msb;
+        uint8_t* slot               = held + (ch * kNotes + e.d1) * kMaxLayers;
         // Прежние каналы клавиши: повторное нажатие без снятия (две дорожки
         // удваивают партию) берёт новые каналы, а слот перезаписывается.
         uint8_t prev_slot[kMaxLayers];
@@ -754,7 +754,7 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
                     // Настоящая нота этой строки (второй слой той же ноты или нота того
                     // же тика) не обрывается и остаётся на учёте: иначе её note-off не
                     // дошёл бы, и следующий удар класса её не оборвал.
-                    if (soundsinth::model::is_real_note(cells[c].note)) continue;
+                    if (soundsinth::model::note_is_real(cells[c].note)) continue;
                     // Обрыв - нотой kNoteCut на задержке новой ноты, снятие этой строки
                     // (kNoteOff) он поглощает. Канал с ней на этой строке занят: следующий
                     // слой не ляжет поверх и не будет оборван на тике 1, как с NoteCut в
@@ -798,7 +798,7 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
                 tch[pick].glide = static_cast<uint16_t>(rows);
                 // Канал переезжает со старой ноты на новую, иначе снятие старой погасило
                 // бы новую.
-                uint8_t* prev = held + (ch * 128 + mch[ch].last_note) * kMaxLayers;
+                uint8_t* prev = held + (ch * kNotes + mch[ch].last_note) * kMaxLayers;
                 for (uint32_t k = 0; k < kMaxLayers; ++k) {
                     if (prev[k] == pick) prev[k] = 0xff;
                 }
@@ -887,7 +887,7 @@ void Converter::finish_row(uint64_t row_mt) {
     // реверберации, скольжение, бенд, посыл хоруса, вибрато. Каждый шаг трогает только
     // ячейку и состояние своего канала.
     for (uint32_t c = 0; c < kMaxChannels; ++c) {
-        const bool sounding = tch[c].midi < 16 && tch[c].note != 0xff;
+        const bool sounding = tch[c].midi < kChannels && tch[c].note != 0xff;
         // Посыл реверберации держится в канале, пока не переуказан, и меняется в
         // файлах редко - колонку берёт только при расхождении.
         if (sounding) {
@@ -920,7 +920,7 @@ void Converter::finish_row(uint64_t row_mt) {
         // слышен, промах по высоте на одну строку нет. Занятую колонку закроет
         // следующая строка: бенд абсолютный, пропасть не может. Сверка по
         // последнему выписанному значению.
-        if (tch[c].midi < 16 && (tch[c].note != 0xff || tch[c].quiet_at > row_mt) && tch[c].bend != mch[tch[c].midi].bend) {
+        if (tch[c].midi < kChannels && (tch[c].note != 0xff || tch[c].quiet_at > row_mt) && tch[c].bend != mch[tch[c].midi].bend) {
             put_bend(c, mch[tch[c].midi].bend);
         }
 

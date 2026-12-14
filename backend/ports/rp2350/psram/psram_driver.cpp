@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "psram_driver.h"
+#include "psram/psram_driver.h"
 
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
@@ -9,7 +9,8 @@
 #include "hardware/xip_cache.h"
 #include "pico.h"
 
-#include "psram_pins.h"
+#include "hw_config.h"
+#include "psram/psram_pins.h"
 
 namespace rp2350::psram {
 
@@ -50,23 +51,30 @@ __force_inline void direct_cmd(uint32_t tx) {
 // (M0) заблокировано, выборка из 0x10xxxxxx - fault. Тайминги считаются
 // до входа в direct mode.
 void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
-    gpio_set_function(kCsGpio, GPIO_FUNC_XIP_CS1);
+    gpio_set_function(rp2350::hostlink::kPinPsramCs, GPIO_FUNC_XIP_CS1);
 
     const uint32_t sys_hz = clock_get_hz(clk_sys);
 
     // clkdiv из настройки: при sys 300 делитель 3 - SCK 100 МГц, делитель 2 -
     // 150 МГц, выше паспорта APS6404L (109 МГц при 3.3 В); выдерживает ли его
     // разводка платы, показывает TOOLS - PSRAM TEST. RXDELAY - сдвиг выборки в полутактах sys.
-    const uint32_t fs_per_cycle = static_cast<uint32_t>(1000000000000000ull / sys_hz);
+    constexpr uint64_t kFsPerSecond = 1'000'000'000'000'000ull;
+    const uint32_t fs_per_cycle     = static_cast<uint32_t>(kFsPerSecond / sys_hz);
 
     // MAX_SELECT ограничивает удержание CS (единица - 64 такта), чтобы чип
     // успевал регенерацию DRAM. 7 мкс, а не 8: идущее к истечению обращение
     // QMI дожидается, и паспорт велит закладывать это время сверху.
-    const uint64_t kMaxSelectFs = 7000000000ull; // 7 мкс в фемтосекундах
-    const uint8_t max_select    = static_cast<uint8_t>(kMaxSelectFs / (64ull * fs_per_cycle));
+    constexpr uint64_t kMaxSelectFs = 7'000'000'000ull; // 7 мкс
+    const uint8_t max_select        = static_cast<uint8_t>(kMaxSelectFs / (64ull * fs_per_cycle));
 
     // MIN_DESELECT: tCPH >= 50 нс, единица - tSYS, округление вверх.
-    const uint8_t min_deselect = static_cast<uint8_t>((50000000u + fs_per_cycle - 1u) / fs_per_cycle);
+    constexpr uint32_t kMinDeselectFs = 50'000'000u; // 50 нс
+    const uint8_t min_deselect        = static_cast<uint8_t>((kMinDeselectFs + fs_per_cycle - 1u) / fs_per_cycle);
+    // COOLDOWN: после обращения CS держится 64 x COOLDOWN тактов sys -
+    // следующее подряд идёт без новой команды. SELECT_HOLD: до трёх лишних
+    // тактов sys удержания CS после последнего спада SCK, здесь все три.
+    constexpr uint32_t kCooldown   = 1;
+    constexpr uint32_t kSelectHold = 3;
 
     const uint32_t intr_stash = save_and_disable_interrupts();
 
@@ -89,9 +97,9 @@ void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
 
     // --- Настройка QMI CS1 для непрерывного доступа XIP ---
 
-    qmi_hw->m[1].timing = (clkdiv << QMI_M1_TIMING_CLKDIV_LSB) | (rxdelay << QMI_M1_TIMING_RXDELAY_LSB) | (1u << QMI_M1_TIMING_COOLDOWN_LSB) |
+    qmi_hw->m[1].timing = (clkdiv << QMI_M1_TIMING_CLKDIV_LSB) | (rxdelay << QMI_M1_TIMING_RXDELAY_LSB) | (kCooldown << QMI_M1_TIMING_COOLDOWN_LSB) |
                           (max_select << QMI_M1_TIMING_MAX_SELECT_LSB) | (min_deselect << QMI_M1_TIMING_MIN_DESELECT_LSB) |
-                          (3u << QMI_M1_TIMING_SELECT_HOLD_LSB) | (QMI_M1_TIMING_PAGEBREAK_VALUE_1024 << QMI_M1_TIMING_PAGEBREAK_LSB);
+                          (kSelectHold << QMI_M1_TIMING_SELECT_HOLD_LSB) | (QMI_M1_TIMING_PAGEBREAK_VALUE_1024 << QMI_M1_TIMING_PAGEBREAK_LSB);
 
     qmi_hw->m[1].rfmt = (QMI_M1_RFMT_PREFIX_LEN_VALUE_8 << QMI_M1_RFMT_PREFIX_LEN_LSB) | (QMI_M1_RFMT_SUFFIX_LEN_VALUE_NONE << QMI_M1_RFMT_SUFFIX_LEN_LSB) |
                         (QMI_M1_RFMT_DUMMY_LEN_VALUE_24 << QMI_M1_RFMT_DUMMY_LEN_LSB) | (QMI_M1_RFMT_PREFIX_WIDTH_VALUE_Q << QMI_M1_RFMT_PREFIX_WIDTH_LSB) |
@@ -151,8 +159,7 @@ void selftest_write(uint16_t start) {
     for (uint32_t j = 0; j < kWordCount; ++j) {
         base[j] = hash16(counter++);
     }
-    __dsb();
-    xip_cache_clean_all();
+    psram_flush();
 }
 
 // Проверка через тот же кэшируемый алиас, что и запись: xip_cache_clean_all()

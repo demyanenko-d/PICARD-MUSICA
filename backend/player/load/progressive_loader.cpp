@@ -9,6 +9,8 @@
 
 namespace player::load {
 
+namespace memory = soundsinth::memory;
+
 namespace {
 
 // Сэмпл держит голос - жертвой не годится. Отказ потолком карты занятых
@@ -24,15 +26,15 @@ bool held(ProgressiveLoader& pl, const SamplesInUse& in_use, uint16_t idx) {
 // отыгравший до конца песни, получает расстояние через её начало (повтор),
 // не звучащий вовсе - наибольшее. Жертва обязана быть нужна позже
 // incoming: иначе одна молчащая нота меняется на другую, раньше.
-bool evict_farthest(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, uint16_t incoming) {
-    const uint16_t need                          = incoming < kProgressiveMaxSamples ? use_map_distance(pl.use_map, incoming, order_pos) : 0u;
-    soundsinth::memory::SampleCacheEntry* victim = nullptr;
-    uint16_t farthest                            = need;
-    const uint16_t end                           = mem.sample_cache.used_end.load(std::memory_order_relaxed);
+bool evict_farthest(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, uint16_t incoming) {
+    const uint16_t need              = incoming < kProgressiveSamplesMax ? use_map_distance(pl.use_map, incoming, order_pos) : 0u;
+    memory::SampleCacheEntry* victim = nullptr;
+    uint16_t farthest                = need;
+    const uint16_t end               = mem.sample_cache.used_end.load(std::memory_order_relaxed);
     for (uint16_t i = 0; i < end; ++i) {
-        soundsinth::memory::SampleCacheEntry& e = mem.sample_cache.entries[i];
-        const uint16_t idx                      = soundsinth::memory::sample_cache_slot_index(e);
-        if (idx >= kProgressiveMaxSamples || idx == incoming) continue;
+        memory::SampleCacheEntry& e = mem.sample_cache.entries[i];
+        const uint16_t idx          = memory::sample_cache_slot_index(e);
+        if (idx >= kProgressiveSamplesMax || idx == incoming) continue;
         const uint16_t d = use_map_distance(pl.use_map, idx, order_pos);
         if (d <= farthest) continue;
         if (held(pl, in_use, idx)) continue;
@@ -40,46 +42,10 @@ bool evict_farthest(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem,
         farthest = d;
     }
     if (victim == nullptr) return false;
-    soundsinth::memory::sample_cache_evict(mem.sample_cache, mem.psram, victim);
+    memory::sample_cache_evict(mem.sample_cache, mem.psram, victim);
     ++pl.evicted;
     return true;
 }
-
-} // namespace
-
-// Без карты позиций: вытесняется сэмпл, чья последняя позиция пройдена и
-// которого не держит голос (голос переживает last_use на релизе и хвосте
-// NNA). Цепочку PCM, общую с другой записью (.mid), sample_cache_evict не
-// освобождает.
-bool progressive_evict_one(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, uint16_t incoming) {
-    if (pl.no_eviction) return false;
-    if (pl.plan_count == 0) return false;
-    if (pl.use_map.words != nullptr) return evict_farthest(pl, mem, order_pos, in_use, incoming);
-    if (order_pos == 0) return false;
-    // До отметки занятых, а не по всему массиву: выше неё слотов нет по
-    // контракту каталога, а зовут это до kMaxEvictRetries раз на сэмпл.
-    //
-    // Обход с места прошлой остановки по замеру хуже: жертвой становится
-    // сэмпл, который скоро понадобится снова.
-    // Самый нижний подходящий слот держит тот, что загружен раньше всех и
-    // вероятнее отыграл.
-    const uint16_t end = mem.sample_cache.used_end.load(std::memory_order_relaxed);
-    for (uint16_t i = 0; i < end; ++i) {
-        soundsinth::memory::SampleCacheEntry& e = mem.sample_cache.entries[i];
-        const uint16_t idx                      = soundsinth::memory::sample_cache_slot_index(e);
-        static_assert(soundsinth::memory::kSampleCacheFreeSlot >= kProgressiveMaxSamples, "a free slot is cut off by the boundary");
-        if (idx >= kProgressiveMaxSamples) continue;
-        const uint16_t last = pl.plan_last_use[idx];
-        if (last == kSampleNeverUsed || last >= order_pos) continue;
-        if (held(pl, in_use, idx)) continue;
-        soundsinth::memory::sample_cache_evict(mem.sample_cache, mem.psram, &e);
-        ++pl.evicted;
-        return true;
-    }
-    return false;
-}
-
-namespace {
 
 // Загрузить сэмпл idx, вытесняя не больше max_evict сэмплов. Банк не
 // читается с карты - вытеснение не поможет. Повтор - только когда
@@ -87,17 +53,17 @@ namespace {
 // (слот освобождается и без страниц). Вытеснение записи на общей цепочке
 // PCM (.mid) страниц не возвращает, и повтор при тех же свободных
 // страницах отказал бы там же, распаковав прогон ещё раз.
-bool load_evicting(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
-                   void* user, uint16_t idx, uint16_t max_evict, const char*& why) {
-    why     = "?";
-    bool ok = load(user, idx, &why);
-    for (uint16_t tries = 0; !ok && why != soundsinth::midi::bank::kBankReadError && tries < max_evict; ++tries) {
-        const uint32_t free_before = soundsinth::memory::psram_free_page_count(mem.psram);
+bool load_evicting(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load, void* user,
+                   uint16_t idx, uint16_t max_evict, const char*& why_out) {
+    why_out = "?";
+    bool ok = load(user, idx, &why_out);
+    for (uint16_t tries = 0; !ok && why_out != soundsinth::midi::bank::kBankReadError && tries < max_evict; ++tries) {
+        const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         if (!progressive_evict_one(pl, mem, order_pos, in_use, idx)) break;
-        if (why != soundsinth::memory::kSampleCatalogFull && soundsinth::memory::psram_free_page_count(mem.psram) == free_before) {
+        if (why_out != memory::kSampleCatalogFull && memory::psram_free_page_count(mem.psram) == free_before) {
             continue;
         }
-        ok = load(user, idx, &why);
+        ok = load(user, idx, &why_out);
     }
     return ok;
 }
@@ -109,8 +75,8 @@ bool load_evicting(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, 
 // С картой позиций возвращается то, что прозвучит в пределах упреждения:
 // дальнее вытеснило бы нужное раньше. Без карты - всё, чья последняя
 // позиция не пройдена.
-ProgressiveStep plan_rescan_step(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use,
-                                 ProgressiveLoadFn load, void* user, uint16_t* loaded_index, const char** reason_out) {
+ProgressiveStep plan_rescan_step(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
+                                 void* user, uint16_t* loaded_index_out, const char** reason_out) {
     // Ни вытеснения, ни отказа - всё из плана на месте, проходить незачем.
     if (pl.plan_count == 0 || (pl.evicted == 0 && pl.plan_failed == 0)) return ProgressiveStep::Done;
     const bool by_map     = pl.use_map.words != nullptr;
@@ -118,21 +84,21 @@ ProgressiveStep plan_rescan_step(ProgressiveLoader& pl, soundsinth::memory::Trac
     for (uint16_t n = 0; n < kRescanPerStep; ++n) {
         if (pl.plan_rescan >= pl.plan_count) pl.plan_rescan = 0;
         const uint16_t idx = pl.plan_indices[pl.plan_rescan++];
-        if (idx >= kProgressiveMaxSamples) continue;
+        if (idx >= kProgressiveSamplesMax) continue;
         if (by_map) {
             if (use_map_distance(pl.use_map, idx, order_pos) >= window) continue;
         } else {
             const uint16_t last = pl.plan_last_use[idx];
             if (last == kSampleNeverUsed || last < order_pos) continue; // отыгравший навсегда
         }
-        if (soundsinth::memory::sample_cache_find(mem.sample_cache, idx) != nullptr) continue;
+        if (memory::sample_cache_find(mem.sample_cache, idx) != nullptr) continue;
 
-        if (loaded_index) *loaded_index = idx;
+        if (loaded_index_out != nullptr) *loaded_index_out = idx;
         // Не влезло - одно вытеснение; следующий оборот прохода вернётся
         // сюда сам.
         const char* why = nullptr;
         if (!load_evicting(pl, mem, order_pos, in_use, load, user, idx, 1, why)) {
-            if (reason_out) *reason_out = why;
+            if (reason_out != nullptr) *reason_out = why;
             ++pl.rescan_failed;
             return ProgressiveStep::Waiting;
         }
@@ -160,7 +126,7 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     }
     while (pick < pl.plan_count) {
         const uint16_t idx_peek = pl.plan_indices[pick];
-        if (idx_peek >= kProgressiveMaxSamples) break;
+        if (idx_peek >= kProgressiveSamplesMax) break;
         const uint16_t first = pl.plan_first_use[idx_peek];
         if (first == kSampleNeverUsed || first <= horizon) break;
         if (first < min_first) min_first = first;
@@ -190,12 +156,12 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     return true;
 }
 
-// Загрузить сэмпл idx; не влезло - вытеснять до kMaxEvictRetries раз.
-ProgressiveStep load_with_eviction(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use,
-                                   ProgressiveLoadFn load, void* user, uint16_t idx, const char** reason_out) {
+// Загрузить сэмпл idx; не влезло - вытеснять до kEvictRetriesMax раз.
+ProgressiveStep load_with_eviction(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
+                                   void* user, uint16_t idx, const char** reason_out) {
     const char* why = nullptr;
-    const bool ok   = load_evicting(pl, mem, order_pos, in_use, load, user, idx, kMaxEvictRetries, why);
-    if (reason_out) *reason_out = ok ? nullptr : why;
+    const bool ok   = load_evicting(pl, mem, order_pos, in_use, load, user, idx, kEvictRetriesMax, why);
+    if (reason_out != nullptr) *reason_out = ok ? nullptr : why;
     if (!ok) {
         ++pl.plan_failed;
         return ProgressiveStep::Failed;
@@ -205,25 +171,57 @@ ProgressiveStep load_with_eviction(ProgressiveLoader& pl, soundsinth::memory::Tr
 
 } // namespace
 
-ProgressiveStep progressive_load_next(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use,
-                                      ProgressiveLoadFn load, void* user, uint16_t* loaded_index, const char** reason_out) {
+// Без карты позиций: вытесняется сэмпл, чья последняя позиция пройдена и
+// которого не держит голос (голос переживает last_use на релизе и хвосте
+// NNA). Цепочку PCM, общую с другой записью (.mid), sample_cache_evict не
+// освобождает.
+bool progressive_evict_one(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, uint16_t incoming) {
+    if (pl.no_eviction) return false;
+    if (pl.plan_count == 0) return false;
+    if (pl.use_map.words != nullptr) return evict_farthest(pl, mem, order_pos, in_use, incoming);
+    if (order_pos == 0) return false;
+    // До отметки занятых, а не по всему массиву: выше неё слотов нет по
+    // контракту каталога, а зовут это до kEvictRetriesMax раз на сэмпл.
+    //
+    // Обход с места прошлой остановки по замеру хуже: жертвой становится
+    // сэмпл, который скоро понадобится снова.
+    // Самый нижний подходящий слот держит тот, что загружен раньше всех и
+    // вероятнее отыграл.
+    const uint16_t end = mem.sample_cache.used_end.load(std::memory_order_relaxed);
+    for (uint16_t i = 0; i < end; ++i) {
+        memory::SampleCacheEntry& e = mem.sample_cache.entries[i];
+        const uint16_t idx          = memory::sample_cache_slot_index(e);
+        static_assert(memory::kSampleCacheFreeSlot >= kProgressiveSamplesMax, "a free slot is cut off by the boundary");
+        if (idx >= kProgressiveSamplesMax) continue;
+        const uint16_t last = pl.plan_last_use[idx];
+        if (last == kSampleNeverUsed || last >= order_pos) continue;
+        if (held(pl, in_use, idx)) continue;
+        memory::sample_cache_evict(mem.sample_cache, mem.psram, &e);
+        ++pl.evicted;
+        return true;
+    }
+    return false;
+}
+
+ProgressiveStep progressive_load_next(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
+                                      void* user, uint16_t* loaded_index_out, const char** reason_out) {
     if (pl.plan_next >= pl.plan_count) {
         // Очередь пройдена - повторный проход по кругу возвращает
         // вытесненное и не влезшее, если оно ещё прозвучит.
-        return plan_rescan_step(pl, mem, order_pos, in_use, load, user, loaded_index, reason_out);
+        return plan_rescan_step(pl, mem, order_pos, in_use, load, user, loaded_index_out, reason_out);
     }
 
     // Упреждение - только когда памяти мало: иначе оно лишь растягивает
     // загрузку на весь трек.
     // Несвоевременный пропускается, а не держит очередь: в ByFile план идёт
     // по смещению, а не по первой ноте.
-    const uint32_t free_pages  = soundsinth::memory::psram_free_page_count(mem.psram);
-    const bool memory_is_ample = free_pages > (soundsinth::memory::psram_sample_page_count(mem.psram) / kAmpleFreeDivisor);
+    const uint32_t free_pages  = memory::psram_free_page_count(mem.psram);
+    const bool memory_is_ample = free_pages > (memory::psram_sample_page_count(mem.psram) / kAmpleFreeDivisor);
     if (pl.lead_positions != 0 && !memory_is_ample && !plan_pick_within_horizon(pl, order_pos)) return ProgressiveStep::Waiting;
 
     const uint16_t idx = pl.plan_indices[pl.plan_next++];
-    if (loaded_index) *loaded_index = idx;
-    if (soundsinth::memory::sample_cache_find(mem.sample_cache, idx) != nullptr) return ProgressiveStep::Loaded;
+    if (loaded_index_out != nullptr) *loaded_index_out = idx;
+    if (memory::sample_cache_find(mem.sample_cache, idx) != nullptr) return ProgressiveStep::Loaded;
     return load_with_eviction(pl, mem, order_pos, in_use, load, user, idx, reason_out);
 }
 

@@ -4,15 +4,11 @@
 #include "platform/clock.h"
 
 #include "core/sample_rate.h"
+
 #include "player/audio/test_tone.h"
 #include "player/base/config.h"
 
 namespace player::audio {
-
-// Память стека задаёт потолок роли в платформе, ключ только передаётся в
-// заведение задачи: разойдутся - ужатие ключом не освободит ни байта.
-static_assert(SOUNDSINTH_RENDER_TASK_STACK_WORDS == platform::kOsTaskStackWords[static_cast<uint32_t>(platform::TaskRole::Render)],
-              "stack size key and the platform stack ceiling disagree");
 
 namespace {
 
@@ -25,7 +21,7 @@ RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool, std::at
     , pool_(pool)
     , busy_us_counter_(busy_us_counter) {
     if (!s_task.created()) {
-        s_task.create<RenderTask>(platform::TaskRole::Render, "render_task", SOUNDSINTH_RENDER_TASK_STACK_WORDS, SOUNDSINTH_RENDER_TASK_PRIORITY);
+        s_task.create<RenderTask>(platform::TaskRole::Render, "render_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
     }
     s_task.launch(this);
 }
@@ -36,7 +32,7 @@ RenderTask::~RenderTask() {
     }
 }
 
-void RenderTask::stop(void (*on_slow)(uint32_t waited_ms)) {
+void RenderTask::stop(StopWaitFn on_slow) {
     s_task.request_stop();
     s_task.wait_stopped(on_slow);
     stopped_ = true;
@@ -55,8 +51,8 @@ void RenderTask::run() {
         const uint32_t wait_us = t0 - wait0;
         // Проверка выхода: сигнал генератора вместо шины целиком. На частоте
         // вывода выше 44100 шина не считается: буфер короче во столько же раз.
-        if (test_tone_rate() == soundsinth::kSampleRateHz) bus_.render(w, pool_.frames_per_buffer());
-        if (test_tone_on()) test_tone_fill(w, pool_.frames_per_buffer());
+        if (test_tone_rate() == soundsinth::kSampleRateHz) bus_.render(w, BufferPool::kFramesPerBuffer);
+        if (test_tone_on()) test_tone_fill(w, BufferPool::kFramesPerBuffer);
         const uint32_t done_us   = platform::time_us();
         const uint32_t render_us = done_us - t0;
         // Писатель один - load и store, без RMW (читает другое ядро).
@@ -84,7 +80,6 @@ void RenderTask::run() {
         pool_.end_write(w);
         prev_push_us = platform::time_us() - done_us;
     }
-    stack_unused_bytes_ = platform::os_task_stack_unused_bytes();
 }
 
 } // namespace player::audio

@@ -27,23 +27,28 @@ private:
     ToolBufs& b_;
     CardTest test_;
     CardFacts card_{};
-    VolumeFacts vol_{};
+    devices::storage::FatVolume vol_{};
+    bool vol_valid_ = false;
 };
 
 // Время работы меняется само: экран заново раз в секунду.
 class BoardInfoTool final : public Tool {
 public:
     void open(ui::ToolScreen& scr) override;
-    bool redraw(ui::ToolScreen& scr) override;
-    uint32_t redraw_ms() const override { return 1000; }
+    void step(ui::ToolScreen& scr) override;
+
+private:
+    uint32_t drawn_ms_ = 0;
 };
 
 // Список устройств меняется сам: так же раз в секунду.
 class UsbInfoTool final : public Tool {
 public:
     void open(ui::ToolScreen& scr) override;
-    bool redraw(ui::ToolScreen& scr) override;
-    uint32_t redraw_ms() const override { return 1000; }
+    void step(ui::ToolScreen& scr) override;
+
+private:
+    uint32_t drawn_ms_ = 0;
 };
 
 } // namespace setup::tools

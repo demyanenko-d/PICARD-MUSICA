@@ -195,7 +195,7 @@ void service_serves_frames() {
     CHECK(!config_term_on());
     CHECK(config_term_serve(g_page) == ConfigUiExit::None);
 
-    static std::vector<uint64_t> mem(setup::config_term_mem_bytes() / sizeof(uint64_t) + 1u);
+    static std::vector<uint64_t> mem(setup::kTermMemBytes / sizeof(uint64_t) + 1u);
     static const uint8_t kKeys[] = {10, 10, 13, 13, 27};
     for (const uint32_t every : {1u, 3u, 10u}) {
         std::memset(&g_screen, 0, sizeof(g_screen));
@@ -244,29 +244,29 @@ struct Screen {
 };
 // clang-format off
 const Screen kScreens[] = {
-    {"01_main",                  "", 0x580514C9u},
-    {"02_machine",               "E", 0xCF6DB7FCu},
-    {"03_disk_system",           "EE", 0x323A79A9u},
-    {"04_machine_rom",           "EDDE", 0x085E6142u},
-    {"05_rom_file_media",        "EDDDE", 0x98AFF511u},
-    {"05f_rom_file_dialog_keys", "EDDDEEDDDDD", 0xE6AF7285u},
-    {"06_storage",               "DE", 0x8E8A5BE8u},
-    {"07_storage_sd_speed",      "DEDDDDDDDE", 0x30B45393u},
+    {"01_main",                  "", 0x580514c9u},
+    {"02_machine",               "E", 0xcf6db7fcu},
+    {"03_disk_system",           "EE", 0x323a79a9u},
+    {"04_machine_rom",           "EDDE", 0x085e6142u},
+    {"05_rom_file_media",        "EDDDE", 0x98aff511u},
+    {"05f_rom_file_dialog_keys", "EDDDEEDDDDD", 0xe6af7285u},
+    {"06_storage",               "DE", 0x8e8a5be8u},
+    {"07_storage_sd_speed",      "DEDDDDDDDE", 0x30b45393u},
     {"11_sound",                 "DDE", 0x47493516u},
-    {"12_sound_ay_emulation",    "DDEDE", 0xC0752FEFu},
-    {"12b_sound_ay_stereo",      "DDEDDE", 0xE840EBACu},
-    {"13_player",                "DDEDDDDDE", 0x08C36D7Du},
-    {"13b_player_mod_panning",   "DDEDDDDDEDDE", 0x8E0D8160u},
-    {"15_keyboard",              "DDDE", 0x2E67C99Fu},
-    {"15b_keyboard_mod",         "DDDEDE", 0x7963F0F1u},
-    {"16_keyboard_joystick",     "DDDEDDDDDDE", 0x8C3A9A22u},
-    {"17_mouse",                 "DDDDE", 0x03A0E1CAu},
-    {"17b_mouse_speed",          "DDDDEDE", 0xD12AA8CFu},
-    {"18_gamepad",               "DDDDDE", 0x22269C95u},
-    {"19_wifi",                  "DDDDDDE", 0xF3F01E63u},
-    {"19b_wifi_network",         "DDDDDDEDE", 0x061C7EB4u},
-    {"20_board",                 "DDDDDDDE", 0xA47A8A28u},
-    {"21_psram_clock",           "DDDDDDDEDDDE", 0x9C902389u},
+    {"12_sound_ay_emulation",    "DDEDE", 0xc0752fefu},
+    {"12b_sound_ay_stereo",      "DDEDDE", 0xe840ebacu},
+    {"13_player",                "DDEDDDDDE", 0x08c36d7du},
+    {"13b_player_mod_panning",   "DDEDDDDDEDDE", 0x8e0d8160u},
+    {"15_keyboard",              "DDDE", 0x2e67c99fu},
+    {"15b_keyboard_mod",         "DDDEDE", 0x7963f0f1u},
+    {"16_keyboard_joystick",     "DDDEDDDDDDE", 0x8c3a9a22u},
+    {"17_mouse",                 "DDDDE", 0x03a0e1cau},
+    {"17b_mouse_speed",          "DDDDEDE", 0xd12aa8cfu},
+    {"18_gamepad",               "DDDDDE", 0x22269c95u},
+    {"19_wifi",                  "DDDDDDE", 0xf3f01e63u},
+    {"19b_wifi_network",         "DDDDDDEDE", 0x061c7eb4u},
+    {"20_board",                 "DDDDDDDE", 0xa47a8a28u},
+    {"21_psram_clock",           "DDDDDDDEDDDE", 0x9c902389u},
 };
 // clang-format on
 
@@ -331,7 +331,7 @@ void service_resends_after_rom_restart() {
     using setup::config_term_begin;
     using setup::config_term_reserve;
     using setup::config_term_serve;
-    static std::vector<uint64_t> mem(setup::config_term_mem_bytes() / sizeof(uint64_t) + 1u);
+    static std::vector<uint64_t> mem(setup::kTermMemBytes / sizeof(uint64_t) + 1u);
     std::memset(&g_screen, 0, sizeof(g_screen));
     config_term_reserve(mem.data());
     CHECK(config_term_begin(g_page));

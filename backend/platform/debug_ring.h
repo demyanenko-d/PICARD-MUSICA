@@ -64,20 +64,32 @@ inline bool push(Ring& r, const char* msg, uint32_t len) {
     return true;
 }
 
-// Отдать одну строку - начатую (open) или следующую - до её конца,
-// пока put принимает и не больше max_bytes. put(байт) - false, если принять
-// некуда, байт тогда не взят и full = true. end - абсолютный конец текущей
-// строки, живёт между вызовами. 0 байт без full - строки нет.
-//
+// Начатая строка кольца между вызовами: абсолютный конец и есть ли она.
 // Хранится конец строки, а не остаток: tail встаёт за заголовок сразу, и
 // брошенный проход (сброс журнала на отказе) не примет текст за заголовок.
+struct LineCursor {
+    uint32_t end = 0;
+    bool open    = false;
+};
+
+// Итог выдачи: байт отдано; full - put отказал (приёмник полон).
+struct Drained {
+    uint32_t sent;
+    bool full;
+};
+
+// Отдать одну строку - начатую (line.open) или следующую - до её конца,
+// пока put принимает и не больше max_bytes. put(байт) - false, если принять
+// некуда, байт тогда не взят. 0 байт без full - строки нет.
 template <typename Put>
-uint32_t drain_line(Ring& r, uint32_t max_bytes, uint32_t& end, bool& open, Put&& put, bool& full) {
-    full          = false;
+Drained drain_line(Ring& r, uint32_t max_bytes, LineCursor& line, Put&& put) {
+    uint32_t& end = line.end;
+    bool& open    = line.open;
+    bool full     = false;
     uint32_t tail = r.tail.load(std::memory_order_relaxed);
     if (!open || end - tail > r.mask + 1u) { // строки нет или кольцо сброшено
         const uint32_t head = r.head.load(std::memory_order_acquire);
-        if (head - tail < kHeaderBytes) return 0;
+        if (head - tail < kHeaderBytes) return {0, false};
         const uint32_t lo  = r.data[tail & r.mask];
         const uint32_t hi  = r.data[(tail + 1u) & r.mask];
         tail              += kHeaderBytes;
@@ -97,15 +109,14 @@ uint32_t drain_line(Ring& r, uint32_t max_bytes, uint32_t& end, bool& open, Put&
     }
     if (tail != tail0) r.tail.store(tail, std::memory_order_release);
     if (tail == end) open = false;
-    return sent;
+    return {sent, full};
 }
 
 // Два кольца (по одному на ядро) и один потребитель: номер кольца, которое
 // сейчас выдаётся, и концы начатых строк.
 struct DrainState {
     uint32_t active = 0;
-    uint32_t end[2] = {0, 0};
-    bool open[2]    = {false, false};
+    LineCursor line[2];
 };
 
 // Строки двух колец по очереди, по одной: начатая доводится до конца,
@@ -116,12 +127,10 @@ uint32_t drain_pair(Ring (&rings)[2], DrainState& st, uint32_t max_bytes, Put&& 
     uint32_t sent = 0;
     uint32_t idle = 0; // колец подряд без строки
     while (sent < max_bytes && idle < 2) {
-        uint32_t& end     = st.end[st.active];
-        bool full         = false;
-        const uint32_t n  = drain_line(rings[st.active], max_bytes - sent, end, st.open[st.active], put, full);
-        sent             += n;
-        if (full || st.open[st.active]) break; // приёмник полон или предел - строка продолжится
-        idle       = (n == 0) ? idle + 1 : 0;
+        const Drained d  = drain_line(rings[st.active], max_bytes - sent, st.line[st.active], put);
+        sent            += d.sent;
+        if (d.full || st.line[st.active].open) break; // приёмник полон или предел - строка продолжится
+        idle       = (d.sent == 0) ? idle + 1 : 0;
         st.active ^= 1u;
     }
     return sent;
@@ -130,7 +139,7 @@ uint32_t drain_pair(Ring (&rings)[2], DrainState& st, uint32_t max_bytes, Put&& 
 // Осталось ли что выдать: строка в кольце или недоданный хвост.
 inline bool pending(Ring (&rings)[2], const DrainState& st) {
     for (uint32_t i = 0; i < 2; ++i) {
-        if (st.open[i] || rings[i].head.load(std::memory_order_acquire) != rings[i].tail.load(std::memory_order_relaxed)) {
+        if (st.line[i].open || rings[i].head.load(std::memory_order_acquire) != rings[i].tail.load(std::memory_order_relaxed)) {
             return true;
         }
     }

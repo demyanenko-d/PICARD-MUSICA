@@ -2,6 +2,8 @@
 #include "core/chiptune/tfe.h"
 
 #include <cstring>
+#include <iterator>
+#include <type_traits>
 
 namespace soundsinth::chiptune {
 
@@ -23,11 +25,14 @@ struct Layout {
     constexpr uint32_t pattern() const { return 6u * arrays * 256u; }
     constexpr uint32_t image() const { return header + 256u * pattern(); }
 };
-constexpr Layout kV05 = {0x3DD0, 5, 0, 0x0000, 0x0002, 0x0004, 0x000A, 0x020A, 0x12FA, 0x3CD0};
-constexpr Layout kV13 = {0x3DD9, 11, 8, 0x0008, 0x000B, 0x000D, 0x0013, 0x0213, 0x1303, 0x3CD9};
+constexpr Layout kV05 = {0x3dd0, 5, 0, 0x0000, 0x0002, 0x0004, 0x000a, 0x020a, 0x12fa, 0x3cd0};
+constexpr Layout kV13 = {0x3dd9, 11, 8, 0x0008, 0x000b, 0x000d, 0x0013, 0x0213, 0x1303, 0x3cd9};
 static_assert(kV05.image() == 1981904 && kV13.image() == 4341209, "TFM Music Maker image sizes");
 
-constexpr uint32_t kInstrument    = 42;
+// Запись инструмента: соединение и обратная связь, затем 4 оператора.
+constexpr uint32_t kInsHead       = 2;
+constexpr uint32_t kInsOp         = 10;
+constexpr uint32_t kInstrument    = kInsHead + 4 * kInsOp;
 constexpr uint8_t kV13Signature[] = {'T', 'F', 'M', 'f', 'm', 't', 'V', '2'};
 
 bool in(uint8_t v, uint8_t lo, uint8_t hi) {
@@ -61,8 +66,8 @@ bool unpack(const uint8_t* d, uint32_t size, uint32_t signature, uint32_t stop, 
         for (uint32_t shift = 0;; shift += 7) {
             if (shift > 21 || in_at >= size) return false;
             const uint8_t s  = d[in_at++];
-            counter         |= static_cast<uint32_t>(s & 0x7F) << shift;
-            if ((s & 0x80) != 0) break;
+            counter         |= static_cast<uint32_t>(s & 0x7fu) << shift;
+            if ((s & 0x80u) != 0) break;
         }
         if (counter == 0) {
             out(pos++, 0x80, 1u);
@@ -109,8 +114,18 @@ enum CmdType : uint8_t {
     LoopStop
 };
 
-constexpr int32_t kNoteMax   = 0xBFF; // 95.97 полутона в 1/32
-constexpr int32_t kVolumeMax = 0xF8;  // 31 в 1/8
+constexpr int32_t kNoteMax   = 0xbff; // 95.97 полутона в 1/32
+constexpr int32_t kVolumeMax = 0xf8;  // 31 в 1/8
+
+// Регистр канала index (0..5): чип index / 3, адрес base + номер канала в чипе.
+void put_reg(const TfmSink& sink, uint32_t index, uint32_t base, uint32_t v) {
+    sink.put(index / 3u, static_cast<uint8_t>(base + index % 3u), static_cast<uint8_t>(v));
+}
+
+// Поле DT1 регистра 0x30: расстройка -3..3 - знак в бите 2.
+uint32_t dt1_field(int8_t detune) {
+    return static_cast<uint32_t>(detune >= 0 ? detune : 4 - detune);
+}
 
 } // namespace
 
@@ -122,11 +137,12 @@ struct Tfe::Cmd {
 // Ячейка канала (Cell): нота (0xFF - нет, 0xFE - key off, иначе нота + 12),
 // громкость, инструмент и команды в порядке исполнения.
 struct Tfe::Cell {
-    uint32_t note       = 0xFF;
+    uint32_t note       = 0xff;
     uint32_t volume     = 0;
     uint32_t instrument = 0;
     uint32_t count      = 0;
     Cmd cmd[16];
+    static_assert(std::extent_v<decltype(cmd)> >= 4 * 2, "4 effects of up to 2 commands each");
 
     // Повтор вида заменяет прежнюю команду и встаёт в конец.
     void put(uint8_t type, int32_t p1 = 0, int32_t p2 = 0) {
@@ -139,11 +155,11 @@ struct Tfe::Cell {
     }
     // Каждый раз новая.
     void add(uint8_t type, int32_t p1 = 0, int32_t p2 = 0) {
-        if (count < 16) cmd[count++] = {type, p1, p2};
+        if (count < std::size(cmd)) cmd[count++] = {type, p1, p2};
     }
     // Эффект в команды.
     void effect(uint32_t code, uint32_t p) {
-        const uint32_t x = p >> 4, y = p & 15;
+        const uint32_t x = p >> 4, y = p & 0x0fu;
         switch (code) {
             case 0x0:
                 put(Arpeggio, static_cast<int32_t>(x), static_cast<int32_t>(y));
@@ -170,26 +186,26 @@ struct Tfe::Cell {
                 break;
             case 0x8:
             case 0x9:
-                add(Level, static_cast<int32_t>(code - 0x8), static_cast<int32_t>(p & 0x7F));
+                add(Level, static_cast<int32_t>(code - 0x8), static_cast<int32_t>(p & 0x7fu));
                 break;
-            case 0xA:
+            case 0xa:
                 add(VolSlide, static_cast<int32_t>(x), static_cast<int32_t>(y));
                 break;
-            case 0xB:
+            case 0xb:
                 if (x != 0) {
                     add(ToneOffset, static_cast<int32_t>(x), static_cast<int32_t>(y));
                 } else {
                     put(SpecMode, y != 0 ? 1 : 0);
                 }
                 break;
-            case 0xC:
-            case 0xD:
-                add(Level, static_cast<int32_t>(code - 0xC + 2), static_cast<int32_t>(p & 0x7F));
+            case 0xc:
+            case 0xd:
+                add(Level, static_cast<int32_t>(code - 0xc + 2), static_cast<int32_t>(p & 0x7fu));
                 break;
-            case 0xE:
+            case 0xe:
                 ext(x, y);
                 break;
-            case 0xF:
+            case 0xf:
                 if (x != 0) {
                     put(TempoValues, static_cast<int32_t>(x), static_cast<int32_t>(y));
                 } else {
@@ -225,16 +241,16 @@ struct Tfe::Cell {
             case 0x9:
                 put(NoteRetrig, v);
                 break;
-            case 0xC:
+            case 0xc:
                 put(NoteCut, v);
                 break;
-            case 0xD:
+            case 0xd:
                 put(NoteDelay, v);
                 break;
-            case 0xE:
+            case 0xe:
                 put(DropEffects);
                 break;
-            case 0xF:
+            case 0xf:
                 put(Feedback, v);
                 break;
             default:
@@ -243,24 +259,26 @@ struct Tfe::Cell {
     }
 };
 
-bool Tfe::sniff(const uint8_t* d, uint32_t size) {
-    if (is_v13(d, size)) return size >= 128 && in(d[8], 1, 15) && (in(d[9], 1, 15) || d[9] == 0x80) && (in(d[10], 1, 15) || in(d[10], 0x81, 0x8F));
+bool Tfe::sniff(const uint8_t* data, uint32_t size) {
+    if (is_v13(data, size)) {
+        return size >= 128 && in(data[8], 1, 15) && (in(data[9], 1, 15) || data[9] == 0x80) && (in(data[10], 1, 15) || in(data[10], 0x81, 0x8f));
+    }
     if (size < 80) return false;
     // Темпы: чётный в старшей тетраде, нечётный в младшей - по таблице.
     static constexpr uint8_t kSpeeds[][2] = {{0x11, 0x13}, {0x21, 0x25}, {0x32, 0x35}, {0x42, 0x46}, {0x52, 0x57},
-                                             {0x62, 0x68}, {0x76, 0x79}, {0x87, 0x89}, {0x98, 0x9A}, {0xA6, 0xA8}};
+                                             {0x62, 0x68}, {0x76, 0x79}, {0x87, 0x89}, {0x98, 0x9a}, {0xa6, 0xa8}};
     bool speed                            = false;
     for (const auto& r : kSpeeds) {
-        speed = speed || in(d[0], r[0], r[1]);
+        speed = speed || in(data[0], r[0], r[1]);
     }
-    const bool year1 = in(d[4], 0x06, 0x08) || in(d[4], 0x86, 0x88), year2 = in(d[6], 0x06, 0x08) || in(d[6], 0x86, 0x88) || d[6] == 0x80;
-    return speed && in(d[1], 1, 6) && in(d[2], 1, 0x40) && d[3] <= 0x3F && year1 && (in(d[5], 0x08, 0xFD) || d[5] == 0x80) && year2;
+    const bool year1 = in(data[4], 0x06, 0x08) || in(data[4], 0x86, 0x88), year2 = in(data[6], 0x06, 0x08) || in(data[6], 0x86, 0x88) || data[6] == 0x80;
+    return speed && in(data[1], 1, 6) && in(data[2], 1, 0x40) && data[3] <= 0x3f && year1 && (in(data[5], 0x08, 0xfd) || data[5] == 0x80) && year2;
 }
 
 // Из заголовка нужны только число позиций, позиции и длины паттернов.
-uint32_t Tfe::need(const uint8_t* d, uint32_t size) {
-    if (!sniff(d, size)) return 0;
-    const Layout& l = layout(is_v13(d, size));
+uint32_t Tfe::need(const uint8_t* data, uint32_t size) {
+    if (!sniff(data, size)) return 0;
+    const Layout& l = layout(is_v13(data, size));
     uint8_t count   = 0, positions[256], sizes[256];
     auto keep       = [&](uint32_t pos, uint8_t v, uint32_t n) {
         for (; n != 0; ++pos, --n) {
@@ -269,25 +287,25 @@ uint32_t Tfe::need(const uint8_t* d, uint32_t size) {
             if (pos >= l.sizes && pos < l.sizes + 256u) sizes[pos - l.sizes] = v;
         }
     };
-    if (!unpack(d, size, l.signature, l.header, false, keep)) return 0;
+    if (!unpack(data, size, l.signature, l.header, false, keep)) return 0;
     uint32_t seen[8] = {}; // паттерн уже учтён
     uint32_t bytes   = l.header;
     for (uint32_t i = 0; i < (count != 0 ? count : 256u); ++i) {
         const uint32_t p = positions[i];
-        if ((seen[p >> 5] & (1u << (p & 31))) != 0) continue;
-        seen[p >> 5] |= 1u << (p & 31);
+        if ((seen[p >> 5] & (1u << (p & 0x1fu))) != 0) continue;
+        seen[p >> 5] |= 1u << (p & 0x1fu);
         bytes        += 6u * l.arrays * sizes[p];
     }
     return bytes;
 }
 
-bool Tfe::open(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
-    if (!sniff(d, size)) return false;
-    v13_            = is_v13(d, size);
+bool Tfe::open(const uint8_t* data, uint32_t size, uint8_t* buf, uint32_t cap) {
+    if (!sniff(data, size)) return false;
+    v13_            = is_v13(data, size);
     const Layout& l = layout(v13_);
     if (cap < l.header) return false;
     // Заголовок первым: по нему - какие паттерны и какой длины хранить.
-    if (!unpack(d, size, l.signature, l.header, false, [buf](uint32_t pos, uint8_t v, uint32_t n) { std::memset(buf + pos, v, n); })) return false;
+    if (!unpack(data, size, l.signature, l.header, false, [buf](uint32_t pos, uint8_t v, uint32_t n) { std::memset(buf + pos, v, n); })) return false;
     head_       = buf;
     positions_  = buf[l.count] != 0 ? buf[l.count] : 256u;
     uint32_t at = l.header;
@@ -313,31 +331,34 @@ bool Tfe::open(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
                 n                -= k;
                 continue;
             }
-            const uint32_t rel = pos - l.header, p = rel / pattern, w = rel % pattern;
-            const uint32_t row = w % 256u, k = 256u - row < n ? 256u - row : n;
-            const uint32_t s = buf[l.sizes + p];
-            if (pat_at_[p] != kNoValue && row < s) {
-                const uint32_t c = w / block, a = (w % block) / 256u, m = s - row < k ? s - row : k;
-                std::memset(buf + pat_at_[p] + (c * l.arrays + a) * s + row, v, m);
+            // Байт образа: паттерн, канал, массив, строка; в буфере у паттерна
+            // строк столько, сколько в нём есть, остальные - мимо.
+            const uint32_t rel = pos - l.header, pat = rel / pattern, in_pat = rel % pattern;
+            const uint32_t row = in_pat % 256u, k = 256u - row < n ? 256u - row : n;
+            const uint32_t rows = buf[l.sizes + pat];
+            if (pat_at_[pat] != kNoValue && row < rows) {
+                const uint32_t chan = in_pat / block, array = (in_pat % block) / 256u;
+                const uint32_t fill = rows - row < k ? rows - row : k;
+                std::memset(buf + pat_at_[pat] + (chan * l.arrays + array) * rows + row, v, fill);
             }
             pos += k;
             n   -= k;
         }
     };
-    if (!unpack(d, size, l.signature, l.image(), true, out)) return false;
+    if (!unpack(data, size, l.signature, l.image(), true, out)) return false;
 
     // Даты: год до 99, месяц 1..12, день 1..31.
     for (uint32_t i = 0; i < 2; ++i) {
         const uint8_t* p     = buf + l.dates + 2 * i;
         const uint32_t month = 1u + (((p[1] & 7u) << 1) | (p[0] >> 7)), day = p[1] >> 3u;
-        if ((p[0] & 127u) > 99 || month > 12 || day < 1 || day > 31) return false;
+        if ((p[0] & 0x7fu) > 99 || month > 12 || day < 1 || day > 31) return false;
     }
     // Нота в ячейке используемого паттерна - не ниже 12.
     for (uint32_t p = 0; p < 256; ++p) {
         const uint32_t s = used(p) ? buf[l.sizes + p] : 0u;
         for (uint32_t c = 0; c < kChannels; ++c) {
             for (uint32_t r = 0; r < s; ++r) {
-                const uint32_t note = buf[pat_at_[p] + c * l.arrays * s + r] ^ 0xFFu;
+                const uint32_t note = buf[pat_at_[p] + c * l.arrays * s + r] ^ 0xffu;
                 if (note < 12) return false;
             }
         }
@@ -358,7 +379,7 @@ bool Tfe::cell(uint32_t pattern, uint32_t line, uint32_t chan, Cell& out) const 
     if (line >= s) return false;
     const uint8_t* a = pats_ + pat_at_[pattern] + chan * l.arrays * s + line;
     out              = Cell{};
-    out.note         = a[0] ^ 0xFFu;
+    out.note         = a[0] ^ 0xffu;
     out.volume       = a[s];
     uint32_t code[4] = {}, param[4] = {};
     if (v13_) {
@@ -366,14 +387,14 @@ bool Tfe::cell(uint32_t pattern, uint32_t line, uint32_t chan, Cell& out) const 
             code[e]  = a[(3 + 2 * e) * s];
             param[e] = a[(4 + 2 * e) * s];
         }
-    } else if (a[3 * s] == 0xB && a[4 * s] != 0) {
+    } else if (a[3 * s] == 0xb && a[4 * s] != 0) {
         // 0xBXY версий 0.1-1.2: спецрежим и сдвиги операторов 1..3.
         const uint32_t p = a[4 * s];
-        code[0] = code[1] = code[2] = code[3] = 0xB;
+        code[0] = code[1] = code[2] = code[3] = 0xb;
         param[0]                              = 1;
         param[1]                              = 16 | (p >> 4);
-        param[2]                              = 32 | (p & 15);
-        param[3]                              = 0x3C;
+        param[2]                              = 32 | (p & 0x0fu);
+        param[3]                              = 0x3c;
     } else {
         code[0]  = a[3 * s];
         param[0] = a[4 * s];
@@ -381,16 +402,16 @@ bool Tfe::cell(uint32_t pattern, uint32_t line, uint32_t chan, Cell& out) const 
     // Пустой эффект: 000, код 7, 0xE с пустым подкодом.
     auto empty = [](uint32_t c, uint32_t p) {
         if ((c == 0 && p == 0) || c == 7) return true;
-        if (c != 0xE) return false;
+        if (c != 0xe) return false;
         const uint32_t x = p >> 4;
-        return x == 4 || x == 7 || x == 0xA || x == 0xB || ((x == 9 || x == 0xC || x == 0xD) && (p & 15) == 0);
+        return x == 4 || x == 7 || x == 0xa || x == 0xb || ((x == 9 || x == 0xc || x == 0xd) && (p & 0x0fu) == 0);
     };
-    bool any = out.note != 0xFF || out.volume != 0;
+    bool any = out.note != 0xff || out.volume != 0;
     for (uint32_t e = 0; e < 4; ++e) {
         any = any || !empty(code[e], param[e]);
     }
     if (!any) return false;
-    if (out.note != 0xFF && out.note != 0xFE) {
+    if (out.note != 0xff && out.note != 0xfe) {
         out.instrument  = a[2 * s];
         out.note       -= 12;
     }
@@ -400,7 +421,7 @@ bool Tfe::cell(uint32_t pattern, uint32_t line, uint32_t chan, Cell& out) const 
     return true;
 }
 
-// -- Курсор --
+// --- Курсор ---
 
 void Tfe::line_loaded(Cursor& c) {
     const uint32_t pattern = c.pos < positions_ ? head_[layout(v13_).positions + c.pos] : 0u;
@@ -435,9 +456,9 @@ void Tfe::line_loaded(Cursor& c) {
 }
 
 void Tfe::set_position(Cursor& c, uint32_t pos) {
-    c.pos   = pos;
-    c.line  = 0;
-    c.quirk = 0;
+    c.pos  = pos;
+    c.line = 0;
+    c.tick = 0;
     line_loaded(c);
 }
 
@@ -445,7 +466,7 @@ void Tfe::reset_cursor(Cursor& c) {
     const Layout& l = layout(v13_);
     c               = Cursor{};
     c.even          = v13_ ? head_[l.speeds] : head_[l.speeds] >> 4u;
-    c.odd           = v13_ ? head_[l.speeds + 1] : head_[l.speeds] & 15u;
+    c.odd           = v13_ ? head_[l.speeds + 1] : head_[l.speeds] & 0x0fu;
     c.period        = v13_ ? head_[l.speeds + 2] : head_[l.speeds + 1];
     loop_begin_     = false;
     loop_count_     = 0;
@@ -460,10 +481,10 @@ bool Tfe::advance_line(Cursor& c) {
     if (next_) {
         const Cursor at = next_at_;
         set_position(c, at.pos);
-        c.line  = at.line;
-        c.quirk = 0;
+        c.line = at.line;
+        c.tick = 0;
         line_loaded(c);
-        c.quirk   = at.quirk;
+        c.tick    = at.tick;
         c.even    = at.even;
         c.odd     = at.odd;
         c.period  = at.period;
@@ -472,7 +493,7 @@ bool Tfe::advance_line(Cursor& c) {
         return true;
     }
     ++c.line;
-    c.quirk = 0;
+    c.tick = 0;
     if (++c.counter >= 2u * c.period) c.counter -= 2u * c.period;
     const uint32_t pattern = c.pos < positions_ ? head_[layout(v13_).positions + c.pos] : 0u;
     if (c.line >= rows(pattern)) return false;
@@ -484,15 +505,15 @@ bool Tfe::advance_line(Cursor& c) {
 // петли и снимок, дальше - снимок.
 void Tfe::next_frame() {
     const uint32_t tempo = cur_.counter >= cur_.period ? cur_.odd : cur_.even;
-    if (++cur_.quirk < tempo || advance_line(cur_)) return;
+    if (++cur_.tick < tempo || advance_line(cur_)) return;
     set_position(cur_, cur_.pos + 1u);
     if (cur_.pos < positions_) return;
     ++loops_;
     const uint32_t loop = head_[layout(v13_).count + 1];
     if (loop_saved_) {
-        cur_.pos   = loop_saved_at_.pos;
-        cur_.line  = loop_saved_at_.line;
-        cur_.quirk = loop_saved_at_.quirk;
+        cur_.pos  = loop_saved_at_.pos;
+        cur_.line = loop_saved_at_.line;
+        cur_.tick = loop_saved_at_.tick;
         line_loaded(cur_);
         cur_.even    = loop_saved_at_.even;
         cur_.odd     = loop_saved_at_.odd;
@@ -509,23 +530,23 @@ void Tfe::next_frame() {
     loop_saved_at_ = cur_;
 }
 
-// -- Проигрыватель --
+// --- Проигрыватель ---
 
 void Tfe::frame(const TfmSink& sink) {
-    if (cur_.quirk == 0) new_line(sink);
+    if (cur_.tick == 0) new_line(sink);
     for (uint32_t i = 0; i < kChannels; ++i) {
         synth(i, sink);
         // Эффекты ноты по кадру строки: ретриггер, отрезание, задержка.
-        const Chan& c        = ch_[i];
-        const uint32_t chip  = i / 3u;
-        const auto key       = [&sink, chip, i](uint32_t mask) { sink.put(chip, 0x28, static_cast<uint8_t>(i % 3u | mask << 4)); };
-        const uint32_t quirk = cur_.quirk;
-        if (c.retrig != kNoValue && c.retrig != 0 && quirk % c.retrig == 0) {
+        const Chan& c       = ch_[i];
+        const uint32_t chip = i / 3u;
+        const auto key      = [&sink, chip, i](uint32_t mask) { sink.put(chip, 0x28, static_cast<uint8_t>(i % 3u | mask << 4)); };
+        const uint32_t tick = cur_.tick;
+        if (c.retrig != kNoValue && c.retrig != 0 && tick % c.retrig == 0) {
             key(0);
             key(15);
         }
-        if (quirk == c.cut) key(0);
-        if (quirk == c.delay) {
+        if (tick == c.cut) key(0);
+        if (tick == c.delay) {
             key(0);
             key(15);
         }
@@ -550,7 +571,6 @@ void Tfe::new_line(const TfmSink& sink) {
 void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
     Chan& c             = ch_[index];
     const uint32_t chip = index / 3u, ch = index % 3u;
-    auto reg              = [&sink, chip, ch](uint32_t base, uint32_t v) { sink.put(chip, static_cast<uint8_t>(base + ch), static_cast<uint8_t>(v)); };
     int32_t multiplies[4] = {-1, -1, -1, -1};
     bool drop = false, porta = false, mixer = false;
     for (uint32_t i = 0; i < src.count; ++i) {
@@ -575,7 +595,7 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
                 mixer = true;
                 break;
             case Pane:
-                reg(0xB4, k.p1 == 1 ? 0x80u : k.p1 == 2 ? 0x40u : 0xC0u);
+                put_reg(sink, index, 0xb4, k.p1 == 1 ? 0x80u : k.p1 == 2 ? 0x40u : 0xc0u);
                 break;
             case NoteRetrig:
                 c.retrig = static_cast<uint32_t>(k.p1);
@@ -593,8 +613,8 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
                 break;
         }
     }
-    if (src.note == 0xFE) sink.put(chip, 0x28, static_cast<uint8_t>(ch));
-    if (src.note != 0xFF && src.note != 0xFE) {
+    if (src.note == 0xfe) sink.put(chip, 0x28, static_cast<uint8_t>(ch));
+    if (src.note != 0xff && src.note != 0xfe) {
         if (!porta) sink.put(chip, 0x28, static_cast<uint8_t>(ch));
         int32_t fresh = src.instrument != 0 ? static_cast<int32_t>(src.instrument) : -1;
         if (c.instrument < 0 && fresh < 0) fresh = 1;
@@ -614,7 +634,7 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
             c.arp[0] = c.arp[1] = c.arp[2] = 0;
             c.vib_value                    = 0;
             c.tone_change                  = true;
-            if (c.delay == kNoValue && !mixer) sink.put(chip, 0x28, static_cast<uint8_t>(ch | 0xF0u));
+            if (c.delay == kNoValue && !mixer) sink.put(chip, 0x28, static_cast<uint8_t>(ch | 0xf0u));
         }
     }
     if (src.volume != 0 && static_cast<int32_t>(src.volume) * 8 != c.volume) {
@@ -643,11 +663,14 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
                 if (k.p1 != 0) c.porta_step = k.p1;
                 break;
             case Vibrato: {
-                const int32_t depth = k.p2 * 32 / 16;
+                const int32_t depth = k.p2 * 2; // глубина - удвоенный параметр
                 c.vib_on            = true;
                 if (k.p1 != 0) c.vib_speed = static_cast<uint32_t>(k.p1);
                 if (depth != 0) c.vib_depth = depth;
-                if (k.p1 != 0 || depth != 0) c.vib_pos = 0, c.vib_value = 0;
+                if (k.p1 != 0 || depth != 0) {
+                    c.vib_pos   = 0;
+                    c.vib_value = 0;
+                }
                 break;
             }
             case Level:
@@ -657,19 +680,19 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
             case VolSlide:
                 c.vslide_on = true;
                 if (k.p1 > 0) c.vslide_up = k.p1;
-                if (-k.p2 < 0) c.vslide_down = -k.p2;
+                if (k.p2 > 0) c.vslide_down = -k.p2;
                 break;
             case Multiple:
                 if (ins != nullptr) {
-                    const auto detune = static_cast<int8_t>(ins[2 + 10 * k.p1 + 1]);
-                    reg(0x30 + 4u * static_cast<uint32_t>(k.p1), (detune >= 0 ? detune : 4 - detune) << 4 | k.p2);
+                    const auto detune = static_cast<int8_t>(ins[kInsHead + kInsOp * k.p1 + 1]);
+                    put_reg(sink, index, 0x30 + 4u * static_cast<uint32_t>(k.p1), dt1_field(detune) << 4 | static_cast<uint32_t>(k.p2));
                 }
                 break;
             case Mixing:
                 sink.put(chip, 0x28, static_cast<uint8_t>(ch | static_cast<uint32_t>(k.p1) << 4));
                 break;
             case Feedback:
-                reg(0xB0, c.algorithm | static_cast<uint32_t>(k.p1) << 3);
+                put_reg(sink, index, 0xb0, c.algorithm | static_cast<uint32_t>(k.p1) << 3);
                 break;
             default:
                 break;
@@ -680,26 +703,24 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
 // Загрузка инструмента: соединение и операторы; TL - в память канала,
 // пишется при громкости.
 void Tfe::load_instrument(const int32_t* multiplies, Chan& c, uint32_t index, const TfmSink& sink) {
-    const uint8_t* ins  = head_ + layout(v13_).instruments + kInstrument * static_cast<uint32_t>(c.instrument - 1);
-    const uint32_t chip = index / 3u, ch = index % 3u;
-    auto reg    = [&sink, chip, ch](uint32_t base, uint32_t v) { sink.put(chip, static_cast<uint8_t>(base + ch), static_cast<uint8_t>(v)); };
-    c.algorithm = ins[0];
-    reg(0xB0, ins[0] | ins[1] << 3);
+    const uint8_t* ins = head_ + layout(v13_).instruments + kInstrument * static_cast<uint32_t>(c.instrument - 1);
+    c.algorithm        = ins[0];
+    put_reg(sink, index, 0xb0, ins[0] | ins[1] << 3);
     for (uint32_t op = 0; op < 4; ++op) {
-        const uint8_t* o   = ins + 2 + 10 * op;
+        const uint8_t* o   = ins + kInsHead + kInsOp * op;
         const auto detune  = static_cast<int8_t>(o[1]);
         const uint32_t mul = multiplies[op] >= 0 ? static_cast<uint32_t>(multiplies[op]) : o[0];
-        const uint32_t ar  = v13_ ? o[4] ^ 0x1Fu : o[4];
-        const uint32_t dr  = v13_ ? o[5] ^ 0x1Fu : o[5];
-        const uint32_t sr  = v13_ ? o[6] ^ 0x1Fu : o[6];
-        const uint32_t rr  = v13_ ? o[7] ^ 0x0Fu : o[7];
-        c.tl[op]           = o[2] ^ 0x7Fu;
-        reg(0x30 + 4 * op, static_cast<uint32_t>(detune >= 0 ? detune : 4 - detune) << 4 | mul);
-        reg(0x50 + 4 * op, static_cast<uint32_t>(o[3]) << 6 | ar);
-        reg(0x60 + 4 * op, dr);
-        reg(0x70 + 4 * op, sr);
-        reg(0x80 + 4 * op, static_cast<uint32_t>(o[8]) << 4 | rr);
-        reg(0x90 + 4 * op, o[9]);
+        const uint32_t ar  = v13_ ? o[4] ^ 0x1fu : o[4];
+        const uint32_t dr  = v13_ ? o[5] ^ 0x1fu : o[5];
+        const uint32_t sr  = v13_ ? o[6] ^ 0x1fu : o[6];
+        const uint32_t rr  = v13_ ? o[7] ^ 0x0fu : o[7];
+        c.tl[op]           = o[2] ^ 0x7fu;
+        put_reg(sink, index, 0x30 + 4 * op, dt1_field(detune) << 4 | mul);
+        put_reg(sink, index, 0x50 + 4 * op, static_cast<uint32_t>(o[3]) << 6 | ar);
+        put_reg(sink, index, 0x60 + 4 * op, dr);
+        put_reg(sink, index, 0x70 + 4 * op, sr);
+        put_reg(sink, index, 0x80 + 4 * op, static_cast<uint32_t>(o[8]) << 4 | rr);
+        put_reg(sink, index, 0x90 + 4 * op, o[9]);
     }
 }
 
@@ -723,7 +744,7 @@ void Tfe::synth(uint32_t index, const TfmSink& sink) {
     } else {
         const int32_t prev = c.vib_value;
         c.vib_value        = kSine[c.vib_pos / 2] * c.vib_depth / 256;
-        c.vib_pos          = (c.vib_pos + c.vib_speed) & 0x3F;
+        c.vib_pos          = (c.vib_pos + c.vib_speed) & 0x3fu;
         if (prev != c.vib_value) c.tone_change = true;
     }
     if (c.slide_on) {
@@ -763,11 +784,11 @@ void Tfe::set_tone(uint32_t index, const Chan& c, const TfmSink& sink) const {
         const uint32_t total = static_cast<uint32_t>(t) / 32u, frac = static_cast<uint32_t>(t) % 32u;
         const uint32_t h = total % 12u, freq = kFreqs[h] + (kFreqs[h + 1] - kFreqs[h]) * frac / 32u;
         sink.put(chip, static_cast<uint8_t>(hi_reg), static_cast<uint8_t>(total / 12u * 8u + (freq >> 8)));
-        sink.put(chip, static_cast<uint8_t>(lo_reg), static_cast<uint8_t>(freq & 0xFFu));
+        sink.put(chip, static_cast<uint8_t>(lo_reg), static_cast<uint8_t>(freq & 0xffu));
     };
-    write(0xA4 + ch, 0xA0 + ch, note);
+    write(0xa4 + ch, 0xa0 + ch, note);
     if (index != 2 || !special_) return;
-    static constexpr uint8_t kOps[3][2] = {{0xAC, 0xA8}, {0xAE, 0xAA}, {0xAD, 0xA9}};
+    static constexpr uint8_t kOps[3][2] = {{0xac, 0xa8}, {0xae, 0xaa}, {0xad, 0xa9}};
     for (uint32_t op = 1; op < 4; ++op) {
         write(kOps[op - 1][0], kOps[op - 1][1], note + offsets_[op] * 32);
     }
@@ -776,16 +797,16 @@ void Tfe::set_tone(uint32_t index, const Chan& c, const TfmSink& sink) const {
 // Громкость: у несущих операторов TL масштабируется по таблице громкости
 // канала, у прочих - как есть.
 void Tfe::set_level(const Chan& c, uint32_t index, const TfmSink& sink) const {
-    static constexpr uint8_t kMixer[8]   = {0x8, 0x8, 0x8, 0x8, 0xC, 0xE, 0xE, 0xF};
-    static constexpr uint8_t kLevels[32] = {0x00, 0x00, 0x58, 0x5A, 0x5B, 0x5D, 0x5F, 0x60, 0x61, 0x62, 0x64, 0x66, 0x68, 0x6A, 0x6B, 0x6D,
-                                            0x6E, 0x70, 0x71, 0x72, 0x73, 0x74, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F};
+    static constexpr uint8_t kMixer[8]   = {0x8, 0x8, 0x8, 0x8, 0xc, 0xe, 0xe, 0xf};
+    static constexpr uint8_t kLevels[32] = {0x00, 0x00, 0x58, 0x5a, 0x5b, 0x5d, 0x5f, 0x60, 0x61, 0x62, 0x64, 0x66, 0x68, 0x6a, 0x6b, 0x6d,
+                                            0x6e, 0x70, 0x71, 0x72, 0x73, 0x74, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f};
     if (c.algorithm == kNoValue) return;
     const uint32_t mix   = kMixer[c.algorithm & 7u];
     const uint32_t v     = static_cast<uint32_t>(c.volume) / 8u;
     const uint32_t level = kLevels[v < 32 ? v : 31];
     for (uint32_t op = 0; op < 4; ++op) {
         const uint32_t tl  = c.tl[op];
-        const uint32_t out = (mix & (1u << op)) != 0 ? 0x7Fu - (0x7Fu - tl) * level / 127u : tl;
+        const uint32_t out = (mix & (1u << op)) != 0 ? 0x7fu - (0x7fu - tl) * level / 127u : tl;
         sink.put(index / 3u, static_cast<uint8_t>(0x40 + 4 * op + index % 3u), static_cast<uint8_t>(out));
     }
 }
@@ -798,7 +819,7 @@ void Tfe::text(bool author, char* out, uint32_t cap) const {
     const uint8_t* p = head_ + layout(v13_).author + (author ? 0u : 64u);
     uint32_t n       = 0;
     for (uint32_t i = 0; i < 64 && p[i] != 0 && n + 1 < cap; ++i) {
-        out[n++] = p[i] < 0x20 || p[i] >= 0x7F ? ' ' : static_cast<char>(p[i]);
+        out[n++] = p[i] < 0x20 || p[i] >= 0x7f ? ' ' : static_cast<char>(p[i]);
     }
     while (n != 0 && out[n - 1] == ' ') {
         --n;

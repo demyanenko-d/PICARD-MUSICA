@@ -33,17 +33,13 @@
 #include "machine/events.h"
 #include "machine/gs/gs_bridge.h"
 #include "machine/hal/host_link.h"
-#include "machine/nav/nav.h" // nav_poll
+#include "machine/nav/nav_board.h" // nav_poll
 #include "machine/protocol/track_meta.h"
 #include "machine/session/session_internal.h"
 #include "machine/session/session_watch.h"
 #include "machine/session/stream_load.h"
 
 namespace machine {
-
-std::atomic<uint32_t> g_core1_loops{0};
-std::atomic<Core1Step> g_core1_step{Core1Step::GsPoll};
-std::atomic<Core1Phase> g_core1_phase{Core1Phase::Loop};
 
 namespace {
 
@@ -60,6 +56,16 @@ constexpr uint32_t kHostGoneUs = 200000;
 constexpr uint32_t kEngineLoadIntervalUs = 400000;
 
 constexpr uint16_t kEvictLogStep = 64;
+
+// Целый корень с округлением вверх, перебором: до sqrt(v) итераций.
+constexpr uint32_t sqrt_ceil(uint32_t v) {
+    uint32_t r = 0;
+    while ((r + 1u) * (r + 1u) <= v) {
+        ++r;
+    }
+    return r * r < v ? r + 1u : r;
+}
+static_assert(sqrt_ceil(0) == 0 && sqrt_ceil(1) == 1 && sqrt_ceil(2) == 2 && sqrt_ceil(16) == 4 && sqrt_ceil(17) == 5, "rounds up");
 
 uint8_t clamp_u8(uint32_t v, uint32_t hi) {
     return static_cast<uint8_t>(v > hi ? hi : v);
@@ -87,13 +93,17 @@ constexpr uint32_t kSleepMaxUs = 1000;
 // до 810 записей - полный круг около 4 с, а упреждение у .mid 10 с.
 constexpr uint32_t kRescanIntervalUs = 20000;
 
+// Байт громкости хоста цепочка звука разбирает своими масками.
+static_assert(protocol::kVolumeStepMask == player::state::kUserVolumeStepMask && protocol::kVolumeAutoBit == player::state::kUserVolumeAutoBit,
+              "the volume byte of the host is what the audio chain decodes");
+
 // VU и спектр, посчитанные другим ядром, - в кадры телеметрии; уходят те, что
 // изменились и заказаны хостом.
 void publish_meters(SessionOrchestrator& orch) {
     const uint32_t vu = player::state::g_vu.load(std::memory_order_relaxed);
     orch.protocol.set_vu(static_cast<uint8_t>(vu), static_cast<uint8_t>(vu >> 8));
-    uint8_t bands[16];
-    for (uint32_t w = 0; w < 4; ++w) {
+    uint8_t bands[player::state::kSpectrumWords * 4u];
+    for (uint32_t w = 0; w < player::state::kSpectrumWords; ++w) {
         const uint32_t v = player::state::g_spectrum[w].load(std::memory_order_relaxed);
         for (uint32_t b = 0; b < 4; ++b) {
             bands[4 * w + b] = static_cast<uint8_t>(v >> (8 * b));
@@ -105,9 +115,9 @@ void publish_meters(SessionOrchestrator& orch) {
 // Позиция хосту раз в секунду. Зовётся и из цикла сеанса, и из ожидания
 // данных на шаге догрузки: сэмпл грузится окнами подряд, иногда секундами,
 // без этого часы хоста перескакивают секунду.
-void pump_position(SessionOrchestrator& orch, uint32_t now) {
+void send_position_if_due(SessionOrchestrator& orch, uint32_t now) {
     if (now - orch.last_position_us < kPositionIntervalUs) return;
-    if (orch.track.mp3 != nullptr || orch.track.vgm_loading != nullptr) publish_stream_buffer(orch);
+    if (orch.track.needs_feed()) publish_stream_buffer(orch);
     const MinSec t = to_min_sec(player::state::g_playback_frames.load(std::memory_order_relaxed));
     // Перемотка вперёд есть у всего, что играет из файла; у живого MIDI её
     // нет - строки приходят из потока, отматывать нечего.
@@ -126,8 +136,7 @@ void pump_position(SessionOrchestrator& orch, uint32_t now) {
 // шага задержки. Зовётся и из цикла сеанса, и из ожидания данных: догрузка
 // сэмпла идёт окнами подряд, иногда секундами. В SRAM: проверка идёт на
 // каждом обороте цикла Core1.
-SOUNDSINTH_HOT_PATH_ATTR("pump_meters")
-void pump_meters(SessionOrchestrator& orch) {
+void SOUNDSINTH_HOT_PATH(send_meters_if_updated)(SessionOrchestrator& orch) {
     const uint32_t seq = player::state::g_meter_seq.load(std::memory_order_acquire);
     if (seq == orch.meter_seq || !player::state::g_meter_wanted.load(std::memory_order_relaxed)) return;
     orch.meter_seq = seq;
@@ -162,8 +171,7 @@ void SOUNDSINTH_HOT_PATH(serve_bus_and_card_while_usb_waits)(void* user) {
     devices::sd::sd_spi_task();
 }
 
-SOUNDSINTH_HOT_PATH_ATTR("so_on_session_start")
-void on_session_start(void* user, uint32_t, uint32_t file_length, uint8_t telemetry, uint8_t load_order) {
+void SOUNDSINTH_HOT_PATH(on_session_start)(void* user, uint32_t, uint32_t file_length, uint8_t telemetry, uint8_t load_order) {
     auto* self                = static_cast<SessionOrchestrator*>(user);
     self->pending_file_length = file_length;
     self->telemetry           = telemetry;
@@ -173,8 +181,7 @@ void on_session_start(void* user, uint32_t, uint32_t file_length, uint8_t teleme
     self->session_pending = true;
 }
 
-SOUNDSINTH_HOT_PATH_ATTR("so_on_reset")
-void on_reset(void* user) {
+void SOUNDSINTH_HOT_PATH(on_reset)(void* user) {
     auto* self          = static_cast<SessionOrchestrator*>(user);
     self->reset_by_host = true;
     self->playing       = false;
@@ -182,7 +189,7 @@ void on_reset(void* user) {
     // начинать. START после RESET взведёт её снова - колбэки идут по порядку
     // кадров.
     self->session_pending = false;
-    if (self->current_bus_source) self->current_bus_source->on_reset();
+    if (self->current_bus_source != nullptr) self->current_bus_source->on_reset();
     // Хост от трека ушёл. Безусловно, даже без следующей сессии (ESC тоже
     // глушит звук).
     player::state::forget_built_track();
@@ -273,11 +280,7 @@ void update_engine_load(SessionOrchestrator& orch, EngineLoadWatch& w, uint32_t 
     // всплеск, а обычное среднее его почти не замечает. Корень целочисленный,
     // перебором: до SOUNDSINTH_MAX_VOICES итераций за период.
     const uint32_t mean_sq = (d_ticks > 0) ? (d_sq / d_ticks) : 0u;
-    uint32_t typical       = 0;
-    while ((typical + 1u) * (typical + 1u) <= mean_sq) {
-        ++typical; // floor(sqrt)
-    }
-    if (typical * typical < mean_sq) ++typical; // -> ceil
+    const uint32_t typical = sqrt_ceil(mean_sq);
 
     // Уровень сброса голосов считает Core0 (видит бюджет), здесь только
     // пересылка.
@@ -380,9 +383,9 @@ void SOUNDSINTH_HOT_PATH(serve_and_wait)(void* user) {
     platform::usb_host_task_in_wait();
     devices::zcontroller::zcontroller_tick();
     auto& orch = *static_cast<SessionOrchestrator*>(user);
-    pump_meters(orch);
+    send_meters_if_updated(orch);
     // После START хосту уходит Loading нового трека, а не Playing прошлого.
-    if (orch.background_load && !orch.session_pending) pump_position(orch, platform::mono_us());
+    if (orch.background_load && !orch.session_pending) send_position_if_due(orch, platform::mono_us());
 }
 
 void session_set_config_mode(ConfigModeServe serve) {
@@ -406,6 +409,60 @@ protocol::HostProtocol::Callbacks session_orchestrator_callbacks(SessionOrchestr
 // Шина и протокол целиком на Core1: обработчики шины и этот цикл на одном
 // ядре, гонок по HostProtocol нет (он не потокобезопасен). По времени этот
 // цикл не критичен: защёлкивающая часть обмена сделана в ISR и PIO.
+namespace {
+
+// Память трека просят плеер GS (#30) и живой режим: план и фоновая
+// догрузка прошлого трека закрываются до передачи. Встроено в виток.
+SOUNDSINTH_ALWAYS_INLINE void hand_over_track_memory(SessionOrchestrator& orch) {
+    // Плеер GS начал загрузку модуля: план и фоновая догрузка прошлого
+    // трека закрываются, иначе они вытесняли бы и грузили по чужому плану
+    // поверх модуля.
+    if ((orch.playing || orch.track.plan.plan_count != 0) && gs::bridge_track_memory_requested()) {
+        drop_track(orch, "the GS player (#30)");
+    }
+    // Живой режим просит память трека, в которую пишет фоновая догрузка: сеанс
+    // закрыть до разрешения, иначе список свободных страниц пересоберут посреди записи.
+    if (player::live::track_memory_requested()) {
+        if (orch.playing) drop_track(orch, "live MIDI");
+        gs::bridge_track_memory_taken();
+        player::live::track_memory_grant();
+    }
+    // Живой режим снял файловый трек: Ended сразу, пока кадры сравнимы с длиной
+    // файла. После выхода g_playback_frames - от живого движка, конец не наступит
+    // или придёт с чужим временем.
+    if (orch.playing && player::live::session_active()) {
+        if (!orch.track.ended_notified) notify_ended(orch, player::state::g_playback_frames.load(std::memory_order_relaxed), false);
+        orch.playing                        = false;
+        orch.track.load_result.total_frames = 0;
+    }
+}
+
+// Трек играет: конец (Ended один раз) или позиция хосту, нагрузка и
+// индикаторы. Встроено в виток.
+SOUNDSINTH_ALWAYS_INLINE void serve_track_end(SessionOrchestrator& orch, EngineLoadWatch& load_watch, uint32_t now) {
+    // Ended один раз - по g_song_ended или длительности: иначе трек идёт по кругу
+    // и плагин не уходит дальше. В живом режиме конца нет: длина - от снятого
+    // файла, а признак конца глушил бы сеанс до следующего трека.
+    const uint32_t played = player::state::g_playback_frames.load(std::memory_order_relaxed);
+    const bool song_ended = player::state::g_song_ended.load(std::memory_order_relaxed);
+    const bool finished =
+        !player::live::session_active() && (song_ended || (orch.track.load_result.total_frames > 0 && played >= orch.track.load_result.total_frames));
+    if (finished) {
+        // Сначала заглушить выход, потом сообщить: секвенсор уже ушёл на
+        // restart_position и играет трек второй раз, начало слышно поверх
+        // затихающего конца, пока хост не закроется.
+        player::state::mark_playback_finished();
+        if (!orch.track.ended_notified) notify_ended(orch, played, song_ended);
+    } else {
+        send_position_if_due(orch, now);
+    }
+
+    update_engine_load(orch, load_watch, now);
+    send_meters_if_updated(orch);
+}
+
+} // namespace
+
 void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
     player::state::g_bank.serve = &serve_without_wait;
     // Флеш-банк читает живой MIDI: сэмпл - до 16.8 мс одним чтением, без
@@ -447,46 +504,26 @@ void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
             stop_music(orch, g != gs_resets_seen);
             gs_resets_seen = g;
         }
-        // Плеер GS начал загрузку модуля: план и фоновая догрузка прошлого
-        // трека закрываются, иначе они вытесняли бы и грузили по чужому плану
-        // поверх модуля.
-        if ((orch.playing || orch.track.plan.plan_count != 0) && gs::bridge_wants_track_memory()) {
-            drop_track(orch, "the GS player (#30)");
-        }
-        // Живой режим просит память трека, в которую пишет фоновая догрузка: сеанс
-        // закрыть до разрешения, иначе список свободных страниц пересоберут посреди записи.
-        if (player::live::wants_track_memory()) {
-            if (orch.playing) drop_track(orch, "live MIDI");
-            gs::bridge_track_memory_taken();
-            player::live::grant_track_memory();
-        }
-        // Живой режим снял файловый трек: Ended сразу, пока кадры сравнимы с длиной
-        // файла. После выхода g_playback_frames - от живого движка, конец не наступит
-        // или придёт с чужим временем.
-        if (orch.playing && player::live::session_active()) {
-            if (!orch.track.ended_notified) notify_ended(orch, player::state::g_playback_frames.load(std::memory_order_relaxed), false);
-            orch.playing                        = false;
-            orch.track.load_result.total_frames = 0;
-        }
+        hand_over_track_memory(orch);
         // Эмуляция GS: разобрать накопленный модуль. Здесь, а не в прерывании:
         // снос прежнего движка - десятки миллисекунд, разбор - единицы.
         count_core1_loop();
         g_core1_phase.store(Core1Phase::Loop, std::memory_order_relaxed);
-        g_core1_step.store(Core1Step::GsPoll, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::GsPoll);
         gs::bridge_poll();
         const uint32_t now = platform::mono_us();
-        g_core1_step.store(Core1Step::Watch, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::Watch);
         watch_core0(now);
         watch_playback(orch, now);
-        g_core1_step.store(Core1Step::HostService, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::HostService);
         hal::host_service();
         // Пока не вызвано, хост на чтении сектора ждёт, поэтому - в самом частом
         // месте цикла. Во всех сборках: карту читает и DivMMC.
-        g_core1_step.store(Core1Step::SdTask, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::SdTask);
         devices::sd::sd_spi_task();
         // Виток USB-хоста: другого планировщика на этом ядре нет. Стек
         // разбирает уже принятое и возвращается; на ПК это пустышка.
-        g_core1_step.store(Core1Step::UsbTask, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::UsbTask);
         platform::usb_host_task();
         // После витка USB: флешка встаёт в нём, и порт 0x77 узнаёт о ней
         // тем же витком.
@@ -499,27 +536,7 @@ void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
         devices::bdi::bdi_poll();
         nav::nav_poll();
 
-        if (orch.playing && !orch.session_pending) {
-            // Ended один раз - по g_song_ended или длительности: иначе трек идёт по кругу
-            // и плагин не уходит дальше. В живом режиме конца нет: длина - от снятого
-            // файла, а признак конца глушил бы сеанс до следующего трека.
-            const uint32_t played = player::state::g_playback_frames.load(std::memory_order_relaxed);
-            const bool song_ended = player::state::g_song_ended.load(std::memory_order_relaxed);
-            const bool finished =
-                !player::live::session_active() && (song_ended || (orch.track.load_result.total_frames > 0 && played >= orch.track.load_result.total_frames));
-            if (finished) {
-                // Сначала заглушить выход, потом сообщить: секвенсор уже ушёл на
-                // restart_position и играет трек второй раз, начало слышно поверх
-                // затихающего конца, пока хост не закроется.
-                player::state::mark_playback_finished();
-                if (!orch.track.ended_notified) notify_ended(orch, played, song_ended);
-            } else {
-                pump_position(orch, now);
-            }
-
-            update_engine_load(orch, load_watch, now);
-            pump_meters(orch);
-        }
+        if (orch.playing && !orch.session_pending) serve_track_end(orch, load_watch, now);
 
         if (!orch.session_pending) {
             // Фоновая догрузка - шаг за проход цикла: между шагами шина
@@ -536,21 +553,21 @@ void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
             }
             // Живая подгрузка - перед плановой: её ждёт нота, которая уже
             // выписана в строку, а план грузит впрок.
-            g_core1_step.store(Core1Step::LiveServe, std::memory_order_relaxed);
+            mark_core1_step(Core1Step::LiveServe);
             bool loaded = player::live::serve_requests();
             if (!loaded && orch.playing && (host_here || !from_host)) {
-                g_core1_step.store(Core1Step::PlanLoad, std::memory_order_relaxed);
+                mark_core1_step(Core1Step::PlanLoad);
                 orch.background_load = true;
-                loaded               = orch.track.mp3 != nullptr || orch.track.vgm_loading != nullptr ? stream_feed(orch) : load_next_planned_sample(orch);
+                loaded               = orch.track.needs_feed() ? stream_feed(orch) : load_next_planned_sample(orch);
                 orch.background_load = false;
             }
-            g_core1_step.store(Core1Step::IdleWait, std::memory_order_relaxed);
+            mark_core1_step(Core1Step::IdleWait);
             if (!loaded) hal::idle_wait(kSleepMaxUs);
             continue;
         }
         // Новая сессия: состояние прошлого трека снимает close_session_source,
         // g_song_ended и g_playback_finished - track_load_begin.
-        g_core1_step.store(Core1Step::RunSession, std::memory_order_relaxed);
+        mark_core1_step(Core1Step::RunSession);
         if (run_session(orch)) orch.last_position_us = platform::mono_us();
     }
 }

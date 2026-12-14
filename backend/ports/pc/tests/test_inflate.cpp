@@ -61,9 +61,9 @@ void test_inflate() {
     size_t at    = 0;
     uint32_t out = 0;
     CHECK(gzip_parse(kDynamic, sizeof(kDynamic), at, out));
-    std::vector<uint8_t> buf(out + 16, 0xEE);
+    std::vector<uint8_t> buf(out + 16, 0xee);
     CHECK_EQ(inflate(kDynamic + at, sizeof(kDynamic) - at - 8, buf.data(), out - 1, g_work), size_t{0});
-    CHECK(buf[out - 1] == 0xEE && buf[out] == 0xEE);
+    CHECK(buf[out - 1] == 0xee && buf[out] == 0xee);
     CHECK_EQ(inflate(kDynamic + at, 40, buf.data(), out, g_work), size_t{0});
     CHECK_EQ(inflate(kStored + 10, 10, buf.data(), out, g_work), size_t{0});
     // Блок с постоянными кодами из 10000 литералов 'A' (код 8 разрядов,

@@ -44,11 +44,16 @@ private:
     uint32_t delta_of(uint32_t frq) const;
 
     Channel ch_[kChannels];
-    int32_t fade_l_[kChannels] = {}, fade_r_[kChannels] = {};
-    uint32_t sel_ = 0, main_l_ = 0, main_r_ = 0;
-    uint32_t lfo_frq_ = 0, lfo_ctrl_ = 0;
-    bool wave_crash_ = false, honey_ = false;
-    double resample_ = 0; // вход / частота выхода
+    int32_t fade_l_[kChannels] = {};
+    int32_t fade_r_[kChannels] = {};
+    uint32_t sel_              = 0;
+    uint32_t main_l_           = 0;
+    uint32_t main_r_           = 0;
+    uint32_t lfo_frq_          = 0;
+    uint32_t lfo_ctrl_         = 0;
+    bool wave_crash_           = false;
+    bool honey_                = false;
+    double resample_           = 0; // вход / частота выхода
     // Биты шума, 4 КБ: в объекте (в арене трека), считает init().
     uint8_t noise_[4096] = {};
 };

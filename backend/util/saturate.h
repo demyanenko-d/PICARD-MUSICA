@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Насыщение: значение, ограниченное отрезком или шкалой int16.
+
 #include <cstdint>
 
 #if defined(__ARM_FEATURE_SAT)
 #include <arm_acle.h>
 #endif
 
-namespace soundsinth {
+namespace util {
 
 // v, ограниченное отрезком [lo, hi].
 constexpr int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
@@ -29,4 +31,4 @@ inline int32_t sat_s16(int32_t v) {
 #endif
 }
 
-} // namespace soundsinth
+} // namespace util

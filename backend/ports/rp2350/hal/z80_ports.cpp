@@ -10,7 +10,7 @@
 
 #include "devices/hal/z80_dos.h"
 
-#include "bus.h"
+#include "hostlink/bus.h"
 #include "hw_config.h"
 #include "pentagon.pio.h" // IRQ_DOS
 
@@ -76,7 +76,7 @@ SOUNDSINTH_BDI_CODE("z80_port_dos_route") void devices::hal::z80_port_dos_route(
 
 // С пути шины Beta Disk: в его банках, не во флеше.
 SOUNDSINTH_BDI_CODE("z80_dos_active") bool devices::hal::z80_dos_active() {
-    return (rp2350::hostlink::PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u;
+    return (rp2350::hostlink::kPioDetect->irq & (1u << IRQ_DOS)) != 0u;
 }
 
 // С потока Beta Disk: в его банках, не во флеше.

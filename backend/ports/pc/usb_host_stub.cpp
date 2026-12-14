@@ -9,7 +9,7 @@ void platform::usb_host_task() {}
 
 void platform::usb_host_task_in_wait() {}
 
-void platform::usb_host_set_wait_service(void (*)(void*), void*) {}
+void platform::usb_host_set_wait_service(util::ServiceFn, void*) {}
 
 void platform::usb_host_expect(bool, bool) {}
 

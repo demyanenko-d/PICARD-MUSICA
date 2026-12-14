@@ -47,6 +47,9 @@ for %%F in (crt0 fw_glue img ui6 dots dirsort uifar) do (
 )
 
 echo [3/5] Compiling C...
+REM Frame 0x1B types and format classes from the board header.
+node "%~dp0tools\mkcdefs.js" ..\..\backend\machine\protocol\track_meta.h obj\track_meta.h TRACK
+if errorlevel 1 ( echo FAIL track_meta.h && exit /b 1 )
 sdcc %CFLAGS% -c main.c -o obj\main.rel
 if errorlevel 1 ( echo FAIL main.c && exit /b 1 )
 REM ui.c runs from page 1: code and constants go to area _UIBANK.

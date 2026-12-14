@@ -4,7 +4,6 @@
 #include <cstdint>
 
 #include "core/memory/psram_store.h"
-#include "core/memory/scratch_arena.h"
 
 // Выравнивание выдачи зоны паттернов PSRAM.
 //
@@ -34,17 +33,17 @@ void run_alignment_tests() {
     memory::psram_create(psram);
 
     // База зоны должна быть выровнена сама: смещения считаются от неё.
-    CHECK((reinterpret_cast<uintptr_t>(memory::psram_pattern_ptr(psram, 0)) & 3u) == 0u);
+    CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, 0)) & 3u) == 0u);
 
     // Нечётные размеры - то, что даёт загрузчик MIDI: число слоёв банка,
     // число дорожек, длина файла .mid.
     const uint32_t sizes[] = {1, 2, 3, 5, 7, 13, 49382, 6708, 1, 1, 255};
     uint32_t prev_end      = 0;
     for (uint32_t s : sizes) {
-        const uint32_t off = memory::psram_pattern_alloc(psram, s);
-        CHECK(off != memory::kPatternAllocFailed);
+        const uint32_t off = memory::psram_track_alloc(psram, s);
+        CHECK(off != memory::kPsramAllocFailed);
         CHECK((off & 3u) == 0u);
-        CHECK((reinterpret_cast<uintptr_t>(memory::psram_pattern_ptr(psram, off)) & 3u) == 0u);
+        CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, off)) & 3u) == 0u);
         // Выравнивание не должно приводить к наложению выдач: следующая всегда
         // не раньше конца предыдущей.
         CHECK(off >= prev_end);
@@ -56,7 +55,7 @@ void run_alignment_tests() {
     // Переполнение блока по-прежнему отказ, а не молчаливая выдача за его
     // пределами; выравнивание не должно это сломать.
     const uint32_t huge = psram.track.bytes();
-    CHECK(memory::psram_pattern_alloc(psram, huge) == memory::kPatternAllocFailed);
+    CHECK(memory::psram_track_alloc(psram, huge) == memory::kPsramAllocFailed);
 
     memory::psram_destroy(psram);
 }
@@ -71,15 +70,15 @@ void test_small_store_has_no_free_pages() {
     CHECK_EQ(store.track.pages, 4u);
     CHECK_EQ(memory::psram_free_page_count(store), 0u);
     // Временного нет - первая же просьба о странице усекает блок сама.
-    CHECK(memory::psram_alloc_page(store) != memory::kPageChainEnd);
+    CHECK(memory::psram_take_page(store) != memory::kPageChainEnd);
     CHECK_EQ(store.track.pages, 0u);
     CHECK_EQ(memory::psram_free_page_count(store), 3u);
     // Временное живо - усечения не будет, страниц нет.
     memory::psram_reset_track(store);
-    CHECK(memory::psram_temp_alloc(store, 8u) != memory::kPatternAllocFailed);
-    CHECK_EQ(memory::psram_alloc_page(store), memory::kPageChainEnd);
+    CHECK(memory::psram_temp_alloc(store, 8u) != memory::kPsramAllocFailed);
+    CHECK_EQ(memory::psram_take_page(store), memory::kPageChainEnd);
     // Паттернов нет - заморозка отдаёт сэмплам весь блок.
-    CHECK_EQ(memory::psram_freeze_pattern_zone(store), 4u);
+    CHECK_EQ(memory::psram_freeze_track_data(store), 4u);
     // Потолок - хранилище: хвост чипа под историей журнала.
     memory::psram_set_track_bytes(store, memory::kPsramChipBytes);
     CHECK_EQ(store.track.pages, kStorePages);
@@ -93,11 +92,11 @@ void test_whole_chip_all_pages() {
     static memory::PsramStore store;
     memory::psram_create(store);
     memory::psram_set_track_bytes(store, memory::kPsramChipBytes);
-    CHECK_EQ(memory::psram_freeze_pattern_zone(store), kStorePages);
+    CHECK_EQ(memory::psram_freeze_track_data(store), kStorePages);
     CHECK_EQ(memory::psram_free_list_length(store), kStorePages);
     uint32_t got    = 0;
     bool counter_ok = true;
-    while (memory::psram_alloc_page(store) != memory::kPageChainEnd) {
+    while (memory::psram_take_page(store) != memory::kPageChainEnd) {
         ++got;
         if (got % 1024u == 0 && memory::psram_free_page_count(store) != memory::psram_free_list_length(store)) {
             counter_ok = false;
@@ -115,10 +114,10 @@ void test_double_free_is_flagged() {
     std::printf("test_psram_double_free_is_flagged\n");
     static memory::PsramStore store;
     memory::psram_create(store);
-    (void)memory::psram_freeze_pattern_zone(store); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(store); // паттернов нет: блок трека - сэмплам
     uint16_t first = memory::kPageChainEnd, prev = memory::kPageChainEnd;
     for (int i = 0; i < 10; ++i) {
-        const uint16_t p = memory::psram_alloc_page(store);
+        const uint16_t p = memory::psram_take_page(store);
         if (prev == memory::kPageChainEnd)
             first = p;
         else
@@ -127,41 +126,23 @@ void test_double_free_is_flagged() {
         prev = p;
     }
     memory::psram_free_chain(store, first);
-    CHECK(!store.free_list_broken);
+    CHECK(!memory::psram_free_list_broken(store));
     memory::psram_free_chain(store, first);
-    CHECK(store.free_list_broken);
-    (void)memory::psram_alloc_page(store); // счётчик ниже - флаг держится
-    CHECK(store.free_list_broken);
+    CHECK(memory::psram_free_list_broken(store));
+    (void)memory::psram_take_page(store); // счётчик ниже - флаг держится
+    CHECK(memory::psram_free_list_broken(store));
     memory::psram_reset_track(store);
-    CHECK(!store.free_list_broken);
+    CHECK(!memory::psram_free_list_broken(store));
+    // Отмеченный блок, возвращённый дважды, - тот же отказ, хоть и мимо
+    // цепочек сэмплов.
+    memory::PsramBlock kept  = memory::psram_take_kept(store, 4u * memory::kPsramPageBytes);
+    memory::PsramBlock twice = kept;
+    CHECK(kept.valid());
+    memory::psram_drop_kept(store, kept);
+    CHECK(!memory::psram_free_list_broken(store));
+    memory::psram_drop_kept(store, twice);
+    CHECK(memory::psram_free_list_broken(store));
     memory::psram_destroy(store);
-}
-
-// ScratchArena: выравнивание после нечётного смещения, переполнение -
-// nullptr без сдвига, count * sizeof больше 4 ГБ - отказ, а не заворот;
-// замер растёт только на успехе; массив обнулён.
-void test_scratch_arena() {
-    std::printf("test_scratch_arena\n");
-    alignas(8) uint8_t buf[64];
-    for (uint8_t& b : buf)
-        b = 0xAA;
-    memory::ScratchArena a(buf, sizeof(buf));
-    memory::g_max_scratch_used = 0;
-    CHECK(a.alloc<uint8_t>(3) != nullptr);
-    uint64_t* q = a.alloc<uint64_t>(2);
-    CHECK(q != nullptr);
-    CHECK(reinterpret_cast<uintptr_t>(q) % alignof(uint64_t) == 0);
-    CHECK(reinterpret_cast<uint8_t*>(q) == buf + 8);
-    CHECK(q[0] == 0 && q[1] == 0);
-    CHECK_EQ(a.offset, 24u);
-    CHECK_EQ(memory::g_max_scratch_used, 24u);
-    CHECK(a.alloc<uint32_t>(11) == nullptr);          // 24 + 44 > 64
-    CHECK(a.alloc<uint32_t>(0x40000001u) == nullptr); // 4 ГБ + 4 байта
-    CHECK_EQ(a.offset, 24u);
-    CHECK_EQ(memory::g_max_scratch_used, 24u);
-    CHECK(a.alloc<uint32_t>(10) != nullptr); // ровно до конца
-    CHECK_EQ(a.offset, 64u);
-    CHECK_EQ(memory::g_max_scratch_used, 64u);
 }
 
 // Данные трека растут снизу блока вверх, временное загрузчика - сверху
@@ -178,33 +159,33 @@ void test_temp_allocator_meets_patterns() {
 
     // Временное на 3 страницы: сверху блока, выровнено на 8.
     const uint32_t t = memory::psram_temp_alloc(store, 3u * memory::kPsramPageBytes - 5u);
-    CHECK(t != memory::kPatternAllocFailed);
+    CHECK(t != memory::kPsramAllocFailed);
     CHECK_EQ(t % 8u, 0u);
     CHECK(t >= track - 3u * memory::kPsramPageBytes);
-    CHECK_EQ(memory::psram_alloc_page(store), memory::kPageChainEnd);
+    CHECK_EQ(memory::psram_take_page(store), memory::kPageChainEnd);
 
     // Навстречу до встречи: лишний байт у любой стороны - отказ.
     memory::psram_reset_track(store);
     const uint32_t big = memory::psram_temp_alloc(store, track - 4096u);
-    CHECK(big != memory::kPatternAllocFailed);
-    CHECK(memory::psram_pattern_alloc(store, big) != memory::kPatternAllocFailed); // ровно до границы
-    CHECK_EQ(memory::psram_pattern_alloc(store, 4u), memory::kPatternAllocFailed);
-    CHECK_EQ(memory::psram_temp_alloc(store, 8u), memory::kPatternAllocFailed);
+    CHECK(big != memory::kPsramAllocFailed);
+    CHECK(memory::psram_track_alloc(store, big) != memory::kPsramAllocFailed); // ровно до границы
+    CHECK_EQ(memory::psram_track_alloc(store, 4u), memory::kPsramAllocFailed);
+    CHECK_EQ(memory::psram_temp_alloc(store, 8u), memory::kPsramAllocFailed);
 
     // Заморозка: занятое данными остаётся за блоком, остальное - сэмплам.
     memory::psram_reset_track(store);
-    const uint32_t pat = memory::psram_pattern_alloc(store, 1000u);
+    const uint32_t pat = memory::psram_track_alloc(store, 1000u);
     CHECK_EQ(pat, 0u);
-    CHECK(memory::psram_temp_alloc(store, 2u * memory::kPsramPageBytes) != memory::kPatternAllocFailed);
-    const uint32_t pages = memory::psram_freeze_pattern_zone(store);
+    CHECK(memory::psram_temp_alloc(store, 2u * memory::kPsramPageBytes) != memory::kPsramAllocFailed);
+    const uint32_t pages = memory::psram_freeze_track_data(store);
     CHECK_EQ(store.track.pages, 1u);
     CHECK_EQ(pages, track / memory::kPsramPageBytes - 1u);
     uint32_t got = 0;
-    while (memory::psram_alloc_page(store) != memory::kPageChainEnd)
+    while (memory::psram_take_page(store) != memory::kPageChainEnd)
         ++got;
     CHECK_EQ(got, pages);
     // Смещения внутри блока пережили усечение: данные на месте.
-    CHECK_EQ(memory::psram_pattern_ptr(store, pat), store.base + memory::psram_track_byte_base(store));
+    CHECK_EQ(memory::psram_track_ptr(store, pat), store.base + memory::psram_track_byte_base(store));
     memory::psram_destroy(store);
 }
 
@@ -212,7 +193,6 @@ void test_temp_allocator_meets_patterns() {
 
 void run_psram_pattern_alloc_tests() {
     test_temp_allocator_meets_patterns();
-    test_scratch_arena();
     test_double_free_is_flagged();
     run_alignment_tests();
     test_small_store_has_no_free_pages();

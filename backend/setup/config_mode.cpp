@@ -6,9 +6,8 @@
 #include "platform/config_flash.h"
 #include "platform/log.h"
 
-#include "player/config/config_store.h"
-
 #include "player/config/config_service.h"
+#include "player/config/config_store.h"
 #include "player/config/rom_areas.h"
 #include "player/state/track.h"
 
@@ -19,7 +18,7 @@
 
 namespace setup {
 
-using namespace tools;
+using tools::tools_serve;
 
 namespace {
 
@@ -35,14 +34,14 @@ SOUNDSINTH_NOINLINE void reboot_from_configurator(machine::protocol::ConfigExit 
     // Машину в сброс: после перезагрузки платы шины для неё нет.
     machine::hal::host_hold_for_reboot();
     uint8_t* const page = platform::config_rom_page();
-    if (exit == machine::protocol::ConfigExit::Save && page != nullptr && platform::config_rom_page_bytes() >= player::config::kPageBytes) {
+    if (exit == machine::protocol::ConfigExit::Save && page != nullptr && platform::config_rom_page_bytes() >= player::config::kStoreBlockBytes) {
         // Блок собирается в странице конфигуратора: машина в сбросе и её
         // уже не читает.
         const player::config::NextWrite next = player::config::store_next(platform::config_flash_view(0), platform::config_flash_view(1));
         uint32_t pad_bytes                   = 0;
-        const uint8_t* const pads            = player::config::pads_to_save(&pad_bytes);
-        player::config::page_build(page, player::config::settings(), next.counter, pads, pad_bytes);
-        platform::boot_reboot_saving(req, static_cast<uint32_t>(next.slot), page, player::config::kPageBytes);
+        const uint8_t* const pads            = player::config::pads_to_save(pad_bytes);
+        player::config::block_build(page, player::config::settings(), next.counter, pads, pad_bytes);
+        platform::boot_reboot_saving(req, next.slot, page, player::config::kStoreBlockBytes);
     }
     platform::boot_reboot(req);
 }

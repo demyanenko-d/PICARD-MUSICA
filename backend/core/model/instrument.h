@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Инструмент и описание сэмпла: кодировка в PSRAM, петли, keymap, NNA.
+
 #include <cstdint>
+
+#include "util/saturate.h"
 
 #include "core/model/envelope.h"
 
@@ -163,10 +167,15 @@ inline constexpr bool sample_is_resident(const SampleDescriptor& sd) {
     return sd.length_samples > 0 && sd.channels == 1 && !sd.unsupported_codec && sd.encoding != SampleEncoding::S3mAdpcm4;
 }
 
+// Длина петли в отсчётах (развёрнутой - вместе с разворотом).
+inline constexpr uint32_t loop_length(const SampleDescriptor& sd) {
+    return sd.loop_end - sd.loop_start;
+}
+
 // Конец петли до разворота. Смещения Oxx приходят в отсчётах файла, и
 // выход за конец петли считается по нему.
 inline constexpr uint32_t loop_end_before_unroll(const SampleDescriptor& sd) {
-    const uint32_t unrolled = sd.loop_end - sd.loop_start;
+    const uint32_t unrolled = loop_length(sd);
     if (sd.loop_unroll == LoopUnroll::Xm) return sd.loop_start + unrolled / 2u;
     if (sd.loop_unroll == LoopUnroll::It) return sd.loop_start + (unrolled + 1u) / 2u;
     return sd.loop_end;
@@ -185,7 +194,7 @@ inline constexpr uint8_t kNoteMax = 127;
 // Отдельное значение, а не 0: ноль - законный индекс первого сэмпла песни,
 // иначе неразмеченная нота играла бы его. Реакция на эти два случая у
 // форматов разная (kQuirkCutOnUnmappedNote, kQuirkCutOnEmptySample).
-inline constexpr uint16_t kNoSample = 0xffff;
+inline constexpr uint16_t kNoSample = 0xffffu;
 
 // Нота -> сэмпл для XM, IT и .mid (у MOD/S3M keymap нет); sample_index - в
 // Song::samples. Диапазоны [start_note, следующий start_note), а не массив
@@ -205,7 +214,7 @@ struct KeymapRange {
 static_assert(sizeof(KeymapRange) == 4, "KeymapRange must pack without padding - see the comment above");
 
 // Бит start_note: целевая нота постоянна и лежит в note_offset (0..119).
-inline constexpr uint8_t kKeymapFixedNote = 0x80;
+inline constexpr uint8_t kKeymapFixedNote = 0x80u;
 
 inline uint8_t keymap_range_start(const KeymapRange& r) {
     return static_cast<uint8_t>(r.start_note & ~kKeymapFixedNote);
@@ -218,10 +227,7 @@ inline uint8_t apply_relative_note(uint8_t note, int8_t relative_note) {
     // не упираются в шкалу трекеров. Ограничение 119 остаётся там, где
     // смещение есть: это XM и IT, у них выше 119 нот не бывает.
     if (relative_note == 0) return note;
-    int32_t n = static_cast<int32_t>(note) + relative_note;
-    if (n < 0) n = 0;
-    if (n > kNoteMapSize - 1) n = kNoteMapSize - 1;
-    return static_cast<uint8_t>(n);
+    return static_cast<uint8_t>(util::clamp_i32(static_cast<int32_t>(note) + relative_note, 0, kNoteMapSize - 1));
 }
 
 // Целевая нота клавиши note в диапазоне r.

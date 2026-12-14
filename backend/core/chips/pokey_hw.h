@@ -20,6 +20,8 @@
 
 #include <cstdint>
 
+#include "core/chips/pokey_regs.h"
+
 namespace soundsinth::chips {
 
 class PokeyHw {
@@ -33,26 +35,32 @@ public:
     uint32_t heard() const;
 
 private:
+    static constexpr uint32_t kChannels = kPokeyChannels;
+
     void tick(uint32_t ch);
     void reperiod();
     void relevel();
     bool counts(uint32_t ch) const;
     bool fast(uint32_t ch) const;
 
-    int32_t counter_[4]  = {};
-    uint32_t period_[4]  = {28, 28, 28, 28};
-    uint32_t stopped_[4] = {}; // такт остановки (громкость 0) и счёт на нём
-    int32_t rest_[4]     = {};
-    bool running_[4]     = {};
-    uint8_t out_[4]      = {};
-    uint8_t latch_[2]    = {}; // фильтры каналов 1 и 2
-    uint8_t audf_[4] = {}, audc_[4] = {};
-    uint8_t audctl_ = 0;
-    bool reset_     = false; // SKCTL: сброс
-    uint32_t now_   = 0;     // такт от начала (по модулю 2^32)
+    int32_t counter_[kChannels]  = {};
+    uint32_t period_[kChannels]  = {kClocks64kHz, kClocks64kHz, kClocks64kHz, kClocks64kHz};
+    uint32_t stopped_[kChannels] = {}; // такт остановки (громкость 0) и счёт на нём
+    int32_t rest_[kChannels]     = {};
+    bool running_[kChannels]     = {};
+    uint8_t out_[kChannels]      = {};
+    uint8_t latch_[2]            = {}; // фильтры каналов 1 и 2
+    uint8_t audf_[kChannels]     = {};
+    uint8_t audc_[kChannels]     = {};
+    uint8_t audctl_              = 0;
+    bool reset_                  = false; // SKCTL: сброс
+    uint32_t now_                = 0;     // такт от начала (по модулю 2^32)
     // Шаг полиномов; poly9 - не с нуля: общий счёт ASAP 15 * 31 * 131071
     // по модулю 511 (у чипа начальная фаза случайна).
-    uint32_t p4_ = 0, p5_ = 0, p9_ = 23, p17_ = 0;
+    uint32_t p4_                                   = 0;
+    uint32_t p5_                                   = 0;
+    uint32_t p9_                                   = 23;
+    uint32_t p17_                                  = 0;
     int32_t level_                                 = 0;
     uint8_t p17_bits_[((1u << 17) - 1u + 7u) / 8u] = {};
 };

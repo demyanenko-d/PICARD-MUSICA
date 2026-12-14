@@ -156,7 +156,7 @@ std::vector<Ev> run(M& m, const Step& s, uint64_t t0, uint64_t& t_end) {
     int n       = 0;
     for (long us = 1; us < kMax; us++) {
         m.adv(tc + us);
-        if (s.late != 0 && us == s.late) m.w(0, 0xD0, tc + us);
+        if (s.late != 0 && us == s.late) m.w(0, 0xd0, tc + us);
         const uint8_t sys = m.sys();
         if ((sys & 0x40) != 0 && !drq) {
             ev.push_back(Ev{'D', us, m.reg(3), 0, 0, 0});
@@ -164,7 +164,7 @@ std::vector<Ev> run(M& m, const Step& s, uint64_t t0, uint64_t& t_end) {
         }
         drq = (sys & 0x40) != 0;
         if (s.rd >= 0 && drq_at >= 0 && us == drq_at + s.rd) {
-            if ((s.cmd & 0xE0) == 0xA0 || (s.cmd & 0xF0) == 0xF0) {
+            if ((s.cmd & 0xe0) == 0xa0 || (s.cmd & 0xf0) == 0xf0) {
                 m.w(3, static_cast<uint8_t>(n * 7 + 3), tc + us);
             } else {
                 m.rd(3, tc + us);
@@ -194,41 +194,41 @@ void test_fdc_vs_vg93w() {
     static Fsm f;
     o.init();
     f.init();
-    o.w(4, 0x3C, 0);
-    f.w(4, 0x3C, 0);
-    o.w(0, 0xD0, 200);
-    f.w(0, 0xD0, 200);
+    o.w(4, 0x3c, 0);
+    f.w(4, 0x3c, 0);
+    o.w(0, 0xd0, 200);
+    f.w(0, 0xd0, 200);
     o.rd(0, 400);
     f.rd(0, 400);
     // Format пишет мусор вместо разметки: после него на дорожке 0 заголовков нет.
     const std::vector<Step> steps = {
         {"restore h", {}, 0x08, 0, -1, 0},
         {"seek 5 r0", {{3, 5}}, 0x18, 0, -1, 0},
-        {"seek 2 r3", {{3, 2}}, 0x1B, 300, -1, 0},
-        {"seek 4 V r0", {{3, 4}}, 0x1C, 700, -1, 0},
+        {"seek 2 r3", {{3, 2}}, 0x1b, 300, -1, 0},
+        {"seek 4 V r0", {{3, 4}}, 0x1c, 700, -1, 0},
         {"step-in u", {}, 0x58, 0, -1, 0},
         {"step-out", {}, 0x68, 0, -1, 0},
-        {"restore V", {}, 0x0C, 0, -1, 0},
+        {"restore V", {}, 0x0c, 0, -1, 0},
         {"read 1", {{2, 1}}, 0x80, 3200, 10, 0},
         {"read 1 next rev", {{2, 1}}, 0x80, 6400, 10, 0},
         {"read 9 lost", {{2, 9}}, 0x80, 3200, 40, 0},
         {"read 17 rnf", {{2, 17}}, 0x80, 0, 10, 0},
         {"read 1 E", {{2, 1}}, 0x84, 3200, 10, 0},
         {"read multi 15", {{2, 15}}, 0x90, 3200, 10, 0},
-        {"read addr", {}, 0xC0, 3200, 10, 0},
-        {"read addr a5000", {}, 0xC0, 160000, 10, 0},
-        {"write 3", {{2, 3}}, 0xA0, 3200, 10, 0},
+        {"read addr", {}, 0xc0, 3200, 10, 0},
+        {"read addr a5000", {}, 0xc0, 160000, 10, 0},
+        {"write 3", {{2, 3}}, 0xa0, 3200, 10, 0},
         // Кристалл начинает запись через 22.12 байта после заголовка, автомат -
         // по сетке байтов: записанное поле сдвинуто меньше чем на байт.
         {"read 3 back", {{2, 3}}, 0x80, 3200, 10, 0, 32},
         // Несколько секторов: 15 и 16, на 17 - RNF; второй сектор обязан дойти.
-        {"write multi 15", {{2, 15}}, 0xB0, 3200, 10, 0},
+        {"write multi 15", {{2, 15}}, 0xb0, 3200, 10, 0},
         {"read 16 back", {{2, 16}}, 0x80, 3200, 10, 0, 32},
-        {"write 3 nodata", {{2, 3}}, 0xA0, 3200, -1, 0},
+        {"write 3 nodata", {{2, 3}}, 0xa0, 3200, -1, 0},
         {"seek 1", {{3, 1}}, 0x18, 0, -1, 0},
-        {"side1 read 5 C", {{4, 0x2C}, {2, 5}}, 0x8A, 0, 10, 0},
+        {"side1 read 5 C", {{4, 0x2c}, {2, 5}}, 0x8a, 0, 10, 0},
         {"side1 read 5 C wrong", {{2, 5}}, 0x82, 0, 10, 0},
-        {"side0 back", {{4, 0x3C}, {2, 2}}, 0x80, 0, 10, 0},
+        {"side0 back", {{4, 0x3c}, {2, 2}}, 0x80, 0, 10, 0},
         {"force mid search", {{2, 16}}, 0x80, 0, 10, 3000},
         {"seek 81", {{3, 81}}, 0x18, 0, -1, 0},
         {"read bad data crc 4", {{2, 4}}, 0x80, 0, 10, 0},
@@ -236,10 +236,10 @@ void test_fdc_vs_vg93w() {
         {"read bad id 6", {{2, 6}}, 0x80, 0, 10, 0},
         {"read deleted 14", {{2, 14}}, 0x80, 0, 10, 0},
         {"verify 82", {}, 0x14, 0, -1, 0},
-        {"step-in V no track", {}, 0x4C, 0, -1, 0},
+        {"step-in V no track", {}, 0x4c, 0, -1, 0},
         {"restore", {}, 0x08, 0, -1, 0},
-        {"format", {}, 0xF0, 3200, 10, 0},
-        {"read addr after format", {}, 0xC0, 3200, 10, 0},
+        {"format", {}, 0xf0, 3200, 10, 0},
+        {"read addr after format", {}, 0xc0, 3200, 10, 0},
         {"seek 0 again", {{3, 0}}, 0x18, 0, -1, 0},
     };
     uint64_t t0 = 1000000;
@@ -252,7 +252,7 @@ void test_fdc_vs_vg93w() {
         bool same      = eo.size() == ef.size();
         // DATA при DRQ записи - последний байт, собранный при поиске: Z80 его
         // не читает, автомат его не ведёт.
-        const bool data_matters = (s.cmd & 0xE0) != 0xA0 && (s.cmd & 0xF0) != 0xF0;
+        const bool data_matters = (s.cmd & 0xe0) != 0xa0 && (s.cmd & 0xf0) != 0xf0;
         for (size_t i = 0; same && i < eo.size(); i++) {
             const Ev& a = eo[i];
             const Ev& b = ef[i];
@@ -302,8 +302,8 @@ void test_fdc_head_limit() {
             f.write(r, v, 2 * us);
         };
         // Дисковод выбирает HLD: команды - с загрузкой головки.
-        w(4, 0x3C, 0);
-        w(0, 0xD0, 200);
+        w(4, 0x3c, 0);
+        w(0, 0xd0, 200);
         w(0, 0x08, 1000); // Restore
         w(3, 120, 500000);
         w(0, 0x18, 500100); // Seek на 120-й
@@ -323,8 +323,8 @@ void test_fdc_swap_mid_read() {
     f.init();
     std::memcpy(other.t, g_disk, sizeof g_disk);
     f.f.insert(1, &other, 0);
-    f.w(4, 0x3C, 0);
-    f.w(0, 0xD0, 200);
+    f.w(4, 0x3c, 0);
+    f.w(0, 0xd0, 200);
     f.w(0, 0x08, 1000); // Restore
     f.w(2, 1, 500000);
     f.w(0, 0x80, 500100); // Read Sector 1

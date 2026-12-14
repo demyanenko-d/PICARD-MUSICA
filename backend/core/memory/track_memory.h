@@ -56,6 +56,11 @@ inline constexpr uint32_t kDurationPassBytes = 8192 + 1024;
 // их шины (по кадру буфера на int32). Размер держит static_assert у движка.
 inline constexpr uint32_t kPlayScratchBytes = 12620 + 2060 + 2 * 1024;
 
+// Проигрыватели модулей чиптюна (Modules), пока модуль переводится в
+// журнал VGM: 31200 байт на плате. Размер держит static_assert у загрузки.
+inline constexpr uint32_t kAyModuleScratchBytes = 31200;
+static_assert(kAyModuleScratchBytes <= kResidentMetadataBytes, "the module players fit the metadata pool");
+
 // Метаданные самого тяжёлого .mid библиотеки.
 inline constexpr uint32_t kHeaviestMetadataBytes = 71828;
 static_assert(kResidentMetadataBytes >= kHeaviestMetadataBytes + kPlayScratchBytes,
@@ -79,6 +84,7 @@ enum class Scratch : uint8_t {
 };
 
 // Своей памяти у временных буферов нет: своя стоила бы 30 КБ SRAM постоянно.
+inline constexpr size_t kScratchAlign = 8; // начало временного буфера
 struct TrackScratch {
     Arena* arena   = nullptr;
     Scratch tenant = Scratch::None;
@@ -95,7 +101,7 @@ inline uint8_t* scratch_take(TrackScratch& s, Scratch who, uint32_t bytes) {
     // (capacity 0) она завернулась бы в огромное смещение.
     if (s.arena == nullptr || s.arena->base == nullptr || s.arena->capacity < bytes) return nullptr;
     Arena& a         = *s.arena;
-    const size_t top = (a.capacity - bytes) & ~static_cast<size_t>(7); // буферы выровнены на 8
+    const size_t top = (a.capacity - bytes) & ~(kScratchAlign - 1);
     if (top < a.offset) return nullptr;
     a.floor  = top;
     s.tenant = who;
@@ -112,17 +118,19 @@ inline uint8_t* scratch_take(TrackScratch& s, Scratch who, uint32_t bytes) {
 // nullptr - свободного нет вовсе.
 inline uint8_t* scratch_take_upto(TrackScratch& s, Scratch who, uint32_t want, uint32_t& got) {
     got = 0;
-    if (s.arena == nullptr || s.arena->base == nullptr) return nullptr;
-    const size_t free_bytes = (s.arena->capacity - s.arena->offset) & ~static_cast<size_t>(7);
-    if (s.arena->capacity <= s.arena->offset || free_bytes == 0) return nullptr;
-    got = static_cast<uint32_t>(free_bytes < want ? free_bytes : want);
-    return scratch_take(s, who, got);
+    // Пул и место проверяет scratch_take; здесь - только до вычитания.
+    if (s.arena == nullptr || s.arena->capacity <= s.arena->offset) return nullptr;
+    const size_t free_bytes = (s.arena->capacity - s.arena->offset) & ~(kScratchAlign - 1);
+    if (free_bytes == 0) return nullptr;
+    got              = static_cast<uint32_t>(free_bytes < want ? free_bytes : want);
+    uint8_t* const p = scratch_take(s, who, got);
+    if (p == nullptr) got = 0;
+    return p;
 }
 
 // Освободить временный буфер: место возвращается арене. Зовут конец загрузки и снос движка.
-inline void scratch_leave(TrackScratch& s, Scratch who) {
+inline void scratch_leave(TrackScratch& s, [[maybe_unused]] Scratch who) {
     assert(s.tenant == who && "the wrong tenant is moving out");
-    (void)who;
     s.arena->floor = s.arena->capacity;
     s.tenant       = Scratch::None;
 }
@@ -142,8 +150,8 @@ struct TrackMemory {
     // времени - в Scratch.
     TrackScratch scratch;
 
-    // Временные массивы переменного размера на время разбора заголовков
-    // (ScratchArena), затем план догрузки. kLoaderScratchBytes, постоянный
+    // Буферы постоянного размера на время разбора заголовков IT
+    // (ItLoaderScratch), затем план догрузки. kLoaderScratchBytes, постоянный
     // блок PSRAM от track_memory_create: читает и пишет только Core1.
     // Без инициализатора: с ним объект целиком (20 КБ, отметки PSRAM
     // ненулевые) уходит из .bss в .data.
@@ -167,7 +175,7 @@ void track_memory_destroy(TrackMemory& mem);
 void track_memory_reset_for_new_track(TrackMemory& mem);
 // Отдать верх пула окну сменного кода и загрузить в него код; до сброса на
 // новый трек. false - арена уже доросла до окна.
-bool track_hot_code(TrackMemory& mem, platform::HotCode which);
+bool track_memory_hot_code(TrackMemory& mem, platform::HotCode which);
 
 // Отладочная заливка перед сбросом: арена словами 0xDEADBEEF, PSRAM - как
 // psram_poison_track.

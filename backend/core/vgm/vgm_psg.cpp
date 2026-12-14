@@ -6,7 +6,7 @@
 
 namespace soundsinth::vgm {
 
-void Sn::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t, uint8_t) {
+void Sn76489Unit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t /*b*/, uint8_t /*d*/) {
     chip.run_to(chip.units_at(at));
     if (cmd != spec.cmd) {
         chip.write_stereo(a);
@@ -15,7 +15,7 @@ void Sn::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t, uint8_t) {
     }
 }
 
-void Sn::end(uint32_t n) {
+void Sn76489Unit::end(uint32_t n) {
     int16_t* out[SnChip::kChannels];
     rows(out, sc->psg.out, SnChip::kChannels);
     if (!chip.end(out)) return;
@@ -30,11 +30,11 @@ void Sn::end(uint32_t n) {
     }
 }
 
-void Ay::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Ay8910Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     if ((a & 0x7fu) < AyChip::kRegs) ay_write(chip, at, a & 0x0fu, b);
 }
 
-void Ay::end(uint32_t n) {
+void Ay8910Unit::end(uint32_t n) {
     if (spec.layout >= kAyMono) {
         ay_end(chip, *this, gain, n);
         return;
@@ -53,13 +53,13 @@ void Ay::end(uint32_t n) {
     }
 }
 
-void Saa::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Saa1099Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     chip.run_to(chip.units_at(at));
     chip.write_address(a & 0x7fu);
     chip.write_data(b);
 }
 
-void Saa::end(uint32_t n) {
+void Saa1099Unit::end(uint32_t n) {
     int16_t* out[SaaChip::kOutputs];
     rows(out, sc->psg.out, SaaChip::kOutputs);
     if (!chip.end(out)) return;
@@ -74,40 +74,39 @@ void Saa::end(uint32_t n) {
     }
 }
 
-Scc::Scc(const Unit& u, const Blocks&) : Unit(u) {
+SccUnit::SccUnit(const Unit& u, const Blocks&) : Unit(u) {
     chip.reset();
     set_span(*this, 16);
 }
 
-void Scc::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t d) {
+void SccUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) {
     run_to(*this, at);
     chip.write(a & 0x7fu, b, d);
 }
 
-void Scc::run(int32_t* l, int32_t* r, uint32_t n) {
+void SccUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     box1_run(*this, box, [](void* c, int16_t* o, uint32_t k) { static_cast<SccChip*>(c)->generate(o, k); }, &chip, l, r, n);
 }
 
-void Beep::write(uint32_t at, uint8_t, uint8_t a, uint8_t, uint8_t) {
+void BeeperUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t /*b*/, uint8_t /*d*/) {
     const int32_t y = (a & 0x80u) != 0 ? kLevel : 0;
     if (y == level) return;
-    soundsinth::chips::blep_add(row, at, a & 0x1fu, y - level);
+    chips::blep_add(row, at, a & chips::kBlepPhaseMask, y - level);
     level = y;
     if (++toggles >= kLive) live = true;
 }
 
-void Beep::end(uint32_t n) {
+void BeeperUnit::end(uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         acc             += row[i];
         const int32_t v  = acc * gain;
         mix_l[i]        += v;
         mix_r[i]        += v;
     }
-    std::memmove(row, row + n, soundsinth::chips::kBlepTaps * sizeof(int32_t));
-    std::memset(row + soundsinth::chips::kBlepTaps, 0, n * sizeof(int32_t));
+    chips::blep_shift(row, n);
 }
 
-void SteDma::long_cmd(uint32_t at, const uint8_t* p) {
+void SteDmaUnit::long_cmd(uint32_t at, const uint8_t* p) {
     if ((p[1] & 0x80u) != 0) {
         // LMC1992 с отсчёта at: 10^(-дБ/20); лишние смены за батч - в последнюю.
         Lmc& c = lmc[lmc_n < kLmcMax ? lmc_n++ : kLmcMax - 1u];
@@ -122,13 +121,13 @@ void SteDma::long_cmd(uint32_t at, const uint8_t* p) {
     for (uint32_t i = 0; i < 2; i++) {
         const int32_t y = static_cast<int8_t>(p[2 + i]) * kStep;
         if (y == level[i]) continue;
-        soundsinth::chips::blep_add(row[i], at, p[1] & 0x1fu, y - level[i]);
+        chips::blep_add(row[i], at, p[1] & chips::kBlepPhaseMask, y - level[i]);
         level[i] = y;
     }
 }
 
 // Отсчёты from..to: DMA в сумму, затем LMC1992 на всю сумму.
-void SteDma::mix(uint32_t from, uint32_t to) {
+void SteDmaUnit::mix(uint32_t from, uint32_t to) {
     if (g[0] == kUnity && g[1] == kUnity && psg) {
         for (uint32_t i = from; i < to; i++) {
             acc[0]   += row[0][i];
@@ -148,7 +147,7 @@ void SteDma::mix(uint32_t from, uint32_t to) {
     }
 }
 
-void SteDma::end(uint32_t n) {
+void SteDmaUnit::end(uint32_t n) {
     uint32_t from = 0;
     for (uint32_t k = 0; k < lmc_n; k++) {
         const uint32_t to = lmc[k].at < n ? lmc[k].at : n;
@@ -161,8 +160,7 @@ void SteDma::end(uint32_t n) {
     lmc_n = 0;
     mix(from, n);
     for (auto& r : row) {
-        std::memmove(r, r + n, soundsinth::chips::kBlepTaps * sizeof(int32_t));
-        std::memset(r + soundsinth::chips::kBlepTaps, 0, n * sizeof(int32_t));
+        chips::blep_shift(r, n);
     }
 }
 

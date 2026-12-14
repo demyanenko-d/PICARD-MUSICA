@@ -3,15 +3,13 @@
 
 #include <cstring>
 
+#include "util/le_bytes.h"
+
 namespace util {
 
 namespace {
 
 constexpr uint32_t kMinMatch = 4;
-
-uint32_t read32(const uint8_t* p) {
-    return p[0] | (uint32_t{p[1]} << 8) | (uint32_t{p[2]} << 16) | (uint32_t{p[3]} << 24);
-}
 
 uint32_t hash_of(uint32_t v) {
     return (v * 2654435761u) >> (32u - kLzHashBits);
@@ -64,11 +62,11 @@ uint32_t lz_compress(const uint8_t* src, uint32_t n, uint8_t* dst, uint32_t cap,
     std::memset(hash, 0, kLzHashEntries * sizeof(uint16_t));
     uint32_t ip = 0, anchor = 0, op = 0;
     while (ip + kMinMatch <= n) {
-        const uint32_t v    = read32(src + ip);
+        const uint32_t v    = le32(src + ip);
         uint16_t& slot      = hash[hash_of(v)];
         const uint32_t cand = slot;
         slot                = static_cast<uint16_t>(ip + 1u);
-        if (cand == 0 || read32(src + cand - 1u) != v) {
+        if (cand == 0 || le32(src + cand - 1u) != v) {
             ++ip;
             continue;
         }
@@ -81,7 +79,7 @@ uint32_t lz_compress(const uint8_t* src, uint32_t n, uint8_t* dst, uint32_t cap,
         // Позиции внутри ссылки - в таблицу: следующая строка журнала ищет
         // начало повтора и там.
         for (uint32_t k = ip + 1u; k + kMinMatch <= n && k < ip + len; ++k) {
-            hash[hash_of(read32(src + k))] = static_cast<uint16_t>(k + 1u);
+            hash[hash_of(le32(src + k))] = static_cast<uint16_t>(k + 1u);
         }
         ip     += len;
         anchor  = ip;

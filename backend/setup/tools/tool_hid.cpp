@@ -2,7 +2,9 @@
 #include "setup/tools/tool_hid.h"
 
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
+#include <iterator>
 
 #include "platform/compiler.h"
 #include "platform/usb_host.h"
@@ -20,7 +22,8 @@ namespace storage = devices::storage;
 
 namespace {
 
-constexpr const char* kHidFile = "0:/USB_HID.TXT";
+// Файл в корне карты; том - от volume_prefix.
+constexpr const char* kHidFile = "/USB_HID.TXT";
 
 // Карта интерфейса та же, что у разбора отчётов на плате: мышь в
 // загрузочном протоколе (плата просит его, когда дескриптор не годится) -
@@ -34,11 +37,11 @@ bool hid_map(const platform::UsbHidItf& d, hid::ReportMap& map) {
             return true;
         }
     }
-    const bool built = d.desc_len <= platform::kUsbHidDescKeep && hid::report_map_build(d.desc, d.desc_len, map);
     if (d.role == platform::kUsbRoleMouse && d.boot) {
         map = hid::kBootMouseMap;
         return true;
     }
+    const bool built = d.desc_len <= platform::kUsbHidDescKeep && hid::report_map_build(d.desc, d.desc_len, map);
     return built && (d.role != platform::kUsbRoleMouse || map.field(hid::Axis::X).present());
 }
 
@@ -57,9 +60,12 @@ SOUNDSINTH_NOINLINE void hid_decode(const platform::UsbHidItf& d, HidRow& r) {
     if (d.role == 0 || len == 0) return;
     if (d.role == platform::kUsbRoleKeyboard) {
         // Модификаторы и первый код: у загрузочной раскладки - байты 0 и 2,
-        // с номером отчёта всё сдвинуто на байт.
+        // с номером отчёта всё сдвинуто на байт. Короткий отчёт загрузочного
+        // протокола номера не несёт.
         hid::ReportMap map;
-        const uint16_t at = hid_map(d, map) && map.uses_report_ids && !(d.boot && d.last_len < d.need) ? 1u : 0u;
+        const bool boot_report = d.boot && d.last_len < d.need;
+        const bool has_id      = hid_map(d, map) && map.uses_report_ids && !boot_report;
+        const uint16_t at      = has_id ? 1u : 0u;
         if (len < at + 3u) return;
         r.keys[0] = d.last[at];
         r.keys[1] = d.last[at + 2u];
@@ -79,9 +85,13 @@ SOUNDSINTH_NOINLINE void hid_decode(const platform::UsbHidItf& d, HidRow& r) {
 
 } // namespace
 
-// Экран USB HID заново. only_new - только если с прошлого кадра пришли
-// отчёты или сменилось число интерфейсов; false - экран прежний.
-SOUNDSINTH_NOINLINE bool HidTool::render(ToolScreen& scr, bool only_new) {
+void HidTool::draw(ToolScreen& scr) {
+    // Число отчётов, которого не бывает: кадр точно новый.
+    seen_ = UINT32_MAX;
+    (void)redraw_if_new(scr);
+}
+
+SOUNDSINTH_NOINLINE bool HidTool::redraw_if_new(ToolScreen& scr) {
     platform::UsbHidItf itf[kHidRows];
     const uint32_t n = platform::usb_host_hid(itf, kHidRows);
     uint32_t seen    = 0;
@@ -89,7 +99,7 @@ SOUNDSINTH_NOINLINE bool HidTool::render(ToolScreen& scr, bool only_new) {
         seen += itf[i].reports;
     }
     HidView& v = view_;
-    if (only_new && seen == seen_ && n == v.count) return false;
+    if (seen == seen_ && n == v.count) return false;
     v.count = static_cast<uint8_t>(n);
     seen_   = seen;
     for (uint32_t i = 0; i < n; ++i) {
@@ -114,18 +124,15 @@ void HidTool::line(FIL& f, bool& ok, const char* fmt, ...) {
 
 void HidTool::hex(FIL& f, bool& ok, const char* head, const uint8_t* p, uint32_t n) {
     for (uint32_t off = 0; off < n; off += 16u) {
-        char hex[16 * 3 + 1] = {};
-        const uint32_t k     = n - off < 16u ? n - off : 16u;
-        for (uint32_t i = 0; i < k; ++i) {
-            std::snprintf(hex + i * 3u, 4, "%02X ", p[off + i]);
-        }
-        line(f, ok, "%s %03u: %s\r\n", head, static_cast<unsigned>(off), hex);
+        char text[16 * 3 + 1];
+        hex_text(text, sizeof(text), p + off, n - off < 16u ? n - off : 16u);
+        line(f, ok, "%s %03u: %s\r\n", head, static_cast<unsigned>(off), text);
     }
 }
 
 void HidTool::map_lines(FIL& f, bool& ok, const hid::ReportMap& map) {
-    static const char* const kAxisName[] = {"X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial", "Wheel"};
-    static_assert(sizeof(kAxisName) / sizeof(kAxisName[0]) == hid::kAxisCount, "a name for every axis");
+    static constexpr const char* kAxisName[] = {"X", "Y", "Z", "Rx", "Ry", "Rz", "Slider", "Dial", "Wheel"};
+    static_assert(std::size(kAxisName) == hid::kAxisCount, "a name for every axis");
     for (uint8_t i = 0; i < hid::kAxisCount; ++i) {
         const hid::Field& a = map.axis[i];
         if (!a.present()) continue;
@@ -149,28 +156,22 @@ void HidTool::map_lines(FIL& f, bool& ok, const hid::ReportMap& map) {
 SOUNDSINTH_NOINLINE bool HidTool::save() {
     if (!storage::volume_attach(storage::kVolumeCard, &b_.fs)) return false;
     FIL& f = b_.file;
-    if (f_open(&f, kHidFile, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
+    char path[16];
+    std::snprintf(path, sizeof(path), "%s%s", storage::volume_prefix(storage::kVolumeCard), kHidFile);
+    if (f_open(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
     bool ok = true;
     line(f, ok, "PI-CARD MUSICA %s, USB HID check\r\n\r\n", SOUNDSINTH_VERSION_STR);
     platform::UsbDevice dev[kUsbShownMax];
     const uint32_t nd = platform::usb_host_devices(dev, kUsbShownMax);
     for (uint32_t i = 0; i < nd; ++i) {
-        line(f, ok, "device %u: %04X:%04X, speed %s, roles 0x%02X\r\n", dev[i].addr, dev[i].vid, dev[i].pid,
-             dev[i].speed == 1   ? "low"
-             : dev[i].speed == 2 ? "high"
-                                 : "full",
+        line(f, ok, "device %u: %04X:%04X, speed %s, roles 0x%02X\r\n", dev[i].addr, dev[i].vid, dev[i].pid, platform::usb_speed_name(dev[i].speed),
              dev[i].roles);
     }
-    platform::UsbHidItf(&itf)[kHidRows] = itf_;
-    const uint32_t n                    = platform::usb_host_hid(itf, kHidRows);
+    const uint32_t n = platform::usb_host_hid(itf_, kHidRows);
     for (uint32_t i = 0; i < n; ++i) {
-        const platform::UsbHidItf& d = itf[i];
-        const char* role             = d.role == platform::kUsbRoleMouse      ? "mouse"
-                                       : d.role == platform::kUsbRoleKeyboard ? "keyboard"
-                                       : d.role == platform::kUsbRoleGamepad  ? "gamepad"
-                                                                              : "not taken";
-        line(f, ok, "\r\ninterface %u of device %u (%04X:%04X): %s, interface protocol %u, works in %s protocol\r\n", d.idx, d.addr, d.vid, d.pid, role,
-             d.itf_protocol, d.boot ? "boot" : "report");
+        const platform::UsbHidItf& d = itf_[i];
+        line(f, ok, "\r\ninterface %u of device %u (%04X:%04X): %s, interface protocol %u, works in %s protocol\r\n", d.idx, d.addr, d.vid, d.pid,
+             platform::usb_role_name(d.role), d.itf_protocol, d.boot ? "boot" : "report");
         line(f, ok, "top usage %04X:%04X, report by descriptor %u B, reports received %lu\r\n", d.top_page, d.top_usage, d.need,
              static_cast<unsigned long>(d.reports));
         const uint16_t kept = d.desc_len < platform::kUsbHidDescKeep ? d.desc_len : platform::kUsbHidDescKeep;
@@ -195,20 +196,21 @@ SOUNDSINTH_NOINLINE bool HidTool::save() {
 }
 
 void HidTool::open(ToolScreen& scr) {
+    drawn_ms_  = platform::mono_ms();
     view_.save = HidSave::None;
-    render(scr, false);
+    draw(scr);
 }
 
 void HidTool::key(ToolScreen& scr, uint8_t k) {
     if (k != kToolKeyEnter) return;
     view_.save = save() ? HidSave::Saved : HidSave::Failed;
-    render(scr, false);
+    draw(scr);
     scr.publish();
 }
 
-// Отчёты идут сотнями в секунду: перерисовка только когда пришло новое.
-bool HidTool::redraw(ToolScreen& scr) {
-    return render(scr, true);
+// Отчёты идут сотнями в секунду: раз в 100 мс и только когда пришло новое.
+void HidTool::step(ToolScreen& scr) {
+    if (tool_due(drawn_ms_, 100) && redraw_if_new(scr)) scr.publish();
 }
 
 } // namespace setup::tools

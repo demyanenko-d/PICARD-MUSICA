@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Реализация контракта platform/log_rings.h.
+
+#include "platform/log_rings.h"
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -8,7 +11,6 @@
 #include "platform/compiler.h"
 #include "platform/debug_ring.h"
 #include "platform/log.h"
-#include "platform/log_rings.h"
 #include "util/log_history.h"
 
 namespace {
@@ -74,7 +76,7 @@ void platform::debug_log(const char* msg) {
     // Обработчик прерывания мог прервать запись своего ядра посреди строки,
     // а запрет переключения из него звать нельзя: строка не пишется, вызов
     // считается.
-    if (platform::in_isr()) {
+    if (platform::log_in_isr()) {
         s_isr_calls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -82,14 +84,14 @@ void platform::debug_log(const char* msg) {
     if (len == 0) return;
     // Строка длиннее кольца не влезет никогда: потеря сразу, без запрета
     // переключения ради заведомого отказа push.
-    if (len > platform::debug_ring::max_line(s_ring[platform::core_id()])) {
-        s_ring[platform::core_id()].dropped.fetch_add(1, std::memory_order_relaxed);
+    if (len > platform::debug_ring::max_line(s_ring[platform::log_core_id()])) {
+        s_ring[platform::log_core_id()].dropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     // Кольцо своего ядра: задачи FreeRTOS только на Core0, на Core1 пишет
     // один поток.
     platform::log_writer_lock();
-    platform::debug_ring::push(s_ring[platform::core_id()], msg, len);
+    platform::debug_ring::push(s_ring[platform::log_core_id()], msg, len);
     platform::log_writer_unlock();
 }
 
@@ -108,7 +110,11 @@ SOUNDSINTH_NOINLINE void platform::debug_logf(const char* fmt, ...) {
     platform::debug_log(buf);
 }
 
-uint32_t platform::log_drain(uint32_t max_bytes) {
+namespace {
+
+// Выгрести накопленное в консоль, не больше max_bytes за вызов. Зовёт
+// только потребитель. Возвращает число выданных байт.
+uint32_t log_drain(uint32_t max_bytes) {
     // Флаг прямой печати - на проход: строка отказа другого ядра не
     // перемешается с выгрузкой, а выгрузка после отказа продолжается (в
     // кольцах след перед ним). Флаг занят - проход пропускается.
@@ -118,6 +124,31 @@ uint32_t platform::log_drain(uint32_t max_bytes) {
     return sent;
 }
 
+// Строк потеряно на переполнении колец, по обоим ядрам.
+uint32_t log_dropped() {
+    return s_ring[0].dropped.load(std::memory_order_relaxed) + s_ring[1].dropped.load(std::memory_order_relaxed);
+}
+
+// Вызовов debug_log из обработчика прерывания: такие строки не пишутся.
+uint32_t log_isr_calls() {
+    return s_isr_calls.load(std::memory_order_relaxed);
+}
+
+// Строк не влезло в буфер debug_logf: виноват короткий буфер, а не
+// занятость, и лечится это по-другому.
+uint32_t log_truncated() {
+    return s_truncated.load(std::memory_order_relaxed);
+}
+
+// Счётчик изменился с прошлого вызова - строка в журнал.
+void report_growth(uint32_t now, uint32_t& last, const char* fmt) {
+    if (now == last) return;
+    debug_logf(fmt, static_cast<unsigned>(now));
+    last = now;
+}
+
+} // namespace
+
 bool platform::log_pending() {
     return platform::debug_ring::pending(s_ring, s_drain);
 }
@@ -126,34 +157,18 @@ bool platform::log_service(uint32_t max_bytes) {
     log_drain(max_bytes);
 
     // По неполному журналу без пометки ставят неверный диагноз.
-    static uint32_t s_last_dropped   = 0;
-    static uint32_t s_last_isr_calls = 0;
-    static uint32_t s_last_truncated = 0;
-
-    const uint32_t dropped = log_dropped();
-    if (dropped != s_last_dropped) {
-        debug_logf("log: LOST %u lines (ring overflowed)\n", static_cast<unsigned>(dropped));
-        s_last_dropped = dropped;
-    }
-    const uint32_t isr_calls = log_isr_calls();
-    if (isr_calls != s_last_isr_calls) {
-        debug_logf("log: %u lines not written from ISR\n", static_cast<unsigned>(isr_calls));
-        s_last_isr_calls = isr_calls;
-    }
-    // Потери истории журнала в памяти: выгрузка ждала или стояла пауза.
+    static uint32_t s_last_dropped      = 0;
+    static uint32_t s_last_isr_calls    = 0;
+    static uint32_t s_last_truncated    = 0;
     static uint32_t s_last_history_lost = 0;
-    const uint32_t history_lost         = util::log_history_info().lost;
-    if (history_lost != s_last_history_lost) {
-        debug_logf("log: history lost %u bytes\n", static_cast<unsigned>(history_lost));
-        s_last_history_lost = history_lost;
-    }
+
+    report_growth(log_dropped(), s_last_dropped, "log: LOST %u lines (ring overflowed)\n");
+    report_growth(log_isr_calls(), s_last_isr_calls, "log: %u lines not written from ISR\n");
+    // Потери истории журнала в памяти: выгрузка ждала или стояла пауза.
+    report_growth(util::log_history_info().lost, s_last_history_lost, "log: history lost %u bytes\n");
     // Обрезанные строки - отдельно от потерь кольца: там журнал не успевал,
     // здесь буфер debug_logf короток для этой строки.
-    const uint32_t truncated = log_truncated();
-    if (truncated != s_last_truncated) {
-        debug_logf("log: TRUNC %u lines did not fit the buffer\n", static_cast<unsigned>(truncated));
-        s_last_truncated = truncated;
-    }
+    report_growth(log_truncated(), s_last_truncated, "log: TRUNC %u lines did not fit the buffer\n");
     return log_pending();
 }
 
@@ -166,18 +181,6 @@ void platform::log_flush_blocking() {
         if (sent == 0) return; // приёмник свободен, а выдать нечего - кольца пусты
         budget -= sent;
     }
-}
-
-uint32_t platform::log_dropped() {
-    return s_ring[0].dropped.load(std::memory_order_relaxed) + s_ring[1].dropped.load(std::memory_order_relaxed);
-}
-
-uint32_t platform::log_isr_calls() {
-    return s_isr_calls.load(std::memory_order_relaxed);
-}
-
-uint32_t platform::log_truncated() {
-    return s_truncated.load(std::memory_order_relaxed);
 }
 
 void platform::log_go_direct() {

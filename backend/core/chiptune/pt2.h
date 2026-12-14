@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -26,7 +26,8 @@ public:
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Название без пробелов по краям; пустая строка - поле пустое.
-    void title(char* out, uint32_t cap) const;
+    void text(bool author, char* out, uint32_t cap) const;
+    uint16_t version() const { return bcd_version(2, 0); }
 
 private:
     struct Chan {
@@ -59,9 +60,9 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns) const;
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
-    Object object(uint32_t offset, uint32_t line_bytes, bool& whole) const;
+    Object object(uint32_t offset, uint32_t line_bytes) const;
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell);
     void synth(Chan& c, uint32_t index);
@@ -75,12 +76,12 @@ private:
     Object samples_[32];
     Object orns_[16];
 
-    uint32_t pos_       = 0;
-    uint32_t line_      = 0;
-    uint32_t quirk_     = 0;
-    uint32_t tempo_     = 2;
-    uint32_t loop_temp_ = 0; // скорость на первом входе в позицию петли
-    uint32_t loops_     = 0;
+    uint32_t pos_        = 0;
+    uint32_t line_       = 0;
+    uint32_t tick_       = 0;
+    uint32_t tempo_      = 2;
+    uint32_t loop_tempo_ = 0; // скорость на первом входе в позицию петли
+    uint32_t loops_      = 0;
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;

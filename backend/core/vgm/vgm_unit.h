@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Обвязка чипов плеера VGM, общая часть: Unit, буферы батча, усреднитель
 // на частоте чипа, тени регистров, память ADPCM.
-#pragma once
 
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,8 @@
 
 #include "platform/compiler.h"
 
-#include "core/saturate.h"
+#include "util/saturate.h"
+#include "util/le_bytes.h"
 #include "core/chips/ay_chip.h"
 #include "core/chips/saa_chip.h"
 #include "core/chips/scc_chip.h"
@@ -24,32 +26,28 @@
 
 namespace soundsinth::vgm {
 
-using soundsinth::chips::AyChip;
-using soundsinth::chips::SaaChip;
-using soundsinth::chips::SccChip;
-using soundsinth::chips::SnChip;
-using soundsinth::chips::SnVariant;
+using chips::AyChip;
+using chips::SaaChip;
+using chips::SccChip;
+using chips::SnChip;
+using chips::SnVariant;
 
-constexpr uint32_t kBatch  = 64;
-constexpr int32_t kSsgGain = 117; // SSG YM2203
+inline constexpr uint32_t kBatch  = 64;
+inline constexpr int32_t kSsgGain = 117; // SSG YM2203
 // Номер YM3526 в формате VGM: OPL2 без форм волны, тот же вид Chip::Opl2.
-constexpr uint8_t kYm3526 = 0x0a;
+inline constexpr uint8_t kYm3526 = 0x0a;
 
-inline uint32_t le16(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0] | (p[1] << 8));
-}
-inline uint32_t le32(const uint8_t* p) {
-    return le16(p) | (le16(p + 2) << 16);
-}
+using util::le16;
+using util::le32;
 
-using Opl3 = ymfm::fm_engine_base<ymfm::opl3_registers>;
-using Opna = ymfm::fm_engine_base<ymfm::opna_registers>;
-using Opm  = ymfm::fm_engine_base<ymfm::opm_registers>;
+using Opl3Engine = ymfm::fm_engine_base<ymfm::opl3_registers>;
+using OpnaEngine = ymfm::fm_engine_base<ymfm::opna_registers>;
+using OpmEngine  = ymfm::fm_engine_base<ymfm::opm_registers>;
 struct Intf : ymfm::ymfm_interface {};
 template <class Engine>
 struct Fm {
     Fm() {
-        engine.set_tables(soundsinth::chips::fm_tables());
+        engine.set_tables(chips::fm_tables());
         engine.reset();
     }
     Intf intf;
@@ -67,10 +65,11 @@ struct Fm {
 // за своё время (так же сводит частоту VGMPlay). Частоты выше половины
 // частоты чипа заворачиваются как в микросхеме, а не вокруг 44100 Гц, и
 // отсчётов чипа на отсчёт выхода может быть больше двух. N потоков разом.
+inline constexpr uint32_t kBoxOne = 1u << 16; // целый отсчёт чипа, Q16
 template <uint32_t N>
 struct Box {
-    int32_t cur[N] = {};       // текущий отсчёт чипа
-    uint32_t used  = 1u << 16; // сколько его ушло в выход, Q16
+    int32_t cur[N] = {};      // текущий отсчёт чипа
+    uint32_t used  = kBoxOne; // сколько его ушло в выход, Q16
     // Новых отсчётов чипа на m отсчётов выхода длиной span (Q16).
     uint32_t fresh(uint32_t m, uint32_t span) const { return (used + m * span - 1u) >> 16; }
     // Сумма отсчётов чипа за отсчёт выхода с весом по времени; next(cur)
@@ -81,11 +80,11 @@ struct Box {
             acc[i] = 0;
         }
         for (uint32_t need = span; need != 0;) {
-            if (used == 1u << 16) {
+            if (used == kBoxOne) {
                 next(cur);
                 used = 0;
             }
-            const uint32_t part = (1u << 16) - used < need ? (1u << 16) - used : need;
+            const uint32_t part = kBoxOne - used < need ? kBoxOne - used : need;
             for (uint32_t i = 0; i < N; i++) {
                 acc[i] += static_cast<int64_t>(cur[i]) * static_cast<int32_t>(part);
             }
@@ -100,6 +99,7 @@ struct Box {
 // посчитано ceil(места) отсчётов чипа, а записи этого отсчёта выхода
 // ложатся раньше новых отсчётов чипа.
 // N - сторон у чипа; gen(v) кладёт в v[N] следующий отсчёт чипа.
+inline constexpr int64_t kLerpOne = 2048; // вес отсчёта целиком на прямой Lerp
 template <uint32_t N>
 struct Lerp {
     int32_t prev[N] = {}, next[N] = {}; // два последних отсчёта чипа
@@ -113,9 +113,9 @@ struct Lerp {
             }
             gen(next);
         }
-        const int64_t f = static_cast<int64_t>(rem) * 2048 / kRate;
+        const int64_t f = static_cast<int64_t>(rem) * kLerpOne / kRate;
         for (uint32_t c = 0; c < N; c++) {
-            out[c] = rem == 0 ? next[c] : static_cast<int32_t>((prev[c] * (2048 - f) + next[c] * f) / 2048);
+            out[c] = rem == 0 ? next[c] : static_cast<int32_t>((prev[c] * (kLerpOne - f) + next[c] * f) / kLerpOne);
         }
         const uint32_t was  = rem != 0 ? 1u : 0u;
         rem                += rate;
@@ -128,10 +128,20 @@ struct Lerp {
 inline uint32_t box_room(uint32_t span) {
     return ((kBatch - 1u) << 16) / span;
 }
-// Среднее из суммы Box с тремя разрядами после запятой; recip - 2^43 / span.
-// Постоянный сигнал выходит точно.
+// Среднее из суммы Box с kMeanFracBits разрядами после запятой; recip -
+// 2^(kRecipShift + kMeanFracBits) / span. Постоянный сигнал выходит точно.
+inline constexpr uint32_t kMeanFracBits = 3;
+inline constexpr uint32_t kRecipShift   = 40;
 inline int32_t box_mean8(int64_t acc, uint64_t recip) {
-    return static_cast<int32_t>((acc * static_cast<int64_t>(recip) + (int64_t{1} << 39)) >> 40);
+    return static_cast<int32_t>((acc * static_cast<int64_t>(recip) + (int64_t{1} << (kRecipShift - 1))) >> kRecipShift);
+}
+// Отсчёт выхода из суммы Box с усилением gain: разряды после запятой
+// уходят после умножения. box_out_wide - произведение в 64 разрядах.
+inline int32_t box_out(int64_t acc, uint64_t recip, int32_t gain) {
+    return box_mean8(acc, recip) * gain / (1 << kMeanFracBits);
+}
+inline int32_t box_out_wide(int64_t acc, uint64_t recip, int32_t gain) {
+    return static_cast<int32_t>(static_cast<int64_t>(box_mean8(acc, recip)) * gain / (1 << kMeanFracBits));
 }
 
 // Тень регистров FM семейства OPN (YM2203, YM2612). Драйверы приставок
@@ -150,14 +160,26 @@ struct OpnShadow {
         known[reg >> 3] |= static_cast<uint8_t>(1u << (reg & 7u));
     }
 };
+// Знаковое 9-разрядное значение из младших разрядов v.
+inline int16_t sign_extend9(uint16_t v) {
+    return static_cast<int16_t>(static_cast<int16_t>(v << 7) >> 7);
+}
+// Номер регистра с банком: второй банк (порт 1, вторая команда VGM) - с
+// 0x100.
+inline uint32_t bank_reg(bool hi, uint8_t a) {
+    return (hi ? 0x100u : 0u) | a;
+}
+// Таймеры и адреса, где регистров FM нет (младший байт номера).
+inline bool opn_timer_or_unused(uint32_t r) {
+    return r < 0x22 || (r >= 0x23 && r <= 0x26) || r == 0x29 || (r >= 0x2d && r <= 0x2f);
+}
 // Запись в регистр: Skip - ядру не нужна; Latch - нужна, но звука не меняет;
 // Sound - меняет звук с этого отсчёта.
 enum class OpnWrite { Skip, Latch, Sound };
 template <uint32_t N>
 OpnWrite opn_write(OpnShadow<N>& s, uint32_t reg, uint8_t v) {
     const uint32_t r = reg & 0xffu;
-    // Таймеры и адреса, где регистров FM нет.
-    if (r < 0x22 || (r >= 0x23 && r <= 0x26) || r == 0x29 || (r >= 0x2d && r <= 0x2f)) return OpnWrite::Skip;
+    if (opn_timer_or_unused(r)) return OpnWrite::Skip;
     if (r == 0x27) {
         // Старшие два разряда - режим канала 3, остальные - таймеры.
         const bool same = s.has(reg) && ((s.value[reg] ^ v) & 0xc0u) == 0;
@@ -193,7 +215,7 @@ extern const uint8_t* g_rhythm_rom;
 // и свой последний найденный кусок: чтение идёт подряд.
 struct Rom : ymfm::ymfm_interface {
     // second - образ второго чипа пары; pcm_a и pcm_b - виды блоков.
-    Rom(const Blocks& b, bool second_, uint8_t pcm_a, uint8_t pcm_b) : blocks(b), second(second_), type{pcm_a, pcm_b} {}
+    Rom(const Blocks& b, bool second_chip, uint8_t pcm_a, uint8_t pcm_b) : blocks(b), second(second_chip), type{pcm_a, pcm_b} {}
     const Blocks& blocks;
     const uint8_t* rhythm = nullptr; // ADPCM-A читает ПЗУ внутри чипа, а не блоки
     const bool second;
@@ -211,21 +233,30 @@ struct Rom : ymfm::ymfm_interface {
 // и таймеры (0x10-0x14, плеер их не ведёт). Регистр 0x01 (сброс LFO)
 // действует каждой записью. Клавиши (0x08) помнятся по каналу; 0x19 - два
 // регистра, AMD и PMD, по разряду 7.
-inline bool opm_skip(OpnShadow<272>& s, uint8_t reg, uint8_t v) {
+// Тень OPM: 256 регистров, за ними клавиши по каналу и AMD/PMD.
+inline constexpr uint32_t kOpmKeySlot    = 0x100; // 8 каналов
+inline constexpr uint32_t kOpmDepthSlot  = 0x108; // AMD, PMD
+inline constexpr uint32_t kOpmShadowSize = 272;
+static_assert(kOpmDepthSlot + 2u <= kOpmShadowSize, "the OPM shadow holds the keys and both depths");
+
+inline bool opm_skip(OpnShadow<kOpmShadowSize>& s, uint8_t reg, uint8_t v) {
     if (reg >= 0x10 && reg <= 0x14) return true;
     if (reg == 0x01) return false;
-    const uint32_t slot = reg == 0x08 ? 0x100u + (v & 7u) : reg == 0x19 ? 0x108u + (v >> 7) : reg;
+    const uint32_t slot = reg == 0x08 ? kOpmKeySlot + (v & 7u) : reg == 0x19 ? kOpmDepthSlot + (v >> 7) : reg;
     if (s.same(slot, v)) return true;
     s.set(slot, v);
     return false;
 }
 
-constexpr int16_t kNoDac = INT16_MIN; // в строке ЦАП батча: канал 6 играет FM
+// Номер потока: потока нет; в команде стопа - все потоки.
+inline constexpr uint8_t kNoStream   = 0xff;
+inline constexpr uint8_t kAllStreams = 0xff;
+inline constexpr int16_t kNoDac      = INT16_MIN; // в строке ЦАП батча: канал 6 играет FM
 // Поток ЦАП: отсчёты банка идут в регистр 0x2A с частотой freq. Счёт - как у
 // VGMPlay: место в данных к отсчёту выхода t - round(t * step * freq / 44100),
 // отсчёт данных пишется в чип, когда место до него дошло.
 struct DacStream {
-    uint8_t id      = 0xff; // номер потока журнала; 0xff - потока нет
+    uint8_t id      = kNoStream; // номер потока журнала
     bool running    = false;
     bool loop       = false;
     bool reverse    = false;
@@ -240,19 +271,34 @@ struct DacStream {
     uint32_t target = 0; // место, до которого дошло время
     uint32_t acc    = 0; // дробная часть места, в 1/44100
 };
-constexpr uint32_t kStreamMaxHz = 1000000; // частота потока из журнала - не выше
+inline constexpr uint32_t kStreamMaxHz = 1000000; // частота потока из журнала - не выше
+// Режим запуска потока: вид длины в младших разрядах, задом наперёд, по кругу.
+inline constexpr uint8_t kStreamLenMode = 0x0f;
+inline constexpr uint8_t kStreamReverse = 0x10;
+inline constexpr uint8_t kStreamLoop    = 0x80;
 
 // Поток журнала (команды 0x90-0x95) к чипу вида type: отсчёты банка вида
 // bank идут командой reg (порт port) с частотой потока.
 struct Stream {
     DacStream s;
-    uint8_t type = 0, port = 0, reg = 0, bank = 0;
+    uint8_t type        = 0;
+    uint8_t port        = 0;
+    uint8_t reg         = 0;
+    uint8_t bank        = 0;
     uint32_t bank_bytes = 0;
     Blocks::PcmCursor cur;
 };
 // Команда потока p. Поток берёт чип вида type (второй - second) по 0x90,
 // остальные команды - по номеру потока. sync() зовётся перед тем, как
 // команда меняет поток: чип досчитывается до своего отсчёта.
+// Проход потока с начала: счёт отсчётов, позиция и накопитель шага.
+inline void restart_pass(DacStream& s) {
+    s.remain = s.count;
+    s.pos    = 0;
+    s.target = 0;
+    s.acc    = kRate / 2u;
+}
+
 template <class Sync>
 void stream_command(Stream& st, const Blocks& blocks, const uint8_t* p, uint8_t type, bool second, Sync&& sync);
 // Один отсчёт выхода потока: send(байт) - отсчёт данных текущего места, затем
@@ -260,10 +306,18 @@ void stream_command(Stream& st, const Blocks& blocks, const uint8_t* p, uint8_t 
 template <class Send>
 void stream_tick(Stream& st, const Blocks& blocks, Send&& send);
 
+// Аргументы generate_channels движков ymfm: шаг kRatioOne - отсчёт FM на
+// отсчёт чипа (Q24); предел 16-разрядного отсчёта; 9-разрядный выход -
+// сдвиг kNineBitShift и предел kNineBitClip.
+inline constexpr uint32_t kRatioOne     = 1u << 24;
+inline constexpr int32_t kClip16        = 32767;
+inline constexpr uint32_t kNineBitShift = 5;
+inline constexpr int32_t kNineBitClip   = 256;
+
 // Отсчётов FM на отсчёт выхода, Q24; движок OPL берёт не больше двух.
 inline uint32_t fm_ratio(uint32_t clock, uint32_t divider) {
     const uint64_t r = (static_cast<uint64_t>(clock) << 24) / (static_cast<uint64_t>(divider) * kRate);
-    return r > (2u << 24) ? (2u << 24) : static_cast<uint32_t>(r);
+    return r > 2u * kRatioOne ? 2u * kRatioOne : static_cast<uint32_t>(r);
 }
 
 // Чип с одним выходом на частоте чипа: make(k) кладёт k отсчётов чипа в
@@ -292,15 +346,19 @@ void mono_run(Make&& make, Box<1>& box, int16_t* const* rows, uint32_t channels,
                 for (uint32_t c = 0; c < count; c++) {
                     sum += on[c][k];
                 }
-                cur[0] = kClamp ? soundsinth::sat_s16(sum) : sum;
+                cur[0] = kClamp ? util::sat_s16(sum) : sum;
                 k++;
             });
-            const int32_t v  = box_mean8(acc[0], recip) * gain / 8;
+            const int32_t v  = box_out(acc[0], recip, gain);
             l[i]            += v;
             r[i]            += v;
         }
     }
 }
+
+// Стороны выхода канала: маска kSideLeft | kSideRight.
+inline constexpr uint32_t kSideLeft  = 1u;
+inline constexpr uint32_t kSideRight = 2u;
 
 // Чип с двумя сторонами на частоте чипа: как mono_run, а side(c) - стороны
 // канала c (разряд 0 - левая, разряд 1 - правая). Сумма стороны - в шкале
@@ -318,8 +376,8 @@ void stereo_run(Make&& make, Side&& side, Box<2>& box, int16_t* const* rows, uin
         for (uint32_t c = 0; c < channels; c++) {
             if (((live >> c) & 1u) == 0) continue;
             const uint32_t s = side(c);
-            if ((s & 1u) != 0) left[nl++] = rows[c];
-            if ((s & 2u) != 0) right[nr++] = rows[c];
+            if ((s & kSideLeft) != 0) left[nl++] = rows[c];
+            if ((s & kSideRight) != 0) right[nr++] = rows[c];
         }
         uint32_t k = 0;
         for (uint32_t j = 0; j < m; j++, i++) {
@@ -332,12 +390,12 @@ void stereo_run(Make&& make, Side&& side, Box<2>& box, int16_t* const* rows, uin
                 for (uint32_t q = 0; q < nr; q++) {
                     sr += right[q][k];
                 }
-                cur[0] = soundsinth::sat_s16(sl);
-                cur[1] = soundsinth::sat_s16(sr);
+                cur[0] = util::sat_s16(sl);
+                cur[1] = util::sat_s16(sr);
                 k++;
             });
-            l[i] += box_mean8(acc[0], recip) * gain / 8;
-            r[i] += box_mean8(acc[1], recip) * gain / 8;
+            l[i] += box_out(acc[0], recip, gain);
+            r[i] += box_out(acc[1], recip, gain);
         }
     }
 }
@@ -363,12 +421,13 @@ struct Scratch {
             SaaChip::Row rows[SaaChip::kOutputs];
             int16_t out[SaaChip::kOutputs][kBatch];
         } psg;
-        int16_t fm[Opl3::CHANNELS][kBatch];
+        int16_t fm[Opl3Engine::CHANNELS][kBatch];
         int32_t wide[2][kBatch]; // стерео чипа, считающего на частоте выхода
     };
 };
 
-// Чип плеера, общая часть. Ядро и код вида - в наследнике (Sn, Opn, ...):
+// Чип плеера, общая часть. Ядро и код вида - в наследнике (Sn76489Unit,
+// Ym2203Unit, ...):
 // конструктор, begin, write, end, heard; у вида, который считается кусками, -
 // run. По виду их зовёт visit(). Без своих end и heard вид считается до
 // конца батча (run_to) и отвечает chip.heard() (unit_end, unit_heard).
@@ -396,7 +455,7 @@ struct Unit {
 
 // Канал FM тише этого не слышен: ослабление огибающей плюс общий уровень
 // ymfm, 0x200 - 48 дБ.
-constexpr uint32_t kHeard = 0x200;
+inline constexpr uint32_t kHeard = 0x200;
 inline uint32_t playing(const ymfm::adpcm_b_engine& pcm) {
     return (pcm.status() & ymfm::adpcm_b_channel::STATUS_PLAYING) != 0 ? 1u : 0u;
 }
@@ -408,12 +467,11 @@ inline void rows(int16_t** out, int16_t (*from)[kBatch], uint32_t n) {
     }
 }
 
-// Стороны канала c по регистрам OPN и OPM: разряд 0 - левая, разряд 1 -
-// правая.
+// Стороны канала c по регистрам OPN и OPM.
 template <class Regs>
 uint32_t sides(const Regs& regs, uint32_t c) {
     const uint32_t co = Regs::channel_offset(c);
-    return (regs.ch_output_0(co) != 0 ? 1u : 0u) | (regs.ch_output_1(co) != 0 ? 2u : 0u);
+    return (regs.ch_output_0(co) != 0 ? kSideLeft : 0u) | (regs.ch_output_1(co) != 0 ? kSideRight : 0u);
 }
 
 // Отсчётов чипа на отсчёт выхода для Box: Q16 и обратная величина. Больше
@@ -479,7 +537,7 @@ template <class Sync>
 void stream_command(Stream& st, const Blocks& blocks, const uint8_t* p, uint8_t type, bool second, Sync&& sync) {
     DacStream& s = st.s;
     if (p[0] == 0x90) {
-        if (p[1] != 0xff && (p[2] & 0x7fu) == type && ((p[2] & 0x80u) != 0) == second) {
+        if (p[1] != kNoStream && (p[2] & 0x7fu) == type && ((p[2] & 0x80u) != 0) == second) {
             sync();
             s       = DacStream{};
             s.id    = p[1];
@@ -488,15 +546,15 @@ void stream_command(Stream& st, const Blocks& blocks, const uint8_t* p, uint8_t 
         }
         return;
     }
-    // Стоп с номером 0xff - всем потокам.
-    if (s.id == 0xff || (p[1] != s.id && !(p[0] == 0x94 && p[1] == 0xff))) return;
+    // Стоп с номером kAllStreams - всем потокам.
+    if (s.id == kNoStream || (p[1] != s.id && !(p[0] == 0x94 && p[1] == kAllStreams))) return;
     sync();
     // Запуск: место начала (0xffffffff - прежнее), вид длины в младших
     // разрядах mode, разряд 4 - задом наперёд, разряд 7 - по кругу.
     auto start = [&](uint32_t from, uint8_t mode, uint32_t length) {
         st.bank_bytes = blocks.pcm_bytes(st.bank);
         if (from != 0xffffffffu) s.start = from + s.base < st.bank_bytes ? from + s.base : st.bank_bytes;
-        switch (mode & 0x0fu) {
+        switch (mode & kStreamLenMode) {
             case 0x00: // длина прежняя
                 break;
             case 0x01: // число отсчётов данных
@@ -515,12 +573,9 @@ void stream_command(Stream& st, const Blocks& blocks, const uint8_t* p, uint8_t 
                 s.count = 0;
                 break;
         }
-        s.reverse = (mode & 0x10u) != 0;
-        s.loop    = (mode & 0x80u) != 0;
-        s.remain  = s.count;
-        s.pos     = 0;
-        s.target  = 0;
-        s.acc     = kRate / 2u;
+        s.reverse = (mode & kStreamReverse) != 0;
+        s.loop    = (mode & kStreamLoop) != 0;
+        restart_pass(s);
         s.sent    = false;
         s.running = true;
     };
@@ -571,12 +626,7 @@ void stream_tick(Stream& st, const Blocks& blocks, Send&& send) {
         s.sent  = false;
         s.remain--;
     }
-    if (s.remain == 0 && s.loop && s.count != 0) {
-        s.remain = s.count;
-        s.pos    = 0;
-        s.target = 0;
-        s.acc    = kRate / 2u;
-    }
+    if (s.remain == 0 && s.loop && s.count != 0) restart_pass(s);
     if (s.remain == 0) s.running = false;
 }
 

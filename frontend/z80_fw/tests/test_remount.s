@@ -21,7 +21,7 @@
         .globl  start
 
 RESULT  .equ    0x8F00
-DBGMARK .equ    0x33
+        .include "../fw_ports.inc"
 
         .area   _CODE
 

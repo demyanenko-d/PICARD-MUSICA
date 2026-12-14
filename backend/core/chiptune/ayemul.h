@@ -32,7 +32,8 @@ public:
     static constexpr uint32_t kDefaultFrames = 9000;  // 180 с, если длины нет
     static constexpr uint32_t kFrameSamples  = 882;
     // Такт Z80 в отсчётах 44100 Гц: 441 / 35000.
-    static constexpr uint32_t kSampleMul = 441, kSampleDiv = 35000;
+    static constexpr uint32_t kSampleMul = 441;
+    static constexpr uint32_t kSampleDiv = 35000;
 
     static bool sniff(const uint8_t* d, uint32_t size);
     // mem - kMemBytes байт памяти Z80.
@@ -61,8 +62,13 @@ public:
 private:
     static uint8_t in(void* self, uint16_t port);
     static void out(void* self, uint16_t port, uint8_t v);
-    bool select(uint8_t reg);
-    bool set_value(uint8_t v);
+    bool select_reg(uint8_t reg);
+    bool write_reg(uint8_t v);
+    // Отсчёт текущего такта кадра в долях kSampleDiv; такт за кадром - последний.
+    uint32_t sample_pos() const {
+        const uint32_t at = cpu_.t < ticks_ ? cpu_.t : ticks_ - 1u;
+        return rem_ + at * kSampleMul;
+    }
     uint32_t sample() const;
     void beeper(bool level);
     // Поле at - BE16 со знаком от самого поля; nullptr - цель и need байт за

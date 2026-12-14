@@ -3,14 +3,34 @@
 
 #include <cstring>
 
+#include "core/vgm/vgm_format.h"
+
 namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint32_t kRate     = 44100;
-constexpr uint16_t kStop     = 0xD2FF; // адрес возврата вызовов: в нём процессор стоит
-constexpr uint8_t kCmdPokey  = 0xBB;
+constexpr uint16_t kStop = 0xd2ff; // адрес возврата вызовов: в нём процессор стоит
+using namespace vgm::fmt;
 constexpr uint32_t kInitSecs = 2; // INIT дольше - файл не играется
+// POKEY: страница 0xD2xx, регистры по младшим 4 разрядам; разряд 4 - второй
+// POKEY стерео. Звук - AUDF/AUDC 0-7, AUDCTL 8, STIMER 9, SKCTL 15; чтение -
+// RANDOM 10.
+constexpr uint16_t kPokeyPage   = 0xd200;
+constexpr uint32_t kPokeySound  = 9; // регистры 0..8 - AUDF, AUDC, AUDCTL
+constexpr uint32_t kPokeyStimer = 9;
+constexpr uint32_t kPokeyRandom = 10;
+constexpr uint32_t kPokeySkctl  = 15;
+// ANTIC: VCOUNT и WSYNC; GTIA: PAL.
+constexpr uint16_t kVcount = 0xd40b;
+constexpr uint16_t kWsync  = 0xd40a;
+constexpr uint16_t kPal    = 0xd014;
+constexpr uint8_t kPalNtsc = 0x0f;
+constexpr uint8_t kPalPal  = 0x01;
+// Проигрыватель CMC (тип C): INIT с A = 0x70 - адрес музыки, с A = 0 -
+// песня; PLAY - с player + 6.
+constexpr uint32_t kCmcInit    = 3;
+constexpr uint32_t kCmcPlay    = 6;
+constexpr uint8_t kCmcSetMusic = 0x70;
 
 bool tag(const char* line, uint32_t len, const char* name, const char** value) {
     const uint32_t n = static_cast<uint32_t>(std::strlen(name));
@@ -77,7 +97,7 @@ bool Sap::sniff(const uint8_t* d, uint32_t size) {
 bool Sap::header(const uint8_t* d, uint32_t size, uint32_t& body) {
     uint32_t at = 0, times = 0;
     while (at + 1u < size) {
-        if (d[at] == 0xFF && d[at + 1u] == 0xFF) {
+        if (d[at] == 0xff && d[at + 1u] == 0xff) {
             body = at;
             return true;
         }
@@ -118,7 +138,7 @@ bool Sap::header(const uint8_t* d, uint32_t size, uint32_t& body) {
             player_      = static_cast<uint16_t>(hex(v, line_end));
             have_player_ = true;
         } else if (tag(line, len, "TIME", &v)) {
-            if (times < 32) {
+            if (times < kMaxSongs) {
                 time_ms_[times]    = time_ms(v, line_end);
                 loop_flags_[times] = len >= 5 && std::memcmp(line_end - 4, "LOOP", 4) == 0;
                 ++times;
@@ -133,7 +153,7 @@ bool Sap::header(const uint8_t* d, uint32_t size, uint32_t& body) {
 bool Sap::load(const uint8_t* d, uint32_t size, uint32_t at) {
     bool any = false;
     while (at + 4u <= size) {
-        if (d[at] == 0xFF && d[at + 1u] == 0xFF) {
+        if (d[at] == 0xff && d[at + 1u] == 0xff) {
             at += 2;
             if (at + 4u > size) break;
         }
@@ -167,14 +187,14 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
     if (!header(d, size, body) || !load(d, size, body)) return false;
     if (type_ != 'B' && type_ != 'C') return false;
     if (!have_player_ || (type_ == 'B' && !have_init_) || (type_ == 'C' && !have_music_)) return false;
-    if (songs_ == 0 || songs_ > 32) songs_ = 1;
+    if (songs_ == 0 || songs_ > kMaxSongs) songs_ = 1;
     song_ = song >= 0 ? static_cast<uint32_t>(song) : defsong_;
     if (song_ >= songs_) song_ = 0;
     if (fastplay_ == 0 || fastplay_ > 32767) fastplay_ = frame_lines();
     period_ = fastplay_ * kLineCycles;
 
     cpu_.mem      = mem;
-    cpu_.io_first = 0xD0;
+    cpu_.io_first = 0xd0;
     cpu_.io_pages = 5;
     cpu_.bus      = {this, &Sap::read, &Sap::write};
     cpu_.stop_pc  = kStop;
@@ -185,8 +205,8 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
     if (type_ == 'B') {
         ok = call(init_, s, s, s, budget);
     } else {
-        ok = call(static_cast<uint16_t>(player_ + 3u), 0x70, static_cast<uint8_t>(music_), static_cast<uint8_t>(music_ >> 8), budget) &&
-             call(static_cast<uint16_t>(player_ + 3u), 0x00, s, 0, budget);
+        ok = call(static_cast<uint16_t>(player_ + kCmcInit), kCmcSetMusic, static_cast<uint8_t>(music_), static_cast<uint8_t>(music_ >> 8), budget) &&
+             call(static_cast<uint16_t>(player_ + kCmcInit), 0x00, s, 0, budget);
     }
     if (!ok) return false;
     cpu_.t            = 0;
@@ -197,29 +217,29 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
 }
 
 uint32_t Sap::period_samples() const {
-    return static_cast<uint32_t>((base_ + period_) * kRate / clock() - base_ * kRate / clock());
+    return chiptune::period_samples(base_, period_, clock());
 }
 
-void Sap::frame(const SapSink& sink) {
+void Sap::frame(const CmdSink& sink) {
     sink_ = &sink;
     if (!primed_) {
         primed_ = true;
         for (uint32_t chip = 0; chip < (stereo_ ? 2u : 1u); ++chip) {
-            for (uint32_t r = 0; r < 9; ++r) {
+            for (uint32_t r = 0; r < kPokeySound; ++r) {
                 const uint8_t b[3] = {kCmdPokey, static_cast<uint8_t>(r | chip << 7), regs_[chip][r]};
                 sink.write(sink.self, 0, b, 3);
             }
             // SKCTL, записанный в INIT; не записанный (0) не отдаётся: POKEY
             // плеера не в сбросе, как после ОС Atari.
-            if (regs_[chip][15] != 0) {
-                const uint8_t b[3] = {kCmdPokey, static_cast<uint8_t>(15u | chip << 7), regs_[chip][15]};
+            if (regs_[chip][kPokeySkctl] != 0) {
+                const uint8_t b[3] = {kCmdPokey, static_cast<uint8_t>(kPokeySkctl | chip << 7), regs_[chip][kPokeySkctl]};
                 sink.write(sink.self, 0, b, 3);
             }
         }
     }
     // PLAYER - каждый период, вернулся прошлый вызов или нет (как у ASAP):
     // проигрыватели под VBI ОС выходят через ПЗУ ОС, которого нет.
-    cpu_.call(type_ == 'C' ? static_cast<uint16_t>(player_ + 6u) : player_);
+    cpu_.call(type_ == 'C' ? static_cast<uint16_t>(player_ + kCmcPlay) : player_);
     cpu_.run(period_);
     base_  += period_;
     cpu_.t  = cpu_.t > period_ ? cpu_.t - period_ : 0u;
@@ -227,42 +247,37 @@ void Sap::frame(const SapSink& sink) {
 }
 
 void Sap::emit(uint32_t chip, uint8_t reg, uint8_t v) {
-    // STIMER (9) - всегда: запись перезапускает счётчики, значение не важно.
-    if (regs_[chip][reg] == v && primed_ && reg != 9) return;
+    // STIMER - всегда: запись перезапускает счётчики, значение не важно.
+    if (regs_[chip][reg] == v && primed_ && reg != kPokeyStimer) return;
     regs_[chip][reg] = v;
     if (!primed_ || sink_ == nullptr) return;
-    const uint64_t s0  = base_ * kRate / clock();
-    const uint32_t lim = period_samples();
-    auto at            = static_cast<uint32_t>(now() * kRate / clock() - s0);
-    if (at >= lim) at = lim - 1u;
     const uint8_t b[3] = {kCmdPokey, static_cast<uint8_t>(reg | chip << 7), v};
-    sink_->write(sink_->self, at, b, 3);
+    sink_->write(sink_->self, sample_in_period(base_, period_, now(), clock()), b, 3);
 }
 
 uint8_t Sap::read(void* self, uint16_t addr) {
     auto* me = static_cast<Sap*>(self);
-    if ((addr & 0xFF00u) == 0xD200u) {
-        if ((addr & 0x0Fu) == 0x0A) {
+    if ((addr & 0xff00u) == kPokeyPage) {
+        if ((addr & 0x0fu) == kPokeyRandom) {
             // RANDOM: старшие разряды poly17; здесь - перемешанный счёт тактов.
             me->random_ = me->random_ * 1103515245u + 12345u + static_cast<uint32_t>(me->now());
             return static_cast<uint8_t>(me->random_ >> 16);
         }
-        return 0xFF; // IRQST, SKSTAT: прерываний и клавиш нет
+        return 0xff; // IRQST, SKSTAT: прерываний и клавиш нет
     }
-    if (addr == 0xD40B) return static_cast<uint8_t>(me->now() % (me->frame_lines() * kLineCycles) / kLineCycles >> 1);
-    if (addr == 0xD014) return me->ntsc_ ? 0x0F : 0x01;
-    return 0xFF;
+    if (addr == kVcount) return static_cast<uint8_t>(me->now() % (me->frame_lines() * kLineCycles) / kLineCycles >> 1);
+    if (addr == kPal) return me->ntsc_ ? kPalNtsc : kPalPal;
+    return 0xff;
 }
 
 void Sap::write(void* self, uint16_t addr, uint8_t v) {
     auto* me = static_cast<Sap*>(self);
-    if ((addr & 0xFF00u) == 0xD200u) {
-        const uint32_t reg = addr & 0x0Fu;
-        // AUDF/AUDC/AUDCTL, STIMER и SKCTL - звук POKEY.
-        if (reg <= 9 || reg == 15) me->emit(me->stereo_ ? (addr >> 4) & 1u : 0u, static_cast<uint8_t>(reg), v);
+    if ((addr & 0xff00u) == kPokeyPage) {
+        const uint32_t reg = addr & 0x0fu;
+        if (reg <= kPokeyStimer || reg == kPokeySkctl) me->emit(me->stereo_ ? (addr >> 4) & 1u : 0u, static_cast<uint8_t>(reg), v);
         return;
     }
-    if (addr == 0xD40A) {
+    if (addr == kWsync) {
         // WSYNC: процессор ждёт конца строки.
         const auto pos = static_cast<uint32_t>(me->now() % kLineCycles);
         if (pos != 0) me->cpu_.t += kLineCycles - pos;

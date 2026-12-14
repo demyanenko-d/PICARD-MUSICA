@@ -10,7 +10,9 @@
 
 #include "platform/compiler.h"
 #include "platform/memory.h"
+#include "util/le_bytes.h"
 
+#include "core/midi/midi_codes.h"
 #include "core/midi/midi_convert.h"
 #include "core/midi/midi_sysex.h"
 #include "core/sample_rate.h"
@@ -85,7 +87,7 @@ struct ScanHooks {
     // Имя первой дорожки (meta 0x03) - по обычаю название песни.
     void (*name)(void* user, const uint8_t* data, uint32_t len) = nullptr;
     // Все сообщения канала, и отобранные, и нет: длина трека считается по
-    // любому из них.
+    // любому из них. kind - старшая тетрада статуса (status & kKindMask).
     void (*channel)(void* user, uint32_t tick, uint8_t kind, uint8_t d2, bool wanted) = nullptr;
 };
 
@@ -112,27 +114,27 @@ struct EventSource {
             if (c.tick > tail_cap) return;
             if (c.pos >= c.end) return;
             uint8_t status = file[c.pos];
-            if (status & 0x80u) {
+            if (status & kStatusBit) {
                 ++c.pos;
-                if (status < 0xf0) c.running = status;
+                if (status < kSysex) c.running = status;
             } else {
                 status = c.running;
             }
-            if (status == 0xff) {
+            if (status == kMeta) {
                 if (c.pos >= c.end) return;
                 const uint8_t meta  = file[c.pos++];
                 const uint32_t mlen = read_varint(file, c.pos, c.end);
-                if (meta == 0x51 && mlen == 3 && c.pos + 2 < c.end && hooks != nullptr && hooks->tempo != nullptr) {
+                if (meta == kMetaTempo && mlen == 3 && c.pos + 2 < c.end && hooks != nullptr && hooks->tempo != nullptr) {
                     const uint32_t us = (static_cast<uint32_t>(file[c.pos]) << 16) | (static_cast<uint32_t>(file[c.pos + 1]) << 8) | file[c.pos + 2];
                     hooks->tempo(hooks->user, c.tick, us);
                 }
-                if (meta == 0x03 && &c == cur && c.pos + mlen <= c.end && hooks != nullptr && hooks->name != nullptr) {
+                if (meta == kMetaTrackName && &c == cur && c.pos + mlen <= c.end && hooks != nullptr && hooks->name != nullptr) {
                     hooks->name(hooks->user, file + c.pos, mlen);
                 }
                 c.pos += mlen;
                 continue;
             }
-            if (status == 0xf0 || status == 0xf7) {
+            if (status == kSysex || status == kSysexEnd) {
                 const uint32_t slen  = read_varint(file, c.pos, c.end);
                 const uint8_t* body  = file + c.pos;
                 const bool whole     = c.pos + slen <= c.end;
@@ -153,20 +155,23 @@ struct EventSource {
                 }
                 continue;
             }
-            const uint8_t kind = status >> 4;
+            const uint8_t kind = status & kKindMask;
             if (c.pos >= c.end) return;
-            const uint8_t d1 = file[c.pos++] & 0x7fu;
+            const uint8_t d1 = file[c.pos++] & kDataMask;
             uint8_t d2       = 0;
-            if (kind != 0xc && kind != 0xd) {
+            if (channel_data_bytes(status) == 2u) {
                 if (c.pos >= c.end) return;
-                d2 = file[c.pos++] & 0x7fu;
+                d2 = file[c.pos++] & kDataMask;
             }
             // Список обязан совпадать с разбором у конвертера: событие,
             // которого здесь нет, до него не доедет, и обработчик станет
             // мёртвым кодом молча.
-            const bool wanted = kind == 0x9 || kind == 0x8 || kind == 0xc || kind == 0xd || kind == 0xe ||
-                                (kind == 0xb && (d1 == 0 || d1 == 1 || d1 == 6 || d1 == 7 || d1 == 10 || d1 == 11 || d1 == 64 || d1 == 100 || d1 == 101 ||
-                                                 d1 == 120 || d1 == 121 || d1 == 123 || d1 == 5 || d1 == 65 || d1 == 91 || d1 == 93 || d1 == 98 || d1 == 99));
+            using namespace cc;
+            const bool wanted =
+                kind == kStatusNoteOn || kind == kStatusNoteOff || kind == kStatusProgram || kind == kStatusChannelPressure || kind == kStatusPitchBend ||
+                (kind == kStatusControl && (d1 == kBankSelect || d1 == kModulation || d1 == kDataEntry || d1 == kVolume || d1 == kPan || d1 == kExpression ||
+                                            d1 == kSustain || d1 == kRpnLsb || d1 == kRpnMsb || d1 == kAllSoundOff || d1 == kResetAll || d1 == kAllNotesOff ||
+                                            d1 == kPortamentoTime || d1 == kPortamento || d1 == kReverb || d1 == kChorus || d1 == kNrpnLsb || d1 == kNrpnMsb));
             if (hooks != nullptr && hooks->channel != nullptr) {
                 hooks->channel(hooks->user, c.tick, kind, d2, wanted);
             }
@@ -351,7 +356,7 @@ void rewind_replay(Replay& r) {
 // Строка для секвенсора. Он ведёт позицию сам и просит строки по порядку;
 // назад - только перемоткой, и тогда трек прогоняется с начала: состояние
 // каналов иначе не восстановить, прыжок дал бы чужой тембр и высоту.
-void fetch_row(void* /*user*/, uint16_t pattern_idx, uint16_t row, soundsinth::model::PatternCell* out, uint8_t channels) {
+void fetch_row(uint16_t pattern_idx, uint16_t row, soundsinth::model::PatternCell* out, uint8_t channels) {
     if (s_replay == nullptr) return;
     Replay& r           = *s_replay;
     const uint32_t want = static_cast<uint32_t>(pattern_idx) * kRowsPerPattern + row;
@@ -366,12 +371,8 @@ void fetch_row(void* /*user*/, uint16_t pattern_idx, uint16_t row, soundsinth::m
     }
 }
 
-uint32_t rd32be(const uint8_t* p) {
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
-uint16_t rd16be(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint32_t>(p[0]) << 8) | p[1]);
-}
+using util::be16;
+using util::be32;
 
 // Сетка под темп - по времени, а не по крайним темпам: крайний темп может
 // держаться мгновение. Ошибка сетки - сумма по отрезкам карты: вес отрезка
@@ -397,7 +398,7 @@ Grid choose_grid(EventSource& src, const uint32_t* tempo_ticks, const uint32_t* 
         const uint64_t until = (i + 1 < seg_count) ? seg_tick(i + 1) : max_tick;
         uint32_t weight      = 0;
         while (have && ne.tick < until) {
-            if ((ne.status >> 4) == 0x9 && ne.d2 != 0 && ne.tick >= seg_tick(i)) ++weight;
+            if ((ne.status & kKindMask) == kStatusNoteOn && ne.d2 != 0 && ne.tick >= seg_tick(i)) ++weight;
             have = src.pull(ne);
         }
         for (uint32_t gi = 0; gi < kGridCount; ++gi) {
@@ -527,10 +528,10 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     if (src.read(src.self, file, file_length) != file_length) return fail("the .mid file was not read to the end");
 
     if (!sniff(file, file_length)) return fail("not a Standard MIDI File");
-    const uint32_t header_len  = rd32be(file + 4);
-    const uint16_t format      = rd16be(file + 8);
-    const uint16_t track_count = rd16be(file + 10);
-    uint16_t division          = rd16be(file + 12);
+    const uint32_t header_len  = be32(file + 4);
+    const uint16_t format      = be16(file + 8);
+    const uint16_t track_count = be16(file + 10);
+    uint16_t division          = be16(file + 12);
     if (format > 1) return fail("SMF format 2 is not supported");
     if (division & 0x8000u) {
         const uint32_t frames = 256u - (division >> 8), sub = division & 0xffu;
@@ -558,8 +559,8 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     // объявляют ударным любой - без этого канал сыграет мелодическую программу.
     // Назначение статическое на весь трек: сообщение назначения есть у 1.14%
     // файлов набора из 126 тысяч .mid, и лишь 2.3% из них меняют его после первой ноты.
-    bool drum_channel[16] = {};
-    drum_channel[9]       = true;
+    bool drum_channel[kChannels] = {};
+    drum_channel[kDrumChannel]   = true;
 
     // Проход разбора: границы чанков, карта темпа, ударные каналы по SysEx,
     // первая и последняя нота. События потом читает курсор из того же файла,
@@ -596,7 +597,7 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
             // молча потерять половину трека хуже, чем не играть его вовсе.
             if (pos + 8 > file_length) break;
             if (std::memcmp(file + pos, "MTrk", 4) != 0) return fail("foreign chunk among the .mid tracks");
-            const uint32_t len   = rd32be(file + pos + 4);
+            const uint32_t len   = be32(file + pos + 4);
             const uint32_t start = pos + 8;
             const uint32_t end   = start + len > file_length ? file_length : start + len;
             pos                  = start + len;
@@ -651,7 +652,7 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
         hooks.channel = [](void* u, uint32_t tick, uint8_t kind, uint8_t d2, bool wanted) {
             Scan& s = *static_cast<Scan*>(u);
             if (wanted) {
-                if (kind == 0x9 && d2 > 0) {
+                if (kind == kStatusNoteOn && d2 > 0) {
                     if (tick < s.lead_tick) s.lead_tick = tick;
                     if (tick > s.last_note_tick) s.last_note_tick = tick;
                     s.has_note = true;
@@ -754,7 +755,7 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     out.format_version = format;
     // Для хоста: заголовок файла и имя первой дорожки, кроме "untitled".
     {
-        const uint16_t raw_division = rd16be(file + 12);
+        const uint16_t raw_division = be16(file + 12);
         out.midi_header[0]          = events.track_count;
         out.midi_header[1]          = raw_division & 0x8000u ? 0 : raw_division;
         out.midi_header[2]          = static_cast<uint16_t>(start_bpm + 0.5);
@@ -784,8 +785,8 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     // Инструмент песни - на инструмент банка, а не на слой: слои одного
     // инструмента банка различаются только полосой velocity для выбора, а
     // Instrument, огибающие и keymap у них одни.
-    constexpr uint32_t kHeldBytes    = 16u * 128u * kMaxLayers;
-    constexpr uint32_t kPendingBytes = 16u * 128u;
+    constexpr uint32_t kHeldBytes    = kChannels * kNotes * kMaxLayers;
+    constexpr uint32_t kPendingBytes = kChannels * kNotes;
     uint16_t* song_inst_of           = memory::psram_resident_new<uint16_t>(mem.psram, bank.header->instrument_count);
     uint16_t* bank_to_song_sample    = memory::psram_resident_new<uint16_t>(mem.psram, bank.header->sample_count);
     uint8_t* held                    = memory::psram_resident_new<uint8_t>(mem.psram, kHeldBytes);
@@ -825,7 +826,7 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     std::memcpy(cv.drum_channel, drum_channel, sizeof(cv.drum_channel));
     if (s_trace) {
         s_trace->drum_mask = 0;
-        for (uint32_t ch = 0; ch < 16; ++ch) {
+        for (uint32_t ch = 0; ch < kChannels; ++ch) {
             if (drum_channel[ch]) s_trace->drum_mask = static_cast<uint16_t>(s_trace->drum_mask | (1u << ch));
         }
     }
@@ -883,8 +884,6 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     RowStepper step;
     uint32_t total_frames_out = 0;
     {
-        auto& cells = cv.cells;
-
         // Общая громкость: выписанная - у шага, запрошенная (SysEx Master
         // Volume) - у конвертера. Пока файл её не шлёт, обе равны умолчанию и
         // колонку эффекта не занимают.
@@ -907,7 +906,6 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
         // играет тот же шаг, из файла.
         // Кадры на строку - тиков на строку по формуле тика движка
         // (compute_tick_samples), с тем же округлением.
-        (void)cells;
         uint64_t frames = 0;
         for (uint32_t p = 0; p < pattern_count; ++p) {
             serve();
@@ -952,8 +950,7 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
         r->pattern_count     = pattern_count;
         s_replay             = r;
         // Строки трек берёт из файла.
-        out.row_fetch      = &fetch_row;
-        out.row_fetch_user = nullptr;
+        out.row_fetch = &fetch_row;
         replay_rewind();
     }
 
@@ -990,14 +987,14 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
     // Зона данных трека заморожена - остаток PSRAM сэмплам, временное
     // загрузчика тоже: дальше оно не читается. Строго после последней записи
     // в зону и до первой страницы.
-    const uint32_t free_pages = memory::psram_freeze_pattern_zone(mem.psram);
+    const uint32_t free_pages = memory::psram_freeze_track_data(mem.psram);
     {
         s_stats.psram_known     = true;
         s_stats.arena_bytes     = static_cast<uint32_t>(memory::arena_used(mem.resident));
         s_stats.envelopes       = env_copies;
         s_stats.free_pages      = free_pages;
         s_stats.samples_need_kb = need / 1024u;
-        s_stats.patterns_kb     = mem.psram.pattern_bump_offset / 1024u;
+        s_stats.patterns_kb     = mem.psram.track_data_end / 1024u;
     }
 
     if (metadata_only) return true;

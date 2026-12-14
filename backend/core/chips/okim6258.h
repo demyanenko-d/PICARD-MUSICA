@@ -11,6 +11,8 @@
 
 #include <cstdint>
 
+#include "core/chips/oki_adpcm.h"
+
 namespace soundsinth::chips {
 
 class Okim6258 {
@@ -24,21 +26,23 @@ public:
     uint32_t heard() const { return playing_ && empty_ < 2 ? 1u : 0u; }
 
 private:
-    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
-    int16_t diff_[49 * 16] = {};
     int32_t adpcm(uint32_t nibble);
 
-    bool playing_   = false;
-    uint32_t clock_ = 0, divider_ = 1024;
-    uint8_t clock_buf_[4] = {};
-    uint8_t data_in_      = 0;
-    uint32_t shift_       = 0;
-    uint8_t buf_[8]       = {};
-    uint8_t buf_pos_      = 0; // разряды 4-6 - чтение, 0-2 - запись
-    uint8_t empty_        = 0xff;
-    uint8_t pan_          = 0;
-    int32_t last_         = 0;
-    int32_t signal_ = -2, step_ = 0;
+    // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
+    int16_t diff_[kOkiDiffs] = {};
+    bool playing_            = false;
+    uint32_t clock_          = 0;
+    uint32_t divider_        = 1024;
+    uint8_t clock_buf_[4]    = {};
+    uint8_t data_in_         = 0;
+    uint32_t shift_          = 0;
+    uint8_t buf_[8]          = {};
+    uint8_t buf_pos_         = 0; // разряды 4-6 - чтение, 0-2 - запись
+    uint8_t empty_           = 0xff;
+    uint8_t pan_             = 0;
+    int32_t last_            = 0;
+    int32_t signal_          = -2;
+    int32_t step_            = 0;
 };
 
 } // namespace soundsinth::chips

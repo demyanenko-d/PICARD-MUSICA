@@ -193,7 +193,7 @@ void test_encoder_fingerprint() {
         }
     }
     std::printf("  hash 0x%08X\n", h);
-    CHECK_EQ(h, 0xB7F20FC0u);
+    CHECK_EQ(h, 0xb7f20fc0u);
 }
 
 void run_dpcm8_tests() {

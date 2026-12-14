@@ -135,9 +135,9 @@ struct Rig {
         if (!open(0, 0) || !open(1, 0xff)) return false;
         f.reset(0);
         f.insert(0, &disk[0], 0);
-        wr(4, 0x3C);
+        wr(4, 0x3c);
         adv_to(now + 400);
-        wr(0, 0xD0);
+        wr(0, 0xd0);
         adv_to(now + 40000);
         f.read(0, now);
         uint8_t st = 0;
@@ -179,9 +179,9 @@ void test_media_async(uint64_t poll_us) {
 
     std::vector<uint8_t> out(256);
     for (int k = 0; k < 256; k++)
-        out[k] = static_cast<uint8_t>(0x5A ^ k);
+        out[k] = static_cast<uint8_t>(0x5a ^ k);
     r.wr(2, 3);
-    n = r.command(0xA0, nullptr, &out, st);
+    n = r.command(0xa0, nullptr, &out, st);
     r.settle();
     CHECK_EQ(st, 0);
     CHECK(same_sector(r.media[0], Media::sector(5, 0, 3), out.data()));
@@ -189,9 +189,9 @@ void test_media_async(uint64_t poll_us) {
     // 15 и 16, на 17 - RNF; оба сектора в файле.
     std::vector<uint8_t> two(512);
     for (int k = 0; k < 512; k++)
-        two[k] = static_cast<uint8_t>(0xC3 ^ k ^ (k >> 8));
+        two[k] = static_cast<uint8_t>(0xc3 ^ k ^ (k >> 8));
     r.wr(2, 15);
-    n = r.command(0xB0, nullptr, &two, st);
+    n = r.command(0xb0, nullptr, &two, st);
     r.settle();
     CHECK_EQ(n, 512);
     CHECK(same_sector(r.media[0], Media::sector(5, 0, 15), two.data()));
@@ -218,7 +218,7 @@ void test_media_async(uint64_t poll_us) {
         fmt.push_back(0xf7);
         run(0x4e, 54);
     }
-    r.command(0xF0, nullptr, &fmt, st);
+    r.command(0xf0, nullptr, &fmt, st);
     r.settle();
     bool zeros = true;
     for (int k = 0; k < 4096; k++)
@@ -242,7 +242,7 @@ void test_media_step_back() {
     r.polling = true;
     std::vector<uint8_t> out(256, 0x77);
     r.wr(2, 4);
-    r.command(0xA0, nullptr, &out, st);
+    r.command(0xa0, nullptr, &out, st);
     r.settle();
     std::printf("  step in and back: write st %02X, file has it %d\n", st, same_sector(r.media[0], Media::sector(2, 0, 4), out.data()) ? 1 : 0);
     CHECK_EQ(st, 0);
@@ -293,9 +293,9 @@ void test_media_insert_mid_command() {
     Rig& w = *wp;
     CHECK(w.start(1000));
     w.seek(1);
-    std::vector<uint8_t> out(256, 0xEE);
+    std::vector<uint8_t> out(256, 0xee);
     w.wr(2, 1);
-    w.command(0xA0, nullptr, &out, st, 64, [&] { w.f.insert(0, &w.disk[1], w.now); });
+    w.command(0xa0, nullptr, &out, st, 64, [&] { w.f.insert(0, &w.disk[1], w.now); });
     w.settle();
     // Изменённые байты дорожки 1:0 в обоих образах.
     int a = 0, b = 0;
@@ -341,10 +341,10 @@ void test_media_short_image() {
     uint8_t inside = 0, beyond = 0;
     r.seek(5);
     r.wr(2, 1);
-    r.command(0xA0, nullptr, &out, inside);
+    r.command(0xa0, nullptr, &out, inside);
     r.seek(20);
     r.wr(2, 1);
-    r.command(0xA0, nullptr, &out, beyond);
+    r.command(0xa0, nullptr, &out, beyond);
     r.settle();
     std::printf("  short TRD: write inside %02X, beyond the file %02X, write errors %u\n", inside, beyond, r.disk[0].write_errors());
     CHECK_EQ(inside, 0);

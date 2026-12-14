@@ -4,13 +4,13 @@
 
 namespace soundsinth::vgm {
 
-Opll::Opll(const Unit& u, const Blocks&) : Unit(u), core(intf, spec.ym), channels(spec.ym ? kVrc7Channels : kChannels) {
-    core.engine().set_tables(soundsinth::chips::fm_tables());
+Ym2413Unit::Ym2413Unit(const Unit& u, const Blocks&) : Unit(u), core(intf, spec.ym), channels(spec.ym ? kVrc7Channels : kChannels) {
+    core.engine().set_tables(chips::fm_tables());
     core.reset();
     set_span(*this, 72);
 }
 
-void Opll::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Ym2413Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     run_to(*this, at);
     // Регистр ритма и регистры каналов 7-9: у VRC7 их нет.
     if (channels != kChannels && (a == 0x0e || (a >= 0x10 && (a & 0x0fu) >= kVrc7Channels))) return;
@@ -18,14 +18,14 @@ void Opll::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
     core.engine().latch_keyoff();
 }
 
-void Opll::run(int32_t* l, int32_t* r, uint32_t n) {
+void Ym2413Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     int16_t* out[kChannels];
     rows(out, sc->fm, kChannels);
-    mono_run<false>([&](uint32_t k) { return core.engine().generate_channels((1u << channels) - 1u, out, k, 1u << 24, 5, 256); }, box, out, channels, span,
-                    recip, gain, l, r, n);
+    mono_run<false>([&](uint32_t k) { return core.engine().generate_channels((1u << channels) - 1u, out, k, kRatioOne, kNineBitShift, kNineBitClip); }, box,
+                    out, channels, span, recip, gain, l, r, n);
 }
 
-void Opm2151::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Ym2151Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     if (opm_skip(shadow, a, b)) return;
     run_to(*this, at);
     fm.write(a, b);
@@ -33,20 +33,20 @@ void Opm2151::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
 
 // В окне сменного кода вместе с обвязкой OPM.
 SOUNDSINTH_HOT_SWAP("opm")
-void Opm2151::run(int32_t* l, int32_t* r, uint32_t n) {
-    int16_t* out[Opm::CHANNELS];
-    rows(out, sc->fm, Opm::CHANNELS);
+void Ym2151Unit::run(int32_t* l, int32_t* r, uint32_t n) {
+    int16_t* out[OpmEngine::CHANNELS];
+    rows(out, sc->fm, OpmEngine::CHANNELS);
     // Операторы - на частоте выхода (огибающие и LFO - на частоте чипа), как
     // у OPL: на треть меньше работы, чем счёт на 62.5 кГц с усреднением.
-    const uint32_t live = fm.engine.generate_channels(Opm::ALL_CHANNELS, out, n, ratio, 0, 32767);
-    const int16_t* left[Opm::CHANNELS];
-    const int16_t* right[Opm::CHANNELS];
+    const uint32_t live = fm.engine.generate_channels(OpmEngine::ALL_CHANNELS, out, n, ratio, 0, kClip16);
+    const int16_t* left[OpmEngine::CHANNELS];
+    const int16_t* right[OpmEngine::CHANNELS];
     uint32_t nl = 0, nr = 0;
-    for (uint32_t ch = 0; ch < Opm::CHANNELS; ch++) {
+    for (uint32_t ch = 0; ch < OpmEngine::CHANNELS; ch++) {
         if (((live >> ch) & 1u) == 0) continue;
         const uint32_t s = sides(fm.engine.regs(), ch);
-        if ((s & 1u) != 0) left[nl++] = out[ch];
-        if ((s & 2u) != 0) right[nr++] = out[ch];
+        if ((s & kSideLeft) != 0) left[nl++] = out[ch];
+        if ((s & kSideRight) != 0) right[nr++] = out[ch];
     }
     for (uint32_t i = 0; (nl | nr) != 0 && i < n; i++) {
         int32_t sl = 0, sr = 0;
@@ -56,18 +56,18 @@ void Opm2151::run(int32_t* l, int32_t* r, uint32_t n) {
         for (uint32_t q = 0; q < nr; q++) {
             sr += right[q][i];
         }
-        l[i] += soundsinth::sat_s16(sl) * gain;
-        r[i] += soundsinth::sat_s16(sr) * gain;
+        l[i] += util::sat_s16(sl) * gain;
+        r[i] += util::sat_s16(sr) * gain;
     }
 }
 
-Opl::Opl(const Unit& u, const Blocks&)
+Opl3Unit::Opl3Unit(const Unit& u, const Blocks&)
     : Unit(u)
     , opl3(spec.kind == Chip::Opl3)
-    , channels(opl3 ? Opl3::CHANNELS : 9u)
+    , channels(opl3 ? Opl3Engine::CHANNELS : 9u)
     , ratio(fm_ratio(spec.clock, opl3 ? 288 : 72)) {}
 
-void Opl::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t) {
+void Opl3Unit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t /*d*/) {
     if (!opl3) {
         // YM3812 даёт формы волны только при разряде 5 регистра 1, у
         // YM3526 их нет; движок OPL3 даёт всегда.
@@ -76,13 +76,13 @@ void Opl::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t) {
     }
     run_to(*this, at);
     // Вторая команда OPL3 - второй банк регистров.
-    fm.write((cmd != spec.cmd ? 0x100u : 0u) | a, b);
+    fm.write(bank_reg(cmd != spec.cmd, a), b);
 }
 
-SOUNDSINTH_NOINLINE void Opl::run(int32_t* l, int32_t* r, uint32_t n) {
-    int16_t* out[Opl3::CHANNELS] = {};
+SOUNDSINTH_NOINLINE void Opl3Unit::run(int32_t* l, int32_t* r, uint32_t n) {
+    int16_t* out[Opl3Engine::CHANNELS] = {};
     rows(out, sc->fm, channels);
-    const uint32_t live = fm.engine.generate_channels((1u << channels) - 1u, out, n, ratio, opl3 ? 0 : 1, 32767);
+    const uint32_t live = fm.engine.generate_channels((1u << channels) - 1u, out, n, ratio, opl3 ? 0 : 1, kClip16);
     // Выходы канала A и C сводятся в левую сторону, B и D - в правую.
     // OPL3 без режима OPL3 (NEW = 0) шлёт канал во все четыре выхода -
     // уровень вдвое; так сводит VGMPlay на ядре MAME. У OPL2 выход
@@ -91,16 +91,17 @@ SOUNDSINTH_NOINLINE void Opl::run(int32_t* l, int32_t* r, uint32_t n) {
     // микросхеме и ymfm.
     const auto& regs = fm.engine.regs();
     const bool four  = opl3 && regs.newflag() == 0;
-    const int16_t* src[Opl3::CHANNELS];
-    uint8_t to[Opl3::CHANNELS];
+    const int16_t* src[Opl3Engine::CHANNELS];
+    uint8_t to[Opl3Engine::CHANNELS];
     uint32_t m = 0;
     for (uint32_t c = 0; c < channels; c++) {
         if (((live >> c) & 1u) == 0) continue; // в канале тишина
         const uint32_t co = ymfm::opl3_registers::channel_offset(c);
         src[m]            = out[c];
-        to[m++]           = static_cast<uint8_t>(four ? 0x0fu
-                                                      : (regs.ch_output_0(co) != 0 ? 1u : 0u) | (regs.ch_output_1(co) != 0 ? 2u : 0u) |
-                                                            (regs.ch_output_2(co) != 0 ? 4u : 0u) | (regs.ch_output_3(co) != 0 ? 8u : 0u));
+        // Выходы A-D - разряды 0-3 (A - левая сторона, B - правая).
+        to[m++] = static_cast<uint8_t>(four ? 0x0fu
+                                            : (regs.ch_output_0(co) != 0 ? 1u : 0u) | (regs.ch_output_1(co) != 0 ? 2u : 0u) |
+                                                  (regs.ch_output_2(co) != 0 ? 4u : 0u) | (regs.ch_output_3(co) != 0 ? 8u : 0u));
     }
     for (uint32_t i = 0; m != 0 && i < n; i++) {
         int32_t a = 0, b = 0, c = 0, d = 0;
@@ -112,18 +113,18 @@ SOUNDSINTH_NOINLINE void Opl::run(int32_t* l, int32_t* r, uint32_t n) {
             c               += (o & 4u) != 0 ? v : 0;
             d               += (o & 8u) != 0 ? v : 0;
         }
-        l[i] += (soundsinth::sat_s16(a) + soundsinth::sat_s16(c)) * gain;
-        r[i] += (soundsinth::sat_s16(b) + soundsinth::sat_s16(d)) * gain;
+        l[i] += (util::sat_s16(a) + util::sat_s16(c)) * gain;
+        r[i] += (util::sat_s16(b) + util::sat_s16(d)) * gain;
     }
 }
 
-Y8950::Y8950(const Unit& u, const Blocks& blocks) : Opl(u, blocks), memory(blocks, spec.second, 0, 0x88) {
+Y8950Unit::Y8950Unit(const Unit& u, const Blocks& blocks) : Opl3Unit(u, blocks), memory(blocks, spec.second, 0, 0x88) {
     adpcm.reset();
     // ADPCM-B идёт на частоте отсчётов FM.
     set_span(*this, 72);
 }
 
-void Y8950::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Y8950Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     run_to(*this, at);
     if (a == 0x08) {
         // Регистр поделён: младшая тетрада - ADPCM-B, старшие разряды - FM.
@@ -137,11 +138,11 @@ void Y8950::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
     }
 }
 
-void Y8950::run(int32_t* l, int32_t* r, uint32_t n) {
-    Opl::run(l, r, n);
+void Y8950Unit::run(int32_t* l, int32_t* r, uint32_t n) {
+    Opl3Unit::run(l, r, n);
     // ADPCM-B - поверх FM, на частоте чипа: отсчёт движка сдвинут на три
     // разряда, как в ymfm, и идёт в обе стороны.
-    int16_t* const row[1] = {sc->fm[Opl3::CHANNELS - 1u]};
+    int16_t* const row[1] = {sc->fm[Opl3Engine::CHANNELS - 1u]};
     auto make             = [&](uint32_t k) {
         for (uint32_t i = 0; i < k; i++) {
             ymfm::ymfm_output<1> o;

@@ -3,10 +3,11 @@
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
+#include "util/saturate.h"
 
 #include "core/config.h"
+#include "core/sample_rate.h"
 #include "core/audio/sound_source.h"
-#include "core/saturate.h"
 
 namespace soundsinth::engine {
 namespace {
@@ -16,9 +17,9 @@ static_assert((kChorusLineLen & kLineMask) == 0, "the chorus line is a power of 
 
 // Задержка отвода: центр 11.5 мс, размах +-5 мс (6.5..16.5 мс), в
 // отсчётах 44100 Гц. Частота LFO 0.5 Гц: шаг фазы 2^32 * 0.5 / 44100.
-constexpr int32_t kCenterSamples = 507;
-constexpr int32_t kDepthSamples  = 220;
-constexpr uint32_t kLfoStep      = 48696;
+constexpr int32_t kCenterSamples = 115 * static_cast<int32_t>(kSampleRateHz) / 10000;                          // 507
+constexpr int32_t kDepthSamples  = 5 * static_cast<int32_t>(kSampleRateHz) / 1000;                             // 220
+constexpr uint32_t kLfoStep      = static_cast<uint32_t>(((1ull << 31) + kSampleRateHz / 2u) / kSampleRateHz); // 48696
 static_assert(kCenterSamples + kDepthSamples + 2 < static_cast<int32_t>(kChorusLineLen), "the tap runs past the line");
 static_assert(kCenterSamples - kDepthSamples > 0, "the tap reaches the write position");
 
@@ -56,7 +57,7 @@ void SOUNDSINTH_HOT_PATH(chorus_process)(Chorus& ch, const int32_t* bus, int32_t
     uint32_t phase         = ch.lfo_phase;
     const int32_t wet      = ch.wet_q15;
     for (uint32_t i = 0; i < n_frames; ++i) {
-        ch.line[pos & kLineMask] = static_cast<int16_t>(sat_s16(bus[i] >> kInputShift));
+        ch.line[pos & kLineMask] = static_cast<int16_t>(util::sat_s16(bus[i] >> kInputShift));
         // Правый отвод - на полкруга LFO дальше: задержки расходятся, это и
         // даёт ширину.
         constexpr int32_t kCenterQ16 = kCenterSamples << 16;

@@ -17,7 +17,7 @@ inline constexpr MenuItemDesc kMainItems[] = {
     {T::Submenu, "USB_GAMEPAD", kMenuGamepad, "GAMEPAD", "USB GAMEPAD AS KEMPSTON JOYSTICK: PROFILES AND PROFILE FILES."},
     {T::Submenu, "WIFI", kMenuWifi, "WI-FI", "WI-FI MODULE: NETWORK, PASSWORD, AT TERMINAL."},
     {T::Submenu, nullptr, kMenuBoard, "BOARD", "BOARD AND USB INFO, PSRAM CLOCK AND TEST, BOARD LOG."},
-    {T::Blank, nullptr, 0, nullptr, nullptr},
+    kBlankItem,
     {T::Submenu, nullptr, kMenuPresets, "PRESETS", "READY SETS: MUSICA ONLY, DIVMMC, TR-DOS. SAVE KEEPS THE CHOICE."},
     {T::Save, nullptr, 0, "SAVE [S]", "SAVE THE SETTINGS AND RESTART THE MACHINE."},
     {T::Exit, nullptr, 0, "EXIT WITHOUT SAVE [Q]", "FORGET THE CHANGES AND RESTART THE MACHINE."},

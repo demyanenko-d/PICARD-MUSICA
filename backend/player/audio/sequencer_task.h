@@ -28,15 +28,13 @@ public:
 
     // Ставится движку как TickRunner: будит задачу и ждёт её. Аргумент не
     // нужен - семафоры общие у задачи, а задача одна.
-    static void run_tick(void* unused);
+    static void run_tick([[maybe_unused]] void* user);
 
     // Блокирует вызывающего до полной остановки задачи. Звать после остановки
     // рендера: иначе он повиснет в ожидании тика, которого уже никто не
     // сделает.
-    void stop(void (*on_slow)(uint32_t waited_ms) = nullptr);
+    void stop(StopWaitFn on_slow = nullptr);
 
-    // Сколько байт стека задачи не тронуто за её жизнь; верно после stop().
-    uint32_t stack_unused_bytes() const { return stack_unused_bytes_; }
     // Тиков выполнено задачей - сверять с числом тиков трека.
     uint32_t ticks() const { return ticks_; }
 
@@ -45,9 +43,8 @@ private:
     void run();
 
     soundsinth::engine::TrackerEngine& engine_;
-    uint32_t ticks_              = 0;
-    uint32_t stack_unused_bytes_ = 0;
-    bool stopped_                = false;
+    uint32_t ticks_ = 0;
+    bool stopped_   = false;
 };
 
 } // namespace player::audio

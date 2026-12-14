@@ -13,7 +13,9 @@
 
 #include "platform/hot_path.h"
 
-#include "core/saturate.h"
+#include "util/saturate.h"
+
+#include "core/memory/psram_alloc.h"
 
 namespace soundsinth::codec::dpcm8 {
 
@@ -21,11 +23,20 @@ struct Dpcm8State {
     int16_t predictor = 0;
 };
 
-struct Dpcm8Checkpoint {
-    int16_t predictor;
-};
+// Контрольная точка в PSRAM - то же состояние, 2 байта.
+using Dpcm8Checkpoint = Dpcm8State;
+static_assert(sizeof(Dpcm8Checkpoint) == 2, "the checkpoint layout in PSRAM");
 
 inline constexpr uint32_t kCheckpointIntervalSamples = 256;
+// Точек у сэмпла длиной length_samples: по одной на начало каждого блока.
+inline constexpr uint32_t checkpoint_count(uint32_t length_samples) {
+    return (length_samples + kCheckpointIntervalSamples - 1u) / kCheckpointIntervalSamples;
+}
+// Блок - байт на отсчёт, kCheckpointIntervalSamples байт: блоков (и точек на
+// кусок записи) на страницу PSRAM; ни блок, ни точка не пересекают страницу.
+inline constexpr uint32_t kBlocksPerPage = memory::kPsramPageBytes / kCheckpointIntervalSamples;
+static_assert(memory::kPsramPageBytes % kCheckpointIntervalSamples == 0, "a Dpcm8 block does not cross a page");
+static_assert(memory::kPsramPageBytes % sizeof(Dpcm8Checkpoint) == 0, "a point does not cross a page");
 
 // Прогрессия x3, верх 2048, а не 2187 (3^7): -16*2187 переполняет int16.
 inline constexpr int32_t kScaleTable[8] = {1, 3, 9, 27, 81, 243, 729, 2048};
@@ -73,7 +84,7 @@ inline constexpr DeltaLut kDeltaLut{};
 // uint8_t для него могут перекрываться). В заголовке: зовётся на каждый
 // отсчёт голоса из другой единицы трансляции, LTO выключен.
 inline int32_t decode_step(int32_t predictor, uint8_t code) {
-    return sat_s16(predictor + detail::kDeltaLut.value[code]);
+    return util::sat_s16(predictor + detail::kDeltaLut.value[code]);
 }
 
 // Декодирует один байт-код; им же пользуется кодировщик.

@@ -81,18 +81,18 @@ void AyChip::set_tone_period(uint32_t c) {
     if (p == 0) p = 1;
     p               <<= shift_;
     tone_period_[c]   = p;
-    tone_avg_[c]      = static_cast<uint64_t>(p) * out_.mul() < out_.div();
+    tone_mean_[c]     = out_.shorter_than_sample(p);
     tone_next_[c]     = retime(tone_last_[c], p, now_, tone_next_[c]);
 }
 
 void AyChip::set_noise_period() {
-    const uint32_t np = regs_[6] ? regs_[6] : 1u;
+    const uint32_t np = regs_[kRegNoise] ? regs_[kRegNoise] : 1u;
     noise_period_     = (2u * np) << shift_;
     noise_next_       = retime(noise_last_, noise_period_, now_, noise_next_);
 }
 
 void AyChip::set_env_period() {
-    const uint32_t ep = regs_[11] | (static_cast<uint32_t>(regs_[12]) << 8);
+    const uint32_t ep = regs_[kRegEnvLo] | (static_cast<uint32_t>(regs_[kRegEnvHi]) << 8);
     env_period_       = (ep ? ep : 1u) << shift_;
     env_next_         = retime(env_last_, env_period_, now_, env_next_);
 }
@@ -115,7 +115,7 @@ void AyChip::reset_segment() {
 }
 
 void AyChip::set_envelope_shape() {
-    env_shape_   = regs_[13] & 0x0fu;
+    env_shape_   = regs_[kRegEnvShape] & 0x0fu;
     env_segment_ = 0;
     reset_segment();
     env_last_ = now_;
@@ -165,15 +165,15 @@ void AyChip::settle() {
 // ноль; шум - так хоть у одного канала; огибающая - включена хоть у одного.
 // Уровни ЦАП 0 и 1 - ноль: громкость 0 молчит.
 void AyChip::update_activity() {
-    const uint8_t mix = regs_[7];
+    const uint8_t mix = regs_[kRegMixer];
     noise_on_         = false;
     env_on_           = false;
     for (uint32_t c = 0; c < kChannels; ++c) {
-        const uint8_t v  = regs_[8u + c];
-        const bool loud  = (v & 0x10u) != 0 || (v & 0x0fu) != 0;
-        tone_on_[c]      = loud && !tone_avg_[c] && (mix & (1u << c)) == 0;
+        const uint8_t v  = regs_[kRegVolume + c];
+        const bool loud  = (v & kVolEnv) != 0 || (v & kVolMask) != 0;
+        tone_on_[c]      = loud && !tone_mean_[c] && (mix & (1u << c)) == 0;
         noise_on_       |= loud && (mix & (8u << c)) == 0;
-        env_on_         |= (v & 0x10u) != 0;
+        env_on_         |= (v & kVolEnv) != 0;
     }
 }
 
@@ -193,14 +193,7 @@ void AyChip::env_step() {
 }
 
 int32_t AyChip::level(uint32_t c) const {
-    const uint8_t mix  = regs_[7];
-    const uint8_t v    = regs_[8u + c];
-    const uint32_t amp = (v & 0x10u) ? static_cast<uint32_t>(env_value_) : (v & 0x0fu) * 2u + 1u;
-    const int32_t full = dac_[amp];
-    // Половинки: тон выключен - 2, звучит средним - 1, иначе 0 или 2.
-    const int32_t tone  = (mix & (1u << c)) ? 2 : (tone_avg_[c] ? 1 : tone_[c] * 2);
-    const int32_t noise = (mix & (8u << c)) ? 1 : static_cast<int32_t>(lfsr_ & 1u);
-    return (full * tone * noise) >> 1;
+    return (dac_[amp(c)] * gate(c)) >> 1;
 }
 
 // Позиция такта - два деления; событие без смены уровня (шаг шума с тем же
@@ -235,10 +228,9 @@ void AyChip::step_to(uint64_t t) {
             tone_next_[c]  = e + tone_period_[c];
         }
         if (noise_on_ && noise_next_ == e) {
-            const uint32_t bit = (lfsr_ ^ (lfsr_ >> 3)) & 1u;
-            lfsr_              = (lfsr_ >> 1) | (bit << 16);
-            noise_last_        = e;
-            noise_next_        = e + noise_period_;
+            lfsr_       = lfsr_step(lfsr_);
+            noise_last_ = e;
+            noise_next_ = e + noise_period_;
         }
         if (env_on_ && env_next_ == e) {
             env_step();

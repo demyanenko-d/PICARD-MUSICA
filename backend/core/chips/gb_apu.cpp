@@ -8,30 +8,39 @@ namespace soundsinth::chips {
 namespace {
 
 enum : uint8_t {
-    NR10 = 0x00,
-    NR11,
-    NR12,
-    NR13,
-    NR14,
-    NR21 = 0x06,
-    NR22,
-    NR23,
-    NR24,
-    NR30 = 0x0a,
-    NR31,
-    NR32,
-    NR33,
-    NR34,
-    NR41 = 0x10,
-    NR42,
-    NR43,
-    NR44,
-    NR50 = 0x14,
-    NR51,
-    NR52,
-    WAVE = 0x20,
+    kNr10 = 0x00,
+    kNr11,
+    kNr12,
+    kNr13,
+    kNr14,
+    kNr21 = 0x06,
+    kNr22,
+    kNr23,
+    kNr24,
+    kNr30 = 0x0a,
+    kNr31,
+    kNr32,
+    kNr33,
+    kNr34,
+    kNr41 = 0x10,
+    kNr42,
+    kNr43,
+    kNr44,
+    kNr50 = 0x14,
+    kNr51,
+    kNr52,
+    kWaveRam = 0x20,
 };
-constexpr uint32_t kFrame      = 8192;
+constexpr uint32_t kFrame = 8192;
+
+// Шаг кадрового счётчика 0..7 по общему счёту тактов.
+constexpr uint32_t frame_step(uint32_t cycles) {
+    return (cycles / kFrame) & 7u;
+}
+// Следующий шаг кадрового счётчика длину не считает (шаг сейчас чётный).
+constexpr bool next_step_skips_length(uint32_t cycles) {
+    return (cycles & kFrame) == 0;
+}
 constexpr int8_t kDuty[4][8]   = {{-1, -1, -1, -1, -1, -1, -1, 1}, {1, -1, -1, -1, -1, -1, -1, 1}, {1, -1, -1, -1, -1, 1, 1, 1}, {-1, 1, 1, 1, 1, 1, 1, -1}};
 constexpr uint8_t kDmgWave[16] = {0xac, 0xdd, 0xda, 0x48, 0x36, 0x02, 0xcf, 0x16, 0x2c, 0x04, 0xe5, 0x2c, 0xac, 0xdd, 0xda, 0x48};
 
@@ -47,9 +56,9 @@ void GbApu::init(uint32_t clock, bool cgb) {
     s3_.channel         = 3;
     s3_.length_mask     = 0xff;
     s4_.channel         = 4;
-    write_internal(NR52, 0x00);
+    write_internal(kNr52, 0x00);
     for (uint32_t i = 0; i < 16; i++) {
-        regs_[WAVE + i] = cgb_ ? static_cast<uint8_t>((i & 1u) != 0 ? 0xff : 0x00) : kDmgWave[i];
+        regs_[kWaveRam + i] = cgb_ ? static_cast<uint8_t>((i & 1u) != 0 ? 0xff : 0x00) : kDmgWave[i];
     }
 }
 
@@ -130,7 +139,7 @@ void GbApu::wave(Sound& s, uint32_t cycles) {
         if (s.freq_counter == 0) {
             s.sample_reading = true;
             if (cgb_) s.offset = (s.offset + 1u) & 0x1fu;
-            uint32_t v = regs_[WAVE + s.offset / 2u];
+            uint32_t v = regs_[kWaveRam + s.offset / 2u];
             if ((s.offset & 1u) == 0) v >>= 4;
             s.current      = (static_cast<int32_t>(v & 0x0fu) - 8) * 2;
             s.signal       = s.level != 0 ? s.current / (1 << (s.level - 1u)) : 0;
@@ -171,7 +180,7 @@ void GbApu::update(uint32_t cycles) {
         wave(s3_, part);
         noise(s4_, part);
         cycles -= part;
-        switch ((cycles_ / kFrame) & 7u) {
+        switch (frame_step(cycles_)) {
             case 2:
             case 6:
                 tick_sweep(s1_);
@@ -219,10 +228,10 @@ void GbApu::generate(int16_t* l, int16_t* r, uint32_t n) {
 void GbApu::corrupt_wave() {
     if (cgb_) return;
     if (s3_.offset < 8) {
-        regs_[WAVE] = regs_[WAVE + s3_.offset / 2u];
+        regs_[kWaveRam] = regs_[kWaveRam + s3_.offset / 2u];
     } else {
         for (uint32_t i = 0; i < 4; i++) {
-            regs_[WAVE + i] = regs_[WAVE + ((s3_.offset / 2u) & ~3u) + i];
+            regs_[kWaveRam + i] = regs_[kWaveRam + ((s3_.offset / 2u) & ~3u) + i];
         }
     }
 }
@@ -230,61 +239,59 @@ void GbApu::corrupt_wave() {
 // Выключение пишет регистры, запись NR52 выключает: глубина вызова - два.
 // NOLINTNEXTLINE(misc-no-recursion)
 void GbApu::power_off() {
-    write_internal(NR10, 0x00);
+    // Регистр длины NRx1: CGB стирает его записью, у DMG длина переживает
+    // выключение - обнуляется только копия.
+    // NOLINTNEXTLINE(misc-no-recursion): та же цепочка, что у power_off
+    auto clear_length = [this](uint8_t reg) {
+        if (cgb_) {
+            write_internal(reg, 0x00);
+        } else {
+            regs_[reg] = 0;
+        }
+    };
+    write_internal(kNr10, 0x00);
     s1_.duty = 0;
-    if (cgb_) {
-        write_internal(NR11, 0x00);
-    } else {
-        regs_[NR11] = 0;
-    }
-    write_internal(NR12, 0x00);
-    write_internal(NR13, 0x00);
-    write_internal(NR14, 0x00);
+    clear_length(kNr11);
+    write_internal(kNr12, 0x00);
+    write_internal(kNr13, 0x00);
+    write_internal(kNr14, 0x00);
     s1_.length_counting = false;
     s1_.sweep_neg_used  = false;
-    if (cgb_) {
-        write_internal(NR21, 0x00);
-    } else {
-        regs_[NR21] = 0;
-    }
-    write_internal(NR22, 0x00);
-    write_internal(NR23, 0x00);
-    write_internal(NR24, 0x00);
+    clear_length(kNr21);
+    write_internal(kNr22, 0x00);
+    write_internal(kNr23, 0x00);
+    write_internal(kNr24, 0x00);
     s2_.length_counting = false;
-    write_internal(NR30, 0x00);
-    if (cgb_) write_internal(NR31, 0x00);
-    write_internal(NR32, 0x00);
-    write_internal(NR33, 0x00);
-    write_internal(NR34, 0x00);
+    write_internal(kNr30, 0x00);
+    if (cgb_) write_internal(kNr31, 0x00); // у DMG NR31 не трогается совсем
+    write_internal(kNr32, 0x00);
+    write_internal(kNr33, 0x00);
+    write_internal(kNr34, 0x00);
     s3_.length_counting = false;
     s3_.current         = 0;
-    if (cgb_) {
-        write_internal(NR41, 0x00);
-    } else {
-        regs_[NR41] = 0;
-    }
-    write_internal(NR42, 0x00);
-    write_internal(NR43, 0x00);
-    write_internal(NR44, 0x00);
+    clear_length(kNr41);
+    write_internal(kNr42, 0x00);
+    write_internal(kNr43, 0x00);
+    write_internal(kNr44, 0x00);
     s4_.length_counting = false;
     s4_.cycles_left     = noise_period();
     s1_.on = s2_.on = s3_.on = s4_.on = false;
-    for (uint8_t i = NR44 + 1u; i < NR52; i++) {
+    for (uint8_t i = kNr44 + 1u; i < kNr52; i++) {
         write_internal(i, 0x00);
     }
 }
 
 void GbApu::write(uint8_t reg, uint8_t data) {
-    if (reg < WAVE) {
+    if (reg < kWaveRam) {
         // DMG при выключенном звуке принимает запись длины: NR11, NR21, NR31, NR41.
-        const bool open = cgb_ ? reg == NR52 : (reg == NR52 || reg == NR11 || reg == NR21 || reg == NR31 || reg == NR41);
+        const bool open = cgb_ ? reg == kNr52 : (reg == kNr52 || reg == kNr11 || reg == kNr21 || reg == kNr31 || reg == kNr41);
         if (!on_ && !open) return;
         write_internal(reg, data);
-    } else if (reg < WAVE + 16u) {
+    } else if (reg < kWaveRam + 16u) {
         if (!s3_.on) {
             regs_[reg] = data;
         } else if (cgb_ || s3_.sample_reading) {
-            regs_[WAVE + s3_.offset / 2u] = data;
+            regs_[kWaveRam + s3_.offset / 2u] = data;
         }
     }
 }
@@ -298,10 +305,10 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
     auto length_on = [&](Sound& s) {
         const bool was   = s.length_enabled;
         s.length_enabled = (data & 0x40u) != 0;
-        if (!was && (cycles_ & kFrame) == 0 && s.length_counting && s.length_enabled) tick_length(s);
+        if (!was && next_step_skips_length(cycles_) && s.length_counting && s.length_enabled) tick_length(s);
     };
     auto length_trigger = [&](Sound& s) {
-        if (s.length == 0 && s.length_enabled && (cycles_ & kFrame) == 0) tick_length(s);
+        if (s.length == 0 && s.length_enabled && next_step_skips_length(cycles_)) tick_length(s);
     };
     auto envelope = [&](Sound& s) {
         s.reg[2]    = data;
@@ -311,36 +318,36 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
         if (!dac(s)) s.on = false;
     };
     switch (reg) {
-        case NR10:
+        case kNr10:
             s1_.reg[0]      = data;
             s1_.sweep_shift = data & 7u;
             s1_.sweep_dir   = (data & 8u) != 0 ? -1 : 1;
             s1_.sweep_time  = (data & 0x70u) >> 4;
             if ((old & 8u) != 0 && (data & 8u) == 0 && s1_.sweep_neg_used) s1_.on = false;
             break;
-        case NR11:
-        case NR21:
-        case NR41: {
-            Sound& s = reg == NR11 ? s1_ : reg == NR21 ? s2_ : s4_;
+        case kNr11:
+        case kNr21:
+        case kNr41: {
+            Sound& s = reg == kNr11 ? s1_ : reg == kNr21 ? s2_ : s4_;
             s.reg[1] = data;
-            if (reg != NR41 && on_) s.duty = (data & 0xc0u) >> 6;
+            if (reg != kNr41 && on_) s.duty = (data & 0xc0u) >> 6;
             s.length          = data & 0x3fu;
             s.length_counting = true;
             break;
         }
-        case NR12:
-        case NR22:
-        case NR42:
-            envelope(reg == NR12 ? s1_ : reg == NR22 ? s2_ : s4_);
+        case kNr12:
+        case kNr22:
+        case kNr42:
+            envelope(reg == kNr12 ? s1_ : reg == kNr22 ? s2_ : s4_);
             break;
-        case NR13:
+        case kNr13:
             s1_.reg[3] = data;
             if (!s1_.sweep_enabled) s1_.frequency = ((s1_.reg[4] & 7u) << 8) | s1_.reg[3];
             break;
-        case NR14:
+        case kNr14:
             s1_.reg[4] = data;
             length_on(s1_);
-            s1_.frequency = ((regs_[NR14] & 7u) << 8) | s1_.reg[3];
+            s1_.frequency = ((regs_[kNr14] & 7u) << 8) | s1_.reg[3];
             if ((data & 0x80u) != 0) {
                 Sound& s          = s1_;
                 s.on              = true;
@@ -364,11 +371,11 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
                 s1_.frequency = ((s1_.reg[4] & 7u) << 8) | s1_.reg[3];
             }
             break;
-        case NR23:
+        case kNr23:
             s2_.reg[3]    = data;
             s2_.frequency = ((s2_.reg[4] & 7u) << 8) | s2_.reg[3];
             break;
-        case NR24:
+        case kNr24:
             s2_.reg[4] = data;
             length_on(s2_);
             if ((data & 0x80u) != 0) {
@@ -390,24 +397,24 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
                 s2_.frequency = ((s2_.reg[4] & 7u) << 8) | s2_.reg[3];
             }
             break;
-        case NR30:
+        case kNr30:
             s3_.reg[0] = data;
             if (!dac(s3_)) s3_.on = false;
             break;
-        case NR31:
+        case kNr31:
             s3_.reg[1]          = data;
             s3_.length          = data;
             s3_.length_counting = true;
             break;
-        case NR32:
+        case kNr32:
             s3_.reg[2] = data;
             s3_.level  = (data & 0x60u) >> 5;
             break;
-        case NR33:
+        case kNr33:
             s3_.reg[3]    = data;
             s3_.frequency = ((s3_.reg[4] & 7u) << 8) | s3_.reg[3];
             break;
-        case NR34:
+        case kNr34:
             s3_.reg[4] = data;
             length_on(s3_);
             if ((data & 0x80u) != 0) {
@@ -429,11 +436,11 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
                 s3_.frequency = ((s3_.reg[4] & 7u) << 8) | s3_.reg[3];
             }
             break;
-        case NR43:
+        case kNr43:
             s4_.reg[3]      = data;
             s4_.noise_short = (data & 8u) != 0;
             break;
-        case NR44:
+        case kNr44:
             s4_.reg[4] = data;
             length_on(s4_);
             if ((data & 0x80u) != 0) {
@@ -452,21 +459,21 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
                 length_trigger(s);
             }
             break;
-        case NR50:
+        case kNr50:
             vol_l_ = data & 7u;
             vol_r_ = (data & 0x70u) >> 4;
             break;
-        case NR51:
+        case kNr51:
             route_ = data;
             break;
-        case NR52:
+        case kNr52:
             if ((data & 0x80u) == 0) {
                 power_off();
             } else if (!on_) {
-                cycles_ |= 7u * kFrame;
+                cycles_ |= 7u * kFrame; // шаг 7: следующий - шаг 0
             }
-            on_         = (data & 0x80u) != 0;
-            regs_[NR52] = data & 0x80u;
+            on_          = (data & 0x80u) != 0;
+            regs_[kNr52] = data & 0x80u;
             break;
         default:
             break;

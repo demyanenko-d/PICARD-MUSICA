@@ -48,7 +48,6 @@
 #include "core/midi/bank_reader.h"
 #include "core/sequencer/song_duration.h"
 #include "core/memory/track_memory.h"
-#include "core/memory/scratch_arena.h"
 #include "core/codec/pattern_packer.h"
 
 #include "pc/fatfs_disk.h"
@@ -132,11 +131,8 @@ struct Stats {
     uint64_t per_format_attempted[5] = {};
     uint64_t per_format_ok[5]        = {};
     // Рекордсмены по буферам загрузчика: размер и файл.
-    uint32_t pattern_bytes = 0, dict_bytes = 0, rows_bytes = 0, scratch_bytes = 0;
-    std::string pattern_file, dict_file, rows_file, scratch_file;
-    // Худшие по scratch файлы каждого формата, по убыванию.
-    static constexpr size_t kScratchTop = 8;
-    std::vector<std::pair<uint32_t, std::string>> scratch_top[5];
+    uint32_t pattern_bytes = 0, dict_bytes = 0, rows_bytes = 0;
+    std::string pattern_file, dict_file, rows_file;
 
     // Арена метаданных и пик суммы "арена + буфер сценариев": по нему
     // выбирается размер общего пула, если их объединять. Сумма берётся с
@@ -169,13 +165,9 @@ struct ScanState {
 
         soundsinth::model::Song song;
         const char* error             = nullptr;
-        const uint32_t scratch_before = memory::g_max_scratch_used;
-        memory::g_max_scratch_used    = 0;
         const uint32_t pattern_before = codec::g_max_pattern_bytes;
         codec::g_max_pattern_bytes    = 0;
         const bool ok                 = load_by_format(src, file_length, *mem, song, fmt, &error);
-        const uint32_t scratch_now    = memory::g_max_scratch_used;
-        if (scratch_now < scratch_before) memory::g_max_scratch_used = scratch_before;
 
         // Пик сценариев этого файла: блок паттерна против постоянных по
         // размеру сценариев загрузки (перепаковка PCM, проход секвенсора).
@@ -204,7 +196,6 @@ struct ScanState {
         record(codec::g_max_pattern_bytes, stats->pattern_bytes, stats->pattern_file);
         record(codec::g_max_dict_bytes, stats->dict_bytes, stats->dict_file);
         record(codec::g_max_rows_bytes, stats->rows_bytes, stats->rows_file);
-        record(memory::g_max_scratch_used, stats->scratch_bytes, stats->scratch_file);
         record(arena_now, stats->arena_bytes, stats->arena_file);
         record(sum_now, stats->sum_bytes, stats->sum_file);
         if (stats->per_file != nullptr) {
@@ -221,18 +212,12 @@ struct ScanState {
                 seconds = frames / engine::kSampleRateHz;
             }
             std::fprintf(stats->per_file, "%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%s\t%u\n", format_name(fmt), arena_now, sum_now,
-                         static_cast<unsigned>(song.pattern_count), static_cast<unsigned>(song.instrument_count), seconds, mem->psram.pattern_bump_offset,
+                         static_cast<unsigned>(song.pattern_count), static_cast<unsigned>(song.instrument_count), seconds, mem->psram.track_data_end,
                          file_length, static_cast<int>(ok), display_path.c_str(), fmt == Format::Midi ? midi::last_load_stats().events_bytes : 0u);
         }
         if (ok) {
             stats->arena_hist.push_back(arena_now);
             stats->sum_hist.push_back(sum_now);
-        }
-        auto& top = stats->scratch_top[fi];
-        if (top.size() < Stats::kScratchTop || scratch_now > top.back().first) {
-            top.emplace_back(scratch_now, display_path);
-            std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-            if (top.size() > Stats::kScratchTop) top.pop_back();
         }
         if (ok) {
             ++stats->per_format_ok[fi];
@@ -399,8 +384,8 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(stats.per_format_attempted[fi]));
     }
     std::printf("Total: %llu\n", static_cast<unsigned long long>(stats.attempted));
-    std::printf("pattern buffer: block %u B (%s), dictionary %u B (%s), rows %u B (%s); scratch %u B (%s)\n", stats.pattern_bytes, stats.pattern_file.c_str(),
-                stats.dict_bytes, stats.dict_file.c_str(), stats.rows_bytes, stats.rows_file.c_str(), stats.scratch_bytes, stats.scratch_file.c_str());
+    std::printf("pattern buffer: block %u B (%s), dictionary %u B (%s), rows %u B (%s)\n", stats.pattern_bytes, stats.pattern_file.c_str(), stats.dict_bytes,
+                stats.dict_file.c_str(), stats.rows_bytes, stats.rows_file.c_str());
 
     // Арена и пик суммы: по ним выбирается размер общего пула, если арену и
     // буфер сценариев объединять. Печатаются процентили, а не только
@@ -413,14 +398,6 @@ int main(int argc, char** argv) {
     };
     percentiles("arena", stats.arena_hist, stats.arena_bytes, stats.arena_file.c_str());
     percentiles("arena+scratch", stats.sum_hist, stats.sum_bytes, stats.sum_file.c_str());
-
-    for (int fi = 0; fi < 5; ++fi) {
-        if (stats.scratch_top[fi].empty()) continue;
-        std::printf("scratch %s:", format_name(static_cast<Format>(fi)));
-        for (const auto& t : stats.scratch_top[fi])
-            std::printf(" %u (%s)", t.first, t.second.c_str());
-        std::printf("\n");
-    }
 
     if (!failures.empty()) {
         std::printf("\nFirst %zu failures:\n", failures.size());

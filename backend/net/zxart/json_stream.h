@@ -18,11 +18,10 @@ namespace net::zxart {
 uint32_t utf8_encode(uint32_t code, char* out);
 
 struct JsonHandler {
-    void* ctx;
-    void (*open)(void* ctx, uint32_t depth, bool array);
-    void (*close)(void* ctx, uint32_t depth, bool array);
+    void (*open)(uint32_t depth, bool array);
+    void (*close)(uint32_t depth, bool array);
     // key у элемента массива - ключ самого массива.
-    void (*value)(void* ctx, uint32_t depth, const char* key, const char* text, bool quoted);
+    void (*value)(uint32_t depth, const char* key, const char* text, bool quoted);
 };
 
 class JsonStream {
@@ -56,8 +55,10 @@ private:
 
     void put(char c);
     void put_code(uint32_t code);
-    void step(char c);
-    void step_string(char c);
+    // Знак c; true - разобрать его ещё раз в новом состоянии.
+    bool step(char c);
+    void begin_string(bool key);
+    bool step_string(char c);
     void step_skip(char c);
     void open(bool array);
     void close(bool array);
@@ -73,7 +74,6 @@ private:
     char text_[kTextMax + 1]{};
     uint32_t len_     = 0;
     bool is_key_      = false;
-    bool again_       = false;
     uint32_t code_    = 0; // знак UTF-8 или \u в сборке
     uint32_t code_n_  = 0; // сколько байтов или цифр осталось
     uint32_t skip_    = 0; // открытых контейнеров в пропуске

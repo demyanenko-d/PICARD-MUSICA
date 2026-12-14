@@ -28,6 +28,12 @@ public:
         uint32_t (*ack)(void*, uint32_t level) = nullptr;
     };
     static constexpr uint16_t kS = 0x2000, kX = 0x10, kN = 0x08, kZ = 0x04, kV = 0x02, kC = 0x01;
+    static constexpr uint16_t kT        = 0x8000; // трассировка
+    static constexpr uint16_t kIplMask  = 0x0700; // маска прерываний в SR
+    static constexpr uint32_t kIplShift = 8;
+    static constexpr uint16_t kSrValid  = 0xa71f; // разряды SR, которые есть у 68000
+    static constexpr uint16_t kCcrMask  = 0x1f;
+    static constexpr uint32_t kAddrMask = 0xffffff; // шина адреса 24 разряда
 
     // Сброс: супервизор, маска 7, регистры в ноль; PC и стеки - забота машины.
     void reset();
@@ -44,7 +50,7 @@ public:
     Bus bus;
     uint8_t* ram       = nullptr;
     uint32_t ram_bytes = 0;
-    uint32_t stop_pc   = 0xFFFFFFFF;
+    uint32_t stop_pc   = 0xffffffff;
     // Вызывается, когда PC попал в [hook_from, hook_to): машина исполняет
     // свою подпрограмму (вызовы TOS) вместо кода.
     uint32_t hook_from = 0, hook_to = 0;
@@ -58,7 +64,7 @@ public:
     uint64_t executed = 0; // тактов команд и прерываний, без простоя
     uint32_t d[8] = {}, a[8] = {};
     uint32_t pc  = 0;
-    uint16_t sr  = kS | 0x0700;
+    uint16_t sr  = kS | kIplMask;
     uint32_t osp = 0; // стек другого режима (USP в супервизоре, SSP в пользователе)
     uint32_t ipl = 0;
     bool stopped = false; // STOP: ждёт прерывания
@@ -90,10 +96,14 @@ public:
 
 private:
     // Место операнда: регистр данных, адреса, память или непосредственное.
+    enum class EaKind : uint8_t { Dn, An, Mem, Imm };
     struct Ea {
-        uint8_t kind; // 0 Dn, 1 An, 2 память, 3 непосредственное
+        EaKind kind;
         uint8_t reg;
         uint32_t addr; // адрес или значение
+
+        static Ea mem(uint32_t at) { return {EaKind::Mem, 0, at}; }
+        static Ea imm(uint32_t v) { return {EaKind::Imm, 0, v}; }
     };
     uint16_t fetch16() {
         const uint16_t v  = r16(pc);
@@ -115,6 +125,13 @@ private:
     void flags_logic(uint32_t v, uint32_t size);
     uint32_t add(uint32_t d, uint32_t s, uint32_t size, bool x, bool keep_z);
     uint32_t sub(uint32_t d, uint32_t s, uint32_t size, bool x, bool keep_z, bool store_x);
+    // ADD, ADDQ, ADDI; ADDX - с X на входе, Z только сбрасывается.
+    uint32_t add_op(uint32_t d, uint32_t s, uint32_t size) { return add(d, s, size, false, false); }
+    uint32_t addx_op(uint32_t d, uint32_t s, uint32_t size) { return add(d, s, size, true, true); }
+    // SUB, SUBQ, SUBI, NEG; SUBX, NEGX - с X на входе; CMP - X не меняется.
+    uint32_t sub_op(uint32_t d, uint32_t s, uint32_t size) { return sub(d, s, size, false, false, true); }
+    uint32_t subx_op(uint32_t d, uint32_t s, uint32_t size) { return sub(d, s, size, true, true, true); }
+    uint32_t cmp_op(uint32_t d, uint32_t s, uint32_t size) { return sub(d, s, size, false, false, false); }
     uint32_t shift(uint32_t type, bool left, uint32_t v, uint32_t count, uint32_t size);
     uint8_t bcd_add(uint8_t d, uint8_t s);
     uint8_t bcd_sub(uint8_t d, uint8_t s);

@@ -476,7 +476,7 @@ void test_mod_panning_quirks() {
     CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(32));
     f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0x80));
     CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(63)); // 255 / 4
-    f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0xA4));
+    f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0xa4));
     CHECK(f.channels[0].surround);
 }
 
@@ -491,8 +491,8 @@ void test_mod_pan_narrowed() {
         Effect fx;
         uint8_t param, pan;
     } cases[] = {
-        {Effect::SetPanning, 0x00, 26}, {Effect::SetPanning, 0x10, 26},   {Effect::SetPanning, 0xF0, 38},
-        {Effect::SetPanning, 0xFF, 38}, {Effect::SetPanning4Bit, 15, 38}, {Effect::SetPanning4Bit, 8, 32},
+        {Effect::SetPanning, 0x00, 26}, {Effect::SetPanning, 0x10, 26},   {Effect::SetPanning, 0xf0, 38},
+        {Effect::SetPanning, 0xff, 38}, {Effect::SetPanning4Bit, 15, 38}, {Effect::SetPanning4Bit, 8, 32},
     };
     f.dispatch_row(f.note_on(48));
     for (const auto& c : cases) {
@@ -740,7 +740,7 @@ void test_tone_porta_first_note_on_channel_triggers_normally() {
 // выше, но на cs.linear_pitch/linear_tone_porta_target (единицы
 // "1/64 полутона"). note=48->60 (октава выше) => target=(60-48)*64=768.
 // Знак противоположен Amiga-периоду (там период уменьшается, здесь
-// linear_pitch растёт); apply_tone_porta_linear сходится к цели в любую
+// linear_pitch растёт); tone_porta_step сходится к цели в любую
 // сторону, так что схождение работает без изменений.
 void test_tone_porta_converges_to_target_under_linear_frequency_model() {
     std::printf("test_tone_porta_converges_to_target_under_linear_frequency_model\n");
@@ -918,7 +918,7 @@ void test_combined_volume_slides_by_format() {
         f.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirkS3mVolSlideDownPriority;
         if (st3) f.song.quirks |= soundsinth::model::kQuirkS3mIgnoreCombinedFineSlides;
         f.dispatch_row(f.note_on(48, Effect::SetVolume, 32));
-        f.dispatch_row(f.empty_with_effect(Effect::VibratoVolSlide, 0x2F)); // K2F - тонко вверх на 2
+        f.dispatch_row(f.empty_with_effect(Effect::VibratoVolSlide, 0x2f)); // K2F - тонко вверх на 2
         CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(st3 ? 32 : 34));
         CHECK(!f.channels[0].volume_slide_active);
     }
@@ -932,19 +932,19 @@ void test_fine_slides_in_param() {
     {
         Fixture f(FrequencyModel::Amiga); // S3M
         f.song.quirks = soundsinth::model::kQuirkFineSlideInParam;
-        f.dispatch_row(f.note_on(48, Effect::PortaDown, 0xF3)); // EF3
+        f.dispatch_row(f.note_on(48, Effect::PortaDown, 0xf3)); // EF3
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 3));
         f.tick(1);
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 3)); // на тиках 1.. не меняется
         f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0x00));   // E00 - сырой EF3 из памяти
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 6));
-        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xE3)); // EE3 - (3 + 2) / 4 = 1
+        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xe3)); // EE3 - (3 + 2) / 4 = 1
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
-        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xF0)); // EF0 - ничего
+        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xf0)); // EF0 - ничего
         f.tick(1);
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
         CHECK(!f.channels[0].porta_active);
-        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0xE0)); // FE0 - тоже ничего
+        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0xe0)); // FE0 - тоже ничего
         f.tick(1);
         CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
         CHECK(!f.channels[0].porta_active);
@@ -965,9 +965,9 @@ void test_fine_slides_in_param() {
     {
         Fixture f(FrequencyModel::Linear); // IT
         f.song.quirks = soundsinth::model::kQuirkFineSlideInParam;
-        f.dispatch_row(f.note_on(48, Effect::PortaUp, 0xF3)); // FF3 - 3 * 4
+        f.dispatch_row(f.note_on(48, Effect::PortaUp, 0xf3)); // FF3 - 3 * 4
         CHECK_EQ(f.channels[0].linear_pitch, static_cast<int32_t>(12));
-        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0xE3)); // FE3 - 3
+        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0xe3)); // FE3 - 3
         CHECK_EQ(f.channels[0].linear_pitch, static_cast<int32_t>(15));
     }
     {
@@ -986,17 +986,17 @@ void test_fine_slides_in_param() {
         Fixture f(FrequencyModel::Amiga);
         f.song.quirks = soundsinth::model::kQuirkFineSlideInParam;
         f.dispatch_row(f.note_on(48, Effect::SetVolume, 32));
-        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0xFF)); // FF - тонко вверх на 15
+        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0xff)); // FF - тонко вверх на 15
         CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(47));
         f.tick(1);
         CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(47));
-        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0x3F)); // 3F - тонко вверх на 3
+        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0x3f)); // 3F - тонко вверх на 3
         CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(50));
-        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0xF2)); // F2 - тонко вниз на 2
+        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0xf2)); // F2 - тонко вниз на 2
         CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(48));
-        f.dispatch_row(f.empty_with_effect(Effect::ChannelVolumeSlide, 0xF1)); // NF1
+        f.dispatch_row(f.empty_with_effect(Effect::ChannelVolumeSlide, 0xf1)); // NF1
         CHECK_EQ(f.channels[0].channel_volume, static_cast<uint8_t>(63));
-        f.dispatch_row(f.empty_with_effect(Effect::GlobalVolumeSlide, 0xF1)); // WF1 - 1 из 64 у S3M
+        f.dispatch_row(f.empty_with_effect(Effect::GlobalVolumeSlide, 0xf1)); // WF1 - 1 из 64 у S3M
         CHECK_EQ(f.ps.global_volume, static_cast<uint8_t>(126));
         f.tick(1);
         CHECK_EQ(f.channels[0].channel_volume, static_cast<uint8_t>(63));
@@ -1316,7 +1316,7 @@ void test_tone_porta_target_with_finetune() {
             Fixture porta(model);
             porta.sample.finetune = ft;
             porta.dispatch_row(porta.note_on(48));
-            porta.dispatch_row(porta.note_on(50, Effect::TonePorta, 0xFF));
+            porta.dispatch_row(porta.note_on(50, Effect::TonePorta, 0xff));
             if (model == FrequencyModel::Amiga) {
                 CHECK_EQ(porta.channels[0].tone_porta_target, direct.channels[0].period);
             } else {
@@ -1539,7 +1539,7 @@ void test_set_global_volume_and_slide() {
         Fixture xm(FrequencyModel::Linear);
         xm.song.quirks = soundsinth::model::kQuirkXmVolColumnBeforeEffect;
         xm.dispatch_row(xm.note_on(48, Effect::SetGlobalVolume, 20));
-        xm.dispatch_row(xm.empty_with_effect(Effect::GlobalVolumeSlide, 0xA0)); // HA0 - вверх на 10 из 64
+        xm.dispatch_row(xm.empty_with_effect(Effect::GlobalVolumeSlide, 0xa0)); // HA0 - вверх на 10 из 64
         xm.tick(1);
         CHECK_EQ(xm.ps.global_volume, static_cast<uint8_t>(40));
         xm.dispatch_row(xm.empty_with_effect(Effect::GlobalVolumeSlide, 0x35)); // оба нибла - вверх
@@ -1554,7 +1554,7 @@ void test_set_global_volume_and_slide() {
     f.dispatch_row(f.note_on(48, Effect::SetGlobalVolume, 100));
     CHECK_EQ(f.ps.global_volume, static_cast<uint8_t>(100)); // >64 - подтверждает шкалу 0..128, а не 0..64
 
-    f.dispatch_row(f.empty_with_effect(Effect::GlobalVolumeSlide, 0x0A, SlideRate::PerTick)); // down=10
+    f.dispatch_row(f.empty_with_effect(Effect::GlobalVolumeSlide, 0x0a, SlideRate::PerTick)); // down=10
     CHECK(f.ps.global_volume_slide_active);
     f.tick(1);
     CHECK_EQ(f.ps.global_volume, static_cast<uint8_t>(90));
@@ -1970,7 +1970,7 @@ void test_panning_slide_direction_it_s3m() {
         uint8_t tick0, tick1, tick2;
     };
     const Case cases[] = {
-        {it, 0x05, 32, 37, 42}, {it, 0x50, 32, 27, 22},  {it, 0xF2, 34, 34, 34},  {it, 0x2F, 30, 30, 30},
+        {it, 0x05, 32, 37, 42}, {it, 0x50, 32, 27, 22},  {it, 0xf2, 34, 34, 34},  {it, 0x2f, 30, 30, 30},
         {it, 0x55, 32, 32, 32}, {s3m, 0x50, 32, 27, 22}, {s3m, 0x55, 32, 37, 42},
     };
     for (const Case& c : cases) {
@@ -2124,10 +2124,10 @@ void test_keyoff_with_envelope_enters_release_instead_of_stopping() {
     CHECK(f.channels[0].voice_active); // fadeout_rate=0 - сам по себе не останавливает
 
     // Позиция насыщается на 0xFFFF, а не заворачивает в 0 (там снова 64).
-    f.channels[0].envelope_tick = 0xFFFE;
+    f.channels[0].envelope_tick = 0xfffe;
     for (int i = 0; i < 3; ++i)
         f.tick(1);
-    CHECK_EQ(f.channels[0].envelope_tick, static_cast<uint16_t>(0xFFFF));
+    CHECK_EQ(f.channels[0].envelope_tick, static_cast<uint16_t>(0xffff));
     CHECK_EQ(f.channels[0].envelope_volume, static_cast<uint8_t>(0));
 }
 
@@ -2316,7 +2316,7 @@ void test_fadeout_zero_never_auto_stops_voice() {
 }
 
 // Note-Off через колонку note (IT/S3M "===" -> kNoteOff) раньше молча
-// игнорировался: is_real_note() исключал его из Note-Trigger, и больше он
+// игнорировался: note_is_real() исключал его из Note-Trigger, и больше он
 // нигде не обрабатывался. Это был баг: ноты, отпущенные через колонку
 // note, не останавливались. Путь release тот же, что у Effect::KeyOff
 // (см. выше).

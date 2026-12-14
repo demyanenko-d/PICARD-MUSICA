@@ -137,8 +137,8 @@ volatile uint8_t s_frame_pos = 0; // двигает ISR чтения, обнул
 
 // Приёмник кадра: слово ответа - в ячейку ответа порта.
 struct FrameSink {
-    static constexpr uint8_t kCmd = PORT_CMD;
-    static constexpr uint8_t kDat = PORT_DAT;
+    static constexpr uint8_t kCmd = kBusPortCmd;
+    static constexpr uint8_t kDat = kBusPortDat;
     __force_inline void set(uint8_t port, uint32_t word) { set_rd_word(port, word); }
     __force_inline uint32_t encode(uint8_t byte) { return encode_rd_word(byte); }
     // Статус - последним и для ядра, и для DMA: барьер компилятора не даёт
@@ -210,9 +210,9 @@ __force_inline void __not_in_flash_func(set_rd_word)(uint8_t port, uint32_t word
 void __not_in_flash_func(dispatch_port_write)(uint8_t port, uint8_t data) {
     const PortWriteFn fn = s_wr_table[port];
     if (fn != nullptr) fn(port, data);
-    if (port == PORT_CMD) {
+    if (port == kBusPortCmd) {
         ++s_stats.cmd_bytes;
-    } else if (port == PORT_DAT) {
+    } else if (port == kBusPortDat) {
         ++s_stats.dat_bytes;
     }
 }
@@ -239,8 +239,8 @@ uint32_t host_status_read_us() {
 __noinline void __not_in_flash_func(dispatch_port_read_done)(uint8_t addr) {
     // Клиент хоста в своём цикле всё время читает порт состояния: тишина на
     // нём - хост ушёл из плеера.
-    if (addr == PORT_CMD) s_host_status_read_us = timer_hw->timerawl;
-    if (addr != PORT_DAT) {
+    if (addr == kBusPortCmd) s_host_status_read_us = timer_hw->timerawl;
+    if (addr != kBusPortDat) {
         const PortReadFn done = s_rd_done_table[addr];
         if (done) done(addr);
         return;
@@ -275,12 +275,12 @@ PioStats bus_stats() {
 // или ноль (не наше); заполняется при сбросе, в работе меняется только
 // вариант. Половина по M1 - ради окна 0x3D00-0x3DFF: выборка команды
 // оттуда наша, чтение данных (знакогенератор) - машины.
-static_assert(sizeof(uint32_t) * PAGE_TAB_HALVES * PAGES_PER_TABLE == 1u << PAGE_TABLE_BASE_SHIFT,
+static_assert(sizeof(uint32_t) * kPageTabHalves * kPagesPerTable == 1u << PAGE_TABLE_BASE_SHIFT,
               "the page table variant is exactly the address window rom_detect assembles");
 // Вариант - 512 байт: адрес записи собирается склейкой (in x,23 / in y,1 /
 // in pins,6 / in null,2). Выравнивание вдвое больше: младший разряд базы
 // в X - чётность варианта, она же ROM_BLK_N.
-alignas(2u << PAGE_TABLE_BASE_SHIFT) SOUNDSINTH_BUSMEM("pagetabs") uint32_t s_pagetabs[PAGE_TAB_VARIANTS][PAGE_TAB_HALVES][PAGES_PER_TABLE];
+alignas(2u << PAGE_TABLE_BASE_SHIFT) SOUNDSINTH_BUSMEM("pagetabs") uint32_t s_pagetabs[kPageTabVariants][kPageTabHalves][kPagesPerTable];
 uint32_t s_page_variant = 0;
 
 // Откуда брать байт ответа на порт, ноль - порт не наш.
@@ -393,7 +393,7 @@ __force_inline void tap_dac_write(uint16_t addr, uint8_t data) {
         return;
     }
     if ((on & kDacSoundrive) == 0u || (lo & kSdMask) != kSdMatch) return;
-    if ((lo & kSdDosBit) != 0u && (PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u) return;
+    if ((lo & kSdDosBit) != 0u && (kPioDetect->irq & (1u << IRQ_DOS)) != 0u) return;
     // #0F - A, #1F - B, #4F - C, #5F - D: разряды 4 и 6 номера.
     const uint8_t dac = static_cast<uint8_t>(DacPort::SdA) + ((lo >> 4) & 1u) + ((lo >> 5) & 2u);
     g_dac_ring.push(timer_hw->timerawl * 2u, dac, data);
@@ -410,7 +410,7 @@ __force_inline void tap_chip_write(uint32_t raw) {
     }
     tap_dac_write(addr, data_of(raw));
     if ((addr & 0xffu) != kSaaPortLow || !machine::live::g_saa_live_on) return;
-    if ((PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u) return;
+    if ((kPioDetect->irq & (1u << IRQ_DOS)) != 0u) return;
     const auto port = (addr & kSaaAddrSelect) ? machine::live::TapPort::SaaAddr : machine::live::TapPort::SaaData;
     machine::live::tap_push(timer_hw->timerawl * 2u, port, data_of(raw));
 }
@@ -431,26 +431,26 @@ __force_inline void tap_paging_write(uint32_t raw) {
     if ((addr_of(raw) & kPagingPortMask) != 0u) return;
     const uint8_t data = data_of(raw);
     bool rom48         = (data & kPagingRom48) != 0u;
-    const bool locked  = (PIO_DETECT->irq & (1u << IRQ_PAGING_LOCKED)) != 0u;
+    const bool locked  = (kPioDetect->irq & (1u << IRQ_PAGING_LOCKED)) != 0u;
     if (!locked) s_port_7ffd = data;
     if (s_pentagon_word != 0u) {
         // Открытый порт - забота фильтра: повтор отсюда опоздал бы и при
         // двух записях подряд вернул бы старую страницу.
         if (!locked) {
             s_pentagon_locked_rom48 = rom48;
-            if ((data & kPagingLock) != 0u) PIO_DETECT->irq_force = 1u << IRQ_PAGING_LOCKED;
+            if ((data & kPagingLock) != 0u) kPioDetect->irq_force = 1u << IRQ_PAGING_LOCKED;
             return;
         }
-        rom48                            = s_pentagon_locked_rom48;
-        PIO_DETECT->txf[SM_PENTAGON_ROM] = s_pentagon_word | (rom48 ? 1u : 0u);
+        rom48                           = s_pentagon_locked_rom48;
+        kPioDetect->txf[kSmPentagonRom] = s_pentagon_word | (rom48 ? 1u : 0u);
     } else {
         if (locked) return;
-        if ((data & kPagingLock) != 0u) PIO_DETECT->irq_force = 1u << IRQ_PAGING_LOCKED;
+        if ((data & kPagingLock) != 0u) kPioDetect->irq_force = 1u << IRQ_PAGING_LOCKED;
     }
     if (rom48) {
-        PIO_DETECT->irq_force = 1u << IRQ_ROM48;
+        kPioDetect->irq_force = 1u << IRQ_ROM48;
     } else {
-        PIO_DETECT->irq = 1u << IRQ_ROM48;
+        kPioDetect->irq = 1u << IRQ_ROM48;
     }
 }
 
@@ -474,7 +474,7 @@ __force_inline uint8_t* nav_bank(uint32_t b) {
 // Ниже окна - его ПЗУ; без флага всё это ПЗУ машины.
 __force_inline void nav_memory_write(uint32_t raw) {
     const uint16_t a = addr_of(raw);
-    if (a < kZ80BankBytes || (PIO_DETECT->irq & (1u << TRDOS_IRQ_NAV)) == 0u) return;
+    if (a < kZ80BankBytes || (kPioDetect->irq & (1u << TRDOS_IRQ_NAV)) == 0u) return;
     nav_bank(s_nav_bank)[a - kZ80BankBytes] = data_of(raw);
 }
 
@@ -482,9 +482,9 @@ __force_inline void nav_memory_write(uint32_t raw) {
 // trdos_nav, он берёт его на следующем чтении памяти; записи в окно с этого
 // места идут в новый банк.
 void __not_in_flash_func(nav_bank_write)(uint8_t /*port*/, uint8_t data) {
-    if ((PIO_DETECT->irq & (1u << TRDOS_IRQ_NAV)) == 0u) return;
-    s_nav_bank                    = data & 1u;
-    PIO_DETECT->txf[SM_TRDOS_NAV] = s_nav_word | s_nav_bank;
+    if ((kPioDetect->irq & (1u << TRDOS_IRQ_NAV)) == 0u) return;
+    s_nav_bank                   = data & 1u;
+    kPioDetect->txf[kSmTrdosNav] = s_nav_word | s_nav_bank;
 }
 
 void nav_set_enabled(bool on) {
@@ -513,7 +513,7 @@ uint8_t* nav_data() {
 }
 
 bool __not_in_flash_func(nav_open)() {
-    return s_nav_word != 0u && (PIO_DETECT->irq & (1u << TRDOS_IRQ_NAV)) != 0u;
+    return s_nav_word != 0u && (kPioDetect->irq & (1u << TRDOS_IRQ_NAV)) != 0u;
 }
 
 uint8_t port_7ffd() {
@@ -525,7 +525,7 @@ void __not_in_flash_func(bus_wr_isr)() {
     // Флаг bus_wr_ports снимается до разбора, иначе запись, пришедшая между
     // чтением очереди и снятием флага, потеряла бы пробуждение. bus_wr флага
     // не ставит: его пробуждение - непустая очередь, оно гаснет само.
-    pio_interrupt_clear(PIO_WATCH, 0);
+    pio_interrupt_clear(kPioWatch, 0);
 
     // Цикл, а не по слову: между двумя записями Z80 бывает меньше времени,
     // чем вход в прерывание.
@@ -535,7 +535,7 @@ void __not_in_flash_func(bus_wr_isr)() {
         // в кольцо через несколько тактов - выдержка после опустевшей очереди
         // его дожидается, иначе последняя запись ждала бы следующей.
         for (;;) {
-            while (!pio_sm_is_rx_fifo_empty(PIO_WATCH, SM_BUS_WRITE)) {
+            while (!pio_sm_is_rx_fifo_empty(kPioWatch, kSmBusWrite)) {
                 tight_loop_contents();
             }
             busy_wait_at_least_cycles(32);
@@ -551,8 +551,8 @@ void __not_in_flash_func(bus_wr_isr)() {
             }
         }
     }
-    while (!pio_sm_is_rx_fifo_empty(PIO_WATCH, SM_BUS_WRITE) && s_dma_wr_ring < 0) {
-        const uint32_t raw = pio_sm_get(PIO_WATCH, SM_BUS_WRITE);
+    while (!pio_sm_is_rx_fifo_empty(kPioWatch, kSmBusWrite) && s_dma_wr_ring < 0) {
+        const uint32_t raw = pio_sm_get(kPioWatch, kSmBusWrite);
         tap_chip_write(raw);
         tap_paging_write(raw);
         if (s_rom_emu) {
@@ -569,9 +569,9 @@ void __not_in_flash_func(bus_wr_isr)() {
 
     // RXSTALL - push упёрся в полную очередь, запись потеряна. Молчать
     // нельзя: страница разъехалась бы с тем, что записал процессор.
-    const uint32_t stall = 1u << (PIO_FDEBUG_RXSTALL_LSB + SM_BUS_WRITE);
-    if (PIO_WATCH->fdebug & stall) {
-        PIO_WATCH->fdebug = stall;
+    const uint32_t stall = 1u << (PIO_FDEBUG_RXSTALL_LSB + kSmBusWrite);
+    if (kPioWatch->fdebug & stall) {
+        kPioWatch->fdebug = stall;
         ++s_stats.wr_fifo_overruns;
 #if SOUNDSINTH_DIVMMC_TRACE
         if (s_rom_emu) divmmc_note_lost(drained);
@@ -595,7 +595,7 @@ void __not_in_flash_func(bus_wr_isr)() {
 // Прерывание включает setup_ports; с DivMMC - после divmmc_reset, состояние
 // карты к первому чтению готово.
 void __not_in_flash_func(port_rd_isr)() {
-    dma_irqn_acknowledge_channel(DMA_IRQ_INDEX_PORT_RD, s_dma_port_join);
+    dma_irqn_acknowledge_channel(kDmaIrqIndexPortRd, s_dma_port_join);
     // Порт восстанавливается из канала указателей: там адрес записи таблицы,
     // по которой только что читали. Таблица выровнена на 1024, младшие десять
     // бит - номер порта, умноженный на четыре.
@@ -616,14 +616,14 @@ void __not_in_flash_func(port_rd_isr)() {
 // раскладывается по страницам 256 байт; трап таблицу не трогает.
 void rom_emu_fill_pages(uint32_t variant, uint32_t region, const void* page) {
     // Регионов в таблице два: она покрывает только 0x0000-0x3FFF.
-    if (variant >= PAGE_TAB_VARIANTS || region >= PAGE_TAB_REGIONS) return;
+    if (variant >= kPageTabVariants || region >= kPageTabRegions) return;
     // kPageNotOurs - "страница не наша": X = 0, rom_join обрывает цикл по
     // jmp !x, на шину никто не выходит. Указатель выровнен на 256 байт:
     // младшие 8 бит теряются.
     const uint32_t base = page == nullptr ? 0u : addr32(page) >> 8;
     static_assert(kPageNotOurs == 1u, "rom_join: bit 0 is ROM_BLK_N, X = 0 means the page is not ours");
-    const uint32_t first = region * PAGES_PER_REGION;
-    for (uint32_t i = 0; i < PAGES_PER_REGION; ++i) {
+    const uint32_t first = region * kPagesPerRegion;
+    for (uint32_t i = 0; i < kPagesPerRegion; ++i) {
         // Каждой 256-байтовой странице своя база: одна на все 32 означала бы, что
         // весь регион читается из первых 256 байт.
         const uint32_t e                           = (base == 0u) ? kPageNotOurs : page_entry(base + i);
@@ -643,7 +643,7 @@ void rom_emu_fill_pages(uint32_t variant, uint32_t region, const void* page) {
 //
 // Зовётся только при сбросе - потому во флеше.
 void rom_emu_set_fetch_page(uint32_t variant, uint32_t page, const void* mem) {
-    if (variant >= PAGE_TAB_VARIANTS || page >= PAGES_PER_TABLE) return;
+    if (variant >= kPageTabVariants || page >= kPagesPerTable) return;
     s_pagetabs[variant][kFetchHalf][page] = mem == nullptr ? kPageNotOurs : page_entry(addr32(mem) >> 8);
 }
 
@@ -660,18 +660,18 @@ std::atomic<uint32_t> s_variant_clears{0}; // чистки очереди: ма�
 constexpr uint32_t kVariantWaitUs = 40;
 
 void __not_in_flash_func(queue_page_base)(uint32_t variant) {
-    if (pio_sm_get_tx_fifo_level(PIO_DETECT, SM_ROM_DETECT) > 2u) {
+    if (pio_sm_get_tx_fifo_level(kPioDetect, kSmRomDetect) > 2u) {
         s_variant_waits.store(s_variant_waits.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
         const uint32_t t0 = time_us_32();
-        while (pio_sm_get_tx_fifo_level(PIO_DETECT, SM_ROM_DETECT) > 2u) {
+        while (pio_sm_get_tx_fifo_level(kPioDetect, kSmRomDetect) > 2u) {
             if (time_us_32() - t0 > kVariantWaitUs) {
-                pio_sm_clear_fifos(PIO_DETECT, SM_ROM_DETECT);
+                pio_sm_clear_fifos(kPioDetect, kSmRomDetect);
                 s_variant_clears.store(s_variant_clears.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
                 break;
             }
         }
     }
-    pio_sm_put(PIO_DETECT, SM_ROM_DETECT, addr32(&s_pagetabs[variant][0][0]) >> PAGE_TABLE_BASE_SHIFT);
+    pio_sm_put(kPioDetect, kSmRomDetect, addr32(&s_pagetabs[variant][0][0]) >> PAGE_TABLE_BASE_SHIFT);
 }
 } // namespace
 
@@ -680,7 +680,7 @@ void __not_in_flash_func(queue_page_base)(uint32_t variant) {
 // (CONMEM с тем же банком после трапа выхода - запись в банк, чтение -
 // машины). Лишнее слово детектор снимает на ближайшем чтении памяти.
 void __not_in_flash_func(rom_emu_select_pages)(uint32_t variant) {
-    if (variant >= PAGE_TAB_VARIANTS) return;
+    if (variant >= kPageTabVariants) return;
     s_page_variant = variant;
     queue_page_base(variant);
 }
@@ -847,10 +847,10 @@ PortReadFn s_hold_fn     = nullptr;
 // Склейщик держит /WAIT. Источник флага - выключить до ответа: линия
 // прерывания уровнем, а ответ может дать и поток позже.
 void __not_in_flash_func(port_hold_isr)() {
-    hw_clear_bits(&PIO_AUDIO->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
+    hw_clear_bits(&kPioAudio->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
     s_holds         = s_holds + 1u;
-    const auto port = static_cast<uint8_t>(sio_hw->gpio_in >> PIN_A0); // адрес стоит всё удержание
-    const bool dos  = (PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u && s_dos_mirror[port] == 0u;
+    const auto port = static_cast<uint8_t>(sio_hw->gpio_in >> kPinA0); // адрес стоит всё удержание
+    const bool dos  = (kPioDetect->irq & (1u << IRQ_DOS)) != 0u && s_dos_mirror[port] == 0u;
     (dos ? s_hold_dos_fn : s_hold_fn)(port);
 }
 
@@ -862,11 +862,11 @@ bool hold_ready() {
     static bool s_up = false;
     if (!s_up) {
         s_up = true;
-        pio_gpio_init(PIO_AUDIO, PIN_WAIT_N);
-        const uint irq = pio_get_irq_num(PIO_AUDIO, 0);
+        pio_gpio_init(kPioAudio, kPinWaitN);
+        const uint irq = pio_get_irq_num(kPioAudio, 0);
         irq_set_exclusive_handler(irq, port_hold_isr);
-        irq_set_priority(irq, IRQ_PRIO_PORT_RD);
-        hw_set_bits(&PIO_AUDIO->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
+        irq_set_priority(irq, kIrqPrioPortRd);
+        hw_set_bits(&kPioAudio->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
         irq_set_enabled(irq, true);
     }
     return true;
@@ -896,17 +896,17 @@ bool port_hold(uint8_t port, PortReadFn fn) {
 void __not_in_flash_func(port_hold_answer)(uint8_t v) {
     // Цикл ввода оборвал сброс машины (IORQ поднят): Z80 стоит уже на
     // выборке команды, байт ушёл бы туда - только отпустить /WAIT.
-    if ((sio_hw->gpio_in & (1u << PIN_IORQ_N)) == 0u) {
-        PIO_SERVE->txf[SM_SERVE] = v;
+    if ((sio_hw->gpio_in & (1u << kPinIorqN)) == 0u) {
+        kPioServe->txf[kSmServe] = v;
         // /WAIT отпускается, когда байт на шине: rom_serve взял его (очередь
         // пуста) и через две команды выставил.
-        while (!pio_sm_is_tx_fifo_empty(PIO_SERVE, SM_SERVE)) {
+        while (!pio_sm_is_tx_fifo_empty(kPioServe, kSmServe)) {
             tight_loop_contents();
         }
         busy_wait_at_least_cycles(8);
     }
-    PIO_AUDIO->irq = 1u << PORT_HOLD_IRQ;
-    hw_set_bits(&PIO_AUDIO->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
+    kPioAudio->irq = 1u << PORT_HOLD_IRQ;
+    hw_set_bits(&kPioAudio->inte0, 1u << (PIO_INTR_SM0_LSB + PORT_HOLD_IRQ));
 }
 
 namespace {
@@ -914,7 +914,7 @@ volatile bool s_wait_late = false;
 } // namespace
 
 bool wait_late_ready() {
-    return !s_hold_up && gpio_get_function(PIN_WAIT_N) == GPIO_FUNC_SIO;
+    return !s_hold_up && gpio_get_function(kPinWaitN) == GPIO_FUNC_SIO;
 }
 
 void __not_in_flash_func(wait_late)(bool on) {
@@ -928,7 +928,7 @@ void __not_in_flash_func(wait_late)(bool on) {
 }
 
 bool port_hold_active() {
-    return s_wait_late || (PIO_AUDIO->irq & (1u << PORT_HOLD_IRQ)) != 0u;
+    return s_wait_late || (kPioAudio->irq & (1u << PORT_HOLD_IRQ)) != 0u;
 }
 
 // Страница ответов: байт выбирает старшая половина адреса. Нужна портам, у
@@ -1000,7 +1000,7 @@ void take_flag(pio_hw_t* pio, uint32_t bit, std::atomic<uint32_t>& c) {
 // Защёлки фронтов: прочитать и погасить. Запись единиц гасит только биты
 // фронтов, биты уровней от записи не меняются.
 void signal_edges_poll() {
-    static constexpr uint8_t kPins[] = {PIN_DOS_N, PIN_NMI_N, PIN_ROM_BLK_N, PIN_RESET_N};
+    static constexpr uint8_t kPins[] = {kPinDosN, kPinNmiN, kPinRomBlkN, kPinResetN};
     for (uint32_t i = 0; i < count_of(kPins); i++) {
         io_rw_32& intr      = io_bank0_hw->intr[kPins[i] / 8u];
         const uint32_t lsb  = (kPins[i] % 8u) * 4u;
@@ -1016,8 +1016,8 @@ void signal_edges_poll() {
 // TR-DOS: вывод DOS_N и флаг DOS - для журнала.
 void trdos_poll() {
     if (!s_trdos_up) return;
-    s_trdos_level.store(gpio_get(PIN_DOS_N) ? 1u : 0u, std::memory_order_relaxed);
-    s_trdos_state.store((PIO_DETECT->irq & (1u << IRQ_DOS)) != 0u ? 1u : 0u, std::memory_order_relaxed);
+    s_trdos_level.store(gpio_get(kPinDosN) ? 1u : 0u, std::memory_order_relaxed);
+    s_trdos_state.store((kPioDetect->irq & (1u << IRQ_DOS)) != 0u ? 1u : 0u, std::memory_order_relaxed);
 }
 
 // Очереди трапов, тем же проходом, что отметки опоздания: на пути шины ни
@@ -1031,17 +1031,17 @@ void trdos_poll() {
 // Очереди в pio0 и pio2; fdebug pio1 с Core0 не сбрасывается: его разряд
 // ловит bus_wr_isr.
 void trap_stall_poll() {
-    take_flag(PIO_DETECT, 1u << (PIO_FDEBUG_RXSTALL_LSB + SM_ROM_TRAP), s_trap_lost);
-    take_flag(PIO_DETECT, 1u << (PIO_FDEBUG_TXOVER_LSB + SM_ROM_DETECT), s_detect_lost);
+    take_flag(kPioDetect, 1u << (PIO_FDEBUG_RXSTALL_LSB + kSmRomTrap), s_trap_lost);
+    take_flag(kPioDetect, 1u << (PIO_FDEBUG_TXOVER_LSB + kSmRomDetect), s_detect_lost);
     if (s_sm_trap_join >= 0) {
         const uint sm = static_cast<uint>(s_sm_trap_join);
-        take_flag(PIO_AUDIO, 1u << (PIO_FDEBUG_TXOVER_LSB + sm), s_join_lost);
-        take_flag(PIO_AUDIO, 1u << (PIO_FDEBUG_RXSTALL_LSB + sm), s_join_stall);
+        take_flag(kPioAudio, 1u << (PIO_FDEBUG_TXOVER_LSB + sm), s_join_lost);
+        take_flag(kPioAudio, 1u << (PIO_FDEBUG_RXSTALL_LSB + sm), s_join_stall);
     }
     if (s_sm_trap_route >= 0) {
         const uint sm = static_cast<uint>(s_sm_trap_route);
-        take_flag(PIO_AUDIO, 1u << (PIO_FDEBUG_TXOVER_LSB + sm), s_route_lost);
-        take_flag(PIO_AUDIO, 1u << (PIO_FDEBUG_RXSTALL_LSB + sm), s_route_stall);
+        take_flag(kPioAudio, 1u << (PIO_FDEBUG_TXOVER_LSB + sm), s_route_lost);
+        take_flag(kPioAudio, 1u << (PIO_FDEBUG_RXSTALL_LSB + sm), s_route_stall);
     }
     trdos_poll();
 }
@@ -1055,8 +1055,8 @@ void reset_watch_poll() {
     static bool s_in_reset = false;
     const uint sm          = static_cast<uint>(s_sm_reset_watch);
     bool marks             = false;
-    while (!pio_sm_is_rx_fifo_empty(PIO_DETECT, sm)) {
-        (void)pio_sm_get(PIO_DETECT, sm);
+    while (!pio_sm_is_rx_fifo_empty(kPioDetect, sm)) {
+        (void)pio_sm_get(kPioDetect, sm);
         marks = true;
     }
     // Отметки периода, когда плата держала /WAIT, - не сброс.
@@ -1071,7 +1071,7 @@ void reset_watch_poll() {
         trdos_release();
         count_lost(s_machine_resets);
         // Чей сброс: линию держит сама плата - её выход стоит в единице.
-        const bool own = gpio_get_out_level(PIN_RESET_N);
+        const bool own = gpio_get_out_level(kPinResetN);
         debug_logf("signal: machine reset seen (no M1 for 50 Z80 cycles at 3.5 MHz), %s, count %" PRIu32 "\n", own ? "held by the board" : "from the machine",
                    s_machine_resets.load(std::memory_order_relaxed));
     }
@@ -1086,17 +1086,17 @@ constexpr uint32_t kM1ResetUs = 50;
 // Начальное состояние Пентагона - DOS включён, бит 4 ноль, порт открыт:
 // страница 0.
 void pentagon_state_after_reset() {
-    PIO_DETECT->irq                  = (1u << IRQ_ROM48) | (1u << IRQ_PAGING_LOCKED);
-    PIO_DETECT->irq_force            = 1u << IRQ_DOS;
-    PIO_DETECT->txf[SM_PENTAGON_ROM] = s_pentagon_word;
-    s_pentagon_locked_rom48          = false;
+    kPioDetect->irq                 = (1u << IRQ_ROM48) | (1u << IRQ_PAGING_LOCKED);
+    kPioDetect->irq_force           = 1u << IRQ_DOS;
+    kPioDetect->txf[kSmPentagonRom] = s_pentagon_word;
+    s_pentagon_locked_rom48         = false;
 }
 
 void trdos_state_after_reset() {
-    PIO_DETECT->irq = (1u << IRQ_ROM48) | (1u << IRQ_PAGING_LOCKED) | (1u << IRQ_DOS) | (1u << TRDOS_IRQ_NAV);
+    kPioDetect->irq = (1u << IRQ_ROM48) | (1u << IRQ_PAGING_LOCKED) | (1u << IRQ_DOS) | (1u << TRDOS_IRQ_NAV);
     s_port_7ffd     = 0;
     s_nav_bank      = 0;
-    if (s_nav_word != 0u) pio_sm_put(PIO_DETECT, SM_TRDOS_NAV, s_nav_word);
+    if (s_nav_word != 0u) pio_sm_put(kPioDetect, kSmTrdosNav, s_nav_word);
 }
 
 void m1_reset_poll() {
@@ -1104,7 +1104,7 @@ void m1_reset_poll() {
     static uint16_t s_last       = 0;
     static uint32_t s_changed_us = 0;
     static bool s_in_reset       = false;
-    const uint16_t now_count     = static_cast<uint16_t>(pwm_get_counter(pwm_gpio_to_slice_num(PIN_M1_N)));
+    const uint16_t now_count     = static_cast<uint16_t>(pwm_get_counter(pwm_gpio_to_slice_num(kPinM1N)));
     const uint32_t now           = time_us_32();
     // Пока плата держит /WAIT, M1 нет: это не сброс.
     if (now_count != s_last || port_hold_active()) {
@@ -1117,11 +1117,11 @@ void m1_reset_poll() {
     s_in_reset = true;
     if (s_rom_take_on_reset) {
         s_rom_take_on_reset = false;
-        gpio_put(PIN_ROM_BLK_N, 0);
+        gpio_put(kPinRomBlkN, 0);
     }
     trdos_release();
     count_lost(s_machine_resets);
-    const bool own = gpio_get_out_level(PIN_RESET_N);
+    const bool own = gpio_get_out_level(kPinResetN);
     debug_logf("signal: machine reset seen (no M1 for %" PRIu32 " us), %s, count %" PRIu32 "\n", kM1ResetUs, own ? "held by the board" : "from the machine",
                s_machine_resets.load(std::memory_order_relaxed));
 }
@@ -1150,8 +1150,8 @@ void bus_queues_poll() {
     reset_watch_poll();
     m1_reset_poll();
     uint32_t n = 0;
-    while (!pio_sm_is_rx_fifo_empty(PIO_SERVE, SM_SERVE)) {
-        (void)pio_sm_get(PIO_SERVE, SM_SERVE);
+    while (!pio_sm_is_rx_fifo_empty(kPioServe, kSmServe)) {
+        (void)pio_sm_get(kPioServe, kSmServe);
         ++n;
     }
     if (n != 0) s_serve_late.store(s_serve_late.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
@@ -1184,10 +1184,10 @@ BusMeasurements bus_measurements() {
 
 GenericPortsState generic_ports_state() {
     GenericPortsState g;
-    g.tab_cmd    = s_porttab[PORT_CMD];
-    g.tab_dat    = s_porttab[PORT_DAT];
-    g.val_cmd    = static_cast<uint8_t>(s_portval[PORT_CMD]);
-    g.val_dat    = static_cast<uint8_t>(s_portval[PORT_DAT]);
+    g.tab_cmd    = s_porttab[kBusPortCmd];
+    g.tab_dat    = s_porttab[kBusPortDat];
+    g.val_cmd    = static_cast<uint8_t>(s_portval[kBusPortCmd]);
+    g.val_dat    = static_cast<uint8_t>(s_portval[kBusPortDat]);
     g.serve_late = s_serve_late.load(std::memory_order_relaxed);
     return g;
 }

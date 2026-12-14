@@ -92,17 +92,17 @@ void apply_continuous_effects(PlayState& ps, ChannelState* channels, uint8_t cha
 // тиков огибающих на тик, Q8.8 (у .mid default_tempo / текущий темп).
 void advance_envelope_and_fadeout(ChannelState& cs, bool amiga_pitch, soundsinth::model::QuirkFlags quirks, uint32_t envelope_time_step_q8);
 
+// Синус IT: 256 точек, +-64. Общий у вибрато эффекта и автовибрато сэмпла.
+int8_t it_sine(uint8_t phase);
+
 // Звучащая высота при glissando (ChannelState::glissando_porta): period
 // или linear_pitch канала, прижатые к ноте сетки полутонов. Сетка сдвинута
 // на finetune ноты - тот же, что на Note-Trigger: подмена S2x/E5x или
 // sample_finetune. nearest == false - первая нота не ниже звучащей высоты,
 // true - ближайшая (XM). Во флеше, не в SRAM: горячий цикл TrackerEngine
 // зовёт их только на каналах с glissando (около 0.2% проверенных файлов).
+// Первая - для модели Amiga, вторая - для Linear.
 uint16_t glissando_amiga_period(const ChannelState& cs, int8_t sample_finetune, bool nearest);
-
-// Синус IT: 256 точек, +-64. Общий у вибрато эффекта и автовибрато сэмпла.
-int8_t it_sine(uint8_t phase);
-// Пара glissando_amiga_period для модели Linear, описание выше.
 int32_t glissando_linear_pitch(const ChannelState& cs, int8_t sample_finetune, bool nearest);
 
 } // namespace soundsinth::engine

@@ -12,11 +12,16 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class C140 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
+    // Вид чипа (type в init): Namco System 2, System 21, ASIC 219.
+    static constexpr uint8_t kSystem2  = 0;
+    static constexpr uint8_t kSystem21 = 1;
+    static constexpr uint8_t kAsic219  = 2;
 
     // type - банки: 0 System 2, 1 System 21, 2 ASIC 219 (байт 0x96
     // заголовка VGM).
@@ -35,8 +40,9 @@ private:
     };
     int8_t sample(uint32_t voice, int32_t start, int32_t bank, int32_t pos) const;
 
-    uint8_t regs_[0x200] = {};
-    Voice v_[24];
+    uint8_t regs_[0x200]                = {};
+    static constexpr uint32_t kChannels = 24;
+    Voice v_[kChannels];
     uint32_t rate_ = 0;
     float pbase_   = 0;
     uint8_t type_  = 0;

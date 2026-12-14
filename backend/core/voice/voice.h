@@ -42,8 +42,8 @@ struct Voice {
     bool loop_enabled = false;
     bool hermite      = false; // эрмитова интерполяция; здесь - в месте выравнивания
     bool steps        = false; // лесенка Paula, только Raw8; там же
-    // Голос канала эмулятора чипа: отсчёты 1:1 из буфера канала (номер - в
-    // first_page), без PSRAM и интерполяции. Там же.
+    // Голос канала эмулятора чипа: отсчёты 1:1 из буфера канала (номер -
+    // stream_channel), без PSRAM и интерполяции. Там же.
     bool stream         = false;
     uint32_t loop_start = 0;
     uint32_t loop_end   = 0; // конец петли; у незацикленного - длина сэмпла, на ней голос гаснет
@@ -68,17 +68,20 @@ struct Voice {
     uint32_t pitch_memo_c5 = 0; // c5_speed кэша питча, 0 - кэша нет
     uint32_t frac_pos      = 0; // Q16.16, всегда в [0, 0x10000)
     uint32_t step          = 0; // Q16.16, прирост frac_pos за выходной отсчёт (питч)
+
+    // Номер канала эмулятора у голоса stream: цепочки страниц у него нет, номер
+    // лежит в first_page.
+    uint16_t stream_channel() const { return first_page; }
+    void set_stream_channel(uint16_t channel) { first_page = channel; }
 };
 // 96 слотов: каждые 4 байта Voice - 384 байта SRAM.
 static_assert(sizeof(Voice) == 60, "Voice: fields were reordered or added - recompute the layout");
 
 // Эрмитова интерполяция этого сэмпла: у Raw16 её нет, он играет линейно.
-inline bool voice_hermite(const soundsinth::model::SampleDescriptor& sample, soundsinth::model::QuirkFlags quirks) {
+inline bool voice_hermite([[maybe_unused]] const soundsinth::model::SampleDescriptor& sample, [[maybe_unused]] soundsinth::model::QuirkFlags quirks) {
 #if SOUNDSINTH_INTERP_HERMITE
     return (quirks & soundsinth::model::kQuirkHermiteInterpolation) != 0 && sample.resident_encoding != soundsinth::model::ResidentEncoding::Raw16;
 #else
-    (void)sample;
-    (void)quirks;
     return false;
 #endif
 }

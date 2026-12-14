@@ -32,7 +32,7 @@
         .globl  l__DATA
 
 RESULT  .equ    0xA000
-DBGMARK .equ    0x33
+        .include "../fw_ports.inc"
 KEYS    .equ    21              ; сколько нажатий ждём
 PAUSE   .equ    120             ; кадров без разбора кольца
 

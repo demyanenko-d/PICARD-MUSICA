@@ -17,18 +17,10 @@
 
 namespace soundsinth::chiptune {
 
-inline constexpr uint32_t kRegs = 14;
-
-// Регистры чипа после кадра. Значения копятся: регистр, который кадр не
-// пишет, остаётся прежним. env - кадр записал R13 (перезапуск огибающей).
-struct ChipRegs {
-    uint8_t r[kRegs] = {};
-    bool env         = false;
-};
-
 class Pt3 {
 public:
-    static constexpr uint32_t kMaxSize     = 0xC000;
+    static constexpr uint32_t kMaxSize     = 0xc000;
+    static constexpr uint32_t kVersionAt   = 13; // цифра версии в подписи
     static constexpr uint32_t kMaxPatterns = 85;
     static constexpr uint32_t kMaxRows     = 256;
 
@@ -40,6 +32,8 @@ public:
     bool open(const uint8_t* data, uint32_t size);
     // 2 - TurboSound по полю Mode.
     uint32_t chips() const { return ts_base_ != 0 ? 2u : 1u; }
+    // Версия цифрами BCD: 3.x по цифре подписи, без цифры - 3.6.
+    uint16_t version() const { return bcd_version(3, version_); }
     // Кадр: регистры чипов, out[1] - только у двух чипов.
     void frame(ChipRegs out[2]);
     // Сколько раз позиции дошли до конца и вернулись на петлю.
@@ -101,7 +95,7 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns) const;
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
     Object object(uint32_t offset, uint32_t line_bytes) const;
     void enter(uint32_t pos);
@@ -125,12 +119,11 @@ private:
     Object samples_[32];
     Object orns_[16];
 
-    uint32_t pos_       = 0;
-    uint32_t line_      = 0;
-    uint32_t quirk_     = 0;
-    uint32_t tempo_     = 1;
-    uint32_t loop_temp_ = 0; // скорость на входе в позицию петли; 0 - ещё не входили
-    uint32_t loops_     = 0;
+    uint32_t pos_   = 0;
+    uint32_t line_  = 0;
+    uint32_t tick_  = 0;
+    uint32_t tempo_ = 1;
+    uint32_t loops_ = 0;
     Rows rows_[2];
     Chip chips_[2];
 };

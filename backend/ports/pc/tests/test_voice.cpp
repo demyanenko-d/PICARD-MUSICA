@@ -31,7 +31,7 @@ using soundsinth::model::ResidentEncoding;
 // кэш (codec::SamplePacker, Mode::Dpcm8); Voice читает только уже
 // загруженный кэш.
 uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(native, count));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -43,7 +43,7 @@ uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* nativ
 // voice_trigger через персистентные чекпоинты (а не отката на линейный
 // decode-and-discard).
 codec::PackResult repack_into_psram_dpcm8_with_checkpoints(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(native, count));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -653,7 +653,7 @@ void test_voice_trigger_offset_past_loop_end_by_format() {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -707,7 +707,7 @@ void test_voice_render_raw8_expands_to_full_scale_and_seeks_without_checkpoints(
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -754,7 +754,7 @@ void test_voice_render_raw8_high_step_multi_wrap_loop_matches_sequential_oracle(
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -820,7 +820,7 @@ void test_voice_paula_steps_match_hold_oracle() {
     }
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult packed = packer.finish();
     CHECK(packed.ok);
@@ -949,7 +949,7 @@ void test_voice_render_raw8_jump_skips_loop_start_then_sequential_wrap_matches_o
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -1143,7 +1143,7 @@ void test_voice_hermite_passes_through_samples_with_one_sample_delay() {
 
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -1172,7 +1172,7 @@ void test_voice_hermite_passes_through_samples_with_one_sample_delay() {
 // отсчёта: шаги до 10 родных на выходной, петля короче шага.
 void test_voice_hermite_fast_paths_match_sequential_oracle() {
     std::printf("test_voice_hermite_fast_paths_match_sequential_oracle\n");
-    const std::vector<uint32_t> steps = {0x0B000, 0x14000, 0x30000, 0x50000, 0x5C000, 0xA0000, 0x06000, 0x71000, 0x10000, 0x98000, 0x28000, 0xC4000};
+    const std::vector<uint32_t> steps = {0x0b000, 0x14000, 0x30000, 0x50000, 0x5c000, 0xa0000, 0x06000, 0x71000, 0x10000, 0x98000, 0x28000, 0xc4000};
     std::vector<uint32_t> many;
     for (int k = 0; k < 20; ++k)
         many.insert(many.end(), steps.begin(), steps.end());
@@ -1187,7 +1187,7 @@ void test_voice_hermite_fast_paths_match_sequential_oracle() {
         }
         memory::PsramStore psram{};
         memory::psram_create(psram);
-        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native8.data(), kN));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
@@ -1318,7 +1318,7 @@ void test_voice_dpcm8_loop_high_step_matches_oracle() {
     uint32_t r = 12345;
     for (int i = 0; i < 20000; ++i) {
         r = r * 1103515245u + 12345u;
-        steps.push_back(0x8000u + (r >> 8) % 0xB8000u);
+        steps.push_back(0x8000u + (r >> 8) % 0xb8000u);
     }
     memory::PsramStore psram{};
     memory::psram_create(psram);
@@ -1365,7 +1365,7 @@ void test_voice_trigger_offset_quirks() {
         int16_t native[kN];
         for (uint32_t i = 0; i < kN; ++i)
             native[i] = static_cast<int16_t>(3 * i - 25);
-        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native, kN));
         const codec::PackResult r = packer.finish();
         CHECK(r.ok);
@@ -1403,7 +1403,7 @@ void test_voice_trigger_offset_quirks() {
         std::vector<int16_t> native(kN);
         for (uint32_t i = 0; i < kN; ++i)
             native[i] = static_cast<int16_t>((i * 7) % 90 - 45);
-        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
         CHECK(packer.add_samples(native.data(), kN));
         const codec::PackResult r = packer.finish();
         CHECK(r.ok);
@@ -1496,7 +1496,7 @@ void test_voice_step_ceiling() {
         engine::voice_trigger(v, psram, sd, r.first_page, 48, FrequencyModel::Linear, 0, 0, r.checkpoint_first_page);
         CHECK(v.active);
         engine::voice_recompute_linear_step(v, 64 * 12 * 40, sd.c5_speed);
-        CHECK_EQ(v.step, 0xFFFF0000u);
+        CHECK_EQ(v.step, 0xffff0000u);
         CHECK_EQ(engine::voice_debug_counters().step_clamps, 1u);
         constexpr uint32_t kFrames = 300;
         std::vector<int16_t> out(kFrames);

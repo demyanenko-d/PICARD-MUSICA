@@ -81,7 +81,7 @@
 #include "machine/hal/host_link.h"
 #include "machine/live/ay_midi_tap.h"
 #include "machine/live/machine_sound.h"
-#include "machine/nav/nav.h"
+#include "machine/nav/nav_board.h"
 #include "machine/protocol/host_protocol.h"
 #include "machine/session/session.h"
 
@@ -94,6 +94,7 @@
 #include "hal/boot_save.h"
 #include "hal/host_signals.h"
 #include "hostlink/bus.h"
+#include "hw_config.h"
 #include "hostlink/divmmc.h"
 #include "hostlink/hostlink.h"
 #include "log.h"
@@ -105,9 +106,7 @@
 
 namespace {
 
-// Физический UART отладки: пины и скорость переходника.
-constexpr int kDebugUartTxPin         = 32;
-constexpr int kDebugUartRxPin         = 33;
+// Физический UART отладки: скорость переходника; выводы - в hw_config.h.
 constexpr uint32_t kDebugUartBaudRate = 115200;
 
 using rp2350::kSysClockKhz;
@@ -144,7 +143,7 @@ player::config::Settings flash_settings() {
     const uint8_t* const page0 = platform::config_flash_view(0);
     const uint8_t* const page1 = platform::config_flash_view(1);
     const int cur              = player::config::store_pick(page0, page1);
-    if (cur >= 0) player::config::page_read(cur == 0 ? page0 : page1, s);
+    if (cur >= 0) player::config::block_read(cur == 0 ? page0 : page1, s);
     player::config::settings_clamp(s);
     return s;
 }
@@ -181,15 +180,15 @@ void reserved_pins_safe_init() {
 
     // Значение первым: gpio_init обнуляет выходной регистр, и обратный порядок
     // выдал бы ноль, то есть погасил ПЗУ работающей машины.
-    gpio_init(rp2350::hostlink::PIN_ROM_BLK_N);
+    gpio_init(rp2350::hostlink::kPinRomBlkN);
     rp2350::hostlink::release_host_rom();
-    gpio_set_dir(rp2350::hostlink::PIN_ROM_BLK_N, GPIO_OUT);
+    gpio_set_dir(rp2350::hostlink::kPinRomBlkN, GPIO_OUT);
 
     // Признак ПЗУ TR-DOS - вход с подтяжкой: выходом его делает только
     // автомат DOS режима TRDOS (setup_dos_drive). У машины со своим Beta Disk
     // линию ведёт её триггер, и выход платы спорил бы с ним.
-    gpio_init(rp2350::hostlink::PIN_DOS_N);
-    gpio_pull_up(rp2350::hostlink::PIN_DOS_N);
+    gpio_init(rp2350::hostlink::kPinDosN);
+    gpio_pull_up(rp2350::hostlink::kPinDosN);
 
     // Хост держится в сбросе всю загрузку МК: RP2350 стартует дольше хоста, и
     // хост начал бы обращаться к шине до её готовности. rp2350::hostlink::release_host_reset()
@@ -197,22 +196,22 @@ void reserved_pins_safe_init() {
     // Значение до направления, как у ROM_BLK_N: иначе после gpio_init пин
     // несколько тактов выдавал бы 0, то есть отпускал сброс.
     // При RESET_SIGNAL=0 машина не держится: работает, пока плата грузится.
-    gpio_init(rp2350::hostlink::PIN_RESET_N);
+    gpio_init(rp2350::hostlink::kPinResetN);
     s_boot_held = boot_holds_host();
     if (s_boot_held) {
         rp2350::hostlink::assert_host_reset();
     } else {
         rp2350::hostlink::release_host_reset();
     }
-    gpio_set_dir(rp2350::hostlink::PIN_RESET_N, GPIO_OUT);
+    gpio_set_dir(rp2350::hostlink::kPinResetN, GPIO_OUT);
 
     // NMI - вход, линию ведёт машина. Выход в единице работает встречно: в
     // режиме эмуляции ПЗУ 30-40 тысяч входов в 0x0066 в секунду. Входной
     // буфер погашен (Errata E9).
-    gpio_init(rp2350::hostlink::PIN_NMI_N);
-    gpio_set_dir(rp2350::hostlink::PIN_NMI_N, GPIO_IN);
-    gpio_disable_pulls(rp2350::hostlink::PIN_NMI_N);
-    gpio_set_input_enabled(rp2350::hostlink::PIN_NMI_N, false);
+    gpio_init(rp2350::hostlink::kPinNmiN);
+    gpio_set_dir(rp2350::hostlink::kPinNmiN, GPIO_IN);
+    gpio_disable_pulls(rp2350::hostlink::kPinNmiN);
+    gpio_set_input_enabled(rp2350::hostlink::kPinNmiN, false);
 }
 
 } // namespace
@@ -241,18 +240,23 @@ namespace {
 // Время входа в main, для отметок t= в строках загрузки.
 uint32_t s_boot_start_us;
 
+// Адрес в окне XIP 0x10000000-0x1fffffff: флеш, PSRAM и их алиасы.
+bool fault_in_xip(uint32_t addr) {
+    return (addr >> 28) == (XIP_BASE >> 28);
+}
+
 } // namespace
 
 // Печатает регистры отказа напрямую в UART, чтобы сбой не разбирать вслепую.
+extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return); // зовёт isr_hardfault ниже
 extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return) {
     uint32_t primask;
     pico_default_asm_volatile("mrs %0, primask" : "=r"(primask));
 
     const uint32_t cfsr = scb_hw->cfsr;
     const uint32_t hfsr = scb_hw->hfsr;
-    // От 64-битного счётчика, как t= в строках работы: time_us_32() через
-    // 71.6 минуты заворачивается.
-    const uint32_t t_ms = to_ms_since_boot(get_absolute_time());
+    // От 64-битного счётчика, как t= в строках работы.
+    const uint32_t t_ms = platform::mono_ms();
     const uint32_t core = get_core_num();
     // Адреса отказа годны только при своих битах CFSR.
     constexpr uint32_t kCfsrMmarValid = 1u << 7;
@@ -260,9 +264,9 @@ extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return) {
     const uint32_t mmfar              = (cfsr & kCfsrMmarValid) ? scb_hw->mmfar : 0u;
 
     platform::log_go_direct();
-    // Отказ шины в окне PSRAM: запись истории в печати ниже дала бы вложенный
-    // отказ.
-    if ((bfar >> 28) == 1u) util::log_history_attach(nullptr, 0);
+    // Отказ шины в окне XIP (флеш и PSRAM): запись истории в печати ниже
+    // дала бы вложенный отказ.
+    if (fault_in_xip(bfar)) util::log_history_attach(nullptr, 0);
 
     char msg[192];
     // Кадр исключения ARM Cortex-M.
@@ -284,8 +288,8 @@ extern "C" void hardfault_handler_c(uint32_t* stacked, uint32_t exc_return) {
     // оба ядра положили в кольца перед отказом; регистры уже напечатаны. Кольца
     // в PSRAM: отказ шины в окне XIP повторился бы на чтении колец. На Core1
     // выгрузку продолжает log_task.
-    if (core == 0 && (bfar >> 28) != 1u) platform::log_flush_blocking();
-    while (true) {
+    if (core == 0 && !fault_in_xip(bfar)) platform::log_flush_blocking();
+    for (;;) {
         tight_loop_contents();
     }
 }
@@ -299,14 +303,12 @@ extern "C" char __HeapLimit;
 // первой же записью ПЗУ, а сверка записи этого не заметит.
 extern "C" char __flash_binary_end;
 
-// Стеки вне задач FreeRTOS, их никто не стережёт: Core1 (SCRATCH_X) и MSP
-// Core0 (SCRATCH_Y) - main до планировщика, потом прерывания.
-extern "C" uint32_t __StackOneBottom, __StackOneTop, __StackBottom, __StackTop;
 extern "C" uint8_t __busmem_start__[], __busmem_end__[];
 extern "C" uint8_t __bdi_code_start__[], __bdi_code_end__[], __bdi_code_source__[];
 
 // Перехват HardFault: переопределяет слабый isr_hardfault из crt0.S (там
 // bkpt). Кадр исключения берётся с MSP или PSP по биту 2 LR.
+extern "C" void isr_hardfault();
 extern "C" __attribute__((naked)) void isr_hardfault() {
     pico_default_asm_volatile("tst lr, #4 \n"
                               "ite eq \n"
@@ -320,7 +322,7 @@ namespace {
 
 // Миллисекунды от входа в main(), отметки t= в строках загрузки.
 uint32_t boot_ms() {
-    return (time_us_32() - s_boot_start_us) / 1000u;
+    return (platform::mono_us() - s_boot_start_us) / 1000u;
 }
 
 // Почему плата стартовала и какой это запуск: самопроизвольный перезапуск
@@ -431,9 +433,9 @@ void clocks_init() {
 
     // Буфер шины выключен (OE_N = 1). Значение до направления: после gpio_init
     // выходной регистр ноль, и обратный порядок на миг включил бы буфер.
-    gpio_init(rp2350::hostlink::PIN_BUFF_OE_N);
-    gpio_put(rp2350::hostlink::PIN_BUFF_OE_N, 1);
-    gpio_set_dir(rp2350::hostlink::PIN_BUFF_OE_N, GPIO_OUT);
+    gpio_init(rp2350::hostlink::kPinBuffOeN);
+    gpio_put(rp2350::hostlink::kPinBuffOeN, 1);
+    gpio_set_dir(rp2350::hostlink::kPinBuffOeN, GPIO_OUT);
 
     // Сброс хоста, NMI, блокировка ПЗУ, неиспользуемые пины.
     reserved_pins_safe_init();
@@ -451,7 +453,7 @@ void clocks_init() {
     // До UART: его делитель считается от текущей частоты clk_peri.
     clock_configure_int_divider(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS, clock_get_hz(clk_sys), kPeriClockDiv);
 
-    stdio_uart_init_full(uart0, kDebugUartBaudRate, kDebugUartTxPin, kDebugUartRxPin);
+    stdio_uart_init_full(uart0, kDebugUartBaudRate, static_cast<int>(rp2350::hostlink::kPinDebugTx), static_cast<int>(rp2350::hostlink::kPinDebugRx));
     rp2350::log_stdio_to_history();
     // stdio_uart_init_full() включает RX-прерывание UART0_IRQ на этом ядре
     // (Core0). UART только на вывод, прерывание гасится: лишний источник
@@ -512,11 +514,9 @@ void psram_init_and_log() {
     if (psram_errors == 0) {
         // Зона образов ПЗУ - тоже мимо кэша: конфигуратор пишет, загрузка
         // после перезагрузки читает.
-        player::config::rom_stage_attach(reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)) +
-                                         soundsinth::memory::kRomStageOffset);
-        const bool kept              = util::log_history_attach(reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)) +
-                                                                    soundsinth::memory::kLogHistoryOffset,
-                                                                soundsinth::memory::kLogHistoryBytes);
+        uint8_t* const nocache = reinterpret_cast<uint8_t*>(rp2350::psram::kXipNocacheBase);
+        player::config::rom_stage_attach(nocache + soundsinth::memory::kRomStageOffset);
+        const bool kept              = util::log_history_attach(nocache + soundsinth::memory::kLogHistoryOffset, soundsinth::memory::kLogHistoryBytes);
         const util::LogHistoryInfo h = util::log_history_info();
         debug_logf("boot: ==== board start; log history %s: %" PRIu32 " KB of text in %" PRIu32 " blocks, next block %" PRIu32 ", lost %" PRIu32 " B\n",
                    kept ? "kept" : "new", h.text / 1024u, h.blocks, h.seq, h.lost);
@@ -539,8 +539,8 @@ void memory_and_storage_init() {
     // (PICO_STACK_SIZE). Буфер упаковки паттернов трека до первой загрузки
     // свободен, а арена пуста - место на сектор есть заведомо.
     uint8_t* const sector =
-        soundsinth::memory::scratch_take(player::state::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector, devices::storage::kSectorBytes);
-    static_assert(devices::storage::kSectorBytes <= soundsinth::memory::kBootSectorBytes);
+        soundsinth::memory::scratch_take(player::state::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector, devices::hal::kSectorBytes);
+    static_assert(devices::hal::kSectorBytes <= soundsinth::memory::kBootSectorBytes);
     devices::storage::storage_boot_check(sector);
     soundsinth::memory::scratch_leave(player::state::g_track_memory.scratch, soundsinth::memory::Scratch::BootSector);
     printf(" t=%" PRIu32 "ms\n", boot_ms());
@@ -564,6 +564,14 @@ player::config::BootReport settings_boot() {
 
 // Постоянные блоки. В конфигураторе - начало арены: треков в нём нет, и
 // меню работает при неисправной PSRAM.
+constexpr uint32_t boot_block(uint32_t bytes) {
+    return (bytes + soundsinth::memory::kArenaBaseAlign - 1u) & ~(soundsinth::memory::kArenaBaseAlign - 1u);
+}
+static_assert(boot_block(setup::kTermMemBytes) + boot_block(rp2350::usb::kHidDiagBytes) + boot_block(rp2350::wifi::kToolsBlockBytes) +
+                      boot_block(rp2350::usb::kMapsBytes) + boot_block(2u * platform::debug_ring::kRingBytes) <=
+                  soundsinth::memory::kResidentMetadataBytes,
+              "the configurator blocks fit the arena");
+
 uint8_t* boot_take(uint32_t bytes) {
     if (!s_want_config) return soundsinth::memory::psram_take_permanent(player::state::g_track_memory.psram, bytes);
     return static_cast<uint8_t*>(soundsinth::memory::arena_keep(player::state::g_track_memory.resident, bytes, soundsinth::memory::kArenaBaseAlign));
@@ -593,9 +601,9 @@ void configurator_reserve(const player::config::BootReport& boot, bool jumper) {
     // Выбранное в прошлом заходе без сохранения не прошивается.
     player::config::rom_stage_drop();
     // Меню конфигуратора на плате - тоже только здесь.
-    setup::config_term_reserve(boot_take(setup::config_term_mem_bytes()));
+    setup::config_term_reserve(boot_take(setup::kTermMemBytes));
     // Утилита USB HID TEST: копии дескрипторов и отчётов - только здесь.
-    rp2350::usb::hid_diag_attach(boot_take(rp2350::usb::hid_diag_bytes()));
+    rp2350::usb::hid_diag_attach(boot_take(rp2350::usb::kHidDiagBytes));
     // Терминал AT держит своё в кольце приёма: к сети модуль в этом
     // режиме не ходит.
     rp2350::wifi::esp_link_attach(boot_take(rp2350::wifi::kToolsBlockBytes), rp2350::wifi::kToolsRingBytes);
@@ -628,7 +636,7 @@ void settings_apply(const player::config::BootReport& boot, bool jumper) {
 
     // Карты HID - только когда хост будет поднят.
     if (s_want_config || player::config::usb_host_used(player::config::settings())) {
-        rp2350::usb::maps_attach(boot_take(rp2350::usb::maps_bytes()));
+        rp2350::usb::maps_attach(boot_take(rp2350::usb::kMapsBytes));
     }
 }
 
@@ -736,7 +744,7 @@ void core1_devices_init() {
         debug_logf("core1: beta disk %s, code %u B in banks\n", ok ? "on" : "FAILED", static_cast<unsigned>(code));
     }
     // Живой AY/YM: включается до первой записи в порт, на шину не
-    // отвечает - только слушает.
+    // отвечает - только слушает. В конфигураторе не заводится.
     machine::live::live_chips_configure(true);
     // General Sound на портах 0xBB/0xB3; выключенный настройкой портов не
     // занимает. В конфигураторе не нужен: машина в нашем ПЗУ.
@@ -766,7 +774,7 @@ void core1_usb_and_banks() {
     if (!platform::config_rom_active()) {
         debug_logf("core1: opening banks t=%" PRIu32 " ms\n", platform::mono_ms());
         // Долгое чтение банка с карты: Z-Controller не ждёт.
-        player::bank::banks_set_service(&devices::zcontroller::zcontroller_tick);
+        player::bank::banks_set_service([](void*) { devices::zcontroller::zcontroller_tick(); }, nullptr);
         player::bank::banks_open(reinterpret_cast<const uint8_t*>(XIP_BASE + SOUNDSINTH_BANK_FLASH_OFFSET),
                                  PICO_FLASH_SIZE_BYTES - SOUNDSINTH_BANK_FLASH_OFFSET);
         debug_logf("core1: banks opened t=%" PRIu32 " ms\n", platform::mono_ms());
@@ -837,7 +845,7 @@ int main() {
     std::memset(__busmem_start__, 0, static_cast<size_t>(__busmem_end__ - __busmem_start__));
     // Узор на стек Core0 ниже main - запас в строках "boot: main stack free" и "stack free:".
     rp2350::stack_paint_below_sp(&__StackBottom);
-    s_boot_start_us = time_us_32();
+    s_boot_start_us = platform::mono_us();
     systick_hw->csr = 0; // FreeRTOS перепрограммирует его на Core0 сама
     // Снять унаследованные от бутрома PendSV и SysTick pending, если есть.
     scb_hw->icsr = M33_ICSR_PENDSVCLR_BITS | M33_ICSR_PENDSTCLR_BITS;

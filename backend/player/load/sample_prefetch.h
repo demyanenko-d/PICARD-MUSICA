@@ -23,8 +23,8 @@ namespace player::load {
 // что должно быть в PSRAM до старта звука.
 inline constexpr uint16_t kPrefetchOrderPositions = 2;
 
-// out_last_use_order_pos[i] для сэмпла, не встреченного в order ни разу.
-// Такой сэмпл не попадает в out_indices: грузить его незачем, для
+// last_use_order_pos_out[i] для сэмпла, не встреченного в order ни разу.
+// Такой сэмпл не попадает в indices_out: грузить его незачем, для
 // вытеснения он первый кандидат.
 inline constexpr uint16_t kSampleNeverUsed = 0xffff;
 
@@ -43,14 +43,14 @@ enum class LoadOrder : uint8_t {
     ByPlayback = 1,
 };
 
-// Результат plan_playback_order: сколько индексов записано в out_indices
+// Результат plan_playback_order: сколько индексов записано в indices_out
 // (не больше capacity) и сколько из них, с начала, - префетч.
 struct PlaybackPlan {
     uint16_t count          = 0;
     uint16_t prefetch_count = 0;
 };
 
-// Заполняет out_indices индексами сэмплов в порядке загрузки.
+// Заполняет indices_out индексами сэмплов в порядке загрузки.
 //
 // Порядок:
 //   [0, prefetch_count) - сэмплы первых prefetch_positions воспроизводимых
@@ -62,21 +62,21 @@ struct PlaybackPlan {
 // префетча вперёд, лежащие раньше - в конце; ByPlayback - как встретились.
 // Состав частей от стратегии не зависит.
 //
-// out_last_use_order_pos - обязателен, массив ровно на song.sample_count
+// last_use_order_pos_out - обязателен, массив ровно на song.sample_count
 // (он же пометка "сэмпл уже встречался", поэтому отдельного битового
 // массива и потолка на число сэмплов нет): последняя позиция order, на
 // которой сэмпл ещё звучит, или kSampleNeverUsed. Считается по позициям,
 // а не по номерам паттернов: паттерн может стоять в order много раз, и
 // его сэмплы свободны только после последнего вхождения.
 //
-// out_first_use_order_pos - необязательный, той же длины и индексации
+// first_use_order_pos_out - необязательный, той же длины и индексации
 // по номеру сэмпла: позиция order, на которой сэмпл звучит впервые, или
 // kSampleNeverUsed. Нужен фоновой догрузке, чтобы не уходить дальше
 // заданного упреждения. Индексация по сэмплу, потому что план
 // пересортировывается по file_offset.
-PlaybackPlan plan_playback_order(const soundsinth::model::Song& song, soundsinth::memory::PsramStore& psram, uint16_t* out_indices, uint16_t capacity,
-                                 uint16_t* out_last_use_order_pos, LoadOrder order = LoadOrder::ByFile, uint16_t prefetch_positions = kPrefetchOrderPositions,
-                                 uint16_t* out_first_use_order_pos = nullptr);
+PlaybackPlan plan_playback_order(const soundsinth::model::Song& song, soundsinth::memory::PsramStore& psram, uint16_t* indices_out, uint16_t capacity,
+                                 uint16_t* last_use_order_pos_out, LoadOrder order = LoadOrder::ByFile, uint16_t prefetch_positions = kPrefetchOrderPositions,
+                                 uint16_t* first_use_order_pos_out = nullptr);
 
 // Карта позиций: на каких позициях order звучит сэмпл, бит на корзину.
 // Корзина - 1 << shift соседних позиций, корзин не больше kUseMapBuckets
@@ -130,8 +130,8 @@ struct PlanCollector {
     UseMap* use_map = nullptr; // nullptr - не собирать
 };
 
-void plan_collect_begin(PlanCollector& pc, const soundsinth::model::Song& song, uint16_t* out_indices, uint16_t capacity, uint16_t* out_last_use_order_pos,
-                        uint16_t* out_first_use_order_pos);
+void plan_collect_begin(PlanCollector& pc, const soundsinth::model::Song& song, uint16_t* indices_out, uint16_t capacity, uint16_t* last_use_order_pos_out,
+                        uint16_t* first_use_order_pos_out);
 
 // Ставится RowObserver'ом в compute_song_total_frames, user - сборщик.
 void plan_collect_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos);

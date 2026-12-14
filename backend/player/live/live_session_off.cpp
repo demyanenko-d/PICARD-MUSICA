@@ -22,11 +22,11 @@ void scan_stream_before_session(uint32_t) {}
 bool stream_detected() {
     return false;
 }
-void request_track_memory() {}
-bool wants_track_memory() {
+void track_memory_request() {}
+bool track_memory_requested() {
     return false;
 }
-void grant_track_memory() {}
+void track_memory_grant() {}
 bool track_memory_granted() {
     return false;
 }

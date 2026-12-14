@@ -75,8 +75,8 @@ void test_dpcm8_multi_chunk_pack_matches_single_shot() {
     // вызовами add_samples(), а не сам DPCM8.
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
 
     uint32_t pos                 = 0;
     const uint32_t chunk_sizes[] = {700, 1300, 2999};
@@ -133,8 +133,8 @@ void test_dpcm8_persisted_checkpoints_match_encoder_and_enable_random_access() {
 
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(samples.data(), kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -181,8 +181,8 @@ void test_raw8_direct_index_access() {
 
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8);
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
     CHECK(packer.add_samples(samples.data(), kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -212,8 +212,8 @@ void test_decimation_averages_pairs_across_calls() {
 
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8, /*decimate=*/true);
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8, /*decimate=*/true);
 
     // 7 исходных сэмплов, поданных неровными кусками (граница вызова
     // посередине пары 2/3 - проверка буферизации "хвоста") -> ожидаем 4
@@ -256,7 +256,7 @@ void test_checkpoints_share_the_sample_chain() {
 
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
     const uint32_t all_free = memory::psram_free_page_count(psram);
     CHECK_EQ(all_free, memory::psram_sample_page_count(psram));
 
@@ -301,11 +301,11 @@ void test_decimation_matches_manual_average_all_encodings() {
     }
     avg.push_back(src[kN - 1]);
 
-    const codec::ResidentEncoding modes[] = {codec::ResidentEncoding::Raw8, codec::ResidentEncoding::Raw16, codec::ResidentEncoding::Dpcm8};
-    for (const codec::ResidentEncoding mode : modes) {
+    const model::ResidentEncoding modes[] = {model::ResidentEncoding::Raw8, model::ResidentEncoding::Raw16, model::ResidentEncoding::Dpcm8};
+    for (const model::ResidentEncoding mode : modes) {
         std::vector<int16_t> input  = src;
         std::vector<int16_t> expect = avg;
-        if (mode == codec::ResidentEncoding::Raw8) {
+        if (mode == model::ResidentEncoding::Raw8) {
             // Raw8 ждёт 8-битную шкалу источника.
             for (int16_t& v : input)
                 v = static_cast<int16_t>(v / 256);
@@ -318,9 +318,9 @@ void test_decimation_matches_manual_average_all_encodings() {
 
         memory::PsramStore psram_a, psram_b;
         memory::psram_create(psram_a);
-        (void)memory::psram_freeze_pattern_zone(psram_a); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(psram_a); // паттернов нет: блок трека - сэмплам
         memory::psram_create(psram_b);
-        (void)memory::psram_freeze_pattern_zone(psram_b); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(psram_b); // паттернов нет: блок трека - сэмплам
 
         codec::SamplePacker dec(psram_a, mode, /*decimate=*/true);
         const uint32_t cuts[] = {1, 2, 3, 777, 1000, 1};
@@ -373,8 +373,8 @@ void test_free_page_counter_matches_walk() {
 
     // Паттерны заняли 3 КБ с хвостиком - заморозка отдаёт остаток блока
     // сэмплам и меняет число страниц.
-    CHECK(memory::psram_pattern_alloc(psram, 3000) != memory::kPatternAllocFailed);
-    memory::psram_freeze_pattern_zone(psram);
+    CHECK(memory::psram_track_alloc(psram, 3000) != memory::kPsramAllocFailed);
+    memory::psram_freeze_track_data(psram);
     CHECK(same());
     CHECK_EQ(memory::psram_free_page_count(psram), memory::psram_sample_page_count(psram));
 
@@ -383,7 +383,7 @@ void test_free_page_counter_matches_walk() {
     for (int c = 0; c < 2; ++c) {
         uint16_t prev = memory::kPageChainEnd;
         for (int i = 0; i < 5 + c * 7; ++i) {
-            const uint16_t p = memory::psram_alloc_page(psram);
+            const uint16_t p = memory::psram_take_page(psram);
             CHECK(p != memory::kPageChainEnd);
             if (prev == memory::kPageChainEnd)
                 chain[c] = p;
@@ -404,15 +404,15 @@ void test_free_page_counter_matches_walk() {
     // же просьба о странице усекает его - временного в нём нет.
     memory::psram_set_track_bytes(psram, memory::kBankTableOffset);
     CHECK(same());
-    CHECK(memory::psram_alloc_page(psram) != memory::kPageChainEnd);
+    CHECK(memory::psram_take_page(psram) != memory::kPageChainEnd);
     CHECK(same());
     memory::psram_reset_track(psram);
     CHECK(same());
-    (void)memory::psram_freeze_pattern_zone(psram);
+    (void)memory::psram_freeze_track_data(psram);
     CHECK(same());
 
     // Всё выбрать: счётчик доходит до нуля вместе со списком.
-    while (memory::psram_alloc_page(psram) != memory::kPageChainEnd) {
+    while (memory::psram_take_page(psram) != memory::kPageChainEnd) {
     }
     CHECK_EQ(memory::psram_free_page_count(psram), 0u);
     CHECK(same());
@@ -431,7 +431,7 @@ void test_finish_and_publish_frees_on_every_failure() {
 
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
     static memory::SampleCacheCatalog catalog;
     memory::sample_cache_reset(catalog);
     const uint32_t all_free = memory::psram_free_page_count(psram);
@@ -492,14 +492,14 @@ void test_checkpoint_table_spans_pages() {
         src[i] = static_cast<int16_t>(((i * 2654435761u) >> 16) % 20000 - 10000);
     memory::PsramStore psram;
     memory::psram_create(psram);
-    (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
+    (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
     std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cp(kPoints);
     {
         std::vector<int8_t> bytes(kN);
         soundsinth::codec::dpcm8::Dpcm8State st;
         CHECK_EQ(soundsinth::codec::dpcm8::encode_block(src.data(), kN, 0, st, bytes.data(), cp.data(), kPoints), kPoints);
     }
-    codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+    codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(src.data(), kN));
     const codec::PackResult r = packer.finish();
     CHECK(r.ok);
@@ -534,15 +534,15 @@ void test_checkpoint_page_failure_and_reason() {
             src[i] = static_cast<int16_t>((i * 37) % 4096 - 2048);
         memory::PsramStore psram;
         memory::psram_create(psram);
-        (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
         memory::sample_cache_reset(catalog);
         // Блок трека - сэмплам, иначе первая же страница усечёт его сама и
         // зажать память до 130 страниц не выйдет.
-        (void)memory::psram_freeze_pattern_zone(psram);
+        (void)memory::psram_freeze_track_data(psram);
         while (memory::psram_free_page_count(psram) > 130u)
-            (void)memory::psram_alloc_page(psram);
+            (void)memory::psram_take_page(psram);
         const uint32_t before = memory::psram_free_page_count(psram);
-        codec::SamplePacker packer(psram, codec::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
         CHECK(!packer.add_samples(src.data(), 131073));
         CHECK_EQ(memory::psram_free_page_count(psram), 0u);
         CHECK(!codec::finish_and_publish(packer, false, psram, catalog, 3, nullptr));
@@ -557,12 +557,12 @@ void test_checkpoint_page_failure_and_reason() {
         std::vector<int16_t> src(2049, 5);
         memory::PsramStore psram;
         memory::psram_create(psram);
-        (void)memory::psram_freeze_pattern_zone(psram); // паттернов нет: блок трека - сэмплам
+        (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
         memory::sample_cache_reset(catalog);
         while (memory::psram_free_page_count(psram) > 1u)
-            (void)memory::psram_alloc_page(psram);
+            (void)memory::psram_take_page(psram);
         const uint32_t before = memory::psram_free_page_count(psram);
-        codec::SamplePacker packer(psram, codec::ResidentEncoding::Raw8, /*decimate=*/true);
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8, /*decimate=*/true);
         CHECK(packer.add_samples(src.data(), 2049));
         const char* why = nullptr;
         CHECK(!codec::finish_and_publish(packer, true, psram, catalog, 4, &why));

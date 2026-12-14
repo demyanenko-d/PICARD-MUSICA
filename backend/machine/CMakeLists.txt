@@ -42,8 +42,4 @@ target_link_libraries(soundsinth_machine PUBLIC soundsinth_player soundsinth_dev
 target_link_libraries(soundsinth_machine PRIVATE fatfs ymfm)
 target_compile_features(soundsinth_machine PUBLIC cxx_std_17)
 
-# Исключений и RTTI нет.
-target_compile_options(soundsinth_machine PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/GR->
-    $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:CXX>>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>
-)
+soundsinth_no_exceptions(soundsinth_machine)

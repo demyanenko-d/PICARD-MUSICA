@@ -63,7 +63,7 @@ struct VoiceCommand {
             int32_t b1;
         } filter;
         // Номера слотов в список: пачкой, иначе каждый голос - своя запись.
-        uint8_t slots[12];
+        uint8_t slots[kListPerCommand];
         struct {
             const soundsinth::model::SampleDescriptor* sample;
             uint32_t offset; // отсчёт начала, правила формата уже применены
@@ -86,7 +86,6 @@ static_assert((kVoiceQueueCapacity & (kVoiceQueueCapacity - 1)) == 0, "the capac
 // её появления в кольце на другом ядре.
 class VoiceQueue {
 public:
-    bool empty() const { return read_ == write_.load(std::memory_order_acquire); }
     uint32_t pending() const { return write_.load(std::memory_order_acquire) - read_; }
 
     // false - кольцо полно, команда не принята: разбирать и повторять - за
@@ -101,7 +100,7 @@ public:
     }
 
     // Все накопленные команды по порядку, apply(cmd) - применение.
-    template <typename Apply>
+    template <class Apply>
     void drain(Apply&& apply) {
         const uint32_t w = write_.load(std::memory_order_acquire);
         uint32_t r       = read_.load(std::memory_order_relaxed);

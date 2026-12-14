@@ -52,16 +52,25 @@ struct SessionStats {
     // во что обходится само чтение. По ним видно, опаздывает подготовка или
     // последовательное чтение не успевает за упреждением.
     uint32_t read_queue_peak    = 0;
-    uint32_t read_wait_max_rows = 0, read_wait_sum_rows = 0, read_count = 0;
-    uint32_t read_us_max = 0, read_us_sum = 0;
-    uint32_t missing_seen  = 0; // сколько молчащих нот уже разобрано
-    uint32_t missing_asked = 0, missing_read = 0, missing_dropped = 0, missing_unknown = 0;
+    uint32_t read_wait_max_rows = 0;
+    uint32_t read_wait_sum_rows = 0;
+    uint32_t read_count         = 0;
+    uint32_t read_us_max        = 0;
+    uint32_t read_us_sum        = 0;
+    uint32_t missing_seen       = 0; // сколько молчащих нот уже разобрано
+    uint32_t missing_asked      = 0;
+    uint32_t missing_read       = 0;
+    uint32_t missing_dropped    = 0;
+    uint32_t missing_unknown    = 0;
     // Цена живой строки внутри тика движка.
     uint32_t rows       = 0;
     uint32_t row_us_sum = 0;
     uint32_t row_us_max = 0;
     // Что делала самая дорогая строка.
-    uint32_t worst_built = 0, worst_evicted = 0, worst_records = 0, worst_retire = 0;
+    uint32_t worst_built   = 0;
+    uint32_t worst_evicted = 0;
+    uint32_t worst_records = 0;
+    uint32_t worst_retire  = 0;
 };
 // Обнуление - memset: присваивание SessionStats{} строило бы временный
 // объект (1.2 КБ) на стеке app_task. Приведение к void* - для
@@ -139,11 +148,11 @@ uint32_t SOUNDSINTH_HOT_PATH(drain_tap_to_stream)(uint32_t now_ms) {
     if (s_input == nullptr) return 0;
     s_state.now_ms = now_ms;
     static const LiveSink kSink{&s_state, &sink_event, &sink_sysex};
-    return s_input->drain(s_input->self, &kSink);
+    return s_input->drain(s_input->user, &kSink);
 }
 
 void drain_tap_discard() {
-    if (s_input != nullptr) s_input->drain(s_input->self, nullptr);
+    if (s_input != nullptr) s_input->drain(s_input->user, nullptr);
 }
 
 // Держит ли сэмпл живой голос: карту публикует движок раз в тик. За
@@ -157,6 +166,14 @@ constexpr load::SamplesInUse kLiveInUse{state::g_samples_in_use, state::kSamples
 enum : uint8_t { kMemIdle, kMemAsked, kMemGranted };
 std::atomic<uint8_t> s_mem{kMemIdle};
 
+// Очередь и разбор - с нуля: хвост прошлого потока (note-on без note-off,
+// кадр посреди байта) не выйдет в следующем сеансе разом. Читатель снесён
+// или не запускался.
+void forget_stream() {
+    s_state.stream.clear();
+    if (s_input != nullptr) s_input->reset(s_input->user);
+    s_state.sysex.begin();
+}
 } // namespace
 
 void set_input(const LiveInput& in) {
@@ -165,8 +182,7 @@ void set_input(const LiveInput& in) {
 
 // В SRAM: цикл Core1 зовёт на каждом обороте, из флеша строка вытесняла бы из
 // кэша XIP код звука.
-SOUNDSINTH_HOT_PATH_ATTR("live_active")
-bool session_active() {
+bool SOUNDSINTH_HOT_PATH(session_active)() {
     return s_state.active.load(std::memory_order_relaxed);
 }
 
@@ -179,9 +195,11 @@ const PatternCell* SOUNDSINTH_HOT_PATH(live_row)(void* user) {
     const uint32_t t0 = platform::mono_us();
     // Что строка успела сделать - снимком до и после: по одному времени не
     // видно, на что оно ушло.
-    const uint32_t built0 = st->live.instruments_built(), evicted0 = st->live.instruments_evicted();
-    const uint32_t records0 = st->live.records_allocated(), retire0 = st->live.retire_calls();
-    const uint32_t now = platform::mono_ms();
+    const uint32_t built0   = st->live.instruments_built();
+    const uint32_t evicted0 = st->live.instruments_evicted();
+    const uint32_t records0 = st->live.records_allocated();
+    const uint32_t retire0  = st->live.retire_calls();
+    const uint32_t now      = platform::mono_ms();
     // Подтверждения возврата: PCM записи уже выброшен, номер свободен.
     uint16_t done = 0;
     while (st->retire_done.pop(done)) {
@@ -248,19 +266,18 @@ void feed_stream_before_session(uint32_t now_ms) {
 
 // Рукопожатие передачи памяти. Просьбу ставит Core0, подтверждение -
 // Core1; снимает оба выход из режима.
-void request_track_memory() {
+void track_memory_request() {
     uint8_t idle = kMemIdle;
     s_mem.compare_exchange_strong(idle, kMemAsked, std::memory_order_acq_rel);
 }
 
 // В SRAM: цикл Core1 зовёт на каждом обороте, из флеша строка вытесняла бы из
 // кэша XIP код звука.
-SOUNDSINTH_HOT_PATH_ATTR("live_wants")
-bool wants_track_memory() {
+bool SOUNDSINTH_HOT_PATH(track_memory_requested)() {
     return s_mem.load(std::memory_order_acquire) == kMemAsked;
 }
 
-void grant_track_memory() {
+void track_memory_grant() {
     uint8_t asked = kMemAsked;
     s_mem.compare_exchange_strong(asked, kMemGranted, std::memory_order_acq_rel);
 }
@@ -293,7 +310,7 @@ bool session_begin(uint32_t now_ms) {
     s_state.stream.begin(&s_state.live, SOUNDSINTH_LIVE_MIDI_LOOKAHEAD_MS);
     s_state.started_ms = now_ms;
     std::memset(static_cast<void*>(&s_state.stats), 0, sizeof(s_state.stats));
-    if (s_input != nullptr) s_input->begin(s_input->self);
+    if (s_input != nullptr) s_input->begin(s_input->user);
     s_state.seen_events = 0;
     s_state.sysex.begin();
     // Состояние транспорта осталось бы от файла, который живой режим снёс,
@@ -301,25 +318,11 @@ bool session_begin(uint32_t now_ms) {
     // первой секунды. Признак "трек доиграл" гасит выход затуханием, на
     // паузе микшер отдаёт нули, не зовя источники, а перемотка прокрутила
     // бы тики. Живому сеансу ни одно из них не нужно.
-    state::g_song_ended.store(false, std::memory_order_relaxed);
-    state::g_playback_finished.store(false, std::memory_order_relaxed);
-    state::g_playback_paused.store(false, std::memory_order_relaxed);
-    state::g_seek_frames.store(0, std::memory_order_relaxed);
+    state::reset_transport();
     s_state.active.store(true, std::memory_order_release);
     debug_logf("live: mode on, bank %s, lookahead %u ms\n", state::g_flash_bank.header->name, static_cast<unsigned>(SOUNDSINTH_LIVE_MIDI_LOOKAHEAD_MS));
     return true;
 }
-
-// Очередь и разбор - с нуля: хвост прошлого потока (note-on без note-off,
-// кадр посреди байта) не выйдет в следующем сеансе разом. Читатель снесён
-// или не запускался.
-namespace {
-void forget_stream() {
-    s_state.stream.clear();
-    if (s_input != nullptr) s_input->reset(s_input->self);
-    s_state.sysex.begin();
-}
-} // namespace
 
 void session_end() {
     // Счётчик событий сбрасывается всегда, даже когда режим так и не
@@ -425,7 +428,7 @@ bool SOUNDSINTH_HOT_PATH(serve_requests)() {
             if (s_state.stats.load_failed == 0) {
                 // Коротко: с самой длинной причиной строка занимает 180 байт
                 // из 192 буфера debug_logf.
-                debug_logf("live: record %u not read: %s [pages %" PRIu32 ", slots %" PRIu32 "/%u]\n", index, reason ? reason : "?",
+                debug_logf("live: record %u not read: %s [pages %" PRIu32 ", slots %" PRIu32 "/%u]\n", index, reason != nullptr ? reason : "?",
                            soundsinth::memory::psram_free_page_count(state::g_track_memory.psram),
                            soundsinth::memory::sample_cache_used_count(state::g_track_memory.sample_cache),
                            static_cast<unsigned>(soundsinth::memory::kSampleCacheCatalogCapacity));
@@ -482,9 +485,10 @@ void note_missing(const soundsinth::engine::TrackerEngine& engine) {
                 ++s_state.stats.missing_unknown;
                 break;
         }
-        // Первые несколько разбираем поимённо, дальше только счётчиками: нот
-        // бывает десятки, а кольцо лога невелико.
-        if (n < 8) {
+        // Первые kMissingLogFirst разбираем поимённо, дальше только
+        // счётчиками: нот бывает десятки, а кольцо лога невелико.
+        constexpr uint32_t kMissingLogFirst = 8;
+        if (n < kMissingLogFirst) {
             debug_logf("live: note silent, record %u - %s %u rows ago\n", static_cast<unsigned>(rec), name, static_cast<unsigned>(ago));
         }
     }
@@ -492,7 +496,7 @@ void note_missing(const soundsinth::engine::TrackerEngine& engine) {
 }
 
 void ay_tap_log_stats() {
-    if (s_input != nullptr) s_input->log(s_input->self, false, s_state.seen_events);
+    if (s_input != nullptr) s_input->log(s_input->user, false, s_state.seen_events);
 }
 
 void session_log_stats() {
@@ -519,7 +523,7 @@ void session_log_stats() {
     debug_log(line);
     // Байты и ошибки кадра - от самого разборщика: без них "поток идёт, а
     // нот нет" не отличить от сбоя на линии и от промаха keymap.
-    if (s_input != nullptr) s_input->log(s_input->self, true, 0);
+    if (s_input != nullptr) s_input->log(s_input->user, true, 0);
     debug_logf("live: reverb %s\n", s_state.live.reverb_used() ? "on" : "silent (no CC91)");
     // Живая строка внутри тика движка: её цена растёт с числом инструментов,
     // а не с числом голосов - в max_tick_us это не видно.

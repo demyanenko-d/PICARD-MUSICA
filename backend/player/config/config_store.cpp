@@ -12,7 +12,7 @@ namespace {
 // Сумма считается по заголовку без подписи и без самой суммы, а следом по
 // настройкам. Подпись в неё не входит: она и так сверяется отдельно, а
 // формат, длина и счётчик - входят, иначе порча заголовка прошла бы мимо.
-uint32_t page_crc(const PageHeader& h, const uint8_t* payload) {
+uint32_t block_crc(const StoreHeader& h, const uint8_t* payload) {
     uint32_t crc = util::kCrc32Init;
     crc          = util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.format), sizeof(h.format));
     crc          = util::crc32_update(crc, reinterpret_cast<const uint8_t*>(&h.bytes), sizeof(h.bytes));
@@ -20,17 +20,17 @@ uint32_t page_crc(const PageHeader& h, const uint8_t* payload) {
     return util::crc32_update(crc, payload, h.bytes);
 }
 
-bool header_of(const uint8_t* page, PageHeader& out) {
+bool header_of(const uint8_t* page, StoreHeader& out) {
     if (page == nullptr) return false;
     std::memcpy(&out, page, sizeof(out));
-    if (out.magic != kMagic) return false;
+    if (out.magic != kStoreMagic) return false;
     if (out.format != kFormatVersion) return false;
     // Короче нынешнего блок писала прошивка, у которой полей было меньше:
     // читается он целиком, недостающие остаются умолчаниями. Длиннее -
     // писала прошивка новее нас, и что в лишних байтах, мы не знаем.
     if (out.bytes > kLegacyBytes) return false;
     if (out.bytes == 0) return false;
-    return out.crc == page_crc(out, page + kPayloadOffset);
+    return out.crc == block_crc(out, page + kPayloadOffset);
 }
 
 // Поля за неподвижной частью: номер записи и место в Settings. Номера не
@@ -79,7 +79,7 @@ template <class F>
 void ext_walk(const uint8_t* page, F f) {
     ExtHeader e{};
     std::memcpy(&e, page + kExtOffset, sizeof(e));
-    if (e.magic != kExtMagic || e.bytes > kPageBytes - kExtData) return;
+    if (e.magic != kExtMagic || e.bytes > kStoreBlockBytes - kExtData) return;
     if (e.crc != util::crc32_update(util::kCrc32Init, page + kExtData, e.bytes)) return;
     uint32_t at = 0;
     while (at + sizeof(RecordHeader) <= e.bytes) {
@@ -133,7 +133,7 @@ constexpr uint32_t records_bytes() {
     }
     return n;
 }
-static_assert(kExtData + records_bytes() + sizeof(RecordHeader) + kPadStoreBytes <= kPageBytes, "the records fit the block");
+static_assert(kExtData + records_bytes() + sizeof(RecordHeader) + kPadStoreBytes <= kStoreBlockBytes, "the records fit the block");
 
 // Счётчик 32-битный и когда-нибудь перевернётся: сравнение по разности со
 // знаком это переживает.
@@ -143,37 +143,39 @@ bool newer(uint32_t a, uint32_t b) {
 
 } // namespace
 
-PageInfo page_inspect(const uint8_t* page) {
-    PageInfo info;
-    PageHeader h{};
+BlockInfo block_inspect(const uint8_t* page) {
+    BlockInfo info;
+    StoreHeader h{};
     if (!header_of(page, h)) return info;
     info.valid   = true;
     info.counter = h.counter;
     return info;
 }
 
-bool page_read(const uint8_t* page, Settings& out) {
-    PageHeader h{};
+bool block_read(const uint8_t* page, Settings& settings) {
+    StoreHeader h{};
     if (!header_of(page, h)) return false;
     // Поверх умолчаний, а не на пустое место: у короткого блока хвост полей
     // остаётся тем, чем пришёл.
-    out = Settings{};
-    std::memcpy(&out, page + kPayloadOffset, h.bytes);
+    settings = Settings{};
+    std::memcpy(&settings, page + kPayloadOffset, h.bytes);
     // Устройства карты - записями. В блоке прежней прошивки их нет, выбор
     // выводится из неподвижной части: носитель DivMMC при DISKSYS=DIVMMC,
     // флаг и носитель Z-Controller.
     constexpr uint8_t kUnset = 0xff;
-    out.divmmc_card1 = out.zcontroller = kUnset;
-    if (h.bytes == kLegacyBytes) ext_read(page, out);
+    settings.divmmc_card1 = settings.zcontroller = kUnset;
+    if (h.bytes == kLegacyBytes) ext_read(page, settings);
     constexpr auto kOff = static_cast<uint8_t>(Media::None);
-    if (out.divmmc_card1 == kUnset) out.divmmc_card1 = out.disksys == static_cast<uint8_t>(DiskSys::DivMmc) ? out.legacy_divmmc_media : kOff;
-    if (out.zcontroller == kUnset) out.zcontroller = out.legacy_zcontroller != 0 ? out.legacy_zcontroller_media : kOff;
-    settings_clamp(out);
+    if (settings.divmmc_card1 == kUnset) {
+        settings.divmmc_card1 = settings.disksys == static_cast<uint8_t>(DiskSys::DivMmc) ? settings.legacy_divmmc_media : kOff;
+    }
+    if (settings.zcontroller == kUnset) settings.zcontroller = settings.legacy_zcontroller != 0 ? settings.legacy_zcontroller_media : kOff;
+    settings_clamp(settings);
     return true;
 }
 
-const uint8_t* page_pads(const uint8_t* page, uint32_t* bytes) {
-    PageHeader h{};
+const uint8_t* block_pads(const uint8_t* page, uint32_t* bytes_out) {
+    StoreHeader h{};
     if (!header_of(page, h) || h.bytes != kLegacyBytes) return nullptr;
     const uint8_t* found = nullptr;
     uint32_t len         = 0;
@@ -182,46 +184,46 @@ const uint8_t* page_pads(const uint8_t* page, uint32_t* bytes) {
         found = data;
         len   = n;
     });
-    if (bytes != nullptr) *bytes = len;
+    if (bytes_out != nullptr) *bytes_out = len;
     return found;
 }
 
-void page_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads, uint32_t pad_bytes) {
+void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads, uint32_t pad_bytes) {
     // Единицы, а не нули: стёртая флеш-память состоит из единиц, и запас
     // блока тогда пишется "как есть", не меняя ни одной ячейки.
-    std::memset(page, 0xFF, kPageBytes);
-    PageHeader h{};
-    h.magic   = kMagic;
+    std::memset(page, 0xff, kStoreBlockBytes);
+    StoreHeader h{};
+    h.magic   = kStoreMagic;
     h.format  = kFormatVersion;
     h.bytes   = kLegacyBytes;
     h.counter = counter;
     std::memcpy(page + kPayloadOffset, &s, kLegacyBytes);
     ext_build(page, s, pads, pad_bytes < kPadStoreBytes ? pad_bytes : kPadStoreBytes);
-    h.crc = page_crc(h, page + kPayloadOffset);
+    h.crc = block_crc(h, page + kPayloadOffset);
     std::memcpy(page, &h, sizeof(h));
 }
 
 int store_pick(const uint8_t* page0, const uint8_t* page1) {
-    const PageInfo a = page_inspect(page0);
-    const PageInfo b = page_inspect(page1);
+    const BlockInfo a = block_inspect(page0);
+    const BlockInfo b = block_inspect(page1);
     if (a.valid && b.valid) return newer(b.counter, a.counter) ? 1 : 0;
     if (a.valid) return 0;
     if (b.valid) return 1;
     return -1;
 }
 
-const uint8_t* store_pads(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes) {
+const uint8_t* store_pads(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes_out) {
     const int cur = store_pick(page0, page1);
-    return cur < 0 ? nullptr : page_pads(cur == 0 ? page0 : page1, bytes);
+    return cur < 0 ? nullptr : block_pads(cur == 0 ? page0 : page1, bytes_out);
 }
 
 NextWrite store_next(const uint8_t* page0, const uint8_t* page1) {
     NextWrite next;
     const int cur = store_pick(page0, page1);
     if (cur < 0) return next; // годных нет: нулевой блок, счётчик с единицы
-    const PageInfo info = page_inspect(cur == 0 ? page0 : page1);
-    next.slot           = cur == 0 ? 1 : 0;
-    next.counter        = info.counter + 1u;
+    const BlockInfo info = block_inspect(cur == 0 ? page0 : page1);
+    next.slot            = cur == 0 ? 1u : 0u;
+    next.counter         = info.counter + 1u;
     return next;
 }
 

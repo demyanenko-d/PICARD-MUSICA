@@ -39,14 +39,14 @@ bool term_publish(uint8_t* page, const TermGrid& g) {
     // Отрезок знаков стоит ~280 тактов Z80 на знакоместо, отрезок цвета -
     // ~20: сначала знаки (с промежутками до kMergeGap), потом цвет того, что
     // знаками не покрыто.
-    auto add = [&](uint32_t r, uint32_t c, uint32_t len, uint8_t kind) {
+    auto add_span_or_full = [&](uint32_t r, uint32_t c, uint32_t len, uint8_t kind) {
         if (n == kTermSpans) {
             all = true;
             return;
         }
         spans[n++] = TermSpan{static_cast<uint8_t>(r), static_cast<uint8_t>(c), static_cast<uint8_t>(len), kind};
     };
-    for (uint32_t r = 1; r < kTermRows && !all; ++r) {
+    for (uint32_t r = kTermFirstRow; r < kTermRows && !all; ++r) {
         const uint8_t* oc     = ch + r * kTermCols;
         const uint8_t* oa     = at + r * kTermCols;
         bool drawn[kTermCols] = {};
@@ -62,7 +62,7 @@ bool term_publish(uint8_t* page, const TermGrid& g) {
             for (uint32_t k = c; k <= last; ++k) {
                 drawn[k] = true;
             }
-            add(r, c, last + 1u - c, kTermSpanChars);
+            add_span_or_full(r, c, last + 1u - c, kTermSpanChars);
             c = last + 1u;
         }
         for (uint32_t c = 0; c < kTermCols;) {
@@ -74,7 +74,7 @@ bool term_publish(uint8_t* page, const TermGrid& g) {
             for (uint32_t e = c + 1; e < kTermCols && e - last <= kAttrGap && !drawn[e]; ++e) {
                 if (oa[e] != g.at[r][e]) last = e;
             }
-            add(r, c, last + 1u - c, kTermSpanAttr);
+            add_span_or_full(r, c, last + 1u - c, kTermSpanAttr);
             c = last + 1u;
         }
     }

@@ -113,9 +113,9 @@ void check_reverse_order_matches_eager(const FormatOps& ops, const char* path) {
         memory::SampleCacheEntry* before = memory::sample_cache_find(mem_rev.sample_cache, idx);
         if (before != nullptr) {
             const uint16_t old_first_page = before->first_page;
-            memory::sample_cache_free_slot(mem_rev.sample_cache, before);
+            memory::sample_cache_free_slot(before);
             for (uint16_t p = old_first_page; p != memory::kPageChainEnd; p = memory::psram_page_next(mem_rev.psram, p)) {
-                std::memset(memory::psram_page_ptr(mem_rev.psram, p), 0xA5, memory::kPsramPageBytes);
+                std::memset(memory::psram_page_ptr(mem_rev.psram, p), 0xa5, memory::kPsramPageBytes);
             }
             memory::psram_free_chain(mem_rev.psram, old_first_page);
         }
@@ -422,7 +422,7 @@ void check_pages_estimate(const char* path) {
         if (e != nullptr) memory::sample_cache_evict(mem.sample_cache, mem.psram, e);
         const uint32_t need = soundsinth::codec::resident_pages(sd.resident_encoding, sd.length_samples);
         while (memory::psram_free_page_count(mem.psram) > need - 1u) {
-            if (memory::psram_alloc_page(mem.psram) == memory::kPageChainEnd) break;
+            if (memory::psram_take_page(mem.psram) == memory::kPageChainEnd) break;
         }
         const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         const uint32_t read_before = src.read_bytes;
@@ -459,16 +459,16 @@ void check_plan_from_duration_pass(const char* path) {
     static memory::TrackMemory mem_ref;
     memory::track_memory_create(mem_ref);
     static soundsinth::model::Song song_ref;
-    std::vector<uint16_t> ref_plan(player::load::kProgressiveMaxSamples);
-    std::vector<uint16_t> ref_last(player::load::kProgressiveMaxSamples);
-    std::vector<uint16_t> ref_first(player::load::kProgressiveMaxSamples);
+    std::vector<uint16_t> ref_plan(player::load::kProgressiveSamplesMax);
+    std::vector<uint16_t> ref_last(player::load::kProgressiveSamplesMax);
+    std::vector<uint16_t> ref_first(player::load::kProgressiveSamplesMax);
     uint16_t ref_count = 0;
     {
         io::MemoryByteSource src(bytes.data(), size);
         player::load::SessionLoadResult load;
         CHECK(player::load::run_session_load(src.as_byte_source(), mem_ref, song_ref, load, true));
         const player::load::PlaybackPlan p =
-            player::load::plan_playback_order(song_ref, mem_ref.psram, ref_plan.data(), player::load::kProgressiveMaxSamples, ref_last.data(),
+            player::load::plan_playback_order(song_ref, mem_ref.psram, ref_plan.data(), player::load::kProgressiveSamplesMax, ref_last.data(),
                                               player::load::LoadOrder::ByFile, player::load::kPrefetchOrderPositions, ref_first.data());
         ref_count = p.count;
     }
@@ -478,7 +478,7 @@ void check_plan_from_duration_pass(const char* path) {
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
     static soundsinth::model::Song song;
-    std::vector<uint16_t> got(3u * player::load::kProgressiveMaxSamples);
+    std::vector<uint16_t> got(3u * player::load::kProgressiveSamplesMax);
     {
         io::MemoryByteSource src(bytes.data(), size);
         player::load::SessionLoadResult load;
@@ -490,8 +490,8 @@ void check_plan_from_duration_pass(const char* path) {
         for (uint16_t i = 0; i < load.plan_count; ++i) {
             const uint16_t idx = got[i];
             CHECK(idx < song.sample_count);
-            CHECK_EQ(got[player::load::kProgressiveMaxSamples + idx], ref_last[idx]);
-            CHECK_EQ(got[2u * player::load::kProgressiveMaxSamples + idx], ref_first[idx]);
+            CHECK_EQ(got[player::load::kProgressiveSamplesMax + idx], ref_last[idx]);
+            CHECK_EQ(got[2u * player::load::kProgressiveSamplesMax + idx], ref_first[idx]);
         }
         // Карта позиций того же прохода: крайние отметки сэмпла - корзины его
         // первой и последней позиции.

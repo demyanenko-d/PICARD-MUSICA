@@ -4,12 +4,10 @@
 namespace soundsinth::memory {
 
 void arena_init(Arena& arena, uint8_t* base, size_t capacity) {
+    arena          = Arena{};
     arena.base     = base;
     arena.capacity = capacity;
-    arena.offset   = 0;
     arena.floor    = capacity;
-    arena.peak     = 0;
-    arena.keep     = 0;
 }
 
 void* arena_keep(Arena& arena, size_t size, size_t align) {
@@ -23,7 +21,8 @@ void* arena_alloc(Arena& arena, size_t size, size_t align) {
     const size_t aligned_offset = (arena.offset + (align - 1)) & ~(align - 1);
     // Граница - не потолок пула, а низ занятого временного буфера: они растут
     // навстречу.
-    if (aligned_offset + size > arena.floor) {
+    // Сравнение без сложения: огромный size не переполнит сумму.
+    if (aligned_offset > arena.floor || size > arena.floor - aligned_offset) {
         return nullptr; // исчерпана, вызывающий проверяет nullptr
     }
     arena.offset = aligned_offset + size;

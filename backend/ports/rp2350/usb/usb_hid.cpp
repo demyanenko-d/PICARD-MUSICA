@@ -7,6 +7,7 @@
 
 #include <cinttypes>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <new>
@@ -28,7 +29,7 @@
 #include "devices/hid/report_map.h"
 #include "devices/hid/usb_map.h"
 
-#include "usb_internal.h"
+#include "usb/usb_internal.h"
 
 namespace rp2350::usb {
 
@@ -157,9 +158,7 @@ constexpr devices::hid::ReportMap kNoMap{};
 
 } // namespace
 
-uint32_t maps_bytes() {
-    return sizeof(devices::hid::ReportMap) * kItfCount;
-}
+static_assert(sizeof(devices::hid::ReportMap) * kItfCount <= kMapsBytes, "the HID maps fit their block");
 
 void maps_attach(void* mem) {
     if (mem == nullptr) return;
@@ -170,15 +169,13 @@ void maps_attach(void* mem) {
 }
 
 // Блок геймпадов в начале, копии интерфейсов за ним.
-uint32_t hid_diag_bytes() {
-    return pad_diag_bytes() + sizeof(HidDiag) * kItfCount;
-}
+static_assert(kPadDiagBytes + sizeof(HidDiag) * kItfCount <= kHidDiagBytes, "the HID TEST copies fit their block");
 
 void hid_diag_attach(void* mem) {
     if (mem == nullptr) return;
-    std::memset(mem, 0, hid_diag_bytes());
+    std::memset(mem, 0, kHidDiagBytes);
     pad_diag_attach(mem);
-    s_diag = reinterpret_cast<HidDiag*>(static_cast<uint8_t*>(mem) + pad_diag_bytes());
+    s_diag = reinterpret_cast<HidDiag*>(static_cast<uint8_t*>(mem) + kPadDiagBytes);
 }
 
 namespace {
@@ -229,12 +226,16 @@ void log_raw(const char* what, uint8_t dev_addr, uint8_t idx, const uint8_t* rep
 constexpr uint8_t kPadLogMax = 32;
 uint8_t s_pad_logged         = 0;
 
-void log_pad_change(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
-    if (s_pad_logged >= kPadLogMax) return;
-    uint8_t(&last)[8] = s_last_kbd[idx];
-    const uint16_t n  = len < sizeof(last) ? len : sizeof(last);
-    if (std::memcmp(last, report, n) == 0) return;
+// Первые 8 байт отчёта отличаются от прошлых - запомнить, вернуть true.
+bool report_changed(uint8_t (&last)[8], const uint8_t* report, uint16_t len) {
+    const uint16_t n = len < sizeof(last) ? len : sizeof(last);
+    if (std::memcmp(last, report, n) == 0) return false;
     std::memcpy(last, report, n);
+    return true;
+}
+
+void log_pad_change(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
+    if (s_pad_logged >= kPadLogMax || !report_changed(s_last_kbd[idx], report, len)) return;
     ++s_pad_logged;
     char hex[3 * 16 + 1];
     hex_bytes(hex, sizeof(hex), report, len);
@@ -246,14 +247,7 @@ void log_pad_change(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16
 constexpr bool kLogKeys = false;
 
 void log_keyboard(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
-    if (len < 8) return;
-    uint8_t* last = s_last_kbd[idx];
-    bool same     = true;
-    for (uint8_t i = 0; i < 8; ++i) {
-        if (last[i] != report[i]) same = false;
-        last[i] = report[i];
-    }
-    if (same) return; // автоповтор: состояние то же
+    if (len < 8 || !report_changed(s_last_kbd[idx], report, len)) return; // автоповтор: состояние то же
 
     uint8_t codes[6];
     uint8_t n = 0;
@@ -334,21 +328,11 @@ void dump_report_map(const devices::hid::ReportMap& map) {
     // Все кнопки одной строкой: номер отчёта у них общий почти всегда.
     // Разряд отчёта - до 4 цифр и пробел.
     char bits[devices::hid::kMaxButtons * 5u + 1u];
+    bits[0]    = '\0';
     uint32_t n = 0;
     for (uint8_t i = 0; i < map.button_count; ++i) {
-        char digits[5];
-        uint32_t d = 0;
-        uint32_t v = map.button[i].bit_offset % 10000u;
-        do {
-            digits[d++]  = static_cast<char>('0' + v % 10u);
-            v           /= 10u;
-        } while (v != 0);
-        bits[n++] = ' ';
-        while (d != 0) {
-            bits[n++] = digits[--d];
-        }
+        n += static_cast<uint32_t>(std::snprintf(bits + n, sizeof(bits) - n, " %u", static_cast<unsigned>(map.button[i].bit_offset % 10000u)));
     }
-    bits[n] = '\0';
     debug_logf("usb:   buttons %u - report %u, bits%s\n", map.button_count, map.button[0].report_id, bits);
 }
 
@@ -374,7 +358,7 @@ struct PadQuiet {
     uint8_t idx;
     bool busy; // заказ отчёта стоит в стеке
     uint32_t quiet_ms;
-    uint32_t ep[3]; // soundsinth_hcd_int_in_state
+    uint32_t ep[3]; // soundsinth_hcd_int_in_state, раскладка - в host/soundsinth_diag.h
 };
 PadQuiet s_pad_quiet;
 uint32_t s_report_us[kItfCount]; // последний отчёт интерфейса
@@ -627,9 +611,7 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* desc, uint16
     }
 }
 
-void tuh_hid_get_report_complete_cb(uint8_t dev_addr, uint8_t idx, uint8_t report_id, uint8_t report_type, uint16_t len) {
-    (void)idx;
-    (void)report_type;
+void tuh_hid_get_report_complete_cb(uint8_t dev_addr, [[maybe_unused]] uint8_t idx, uint8_t report_id, [[maybe_unused]] uint8_t report_type, uint16_t len) {
     // Отчёт Feature просит только запуск геймпада (pad_start_report).
     debug_logf("usb: pad on device %u: start report %02x %s\n", dev_addr, report_id, len != 0 ? "done" : "FAILED");
 }
@@ -744,8 +726,8 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* re
 uint32_t platform::usb_host_hid(UsbHidItf* out, uint32_t max) {
     namespace u = rp2350::usb;
     uint32_t n  = 0;
+    if (u::s_diag == nullptr) return 0;
     for (uint8_t i = 0; i < u::kItfCount && n < max; ++i) {
-        if (u::s_diag == nullptr) return 0;
         const auto& k = u::s_diag[i];
         if (!k.live) continue;
         UsbHidItf d{};

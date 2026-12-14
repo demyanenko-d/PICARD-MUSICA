@@ -13,9 +13,9 @@ namespace {
 // песни нет, карты живут до смены трека. nullptr - зона кончилась.
 template <typename T>
 T* psram_map(memory::PsramStore& psram, uint32_t count) {
-    const uint32_t off = memory::psram_pattern_alloc(psram, count * static_cast<uint32_t>(sizeof(T)));
-    if (off == memory::kPatternAllocFailed) return nullptr;
-    return reinterpret_cast<T*>(memory::psram_pattern_ptr(psram, off));
+    const uint32_t off = memory::psram_track_alloc(psram, count * static_cast<uint32_t>(sizeof(T)));
+    if (off == memory::kPsramAllocFailed) return nullptr;
+    return reinterpret_cast<T*>(memory::psram_track_ptr(psram, off));
 }
 
 // Сколько раз на одну постройку вытеснить и повторить.
@@ -100,8 +100,8 @@ const char* LiveMidi::begin(soundsinth::model::Song& song, memory::TrackMemory& 
     keymap_pool_ = static_cast<KeymapRange*>(memory::arena_alloc_array(mem.resident, keymap_capacity_, sizeof(KeymapRange), alignof(KeymapRange)));
     if (!keymap_pool_ || keymap_capacity_ == 0) return "resident memory overflowed (live song keymap)";
 
-    constexpr uint32_t kHeldBytes    = 16u * 128u * kMaxLayers;
-    constexpr uint32_t kPendingBytes = 16u * 128u;
+    constexpr uint32_t kHeldBytes    = kChannels * kNotes * kMaxLayers;
+    constexpr uint32_t kPendingBytes = kChannels * kNotes;
     Converter& cv                    = *cv_;
     cv.song_inst_of                  = psram_map<uint16_t>(mem.psram, bank.header->instrument_count);
     cv.bank_to_song_sample           = psram_map<uint16_t>(mem.psram, bank.header->sample_count);
@@ -117,22 +117,22 @@ const char* LiveMidi::begin(soundsinth::model::Song& song, memory::TrackMemory& 
     std::memset(cv.pending, 0, kPendingBytes);
     std::memset(cv.layer_cache, 0, sizeof(LayerCacheEntry) * kLayerCacheSlots);
     // Остаток PSRAM - сэмплам.
-    (void)memory::psram_freeze_pattern_zone(mem.psram);
+    (void)memory::psram_freeze_track_data(mem.psram);
 
-    cv.bank              = bank;
-    cv.stats             = &stats_;
-    cv.grid              = Grid{0, ticks_per_row};
-    cv.drum_channel[9]   = true;
-    cv.cur_tempo         = tempo;
-    cv.vibrato_speed     = vibrato_speed_at(tempo);
-    cv.want_global       = song.default_global_volume;
-    cv.max_instruments   = kLiveMaxInstruments;
-    cv.max_samples       = kLiveMaxSamples;
-    cv.alloc_instrument  = &LiveMidi::alloc_instrument;
-    cv.on_new_instrument = &LiveMidi::on_new_instrument;
-    cv.alloc_sample      = &LiveMidi::alloc_sample;
-    cv.on_sample         = &LiveMidi::on_sample;
-    cv.hook_user         = this;
+    cv.bank                       = bank;
+    cv.stats                      = &stats_;
+    cv.grid                       = Grid{0, ticks_per_row};
+    cv.drum_channel[kDrumChannel] = true;
+    cv.cur_tempo                  = tempo;
+    cv.vibrato_speed              = vibrato_speed_at(tempo);
+    cv.want_global                = song.default_global_volume;
+    cv.max_instruments            = kLiveMaxInstruments;
+    cv.max_samples                = kLiveMaxSamples;
+    cv.alloc_instrument           = &LiveMidi::alloc_instrument;
+    cv.on_new_instrument          = &LiveMidi::on_new_instrument;
+    cv.alloc_sample               = &LiveMidi::alloc_sample;
+    cv.on_sample                  = &LiveMidi::on_sample;
+    cv.hook_user                  = this;
     // Тиков в секунду для огибающих и затухания.
     ticks_per_second_rounded_ = (2u * tempo + 2u) / 5u;
     return nullptr;

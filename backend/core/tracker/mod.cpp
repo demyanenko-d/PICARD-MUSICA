@@ -14,18 +14,17 @@ namespace soundsinth::tracker::mod {
 
 namespace {
 
-using soundsinth::model::Effect;
-using soundsinth::model::EffectCommand;
-using soundsinth::model::Instrument;
-using soundsinth::model::kGlobalVolumeMax;
-using soundsinth::model::kVolumeMax;
-using soundsinth::model::Pattern;
-using soundsinth::model::PatternCell;
-using soundsinth::model::SampleDescriptor;
-using soundsinth::model::SampleEncoding;
-using soundsinth::model::SlideRate;
-using soundsinth::model::Song;
-using tracker::BinaryReader;
+using model::Effect;
+using model::EffectCommand;
+using model::Instrument;
+using model::kGlobalVolumeMax;
+using model::kVolumeMax;
+using model::Pattern;
+using model::PatternCell;
+using model::SampleDescriptor;
+using model::SampleEncoding;
+using model::SlideRate;
+using model::Song;
 
 // Частота ноты C-5 (период 428) на такте Paula PAL, 3546895 / 428: высота
 // европейской Амиги и ProTracker. 8363 у PC-трекеров - такт NTSC, на 16
@@ -46,7 +45,7 @@ constexpr uint32_t kSignatureOffset   = 1080;
 constexpr uint32_t kPatternDataOffset = 1084;
 constexpr uint32_t kRowsPerPattern    = 64;
 constexpr uint8_t kMaxChannels        = 64; // ширина маски PatternPacker, защита от мусора в xxCH
-static_assert(kMaxChannels <= soundsinth::model::kMaxPatternChannels, "the packer row mask is 64 channels");
+static_assert(kMaxChannels <= model::kMaxPatternChannels, "the packer row mask is 64 channels");
 
 // Старый 15-сэмпловый формат без сигнатуры (SoundTracker, D.O.C.
 // Soundtracker и совместимые) - старше 4-байтной сигнатуры на 1080, поэтому
@@ -177,7 +176,7 @@ struct ModPatternStats {
     bool extended_panning = false; // 8xx больше 0x8F, кроме A4 (surround в 7-битной шкале)
 
     void observe(uint16_t period, uint8_t effect_nibble, uint8_t param) {
-        if (period != 0 && (period < soundsinth::model::kAmigaPeriodMin || period > soundsinth::model::kAmigaPeriodMax)) {
+        if (period != 0 && (period < model::kAmigaPeriodMin || period > model::kAmigaPeriodMax)) {
             only_amiga_notes = false;
         }
         if (effect_nibble == 0x8) {
@@ -198,17 +197,17 @@ struct ModPatternStats {
 
 // Квирки режима ProTracker и 7-битной панорамы (как у OpenMPT): режим -
 // M.K., M!K!, PATT, ноты в трёх октавах Amiga, без петель длиной 0.
-soundsinth::model::QuirkFlags mode_quirks(const ModPatternStats& stats, bool protracker_signature, bool loop_length_zero) {
-    constexpr uint8_t kPanningThreshold  = 0x30; // порог OpenMPT
-    soundsinth::model::QuirkFlags quirks = 0;
+model::QuirkFlags mode_quirks(const ModPatternStats& stats, bool protracker_signature, bool loop_length_zero) {
+    constexpr uint8_t kPanningThreshold = 0x30; // порог OpenMPT
+    model::QuirkFlags quirks            = 0;
     if (protracker_signature && stats.only_amiga_notes && !loop_length_zero) {
         // Новый темп Fxx >= 0x20 - со второго тика строки только в режиме
         // ProTracker; остальные MOD берут его с тика 0.
-        quirks |= soundsinth::model::kQuirkGlissandoPtMode | soundsinth::model::kQuirkAmigaLimits | soundsinth::model::kQuirkModTempoOnSecondTick;
-        if (stats.max_panning < kPanningThreshold) quirks |= soundsinth::model::kQuirkModIgnorePanning;
+        quirks |= model::kQuirkGlissandoPtMode | model::kQuirkAmigaLimits | model::kQuirkModTempoOnSecondTick;
+        if (stats.max_panning < kPanningThreshold) quirks |= model::kQuirkModIgnorePanning;
     }
     if (stats.left_panning && !stats.extended_panning && stats.max_panning >= kPanningThreshold) {
-        quirks |= soundsinth::model::kQuirkMod7BitPanning;
+        quirks |= model::kQuirkMod7BitPanning;
     }
     return quirks;
 }
@@ -272,19 +271,19 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
             out.type  = Effect::SampleOffset;
             out.param = param;
             break;
-        case 0xA:
+        case 0xa:
             out.type  = Effect::VolumeSlide;
             out.param = param;
             break;
-        case 0xB:
+        case 0xb:
             out.type  = Effect::PositionJump;
             out.param = param;
             break;
-        case 0xC:
+        case 0xc:
             out.type  = Effect::SetVolume;
             out.param = (param > kVolumeMax) ? kVolumeMax : param;
             break;
-        case 0xD: {
+        case 0xd: {
             // Pattern Break: параметр в BCD (десятки в старшем нибле, единицы
             // в младшем). Приводится к номеру строки здесь, движок работает с
             // числом, как у S3M/XM/IT.
@@ -293,7 +292,7 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
             out.param         = (row > 63) ? 0 : row;
             break;
         }
-        case 0xE: {
+        case 0xe: {
             const uint8_t sub       = param >> 4;
             const uint8_t sub_param = param & 0x0fu;
             switch (sub) {
@@ -339,35 +338,35 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
                     out.type  = Effect::Retrigger;
                     out.param = sub_param;
                     break;
-                case 0xA:
+                case 0xa:
                     out.type  = Effect::VolumeSlide;
                     out.rate  = SlideRate::Fine;
                     out.param = static_cast<uint8_t>(sub_param << 4);
                     break;
-                case 0xB:
+                case 0xb:
                     out.type  = Effect::VolumeSlide;
                     out.rate  = SlideRate::Fine;
                     out.param = sub_param;
                     break;
-                case 0xC:
+                case 0xc:
                     out.type  = Effect::NoteCut;
                     out.param = sub_param;
                     break;
-                case 0xD:
+                case 0xd:
                     out.type  = Effect::NoteDelay;
                     out.param = sub_param;
                     break;
-                case 0xE:
+                case 0xe:
                     out.type  = Effect::PatternDelay;
                     out.param = sub_param;
                     break;
                 default:
-                    ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+                    ++g_tracker_load_stats.effect_cells_dropped;
                     break; // EFx (Invert Loop) не разбирается, Effect::None
             }
             break;
         }
-        case 0xF:
+        case 0xf:
             // При VBlank-тайминге (M&K!, N.T., FEST, старый 15-сэмпловый формат)
             // Fxx всегда speed; у остальных сигнатур Fxx >= 0x20 - BPM, как в XM.
             if (vblank_timing || param < 0x20) {
@@ -384,14 +383,14 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
 
 } // namespace
 
-bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** error_out, bool metadata_only) {
+bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** reason_out, bool metadata_only) {
     auto fail = [&](const char* msg) {
-        if (error_out) *error_out = msg;
+        if (reason_out) *reason_out = msg;
         memory::scratch_release_all(mem.scratch); // при отказе буфер сценария возвращается арене
         return false;
     };
 
-    soundsinth::tracker::g_tracker_load_stats = soundsinth::tracker::TrackerLoadStats{};
+    g_tracker_load_stats = TrackerLoadStats{};
     BinaryReader r(src);
 
     // Сначала 4-байтная сигнатура на 1080 (M.K., xCHN и др., 31 сэмпл).
@@ -430,7 +429,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     const uint32_t pattern_data_offset = layout.pattern_data_offset;
     const bool old_format              = layout.old_format;
 
-    if (!old_format) soundsinth::model::set_program(out, sig, sizeof(sig));
+    if (!old_format) model::set_program(out, sig, sizeof(sig));
     r.seek(0);
     r.bytes(out.title, kTitleBytes);
 
@@ -509,15 +508,14 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     // --- Резидентные метаданные (в mem.resident) ---
     out.channel_count         = channel_count;
-    out.default_speed         = soundsinth::model::kDefaultSpeed;
-    out.default_tempo         = soundsinth::model::kDefaultTempo;
+    out.default_speed         = model::kDefaultSpeed;
+    out.default_tempo         = model::kDefaultTempo;
     out.default_global_volume = kGlobalVolumeMax;
     // Поля preamp у MOD нет, как у OpenMPT: 256 / каналов в пределах 32..128.
     out.sample_preamp   = static_cast<uint8_t>(std::clamp(256 / channel_count, 32, 128));
-    out.frequency_model = soundsinth::model::FrequencyModel::Amiga;
-    out.quirks          = soundsinth::model::kQuirkModArpeggioWrap | soundsinth::model::kQuirkModSampleSwap | soundsinth::model::kQuirkModHardwarePanning |
-                 soundsinth::model::kQuirkModOffsetPastLoopEnd |
-                 (vblank_timing ? static_cast<soundsinth::model::QuirkFlags>(soundsinth::model::kQuirkModVBlankTiming) : 0u);
+    out.frequency_model = model::FrequencyModel::Amiga;
+    out.quirks          = model::kQuirkModArpeggioWrap | model::kQuirkModSampleSwap | model::kQuirkModHardwarePanning | model::kQuirkModOffsetPastLoopEnd |
+                 (vblank_timing ? static_cast<model::QuirkFlags>(model::kQuirkModVBlankTiming) : 0u);
     // Как у libxmp: 0x7F и выше - маркер трекера, а 0x78 (120) NoiseTracker
     // пишет по умолчанию; ни то, ни другое не позиция.
     out.restart_position = (restart_byte < 0x7f && restart_byte != 0x78 && restart_byte < effective_order_count) ? restart_byte : 0;
@@ -565,7 +563,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         sd.source_length_samples = sd.length_samples;
         // Кодек у MOD всегда Raw8 (8-битный PCM); ставится здесь,
         // чтобы дескриптор был готов до чтения данных.
-        sd.resident_encoding  = soundsinth::model::ResidentEncoding::Raw8;
+        sd.resident_encoding  = model::ResidentEncoding::Raw8;
         const ModLoop loop    = old_format ? old_sample_loop(sd.length_samples, rs.loop_start_words, rs.loop_size_words)
                                            : mod_sample_loop(sd.length_samples, rs.loop_start_words, rs.loop_size_words, channel_count == 4);
         sd.loop_start         = loop.start;
@@ -624,7 +622,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
                 stats.observe(period, effect_nibble, param);
 
                 PatternCell cell;
-                cell.note       = soundsinth::model::amiga_period_to_note(period);
+                cell.note       = model::amiga_period_to_note(period);
                 cell.instrument = sample_num;
                 decode_effect(effect_nibble, param, vblank_timing, cell.effect);
                 cells[ch] = cell;
@@ -635,7 +633,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
         const uint32_t offset = packer.finish(mem.psram);
         memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPatternAllocFailed) return fail("PSRAM pattern area overflowed");
+        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
         patterns[p].row_count     = kRowsPerPattern;
         patterns[p].channel_count = channel_count;
         patterns[p].psram_offset  = offset;
@@ -664,10 +662,10 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     // Паттерны упакованы, объём известен точно, остаток PSRAM отдаётся
     // сэмплам. Строго после упаковки паттернов и до первого сэмпла: если
     // раньше, паттерны дорастают поверх зоны сэмплов.
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
 
     // --- Сэмплы: Raw8-страницы PSRAM ---
-    soundsinth::tracker::note_source_end(out);
+    note_source_end(out);
     // metadata_only: PCM вытянет load_sample_pcm() позже, по одному.
     if (metadata_only) return true;
     for (uint32_t i = 0; i < sample_count; ++i) {
@@ -676,23 +674,23 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         // загрузки, IT/S3M/XM пропускают сэмпл. Обрыв внутри данных
         // пропускает только этот сэмпл.
         if (sd.length_samples != 0 && !r.seek(sd.file_offset)) return fail("file truncated before the sample data");
-        if (!soundsinth::model::sample_is_resident(sd)) continue;
+        if (!model::sample_is_resident(sd)) continue;
         const char* reason = nullptr;
-        if (!soundsinth::tracker::pack_file_pcm(mem, r, sd, static_cast<uint16_t>(i), &reason)) {
-            soundsinth::tracker::note_sample_failed(static_cast<uint16_t>(i), reason);
+        if (!pack_file_pcm(mem, r, sd, static_cast<uint16_t>(i), &reason)) {
+            note_sample_failed(static_cast<uint16_t>(i), reason);
         }
     }
 
     return true;
 }
 
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const soundsinth::model::Song& song, uint16_t sample_index, const char** reason_out) {
+bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
     if (sample_index >= song.sample_count) {
         if (reason_out) *reason_out = "sample number outside the song";
         return false;
     }
     BinaryReader r(src);
-    return soundsinth::tracker::pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
+    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::mod

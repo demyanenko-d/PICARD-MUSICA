@@ -8,13 +8,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class K053260 {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-    using SizeFn = uint32_t (*)(void* ctx);
-
     void init(uint32_t clock, ReadFn read, SizeFn size, void* ctx);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 32 (половина шкалы).
@@ -31,10 +30,11 @@ private:
 
     Channel ch_[4];
     uint8_t regs_[0x30] = {};
-    uint32_t mode_ = 0, clock_ = 0;
-    ReadFn read_ = nullptr;
-    SizeFn size_ = nullptr;
-    void* ctx_   = nullptr;
+    uint32_t mode_      = 0;
+    uint32_t clock_     = 0;
+    ReadFn read_        = nullptr;
+    SizeFn size_        = nullptr;
+    void* ctx_          = nullptr;
 };
 
 } // namespace soundsinth::chips

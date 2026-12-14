@@ -11,15 +11,15 @@
 
 namespace {
 
-constexpr uint32_t kPages = player::config::kPageCount;
-constexpr uint32_t kBytes = player::config::kPageBytes;
+constexpr uint32_t kPages = player::config::kStoreBlockCount;
+constexpr uint32_t kBytes = player::config::kStoreBlockBytes;
 
 uint8_t s_page[kPages][kBytes];
 bool s_ready = false;
 
 void ensure() {
     if (s_ready) return;
-    std::memset(s_page, 0xFF, sizeof(s_page));
+    std::memset(s_page, 0xff, sizeof(s_page));
     s_ready = true;
 }
 
@@ -53,7 +53,7 @@ bool s_rom_ready = false;
 
 RomAreas& rom_areas() {
     if (!s_rom_ready) {
-        std::memset(&s_rom, 0xFF, sizeof(s_rom));
+        std::memset(&s_rom, 0xff, sizeof(s_rom));
         s_rom_ready = true;
     }
     return s_rom;

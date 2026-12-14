@@ -9,6 +9,9 @@ namespace soundsinth::engine {
 
 namespace {
 
+// Позиции order ещё не было.
+constexpr uint16_t kNoOrderPos = 0xffffu;
+
 // Отметки посещённых (order_pos, row) - битовый массив в буфере
 // вызывающего, без кучи: std::set берёт около 28 байт на каждую новую пару
 // без предела, а на RP2350 после статических арен куча почти пустая -
@@ -39,12 +42,12 @@ void visited_clear(uint8_t* bits, uint16_t order_pos, uint16_t row) {
 
 // Раскладка буфера: отметки, за ними PlayState. false - буфер мал или не
 // выровнен.
-bool split_scratch(uint8_t* scratch, uint32_t scratch_bytes, uint8_t*& visited_bits, PlayState*& ps) {
+bool split_scratch(uint8_t* scratch, uint32_t scratch_bytes, uint8_t*& visited_bits_out, PlayState*& ps_out) {
     if (scratch == nullptr || scratch_bytes < kDurationScratchBytes) return false;
     if (reinterpret_cast<uintptr_t>(scratch) % alignof(PlayState) != 0) return false;
-    visited_bits = scratch;
-    std::memset(visited_bits, 0, kVisitedBits / 8);
-    ps = new (scratch + kVisitedScratchBytes) PlayState();
+    visited_bits_out = scratch;
+    std::memset(visited_bits_out, 0, kVisitedBits / 8);
+    ps_out = new (scratch + kVisitedScratchBytes) PlayState();
     return true;
 }
 
@@ -68,11 +71,11 @@ constexpr uint32_t kRowsPerPositionLimit = 1024;
 struct WalkCtx {
     RowObserver on_row        = nullptr;
     void* on_row_user         = nullptr;
-    ServiceFn service         = nullptr;
+    util::ServiceFn service   = nullptr;
     void* service_user        = nullptr;
     uint8_t* visited_bits     = nullptr;
     const PlayState* ps       = nullptr;
-    uint16_t prev_order_pos   = 0xFFFF;
+    uint16_t prev_order_pos   = kNoOrderPos;
     uint16_t prev_row         = 0;
     uint32_t rows_in_position = 0;
     DurationStats stats;
@@ -96,7 +99,7 @@ void walk_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t c
     if (visited_test_and_set(c.visited_bits, ps.order_pos, ps.row)) {
         c.stats.stop = DurationStop::Repeat;
     } else {
-        if (c.prev_order_pos != 0xFFFF && ps.order_pos < c.prev_order_pos) c.stats.position_goes_back = true;
+        if (c.prev_order_pos != kNoOrderPos && ps.order_pos < c.prev_order_pos) c.stats.position_goes_back = true;
         if (++c.rows_in_position > kRowsPerPositionLimit) c.stats.stop = DurationStop::RowLimit;
     }
     c.stats.stop_order_pos = ps.order_pos;
@@ -115,7 +118,7 @@ struct WalkResult {
 // замкнулся, дальше повтор, - до конца песни или до frame_limit отсчётов.
 // Буфер не годится или воспроизводимых позиций нет - {0, 0}.
 WalkResult walk(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes, uint64_t frame_limit,
-                RowObserver on_row = nullptr, void* on_row_user = nullptr, ServiceFn service = nullptr, void* service_user = nullptr) {
+                RowObserver on_row = nullptr, void* on_row_user = nullptr, util::ServiceFn service = nullptr, void* service_user = nullptr) {
     WalkCtx c;
     c.on_row       = on_row;
     c.on_row_user  = on_row_user;
@@ -159,7 +162,7 @@ WalkResult walk(const soundsinth::model::Song& song, memory::PsramStore& psram, 
 } // namespace
 
 uint32_t compute_song_total_frames(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes,
-                                   DurationStats* stats, RowObserver on_row, void* on_row_user, ServiceFn service, void* service_user) {
+                                   DurationStats* stats, RowObserver on_row, void* on_row_user, util::ServiceFn service, void* service_user) {
     const WalkResult r = walk(song, psram, scratch, scratch_bytes, UINT64_MAX, on_row, on_row_user, service, service_user);
     if (stats != nullptr) *stats = r.stats;
     return r.frames > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(r.frames);

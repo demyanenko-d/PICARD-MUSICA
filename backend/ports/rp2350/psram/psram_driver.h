@@ -3,7 +3,7 @@
 
 // Драйвер PSRAM AP Memory APS6404L-3SQR (8 МБ, QPI, QMI XIP CS1).
 //
-// Подключение: CS - GPIO rp2350::psram::kCsGpio, функция
+// Подключение: CS - вывод rp2350::hostlink::kPinPsramCs, функция
 // GPIO_FUNC_XIP_CS1; SCK/DQ0-3 - встроенные пины QMI, драйвер их не
 // трогает.
 //

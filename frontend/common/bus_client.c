@@ -16,6 +16,11 @@ static u8 bus_status(void) __naked
  * bus_write_cmd - и пауза, пока плата не разберёт команду; bus_write_cmd_now
  * - без неё.
  */
+/* Круг паузы - 26 тактов: 150 кругов около 1.1 мс, 11 - около 80 мкс на
+   3.5 МГц. */
+#define CMD_PAUSE_LOOPS  150
+#define POLL_PAUSE_LOOPS 11
+
 static void bus_write_cmd_now(const u8 *cmd) __naked
 {
     cmd;
@@ -34,7 +39,7 @@ static void bus_write_cmd(const u8 *cmd) __naked
     ld   c, #BUS_PORT_CMD
     ld   b, #8
     otir
-    ld   bc, #150
+    ld   bc, #CMD_PAUSE_LOOPS
 00004$:
     dec  bc
     ld   a, b
@@ -156,6 +161,14 @@ u16 bus_req_length;
 #define ST_ENGINE_LOAD   0x1A
 #define ST_TRACK_META    0x1B
 
+/* Байт состояния кадра ST_POSITION: состояние в младших двух битах, за
+   ними признаки управления (зеркало kState* из host_protocol.h). */
+#define POS_STATE_MASK 0x03u
+#define POS_PAUSED     0x04u
+#define POS_SEEKABLE   0x08u
+#define POS_AUTO_VOL   0x10u
+#define POS_STARVED    0x20u
+
 #define HC_RESET  0x01
 #define HC_START  0x02
 #define HC_DONE   0x03
@@ -210,6 +223,16 @@ typedef union {
         u8 sum;
     } pos;
 
+    struct {                    /* ST_VU */
+        u8 level[2];            /* левый, правый */
+        u8 sum;
+    } vu;
+
+    struct {                    /* ST_SPECTRUM */
+        u8 band[16];
+        u8 sum;
+    } spec;
+
     struct {                    /* ST_PSRAM */
         u16 total, queued, loaded;
         u8  sum;
@@ -226,13 +249,9 @@ typedef union {
     } board;
 } BusArgs;
 
-/* Компилятор, кладущий эти структуры иначе, обязан сломаться здесь, а не
-   выдавать мусор в телеметрии. */
-typedef char bus_args_layout_check[
-    (sizeof(BusArgs) == 19 && sizeof(((BusArgs *)0)->read) == 13 &&
-     sizeof(((BusArgs *)0)->file) == 9 && sizeof(((BusArgs *)0)->pos) == 4 &&
-     sizeof(((BusArgs *)0)->psram) == 7 && sizeof(((BusArgs *)0)->load) == 5)
-    ? 1 : -1];
+/* Длины кадров берёт s_arg_len из размеров членов; компилятор, кладущий
+   структуры с выравниванием, раздует объединение и сломается здесь. */
+_Static_assert(sizeof(BusArgs) == 19, "BusArgs packs without padding");
 
 /* Один на всех: команды не вложены друг в друга. */
 static BusArgs s_args;
@@ -432,14 +451,14 @@ void bus_done(void)
 /* Байт аргументов с контрольным, по коду ST_RESET_DONE..ST_TRACK_META.
    Кадр метаданных - только с BUS_SCOPE: без него код 0x1B неизвестен. */
 static const u8 s_arg_len[] = {
-    17,     /* ST_RESET_DONE */
-    13, 13, /* ST_READ_FAST, ST_READ_SLOW */
+    sizeof(s_args.board),
+    sizeof(s_args.read), sizeof(s_args.read), /* ST_READ_FAST, ST_READ_SLOW */
     1,      /* ST_SESSION_READY: аргументов нет, контрольный байт есть */
-    9, 4,   /* ST_FILE_INFO, ST_POSITION */
-    3, 17,  /* ST_VU, ST_SPECTRUM */
-    7, 5,   /* ST_PSRAM, ST_ENGINE_LOAD */
+    sizeof(s_args.file), sizeof(s_args.pos),
+    sizeof(s_args.vu), sizeof(s_args.spec),
+    sizeof(s_args.psram), sizeof(s_args.load),
 #if BUS_SCOPE
-    19,     /* ST_TRACK_META */
+    sizeof(s_args.raw),     /* ST_TRACK_META: кадр целиком */
 #endif
 };
 
@@ -491,12 +510,11 @@ static u8 bus_handle(u8 status)
     case ST_POSITION:
         bus_pos_min = bcd_to_u8(s_args.pos.min);
         bus_pos_sec = bcd_to_u8(s_args.pos.sec);
-        /* Состояние - младшие два бита, остальное признаки управления. */
-        bus_state = (u8)(s_args.pos.state & 0x03u);
-        bus_paused = (bool_t)((s_args.pos.state & 0x04u) != 0);
-        bus_seek_ok = (bool_t)((s_args.pos.state & 0x08u) != 0);
-        bus_auto_volume = (bool_t)((s_args.pos.state & 0x10u) != 0);
-        bus_starved = (bool_t)((s_args.pos.state & 0x20u) != 0);
+        bus_state = (u8)(s_args.pos.state & POS_STATE_MASK);
+        bus_paused = (bool_t)((s_args.pos.state & POS_PAUSED) != 0);
+        bus_seek_ok = (bool_t)((s_args.pos.state & POS_SEEKABLE) != 0);
+        bus_auto_volume = (bool_t)((s_args.pos.state & POS_AUTO_VOL) != 0);
+        bus_starved = (bool_t)((s_args.pos.state & POS_STARVED) != 0);
         break;
 
     case ST_PSRAM:
@@ -521,7 +539,7 @@ static u8 bus_handle(u8 status)
 #if BUS_SCOPE
     case ST_VU:
         for (i = 0; i < 2; ++i) {
-            v = s_args.raw[i];
+            v = s_args.vu.level[i];
             bus_level[i] = v;
             if (v > bus_level_max[i]) bus_level_max[i] = v;
         }
@@ -529,7 +547,7 @@ static u8 bus_handle(u8 status)
 
     case ST_SPECTRUM:
         for (i = 0; i < 16; ++i) {
-            v = s_args.raw[i];
+            v = s_args.spec.band[i];
             bus_spectrum[i] = v;
             if (v > bus_spec_max[i]) bus_spec_max[i] = v;
         }
@@ -554,7 +572,7 @@ static u8 bus_handle(u8 status)
 static void micro_delay(void) __naked
 {
     __asm
-    ld   bc, #11
+    ld   bc, #POLL_PAUSE_LOOPS
 00010$:
     dec  bc
     ld   a, b

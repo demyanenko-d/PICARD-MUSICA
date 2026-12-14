@@ -21,19 +21,18 @@
 
 namespace soundsinth::codec {
 
-// Максимумы за прогон: сколько байт заняли словарь и строки на самом
-// тяжёлом паттерне.
+#if SOUNDSINTH_TEST_COUNTERS
+// Только в сборке ПК. Максимумы за прогон: сколько байт заняли словарь и
+// строки на самом тяжёлом паттерне; весь блок паттерна (заголовок, строки,
+// словарь) - столько занимает буфер упаковки.
 extern uint32_t g_max_dict_bytes;
 extern uint32_t g_max_rows_bytes;
 extern uint32_t g_max_dict_cells;
-#if SOUNDSINTH_TEST_COUNTERS
-// Весь блок паттерна (заголовок, строки, словарь) - столько занимает буфер
-// упаковки. Только в сборке ПК.
 extern uint32_t g_max_pattern_bytes;
-#endif
 // Сравнений записей словаря за прогон: m + 1 при попадании, весь словарь
-// при промахе; на ПК и плате одинаково.
+// при промахе.
 extern uint32_t g_dict_compares;
+#endif
 
 class PatternPacker {
 public:
@@ -45,31 +44,31 @@ public:
     // ячейка - не полностью пустая (не note == kNoteNone && instrument == 0
     // && volume.type == None && effect.type == None). false - переполнение
     // буфера (ok()), вызывающий прекращает добавление строк.
-    bool add_row(const soundsinth::model::PatternCell* cells);
+    bool add_row(const model::PatternCell* cells);
 
     bool ok() const { return ok_; }
 
     // Сдвигает словарь к строкам и копирует блок в данные трека в PSRAM.
-    // kPatternAllocFailed - блок не собран (ok() == false, переполнен
+    // kPsramAllocFailed - блок не собран (ok() == false, переполнен
     // рабочий буфер в SRAM) или переполнены данные трека в PSRAM; причину
     // различает ok().
     uint32_t finish(memory::PsramStore& psram);
 
 private:
-    static bool cell_is_active(const soundsinth::model::PatternCell& c);
+    static bool cell_is_active(const model::PatternCell& c);
 
     // Ищет cell в словаре [dict_cursor_, buffer_size_), не нашёл - вставляет
     // (словарь растёт на 6 байт к началу буфера). Возвращает индекс в
     // порядке появления; словарь не пересортировывается, поэтому индексы,
     // выданные раньше, не меняются. kDictFull - переполнение буфера.
     static constexpr uint16_t kDictFull = 0xffffu;
-    uint16_t dict_lookup_or_insert(const soundsinth::model::PatternCell& cell);
+    uint16_t dict_lookup_or_insert(const model::PatternCell& cell);
 
     // Запись словаря с индексом вставки k: новые ближе к началу буфера.
     uint8_t* dict_entry(uint32_t k);
 
     // Маска и индексы строки с row_start; false - переполнение словаря.
-    bool write_row_body(uint32_t row_start, uint64_t mask, const soundsinth::model::PatternCell* cells);
+    bool write_row_body(uint32_t row_start, uint64_t mask, const model::PatternCell* cells);
 
     uint8_t* buffer_;
     uint32_t buffer_size_;

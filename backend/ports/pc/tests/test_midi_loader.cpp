@@ -67,7 +67,7 @@ NoteRows scan_rows(const soundsinth::model::Song& song, memory::TrackMemory& /*m
             const soundsinth::model::PatternCell* cells = midi::replay_next_row();
             if (cells == nullptr) return r;
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) {
+                if (soundsinth::model::note_is_real(cells[c].note)) {
                     ++r.notes;
                     if (r.first_on < 0) r.first_on = abs_row;
                 } else if (cells[c].note == soundsinth::model::kNoteOff) {
@@ -108,9 +108,9 @@ void test_running_status_survives_meta_and_sysex() {
 
     // Нота 60 на тике 0, снятие (note-on с velocity 0 по running status) на
     // тике 96, PPQN 96.
-    const std::vector<uint8_t> plain = make_smf(96, {0x00, 0x90, 0x3C, 0x64, 0x60, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
-    const std::vector<uint8_t> meta  = make_smf(96, {0x00, 0x90, 0x3C, 0x64, 0x00, 0xFF, 0x01, 0x00, 0x60, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
-    const std::vector<uint8_t> sysex = make_smf(96, {0x00, 0x90, 0x3C, 0x64, 0x00, 0xF0, 0x01, 0xF7, 0x60, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    const std::vector<uint8_t> plain = make_smf(96, {0x00, 0x90, 0x3c, 0x64, 0x60, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
+    const std::vector<uint8_t> meta  = make_smf(96, {0x00, 0x90, 0x3c, 0x64, 0x00, 0xff, 0x01, 0x00, 0x60, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
+    const std::vector<uint8_t> sysex = make_smf(96, {0x00, 0x90, 0x3c, 0x64, 0x00, 0xf0, 0x01, 0xf7, 0x60, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
 
     soundsinth::model::Song song;
     CHECK(load_smf(plain, bnk, mem, song));
@@ -151,9 +151,9 @@ void test_stolen_channel_keeps_new_note() {
     // Ноты 30..99 через 12 тиков, снятие 30 и 95 через 96 тиков после последней.
     std::vector<uint8_t> ev;
     for (uint8_t i = 0; i < 70; ++i) {
-        ev.insert(ev.end(), {static_cast<uint8_t>(i == 0 ? 0x00 : 0x0C), 0x90, static_cast<uint8_t>(30 + i), 0x64});
+        ev.insert(ev.end(), {static_cast<uint8_t>(i == 0 ? 0x00 : 0x0c), 0x90, static_cast<uint8_t>(30 + i), 0x64});
     }
-    ev.insert(ev.end(), {0x60, 0x80, 30, 0x00, 0x00, 0x80, 95, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    ev.insert(ev.end(), {0x60, 0x80, 30, 0x00, 0x00, 0x80, 95, 0x00, 0x00, 0xff, 0x2f, 0x00});
     const uint32_t len        = static_cast<uint32_t>(ev.size());
     std::vector<uint8_t> file = {'M',
                                  'T',
@@ -199,7 +199,7 @@ void test_stolen_channel_keeps_new_note() {
                     seen_off = true;
                     ++offs;
                     if (cur[c] != 95) ++wrong;
-                } else if (soundsinth::model::is_real_note(cells[c].note)) {
+                } else if (soundsinth::model::note_is_real(cells[c].note)) {
                     cur[c] = cells[c].note;
                 }
             }
@@ -230,7 +230,7 @@ void test_doubled_note_released_everywhere() {
 
     // Нота 60 дважды на тике 0, снятия на тиках 48 и 96.
     const std::vector<uint8_t> file =
-        make_smf(96, {0x00, 0x90, 0x3C, 0x64, 0x00, 0x90, 0x3C, 0x64, 0x30, 0x80, 0x3C, 0x00, 0x30, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0x90, 0x3c, 0x64, 0x00, 0x90, 0x3c, 0x64, 0x30, 0x80, 0x3c, 0x00, 0x30, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     bool has_note[64] = {};
@@ -263,7 +263,7 @@ void put_varint(std::vector<uint8_t>& v, uint32_t x) {
     uint8_t buf[5];
     int n = 0;
     do {
-        buf[n++]   = static_cast<uint8_t>(x & 0x7F);
+        buf[n++]   = static_cast<uint8_t>(x & 0x7f);
         x        >>= 7;
     } while (x != 0);
     while (n-- > 0)
@@ -288,20 +288,20 @@ void test_broken_timing_rejected_or_defaulted() {
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
-    std::vector<uint8_t> ev = {0x00, 0x90, 0x3C, 0x64};
+    std::vector<uint8_t> ev = {0x00, 0x90, 0x3c, 0x64};
     put_varint(ev, 89478486u);
-    ev.insert(ev.end(), {0x90, 0x3E, 0x64});
+    ev.insert(ev.end(), {0x90, 0x3e, 0x64});
     put_varint(ev, (1u << 28) + 50u - 89478486u);
-    ev.insert(ev.end(), {0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    ev.insert(ev.end(), {0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     std::vector<uint8_t> file = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 1, 'M', 'T', 'r', 'k', 0, 0, 0, static_cast<uint8_t>(ev.size())};
     file.insert(file.end(), ev.begin(), ev.end());
     soundsinth::model::Song song;
     CHECK(!load_smf(file, bnk, mem, song));
 
     const std::vector<uint8_t> t120 =
-        make_smf(96, {0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x00, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     const std::vector<uint8_t> zero =
-        make_smf(96, {0x00, 0xFF, 0x51, 0x03, 0x00, 0x00, 0x00, 0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xff, 0x51, 0x03, 0x00, 0x00, 0x00, 0x00, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song ref;
     CHECK(load_smf(t120, bnk, mem, ref));
     soundsinth::model::Song s;
@@ -311,7 +311,7 @@ void test_broken_timing_rejected_or_defaulted() {
 
     // Без смены темпа - те же 120 BPM, та же сетка. Раньше выигрывала первая
     // сетка 32/6, темп 960 упирался в 255, трек шёл вчетверо медленнее.
-    const std::vector<uint8_t> none = make_smf(96, {0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    const std::vector<uint8_t> none = make_smf(96, {0x00, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song n;
     CHECK(load_smf(none, bnk, mem, n));
     std::printf("  without a tempo change: tempo %u, speed %u (at 120 BPM %u, %u)\n", unsigned(n.default_tempo), unsigned(n.default_speed),
@@ -323,7 +323,7 @@ void test_broken_timing_rejected_or_defaulted() {
 
 // Сколько каналов берёт клавиша key программы prog на канале MIDI 0.
 int layers_of(uint8_t prog, uint8_t key, const midi::bank::Bank& bnk, memory::TrackMemory& mem) {
-    const std::vector<uint8_t> f = make_smf(96, {0x00, 0xC0, prog, 0x00, 0x90, key, 0x64, 0x60, 0x80, key, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    const std::vector<uint8_t> f = make_smf(96, {0x00, 0xc0, prog, 0x00, 0x90, key, 0x64, 0x60, 0x80, key, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song s;
     if (!load_smf(f, bnk, mem, s)) return -1;
     return scan_rows(s, mem).notes;
@@ -371,10 +371,10 @@ void test_all_notes_off_releases_every_layer() {
         return;
     }
 
-    std::vector<uint8_t> ev = {0x00, 0xC0, static_cast<uint8_t>(two), 0x00, 0xC1, static_cast<uint8_t>(one), 0x00, 0x90, 0x3C, 0x64};
+    std::vector<uint8_t> ev = {0x00, 0xc0, static_cast<uint8_t>(two), 0x00, 0xc1, static_cast<uint8_t>(one), 0x00, 0x90, 0x3c, 0x64};
     for (const uint8_t key : keys)
-        ev.insert(ev.end(), {0x0C, 0x91, key, 0x64});
-    ev.insert(ev.end(), {0x60, 0xB0, 123, 0x00, 0x60, 0xFF, 0x2F, 0x00});
+        ev.insert(ev.end(), {0x0c, 0x91, key, 0x64});
+    ev.insert(ev.end(), {0x60, 0xb0, 123, 0x00, 0x60, 0xff, 0x2f, 0x00});
     std::vector<uint8_t> file = {
         'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 'M', 'T', 'r', 'k', 0, 0, static_cast<uint8_t>(ev.size() >> 8), static_cast<uint8_t>(ev.size())};
     file.insert(file.end(), ev.begin(), ev.end());
@@ -394,7 +394,7 @@ void test_all_notes_off_releases_every_layer() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) {
+                if (soundsinth::model::note_is_real(cells[c].note)) {
                     cur[c]       = cells[c].note;
                     off_after[c] = false;
                 } else if (cells[c].note == soundsinth::model::kNoteOff) {
@@ -421,17 +421,17 @@ std::vector<uint8_t> programs_file(int first, int last, int& note_ons) {
     std::vector<uint8_t> ev;
     note_ons = 0;
     for (int p = first; p <= last; ++p) {
-        ev.insert(ev.end(), {0x00, 0xC0, static_cast<uint8_t>(p)});
+        ev.insert(ev.end(), {0x00, 0xc0, static_cast<uint8_t>(p)});
         for (const uint8_t key : {36, 48, 60, 72, 84, 96}) {
-            ev.insert(ev.end(), {0x0C, 0x90, key, 0x64, 0x00, 0x80, key, 0x00});
+            ev.insert(ev.end(), {0x0c, 0x90, key, 0x64, 0x00, 0x80, key, 0x00});
             ++note_ons;
         }
     }
     for (const uint8_t key : {1, 2}) {
-        ev.insert(ev.end(), {0x0C, 0x99, key, 0x64, 0x00, 0x89, key, 0x00});
+        ev.insert(ev.end(), {0x0c, 0x99, key, 0x64, 0x00, 0x89, key, 0x00});
         ++note_ons;
     }
-    ev.insert(ev.end(), {0x60, 0xFF, 0x2F, 0x00});
+    ev.insert(ev.end(), {0x60, 0xff, 0x2f, 0x00});
     const uint32_t len        = static_cast<uint32_t>(ev.size());
     std::vector<uint8_t> file = {'M',
                                  'T',
@@ -502,7 +502,7 @@ void test_silent_notes_counted() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) {
+                if (soundsinth::model::note_is_real(cells[c].note)) {
                     ++rows_with_note;
                     break;
                 }
@@ -539,8 +539,8 @@ void test_zero_controller_silences() {
     // Канал 0: CC7 0, нота 60. Канал 1: нота 64, через 48 тиков CC11 0.
     // Канал 2: нота 67 с velocity 1.
     const std::vector<uint8_t> file =
-        make_smf(96, {0x00, 0xB0, 0x07, 0x00, 0x00, 0x90, 0x3C, 0x64, 0x00, 0x91, 0x40, 0x64, 0x00, 0x92, 0x43, 0x01, 0x30, 0xB1,
-                      0x0B, 0x00, 0x30, 0x80, 0x3C, 0x00, 0x00, 0x81, 0x40, 0x00, 0x00, 0x82, 0x43, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xb0, 0x07, 0x00, 0x00, 0x90, 0x3c, 0x64, 0x00, 0x91, 0x40, 0x64, 0x00, 0x92, 0x43, 0x01, 0x30, 0xb1,
+                      0x0b, 0x00, 0x30, 0x80, 0x3c, 0x00, 0x00, 0x81, 0x40, 0x00, 0x00, 0x82, 0x43, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     int vol60 = -1, vol64_last = -1, vol67 = -1;
@@ -554,7 +554,7 @@ void test_zero_controller_silences() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) cur[c] = cells[c].note;
+                if (soundsinth::model::note_is_real(cells[c].note)) cur[c] = cells[c].note;
                 if (cells[c].volume.type != soundsinth::model::VolumeColumnType::SetVolume) continue;
                 const int v = cells[c].volume.param;
                 if (cur[c] == 60 && vol60 < 0) vol60 = v;
@@ -590,8 +590,8 @@ void test_note_pan_on_note_row() {
     // CC10 0 на каналах 0-2. Канал 0: нота 60 на тике 0. Канал 1: нота 64 на
     // тике 0 и бенд там же. Канал 2: нота 67 на тике 2 (задержка внутри строки).
     const std::vector<uint8_t> file =
-        make_smf(96, {0x00, 0xB0, 0x0A, 0x00, 0x00, 0xB1, 0x0A, 0x00, 0x00, 0xB2, 0x0A, 0x00, 0x00, 0x90, 0x3C, 0x64, 0x00, 0x91, 0x40, 0x64, 0x00, 0xE1,
-                      0x00, 0x50, 0x02, 0x92, 0x43, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0x81, 0x40, 0x00, 0x00, 0x82, 0x43, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xb0, 0x0a, 0x00, 0x00, 0xb1, 0x0a, 0x00, 0x00, 0xb2, 0x0a, 0x00, 0x00, 0x90, 0x3c, 0x64, 0x00, 0x91, 0x40, 0x64, 0x00, 0xe1,
+                      0x00, 0x50, 0x02, 0x92, 0x43, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0x81, 0x40, 0x00, 0x00, 0x82, 0x43, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     // Для каждой ноты: строка ноты, панорама эффектом на ней, панорама колонкой
@@ -611,7 +611,7 @@ void test_note_pan_on_note_row() {
         for (uint16_t row = 0; row < pat.row_count; ++row, ++abs_row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) {
+                if (soundsinth::model::note_is_real(cells[c].note)) {
                     cur[c] = cells[c].note;
                     if (seen[cur[c]].row < 0) seen[cur[c]].row = abs_row;
                 }
@@ -650,7 +650,7 @@ void test_bend_reaches_released_note() {
     memory::track_memory_create(mem);
 
     const std::vector<uint8_t> file =
-        make_smf(96, {0x00, 0xC0, 73, 0x00, 0x90, 69, 0x64, 0x00, 0xE0, 0x7F, 0x7F, 0x60, 0x80, 69, 0x00, 0x04, 0xE0, 0x00, 0x40, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xc0, 73, 0x00, 0x90, 69, 0x64, 0x00, 0xe0, 0x7f, 0x7f, 0x60, 0x80, 69, 0x00, 0x04, 0xe0, 0x00, 0x40, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     bool off_seen       = false;
@@ -665,7 +665,7 @@ void test_bend_reaches_released_note() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) cur[c] = cells[c].note;
+                if (soundsinth::model::note_is_real(cells[c].note)) cur[c] = cells[c].note;
                 if (cur[c] != 69) continue;
                 if (cells[c].note == soundsinth::model::kNoteOff) off_seen = true;
                 if (off_seen && cells[c].effect.type == soundsinth::model::Effect::SetPitchOffset && cells[c].effect.param == 128) {
@@ -701,7 +701,7 @@ void test_high_notes_reach_cells() {
 
     // Программа 80 (соло-синтезатор) - у неё зоны доходят до верхних клавиш.
     const std::vector<uint8_t> file = make_smf(
-        96, {0x00, 0xC0, 0x50, 0x00, 0x90, 0x7C, 0x64, 0x60, 0x80, 0x7C, 0x00, 0x00, 0x90, 0x7F, 0x64, 0x60, 0x80, 0x7F, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        96, {0x00, 0xc0, 0x50, 0x00, 0x90, 0x7c, 0x64, 0x60, 0x80, 0x7c, 0x00, 0x00, 0x90, 0x7f, 0x64, 0x60, 0x80, 0x7f, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
 
@@ -713,7 +713,7 @@ void test_high_notes_reach_cells() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (!soundsinth::model::is_real_note(cells[c].note)) continue;
+                if (!soundsinth::model::note_is_real(cells[c].note)) continue;
                 if (cells[c].note < 120) continue;
                 ++high;
                 if (cells[c].note > highest) highest = cells[c].note;
@@ -740,8 +740,8 @@ void test_modwheel_depth_scale() {
     memory::track_memory_create(mem);
 
     const std::vector<uint8_t> file =
-        make_smf(96, {0x00, 0xB0, 0x01, 10,   0x00, 0xB1, 0x01, 64,   0x00, 0xB2, 0x01, 127,  0x00, 0x90, 60, 0x64, 0x00, 0x91, 64,   0x64, 0x00,
-                      0x92, 67,   0x64, 0x83, 0x00, 0x80, 60,   0x00, 0x00, 0x81, 64,   0x00, 0x00, 0x82, 67, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+        make_smf(96, {0x00, 0xb0, 0x01, 10,   0x00, 0xb1, 0x01, 64,   0x00, 0xb2, 0x01, 127,  0x00, 0x90, 60, 0x64, 0x00, 0x91, 64,   0x64, 0x00,
+                      0x92, 67,   0x64, 0x83, 0x00, 0x80, 60,   0x00, 0x00, 0x81, 64,   0x00, 0x00, 0x82, 67, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     // Для ноты: максимальная глубина из колонки громкости и нибла FineVibrato / 4.
@@ -758,12 +758,12 @@ void test_modwheel_depth_scale() {
         for (uint16_t row = 0; row < pat.row_count; ++row) {
             reader.read_row(row, cells);
             for (uint32_t c = 0; c < pat.channel_count; ++c) {
-                if (soundsinth::model::is_real_note(cells[c].note)) cur[c] = cells[c].note;
+                if (soundsinth::model::note_is_real(cells[c].note)) cur[c] = cells[c].note;
                 if (cur[c] >= 128) continue;
                 int d = -1;
                 if (cells[c].volume.type == soundsinth::model::VolumeColumnType::VibratoDepth) d = cells[c].volume.param;
                 if (cells[c].volume.type == soundsinth::model::VolumeColumnType::VibratoSpeed) d = 0;
-                if (cells[c].effect.type == soundsinth::model::Effect::FineVibrato) d = (cells[c].effect.param & 0x0F) / 4;
+                if (cells[c].effect.type == soundsinth::model::Effect::FineVibrato) d = (cells[c].effect.param & 0x0f) / 4;
                 if (d > depth[cur[c]]) depth[cur[c]] = d;
             }
         }
@@ -802,7 +802,7 @@ void test_shared_envelope_copied_once() {
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
-    const std::vector<uint8_t> file = make_smf(96, {0x00, 0xC0, 0x00, 0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00});
+    const std::vector<uint8_t> file = make_smf(96, {0x00, 0xc0, 0x00, 0x00, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00});
     soundsinth::model::Song song;
     CHECK(load_smf(file, bnk, mem, song));
     int shared = 0, both = 0;
@@ -836,8 +836,8 @@ void test_lead_trim_keeps_tempo_order() {
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
-    const std::vector<uint8_t> t0 = {0x64, 0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40, 0x64, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00};
-    const std::vector<uint8_t> t1 = {0x32, 0xFF, 0x51, 0x03, 0x03, 0xD0, 0x90, 0x00, 0xFF, 0x2F, 0x00};
+    const std::vector<uint8_t> t0 = {0x64, 0xff, 0x51, 0x03, 0x0f, 0x42, 0x40, 0x64, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00};
+    const std::vector<uint8_t> t1 = {0x32, 0xff, 0x51, 0x03, 0x03, 0xd0, 0x90, 0x00, 0xff, 0x2f, 0x00};
     std::vector<uint8_t> file     = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0, 96};
     for (const auto* tr : {&t0, &t1}) {
         const uint32_t len = static_cast<uint32_t>(tr->size());
@@ -879,12 +879,12 @@ void test_layout_losses_counted() {
     std::vector<uint8_t> ev;
     for (uint32_t i = 0; i < 1100; ++i) {
         const uint32_t us = 400000u + (i % 7) * 20000u;
-        ev.insert(ev.end(), {0x00, 0xFF, 0x51, 0x03, static_cast<uint8_t>(us >> 16), static_cast<uint8_t>(us >> 8), static_cast<uint8_t>(us)});
+        ev.insert(ev.end(), {0x00, 0xff, 0x51, 0x03, static_cast<uint8_t>(us >> 16), static_cast<uint8_t>(us >> 8), static_cast<uint8_t>(us)});
         if (i < 70) ev.insert(ev.end(), {0x00, 0x90, static_cast<uint8_t>(30 + i), 0x64});
         ev.push_back(0x06); // следующая смена через 6 тиков
-        ev.insert(ev.end(), {0xFF, 0x01, 0x00});
+        ev.insert(ev.end(), {0xff, 0x01, 0x00});
     }
-    ev.insert(ev.end(), {0x00, 0xFF, 0x2F, 0x00});
+    ev.insert(ev.end(), {0x00, 0xff, 0x2f, 0x00});
     const uint32_t len        = static_cast<uint32_t>(ev.size());
     std::vector<uint8_t> file = {'M',
                                  'T',
@@ -961,7 +961,7 @@ void test_parse_failures_and_edges() {
     static memory::TrackMemory mem;
     memory::track_memory_create(mem);
 
-    const std::vector<uint8_t> note = {0x00, 0x90, 0x3C, 0x64, 0x60, 0x80, 0x3C, 0x00, 0x00, 0xFF, 0x2F, 0x00};
+    const std::vector<uint8_t> note = {0x00, 0x90, 0x3c, 0x64, 0x60, 0x80, 0x3c, 0x00, 0x00, 0xff, 0x2f, 0x00};
     auto with_track                 = [](std::vector<uint8_t> f, const std::vector<uint8_t>& ev, uint32_t claimed_extra = 0) {
         const uint32_t len = static_cast<uint32_t>(ev.size()) + claimed_extra;
         f.insert(f.end(), {'M', 'T', 'r', 'k', static_cast<uint8_t>(len >> 24), static_cast<uint8_t>(len >> 16), static_cast<uint8_t>(len >> 8),
@@ -993,12 +993,12 @@ void test_parse_failures_and_edges() {
         {"format 2", with_track(make_header(2, 1, 96), note), "format 2"},
         {"0 tracks", make_header(1, 0, 96), "no tracks"},
         {"65 tracks", tracks65, "too many of them"},
-        {"meta only", with_track(make_header(0, 1, 96), {0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x00, 0xFF, 0x2F, 0x00}), "no events"},
-        {"one note after the pause", with_track(make_header(0, 1, 96), {0x64, 0x90, 0x3C, 0x64, 0x00, 0xFF, 0x2F, 0x00}), "after the first note"},
+        {"meta only", with_track(make_header(0, 1, 96), {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x00, 0xff, 0x2f, 0x00}), "no events"},
+        {"one note after the pause", with_track(make_header(0, 1, 96), {0x64, 0x90, 0x3c, 0x64, 0x00, 0xff, 0x2f, 0x00}), "after the first note"},
         {"foreign chunk", foreign, "foreign chunk"},
         {"fewer tracks than declared", short_tracks, nullptr},
         {"MTrk longer than the file", with_track(make_header(0, 1, 96), note, 100), nullptr},
-        {"SMPTE 25 x 40", with_track(make_header(0, 1, 0xE728), note), nullptr},
+        {"SMPTE 25 x 40", with_track(make_header(0, 1, 0xe728), note), nullptr},
     };
     for (const Case& c : cases) {
         const std::string err = load_error(c.file, bnk, mem);
@@ -1013,12 +1013,12 @@ void test_parse_failures_and_edges() {
     // уехали бы на тик 0.
     {
         midi::set_trim_lead_silence(false);
-        std::vector<uint8_t> ev = {0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x04};
+        std::vector<uint8_t> ev = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, 0x04};
         for (uint8_t i = 0; i < 64; ++i) {
             if (i) ev.push_back(0x00);
             ev.insert(ev.end(), {0x90, static_cast<uint8_t>(30 + i), 0x64});
         }
-        ev.insert(ev.end(), {0x00, 0xFF, 0x51, 0x03, 0x03, 0xD0, 0x90, 0x60, 0xFF, 0x2F, 0x00});
+        ev.insert(ev.end(), {0x00, 0xff, 0x51, 0x03, 0x03, 0xd0, 0x90, 0x60, 0xff, 0x2f, 0x00});
         const std::string err = load_error(with_track(make_header(0, 1, 96), ev), bnk, mem);
         midi::set_trim_lead_silence(true);
         const auto& st = midi::last_load_stats();
@@ -1034,11 +1034,11 @@ void test_parse_failures_and_edges() {
         std::vector<uint8_t> ev;
         for (uint8_t i = 0; i < 120; ++i)
             ev.insert(ev.end(), {0x10, 0x90, static_cast<uint8_t>(30 + (i % 60)), 0x64});
-        ev.insert(ev.end(), {0x00, 0xFF, 0x2F, 0x00});
+        ev.insert(ev.end(), {0x00, 0xff, 0x2f, 0x00});
         const std::string err = load_error(with_track(make_header(0, 1, 96), ev), bnk, mem);
-        std::printf("  16 KB storage: %s, patterns %u bytes\n", err.c_str(), unsigned(mem.psram.pattern_bump_offset));
+        std::printf("  16 KB storage: %s, patterns %u bytes\n", err.c_str(), unsigned(mem.psram.track_data_end));
         CHECK(err.find("PSRAM") != std::string::npos);
-        CHECK(mem.psram.pattern_bump_offset <= 16u * 1024u);
+        CHECK(mem.psram.track_data_end <= 16u * 1024u);
         memory::psram_set_track_bytes(mem.psram, memory::kPsramChipBytes);
     }
     memory::track_memory_destroy(mem);

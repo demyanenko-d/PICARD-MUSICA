@@ -23,7 +23,7 @@ using namespace soundsinth;
 uint16_t alloc_chain(memory::PsramStore& psram, uint32_t n) {
     uint16_t first = memory::kPageChainEnd, prev = memory::kPageChainEnd;
     for (uint32_t i = 0; i < n; ++i) {
-        const uint16_t p = memory::psram_alloc_page(psram);
+        const uint16_t p = memory::psram_take_page(psram);
         if (p == memory::kPageChainEnd) return first;
         if (prev == memory::kPageChainEnd)
             first = p;
@@ -38,12 +38,12 @@ uint16_t alloc_chain(memory::PsramStore& psram, uint32_t n) {
 struct Env {
     std::unique_ptr<memory::TrackMemory> mem            = std::make_unique<memory::TrackMemory>();
     std::unique_ptr<player::load::ProgressiveLoader> pl = std::make_unique<player::load::ProgressiveLoader>();
-    std::unique_ptr<uint16_t[]> plan_mem                = std::make_unique<uint16_t[]>(3 * player::load::kProgressiveMaxSamples);
+    std::unique_ptr<uint16_t[]> plan_mem                = std::make_unique<uint16_t[]>(3 * player::load::kProgressiveSamplesMax);
     std::atomic<uint32_t> in_use_bits[2]                = {};
     Env() {
         memory::track_memory_create(*mem);
         // Паттернов нет: блок трека отдаётся сэмплам целиком.
-        (void)memory::psram_freeze_pattern_zone(mem->psram);
+        (void)memory::psram_freeze_track_data(mem->psram);
         player::load::progressive_attach_plan(*pl, plan_mem.get());
     }
     ~Env() { memory::track_memory_destroy(*mem); }
@@ -136,14 +136,14 @@ void test_plan_collect_stays_in_capacity() {
     constexpr uint16_t kGuard = 8;
     uint16_t buf[3 * kCap + kGuard];
     for (uint16_t& v : buf)
-        v = 0xA5A5;
+        v = 0xa5a5;
     soundsinth::model::Song song;
     song.sample_count = 2 * kCap;
     player::load::PlanCollector pc;
     player::load::plan_collect_begin(pc, song, buf, kCap, buf + kCap, buf + 2 * kCap);
     bool intact = true;
     for (uint16_t i = 3 * kCap; i < 3 * kCap + kGuard; ++i)
-        intact = intact && buf[i] == 0xA5A5;
+        intact = intact && buf[i] == 0xa5a5;
     CHECK(intact);
 }
 
@@ -258,7 +258,7 @@ struct BankErrorLoader {
 // Занять всё, кроме free страниц.
 void leave_free(memory::PsramStore& psram, uint32_t free) {
     while (memory::psram_free_page_count(psram) > free)
-        (void)memory::psram_alloc_page(psram);
+        (void)memory::psram_take_page(psram);
 }
 
 // Повторный проход плана: очередь пройдена, вытесненное возвращается,

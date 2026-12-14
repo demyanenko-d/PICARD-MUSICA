@@ -29,6 +29,10 @@
 
 SCR_PIX .equ    0x4000
 SCR_ATR .equ    0x5800
+SCR_PIX_LEN .equ 6144
+SCR_ATR_LEN .equ 768
+SCR_COLS .equ   32
+SCR_ROWS .equ   24
 
         .area   _DATA
 
@@ -46,7 +50,7 @@ _fw_scr_cls::
         ld      hl, #SCR_PIX
         ld      (hl), #0
         ld      de, #SCR_PIX+1
-        ld      bc, #6144-1
+        ld      bc, #SCR_PIX_LEN-1
         ldir
 
         pop     af
@@ -62,7 +66,7 @@ _fw_scr_fill_attr::
         ld      hl, #SCR_ATR
         ld      (hl), a
         ld      de, #SCR_ATR+1
-        ld      bc, #768-1
+        ld      bc, #SCR_ATR_LEN-1
         ldir
         ret
 
@@ -79,7 +83,7 @@ _fw_scr_at::
 scr_addr:
         ld      a, (_fw_scr_y)
         and     #0x18           ; треть экрана
-        add     a, #0x40        ; старший байт: 0x40, 0x48 или 0x50
+        add     a, #>SCR_PIX    ; старший байт: 0x40, 0x48 или 0x50
         ld      h, a
         ld      a, (_fw_scr_y)
         and     #0x07           ; строка знакомест внутри трети
@@ -100,7 +104,7 @@ scr_attr_addr:
         rrca                    ; y*32, но старшие биты уехали вправо
         ld      l, a
         and     #0x03           ; они и есть старшая часть смещения
-        add     a, #0x58
+        add     a, #>SCR_ATR
         ld      h, a
         ld      a, l
         and     #0xE0
@@ -145,7 +149,7 @@ scr_putc_row:
         ;; Сдвинуть курсор, при нужде - на следующую строку.
         ld      a, (_fw_scr_x)
         inc     a
-        cp      #32
+        cp      #SCR_COLS
         jr      c, scr_putc_x
         xor     a
         ld      (_fw_scr_x), a
@@ -160,9 +164,9 @@ scr_newline:
 scr_down:
         ld      a, (_fw_scr_y)
         inc     a
-        cp      #24
+        cp      #SCR_ROWS
         jr      c, scr_down_ok
-        ld      a, #23          ; ниже экрана не уходим: прокрутки нет
+        ld      a, #SCR_ROWS-1    ; ниже экрана не уходим: прокрутки нет
 scr_down_ok:
         ld      (_fw_scr_y), a
         ret
@@ -207,7 +211,7 @@ scr_fill_byte:
         jr      nz, scr_fill_line
         ld      a, (_fw_scr_x)
         add     a, c
-        cp      #32
+        cp      #SCR_COLS
         jr      c, scr_putc_x
         xor     a
         ld      (_fw_scr_x), a

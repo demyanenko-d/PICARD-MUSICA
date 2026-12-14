@@ -5,6 +5,12 @@
 
 #include <cstring>
 
+#include "util/cp866.h"
+#include "util/decimal.h"
+#include "util/hex.h"
+
+#include "devices/storage/fat_layout.h"
+
 namespace net::vdisk {
 namespace {
 
@@ -107,14 +113,6 @@ uint16_t upper(uint16_t c) {
     return c;
 }
 
-// Заглавный знак в cp866; 0 - в cp866 его нет.
-uint8_t oem(uint16_t c) {
-    if (c < 0x80u) return static_cast<uint8_t>(c);
-    if (c >= 0x410u && c <= 0x42fu) return static_cast<uint8_t>(0x80u + (c - 0x410u));
-    if (c == 0x401u) return 0xf0u;
-    return 0;
-}
-
 bool sfn_byte(uint8_t c) {
     if (c >= 0x80u) return true;
     if (c >= 'A' && c <= 'Z') return true;
@@ -177,7 +175,7 @@ bool fat_exact_sfn(const uint16_t* name, uint32_t len, uint8_t sfn[11], uint8_t&
         sfn[part == 0u ? i : 8u + i - base - 1u] = u;
     }
     if ((lower_part[0] && upper_part[0]) || (lower_part[1] && upper_part[1])) return false;
-    case_bits = static_cast<uint8_t>((lower_part[0] ? 0x08u : 0u) | (lower_part[1] ? 0x10u : 0u));
+    case_bits = static_cast<uint8_t>((lower_part[0] ? devices::storage::kCaseLowerName : 0u) | (lower_part[1] ? devices::storage::kCaseLowerExt : 0u));
     return true;
 }
 
@@ -199,8 +197,9 @@ SfnBasis fat_sfn_basis(const uint16_t* name, uint32_t len) {
             b.lossy = true;
             return;
         }
-        uint8_t o = oem(upper(c));
-        if (o == 0u || !sfn_byte(o)) {
+        // Знак вне CP866 (у util::cp866 - '?') и управляющие sfn_byte не пропускает.
+        uint8_t o = util::cp866(upper(c));
+        if (!sfn_byte(o)) {
             o       = '_';
             b.lossy = true;
         }
@@ -230,18 +229,10 @@ void fat_sfn_candidate(const SfnBasis& b, uint32_t n, uint16_t hash, uint8_t sfn
         std::memcpy(sfn, b.base, b.base_len);
     } else {
         char tail[12];
-        uint32_t t      = 0;
-        uint32_t number = n <= 4u ? n : n - 4u;
-        char digits[10];
-        uint32_t d = 0;
-        do {
-            digits[d++]  = static_cast<char>('0' + number % 10u);
-            number      /= 10u;
-        } while (number != 0u && d < 7u);
-        tail[t++] = '~';
-        while (d > 0u) {
-            tail[t++] = digits[--d];
-        }
+        uint32_t t       = 0;
+        uint32_t number  = n <= 4u ? n : n - 4u;
+        tail[t++]        = '~';
+        t               += util::put_dec(tail + t, number, 7);
         uint8_t head[8];
         uint32_t h = 0;
         if (n <= 4u) {
@@ -252,17 +243,15 @@ void fat_sfn_candidate(const SfnBasis& b, uint32_t n, uint16_t hash, uint8_t sfn
             for (; h < b.base_len && h < 2u; ++h) {
                 head[h] = b.base[h];
             }
-            static constexpr char kHex[] = "0123456789ABCDEF";
             for (int s = 12; s >= 0; s -= 4) {
-                head[h++] = static_cast<uint8_t>(kHex[(hash >> s) & 0xfu]);
+                head[h++] = static_cast<uint8_t>(util::hex_digit(hash >> s));
             }
         }
         if (h + t > 8u) h = 8u - t;
         std::memcpy(sfn, head, h);
         std::memcpy(sfn + h, tail, t);
     }
-    // 0xE5 в первом байте - метка удалённой записи.
-    if (sfn[0] == 0xe5u) sfn[0] = 0x05u;
+    if (sfn[0] == devices::storage::kDirDeleted) sfn[0] = devices::storage::kDirEscapedE5;
 }
 
 uint16_t fat_fold(uint16_t c) {

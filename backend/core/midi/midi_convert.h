@@ -17,6 +17,7 @@
 #include "core/midi/bank_reader.h"
 #include "core/model/song.h"
 #include "core/midi/midi.h"
+#include "core/midi/midi_codes.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_cell_codec.h"
 
@@ -216,7 +217,7 @@ const char* build_instruments(Song& out, memory::TrackMemory& mem, const bank::B
 // загрузчика .mid и живого входа. Не на стеке (стек Core1 4 КБ): у
 // загрузчика - в PSRAM, у живого входа - в арене.
 struct Converter {
-    MidiChannel mch[16];
+    MidiChannel mch[kChannels];
     TrackerChannel tch[kMaxChannels];
     PatternCell cells[kMaxChannels];
     // Инструменты песни - по порядку появления; номер даётся в момент
@@ -227,7 +228,7 @@ struct Converter {
     // Счётчики потерь раскладки: загрузчик - свои LoadStats, живой вход - свои.
     LoadStats* stats = nullptr;
     Grid grid;
-    bool drum_channel[16];
+    bool drum_channel[kChannels];
     uint8_t* held                  = nullptr; // [канал MIDI][нота][слой] -> канал трекера
     uint8_t* pending               = nullptr; // клавиша отпущена, держит педаль
     LayerCacheEntry* layer_cache   = nullptr;

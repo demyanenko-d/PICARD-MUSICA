@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "platform/compiler.h"
+#include "util/le_bytes.h"
 
 #include "core/tracker/load_stats.h"
 #include "core/codec/loop_unroll.h"
@@ -16,19 +17,18 @@ namespace soundsinth::tracker::s3m {
 
 namespace {
 
-using soundsinth::model::Effect;
-using soundsinth::model::EffectCommand;
-using soundsinth::model::Instrument;
-using soundsinth::model::kGlobalVolumeMax;
-using soundsinth::model::kPanCenter;
-using soundsinth::model::kVolumeMax;
-using soundsinth::model::Pattern;
-using soundsinth::model::PatternCell;
-using soundsinth::model::SampleDescriptor;
-using soundsinth::model::SampleEncoding;
-using soundsinth::model::Song;
-using soundsinth::model::VolumeColumnType;
-using tracker::BinaryReader;
+using model::Effect;
+using model::EffectCommand;
+using model::Instrument;
+using model::kGlobalVolumeMax;
+using model::kPanCenter;
+using model::kVolumeMax;
+using model::Pattern;
+using model::PatternCell;
+using model::SampleDescriptor;
+using model::SampleEncoding;
+using model::Song;
+using model::VolumeColumnType;
 
 // Заголовок песни (S3MFileHeader), 96 байт.
 constexpr uint32_t kTitleBytes            = 28;
@@ -89,15 +89,11 @@ constexpr uint8_t kCellEffect         = 0x80u;
 constexpr uint32_t kRowsPerPattern = 64;
 constexpr uint8_t kMaxChannels     = 32; // предел формата: 5-битный номер канала в маркере ячейки
 static_assert(kMaxChannels == kHeaderChannels, "the cell channel number is within channels[32]");
-static_assert(kMaxChannels <= soundsinth::model::kMaxPatternChannels, "the packer row mask is 64 channels");
+static_assert(kMaxChannels <= model::kMaxPatternChannels, "the packer row mask is 64 channels");
 
-uint16_t read_u16le(const uint8_t* p) {
-    return static_cast<uint16_t>(p[0] | (p[1] << 8));
-}
+using util::le16;
 
-uint32_t read_u32le(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
+using util::le32;
 
 // Смещение данных сэмпла в байтах: 24-битный номер параграфа, байты в
 // порядке старший, младший, средний (сверено с OpenMPT).
@@ -222,32 +218,32 @@ void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
                     out.type  = Effect::SoundControl;
                     out.param = sub_param;
                     break;
-                case 0xA:
+                case 0xa:
                     out.type  = Effect::HighOffset;
                     out.param = sub_param;
                     break;
-                case 0xB:
+                case 0xb:
                     out.type  = Effect::PatternLoop;
                     out.param = sub_param;
                     break;
-                case 0xC:
+                case 0xc:
                     out.type  = Effect::NoteCut;
                     out.param = sub_param;
                     break;
-                case 0xD:
+                case 0xd:
                     out.type  = Effect::NoteDelay;
                     out.param = sub_param;
                     break;
-                case 0xE:
+                case 0xe:
                     out.type  = Effect::PatternDelay;
                     out.param = sub_param;
                     break;
-                case 0xF:
+                case 0xf:
                     out.type  = Effect::SetActiveMidiMacro;
                     out.param = sub_param;
                     break;
                 default:
-                    ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+                    ++g_tracker_load_stats.effect_cells_dropped;
                     break; // S0x, S7x не разбираются, Effect::None
             }
             break;
@@ -285,7 +281,7 @@ void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
             out.param = param;
             break;
         default: // 0 ('@') - нет эффекта; за пределами A..Z не разбирается
-            if (command != 0) ++soundsinth::tracker::g_tracker_load_stats.effect_cells_dropped;
+            if (command != 0) ++g_tracker_load_stats.effect_cells_dropped;
             break;
     }
 }
@@ -293,8 +289,8 @@ void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
 // Нота S3M: октава в старшем нибле, полутон в младшем; 0xFE - Note-Off,
 // 0xF0..0xFD - не ноты, пропускаются (инструмент остаётся).
 uint8_t decode_note(uint8_t note_raw) {
-    if (note_raw == 0xfe) return soundsinth::model::kNoteOff;
-    if (note_raw >= 0xf0) return soundsinth::model::kNoteNone;
+    if (note_raw == 0xfe) return model::kNoteOff;
+    if (note_raw >= 0xf0) return model::kNoteNone;
     return static_cast<uint8_t>((note_raw >> 4) * 12 + (note_raw & 0x0fu));
 }
 
@@ -378,14 +374,14 @@ void set_channel_panning(const uint8_t* channels_raw, uint8_t channel_count, boo
 
 } // namespace
 
-bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** error_out, bool metadata_only) {
+bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** reason_out, bool metadata_only) {
     auto fail = [&](const char* msg) {
-        if (error_out) *error_out = msg;
+        if (reason_out) *reason_out = msg;
         memory::scratch_release_all(mem.scratch); // при отказе буфер сценария возвращается арене
         return false;
     };
 
-    soundsinth::tracker::g_tracker_load_stats = soundsinth::tracker::TrackerLoadStats{};
+    g_tracker_load_stats = TrackerLoadStats{};
     BinaryReader r(src);
     const uint32_t file_size = r.size();
 
@@ -396,20 +392,20 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     if (std::memcmp(hdr + kMagicOffset, "SCRM", 4) != 0) return fail("no SCRM signature");
     std::memcpy(out.title, hdr, kTitleBytes);
 
-    const uint16_t order_count      = read_u16le(hdr + kOrdNumOffset);
-    const uint16_t sample_count     = read_u16le(hdr + kSmpNumOffset);
-    const uint16_t pattern_count    = read_u16le(hdr + kPatNumOffset);
-    const uint16_t header_flags     = read_u16le(hdr + kFlagsOffset);
-    const uint16_t cwtv             = read_u16le(hdr + kCwtvOffset); // трекер и версия, старший нибл 1 - Scream Tracker
-    const uint16_t ffi              = read_u16le(hdr + kFfiOffset);
+    const uint16_t order_count      = le16(hdr + kOrdNumOffset);
+    const uint16_t sample_count     = le16(hdr + kSmpNumOffset);
+    const uint16_t pattern_count    = le16(hdr + kPatNumOffset);
+    const uint16_t header_flags     = le16(hdr + kFlagsOffset);
+    const uint16_t cwtv             = le16(hdr + kCwtvOffset); // трекер и версия, старший нибл 1 - Scream Tracker
+    const uint16_t ffi              = le16(hdr + kFfiOffset);
     const uint8_t global_vol_raw    = hdr[kGlobalVolOffset];
     const uint8_t speed_raw         = hdr[kSpeedOffset];
     const uint8_t tempo_raw         = hdr[kTempoOffset];
     const uint8_t master_volume_raw = hdr[kMasterVolumeOffset];
     const uint8_t ultra_clicks      = hdr[kUltraClicksOffset];
     const uint8_t use_panning_table = hdr[kUsePanningTableOffset]; // за парапоинтерами таблица панорамы каналов
-    const uint16_t reserved2        = read_u16le(hdr + kReserved2Offset);
-    const uint16_t special          = read_u16le(hdr + kSpecialOffset);
+    const uint16_t reserved2        = le16(hdr + kReserved2Offset);
+    const uint16_t special          = le16(hdr + kSpecialOffset);
     const uint8_t* channels_raw     = hdr + kChannelsOffset;
 
     uint8_t channel_count = 1;
@@ -486,7 +482,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
                                                     "Schism Tracker", "OpenMPT",        "BeRoTracker",   "CreamTracker"};
         const uint32_t id                        = cwtv >> 12;
         const char* name                         = modplug ? "ModPlug Tracker" : id < 8 ? kPrograms[id] : nullptr;
-        if (name != nullptr) soundsinth::model::set_program(out, name, 20, !modplug && (id == 1 || id == 3) ? cwtv & 0x0fffu : 0);
+        if (name != nullptr) model::set_program(out, name, 20, !modplug && (id == 1 || id == 3) ? cwtv & 0x0fffu : 0);
     }
     // Настоящий ST3 - cwtv 0x1xxx без отпечатков других трекеров с тем же
     // номером: ModPlug и Schism (как выше, число order чётное), Velvet Studio,
@@ -510,8 +506,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     // --- Резидентные метаданные ---
     out.channel_count = channel_count;
-    out.default_speed = (speed_raw == 0) ? soundsinth::model::kDefaultSpeed : speed_raw;
-    out.default_tempo = (tempo_raw < soundsinth::model::kMinTempo) ? soundsinth::model::kDefaultTempo : tempo_raw;
+    out.default_speed = (speed_raw == 0) ? model::kDefaultSpeed : speed_raw;
+    out.default_tempo = (tempo_raw < model::kMinTempo) ? model::kDefaultTempo : tempo_raw;
     // GlobalVolume S3M 0..64 -> шкала 0..128.
     out.default_global_volume = static_cast<uint8_t>((global_vol_raw > kVolumeMax ? kVolumeMax : global_vol_raw) * 2);
     // Предусиление как у OpenMPT: max(masterVolume & 0x7F, 0x10); 2 и 0x12 -
@@ -529,13 +525,13 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     set_channel_panning(channels_raw, channel_count, is_stereo, genuine_st3, panning_table, out);
 
-    out.frequency_model = soundsinth::model::FrequencyModel::Amiga; // у S3M питч по периодам, как у MOD, с приведением к c5speed сэмпла
-    out.quirks = soundsinth::model::kQuirkS3mSharedEffectMemory | soundsinth::model::kQuirkS3mVolSlideDownPriority | soundsinth::model::kQuirkFineSlideInParam |
-                 soundsinth::model::kQuirkS3mRetrigOnZero | soundsinth::model::kQuirkS3mArpeggioMemory | soundsinth::model::kQuirkS3mOffsetWrapInLoop;
+    out.frequency_model = model::FrequencyModel::Amiga; // у S3M питч по периодам, как у MOD, с приведением к c5speed сэмпла
+    out.quirks = model::kQuirkS3mSharedEffectMemory | model::kQuirkS3mVolSlideDownPriority | model::kQuirkFineSlideInParam | model::kQuirkS3mRetrigOnZero |
+                 model::kQuirkS3mArpeggioMemory | model::kQuirkS3mOffsetWrapInLoop;
     // amigaLimits: период в границах 113..856, как у OpenMPT. Без него ноты вне
     // C-3..B-5 не режутся.
-    if (header_flags & kFlagAmigaLimits) out.quirks |= soundsinth::model::kQuirkAmigaLimits;
-    out.flow_mode        = soundsinth::model::kFlowLoopGlobalTarget | soundsinth::model::kFlowLoopEndAdvancesRow;
+    if (header_flags & kFlagAmigaLimits) out.quirks |= model::kQuirkAmigaLimits;
+    out.flow_mode        = model::kFlowLoopGlobalTarget | model::kFlowLoopEndAdvancesRow;
     out.restart_position = 0; // отдельного байта restart у S3M нет, повтор через order-таблицу (0xFF/0xFE)
 
     out.order_count = order_count;
@@ -544,7 +540,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         // затирает ещё не прочитанные.
         for (uint32_t i = order_count; i-- > 0;) {
             const uint8_t b = order_bytes[i];
-            order[i]        = (b == 0xff) ? soundsinth::model::kOrderEnd : (b == 0xfe) ? soundsinth::model::kOrderSkip : static_cast<uint16_t>(b);
+            order[i]        = (b == 0xff) ? model::kOrderEnd : (b == 0xfe) ? model::kOrderSkip : static_cast<uint16_t>(b);
         }
         out.order = order;
     }
@@ -557,15 +553,6 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     out.instruments      = instruments;
 
     // --- Заголовки сэмплов ---
-    struct RawSampleInfo {
-        uint8_t sample_type     = 0;
-        uint32_t data_offset    = 0;
-        uint32_t length_samples = 0;
-        uint8_t pack            = 0;
-        bool is16bit            = false;
-        bool is_stereo          = false;
-    };
-
     // Адреса GUS в заголовках сэмплов пишут все версии ST3, кроме ранних 3.00:
     // файл с непустыми сэмплами без них сделан не в ST3, как у OpenMPT.
     bool any_samples       = false;
@@ -582,47 +569,41 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         r.bytes(shdr, kSampleHeaderBytes);
         if (!r.ok()) continue;
         if (shdr[kSampleTypeOffset] <= kSampleTypePcm) {
-            if (read_u32le(shdr + kSampleLengthOffset) != 0) any_samples = true;
-            gus_addresses |= read_u16le(shdr + kSampleGusAddressOffset);
+            if (le32(shdr + kSampleLengthOffset) != 0) any_samples = true;
+            gus_addresses |= le16(shdr + kSampleGusAddressOffset);
         }
 
-        RawSampleInfo ri;
-        ri.sample_type         = shdr[kSampleTypeOffset];
-        ri.data_offset         = sample_data_offset(shdr);
-        ri.length_samples      = read_u32le(shdr + kSampleLengthOffset);
-        const uint8_t volume   = shdr[kSampleVolumeOffset];
-        ri.pack                = shdr[kSamplePackOffset];
-        const uint8_t flags    = shdr[kSampleFlagsOffset];
-        const bool loop_flag   = (flags & kSampleLoop) != 0;
-        ri.is_stereo           = (flags & kSampleStereo) != 0;
-        ri.is16bit             = (flags & kSample16Bit) != 0;
-        const uint32_t c5speed = read_u32le(shdr + kSampleC5SpeedOffset);
+        if (shdr[kSampleTypeOffset] != kSampleTypePcm) continue; // AdLib/FM - слот пустой
+        const uint32_t data_offset    = sample_data_offset(shdr);
+        const uint32_t length_samples = le32(shdr + kSampleLengthOffset);
+        const uint8_t volume          = shdr[kSampleVolumeOffset];
+        const uint8_t pack            = shdr[kSamplePackOffset];
+        const uint8_t flags           = shdr[kSampleFlagsOffset];
+        const bool loop_flag          = (flags & kSampleLoop) != 0;
+        const bool is_stereo          = (flags & kSampleStereo) != 0;
+        const bool is_16bit           = (flags & kSample16Bit) != 0;
+        const uint32_t c5speed        = le32(shdr + kSampleC5SpeedOffset);
 
-        if (ri.sample_type != kSampleTypePcm) { // AdLib/FM - слот пустой
-            ri.length_samples = 0;
-            continue;
-        }
-        const uint32_t bytes_per_frame = (ri.is16bit ? 2u : 1u) * (ri.is_stereo ? 2u : 1u);
-        const uint32_t length_bytes    = ri.length_samples * bytes_per_frame;
-        if (ri.pack == 0 && ri.data_offset + length_bytes > file_size) {
-            ri.length_samples = 0; // заявленная длина не влезает в файл: битый сэмпл
-            ++soundsinth::tracker::g_tracker_load_stats.samples_dropped;
+        const uint32_t bytes_per_frame = (is_16bit ? 2u : 1u) * (is_stereo ? 2u : 1u);
+        const uint32_t length_bytes    = length_samples * bytes_per_frame;
+        if (pack == 0 && data_offset + length_bytes > file_size) { // заявленная длина не влезает в файл: битый сэмпл
+            ++g_tracker_load_stats.samples_dropped;
             continue;
         }
 
-        sd.encoding = (ri.pack != 0) ? SampleEncoding::S3mAdpcm4 : (ri.is16bit ? SampleEncoding::Pcm16 : SampleEncoding::Pcm8);
+        sd.encoding = (pack != 0) ? SampleEncoding::S3mAdpcm4 : (is_16bit ? SampleEncoding::Pcm16 : SampleEncoding::Pcm8);
         // Стерео берётся левым каналом, как у IT: S3M хранит каналы
         // раздельно, левый первым, и первые length_samples значений -
         // готовое моно.
         sd.channels       = 1;
-        sd.length_samples = ri.length_samples;
-        sd.loop_start     = read_u32le(shdr + kSampleLoopStartOffset);
-        uint32_t loop_end = read_u32le(shdr + kSampleLoopEndOffset);
+        sd.length_samples = length_samples;
+        sd.loop_start     = le32(shdr + kSampleLoopStartOffset);
+        uint32_t loop_end = le32(shdr + kSampleLoopEndOffset);
         if (loop_end > sd.length_samples) loop_end = sd.length_samples;
         sd.loop_end           = loop_end;
         sd.loop_enabled       = loop_flag && loop_end > sd.loop_start;
         sd.loop_bidirectional = false; // у S3M нет ping-pong петли (в отличие от XM/IT)
-        sd.file_offset        = ri.data_offset;
+        sd.file_offset        = data_offset;
         sd.signed_pcm         = (ffi != 2); // ffi - на весь файл
         // c5 у ST3 не выше 65535, у всех не ниже 1024 - как у OpenMPT.
         const uint32_t c5_limited = (genuine_st3 && c5speed > 0xffff) ? 0xffff : c5speed;
@@ -631,7 +612,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         sd.finetune               = 0; // у S3M нет поля finetune, питч целиком из c5speed
 
         // Кодек и прореживание - после паттернов (choose_resident_encoding).
-        sd.source_length_samples = ri.length_samples;
+        sd.source_length_samples = length_samples;
         sd.default_volume        = (volume > kVolumeMax) ? kVolumeMax : volume;
         sd.default_panning       = -1; // панорама в S3M - свойство канала, не сэмпла
 
@@ -642,7 +623,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     }
 
     if (genuine_st3 && !(any_samples && gus_addresses == 0 && cwtv != kCwtvSt300)) {
-        out.quirks |= soundsinth::model::kQuirkS3mIgnoreCombinedFineSlides;
+        out.quirks |= model::kQuirkS3mIgnoreCombinedFineSlides;
     }
 
     // --- Паттерны ---
@@ -675,7 +656,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
         const uint32_t offset = packer.finish(mem.psram);
         memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPatternAllocFailed) return fail("PSRAM pattern area overflowed");
+        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
         patterns[p].row_count     = kRowsPerPattern;
         patterns[p].channel_count = channel_count;
         patterns[p].psram_offset  = offset;
@@ -684,37 +665,37 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     // Паттерны упакованы, объём известен точно, остаток PSRAM отдаётся
     // сэмплам. Строго после упаковки паттернов и до первого сэмпла: если
     // раньше, паттерны дорастают поверх зоны сэмплов.
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
     // Кодек по точной сумме страниц всех сэмплов.
     soundsinth::codec::choose_resident_encoding(out, memory::psram_free_page_count(mem.psram));
 
     // --- Сэмплы: перепаковка в Raw8/Dpcm8/Raw16, прореживание больших
     // высокочастотных 16-битных сэмплов. ---
-    soundsinth::tracker::count_nonresident_samples(out);
-    soundsinth::tracker::note_source_end(out);
+    count_nonresident_samples(out);
+    note_source_end(out);
     // metadata_only: PCM вытянет load_sample_pcm() позже, по одному.
     if (metadata_only) return true;
     for (uint32_t i = 0; i < sample_count; ++i) {
         const SampleDescriptor& sd = out.samples[i];
-        if (!soundsinth::model::sample_is_resident(sd)) continue;
+        if (!model::sample_is_resident(sd)) continue;
         // Свой reader на сэмпл: обрыв одного сэмпла не гасит остальные.
         BinaryReader sample_reader(src);
         const char* reason = nullptr;
-        if (!soundsinth::tracker::pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
-            soundsinth::tracker::note_sample_failed(static_cast<uint16_t>(i), reason);
+        if (!pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
+            note_sample_failed(static_cast<uint16_t>(i), reason);
         }
     }
 
     return true;
 }
 
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const soundsinth::model::Song& song, uint16_t sample_index, const char** reason_out) {
+bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
     if (sample_index >= song.sample_count) {
         if (reason_out) *reason_out = "sample number outside the song";
         return false;
     }
     BinaryReader r(src);
-    return soundsinth::tracker::pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
+    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::s3m

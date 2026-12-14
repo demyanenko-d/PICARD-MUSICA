@@ -18,11 +18,12 @@ using soundsinth::model::EffectCommand;
 using soundsinth::model::Envelope;
 using soundsinth::model::FrequencyModel;
 using soundsinth::model::Instrument;
-using soundsinth::model::is_real_note;
+using soundsinth::model::note_is_real;
 using soundsinth::model::PatternCell;
 using soundsinth::model::QuirkFlags;
 using soundsinth::model::resolve_sample_index;
 using soundsinth::model::SampleDescriptor;
+using soundsinth::model::SampleLookup;
 using soundsinth::model::SlideRate;
 using soundsinth::model::Song;
 using soundsinth::model::VolumeColumnCommand;
@@ -141,13 +142,6 @@ inline uint8_t pan_slide_param(uint8_t param, QuirkFlags quirks) {
     return static_cast<uint8_t>((right << 4) | left);
 }
 
-// PortaUp/PortaDown в модели Amiga: знаковая дельта периода с ограничением
-// (clamp_amiga_period): 113..856 при kQuirkAmigaLimits, иначе только в
-// пределах 16 бит.
-void apply_porta_delta(ChannelState& cs, int16_t delta, bool amiga_limits) {
-    cs.period = soundsinth::model::clamp_amiga_period(static_cast<int32_t>(cs.period) + delta, amiga_limits);
-}
-
 // Шаг value к target на speed, не перескакивая цель.
 template <typename T>
 void step_toward(T& value, T target, T speed) {
@@ -166,26 +160,23 @@ void step_toward(T& value, T target, T speed) {
 // высоту не трогает: ступени по полутонам - только в звучащей высоте
 // (TrackerEngine), иначе слайд медленнее половины полутона за тик прижимался
 // бы обратно и стоял.
-void apply_tone_porta(ChannelState& cs) {
-    step_toward<uint16_t>(cs.period, cs.tone_porta_target, cs.porta_memory);
+void tone_porta_step(ChannelState& cs, bool amiga_pitch) {
+    if (amiga_pitch) {
+        step_toward<uint16_t>(cs.period, cs.tone_porta_target, cs.porta_memory);
+    } else {
+        step_toward<int32_t>(cs.linear_pitch, cs.linear_tone_porta_target, cs.porta_memory);
+    }
 }
 
-void apply_tone_porta_linear(ChannelState& cs) {
-    step_toward<int32_t>(cs.linear_pitch, cs.linear_tone_porta_target, cs.porta_memory);
-}
-
-// Слайд в модели Linear без ограничения: linear_pitch не привязан к таблице.
-void apply_linear_porta_delta(ChannelState& cs, int16_t delta) {
-    cs.linear_pitch += delta;
-}
-
-// Сдвиг высоты канала на дельту в его модели: Amiga - период с ограничением,
-// Linear - linear_pitch.
+// Сдвиг высоты канала на дельту в его модели. Amiga - период с
+// ограничением clamp_amiga_period: 113..856 при kQuirkAmigaLimits, иначе
+// только в пределах 16 бит. Linear - linear_pitch без ограничения: он не
+// привязан к таблице.
 void porta_step(ChannelState& cs, int16_t delta, bool amiga_pitch, bool amiga_limits) {
     if (amiga_pitch) {
-        apply_porta_delta(cs, delta, amiga_limits);
+        cs.period = soundsinth::model::clamp_amiga_period(static_cast<int32_t>(cs.period) + delta, amiga_limits);
     } else {
-        apply_linear_porta_delta(cs, delta);
+        cs.linear_pitch += delta;
     }
 }
 
@@ -193,6 +184,22 @@ void porta_step(ChannelState& cs, int16_t delta, bool amiga_pitch, bool amiga_li
 // 1/64 полутона, вчетверо больше.
 uint16_t porta_units(uint32_t speed, bool amiga_pitch) {
     return static_cast<uint16_t>(amiga_pitch ? speed : speed * 4);
+}
+
+// "00 повторяет последнюю ненулевую": скорость портаменто в шкале модели,
+// ненулевой param запоминается.
+uint16_t recall_porta(ChannelState& cs, uint16_t param, bool amiga_pitch) {
+    if (param != 0) cs.porta_memory = porta_units(param, amiga_pitch);
+    return cs.porta_memory;
+}
+
+// Память LFO раздельная по ниблам: скорость и глубина хранят своё последнее
+// ненулевое значение независимо; глубина - нибл << depth_shift.
+void nibble_memory(uint8_t param, uint8_t& speed, uint8_t& depth, uint8_t depth_shift) {
+    const uint8_t speed_nibble = static_cast<uint8_t>(param >> 4);
+    const uint8_t depth_nibble = static_cast<uint8_t>(param & 0x0fu);
+    if (speed_nibble != 0) speed = speed_nibble;
+    if (depth_nibble != 0) depth = static_cast<uint8_t>(depth_nibble << depth_shift);
 }
 
 // Знак дельты по модели: у Amiga период обратно пропорционален высоте
@@ -209,8 +216,12 @@ int32_t fine_porta_step(uint32_t amount, bool extra, bool amiga_pitch) {
     return amiga_pitch ? static_cast<int32_t>((amount + 2) / 4) : static_cast<int32_t>(amount);
 }
 
-constexpr uint8_t kFinePortaPrefix      = 0xf0;
-constexpr uint8_t kExtraFinePortaPrefix = 0xe0;
+// Верхняя нота сетки.
+constexpr int kTopNote = soundsinth::model::kNoteMapSize - 1;
+
+constexpr uint8_t kPortaPrefixMask      = 0xf0u;
+constexpr uint8_t kFinePortaPrefix      = 0xf0u;
+constexpr uint8_t kExtraFinePortaPrefix = 0xe0u;
 
 // Сырой байт портаменто S3M/IT: тонкий (xF?) и сверхтонкий (xE?) слайд - в
 // параметре, память хранит сырой байт, тонкость решается после неё. true -
@@ -218,7 +229,7 @@ constexpr uint8_t kExtraFinePortaPrefix = 0xe0;
 // ничего; false - обычный слайд, скорость в raw.
 bool apply_raw_fine_porta(ChannelState& cs, uint8_t& raw, bool is_up, bool amiga_pitch, bool amiga_limits) {
     raw                  = recall(raw, cs.porta_raw_memory);
-    const uint8_t prefix = raw & 0xf0u;
+    const uint8_t prefix = raw & kPortaPrefixMask;
     if (prefix != kFinePortaPrefix && prefix != kExtraFinePortaPrefix) return false;
     const uint8_t amount = raw & 0x0fu;
     if (amount != 0) {
@@ -241,25 +252,25 @@ constexpr int16_t kVibratoSineTable[64] = {
 // xorshift32, общий на процесс, только для случайной волны LFO (waveform=3).
 // Побитового совпадения с каким-либо трекером нет и не нужно: у каждого
 // свой генератор, стандарта нет.
-uint32_t lfo_random_state = 0x9e3779b9u; // произвольное ненулевое зерно
+uint32_t s_lfo_random_state = 0x9e3779b9u; // произвольное ненулевое зерно
 
-int32_t lfo_next_random() {
-    uint32_t& s  = lfo_random_state;
+SOUNDSINTH_ALWAYS_INLINE uint32_t lfo_random_bits() {
+    uint32_t& s  = s_lfo_random_state;
     s           ^= s << 13;
     s           ^= s >> 17;
     s           ^= s << 5;
-    return static_cast<int32_t>(s % 512) - 256;
+    return s;
 }
 
-// Тот же генератор под диапазон IT-таблицы (+-64). Отдельная функция:
+int32_t lfo_next_random() {
+    return static_cast<int32_t>(lfo_random_bits() % 512) - 256;
+}
+
+// Тот же генератор под диапазон IT-таблицы (+-64): масштаб от сырых битов,
 // остаток от уже отмасштабированного lfo_next_random() дал бы смещённое
 // распределение.
 int32_t it_lfo_next_random() {
-    uint32_t& s  = lfo_random_state;
-    s           ^= s << 13;
-    s           ^= s >> 17;
-    s           ^= s << 5;
-    return static_cast<int32_t>(s % 128) - 64;
+    return static_cast<int32_t>(lfo_random_bits() % 128) - 64;
 }
 
 // Значение LFO для одной из 4 форм волны при фазе 0..63, диапазон около
@@ -349,14 +360,26 @@ int8_t effective_finetune(const ChannelState& cs, int8_t sample_finetune) {
     return cs.finetune_override_active ? cs.finetune_override : sample_finetune;
 }
 
-// Период ноты с finetune - та же формула, что на Note-Trigger: period *=
-// 2^(-finetune/1536) с округлением.
-uint16_t amiga_period_with_finetune(uint8_t note, int8_t finetune) {
-    const uint16_t period = soundsinth::model::amiga_note_to_period(note);
-    if (finetune == 0) return period;
+// period * 2^(-finetune/128/12) с округлением - непрерывная формула libxmp в
+// модели Amiga: период обратно пропорционален частоте, поэтому степень
+// отрицательная.
+uint16_t period_with_finetune(uint16_t period, int8_t finetune) {
     const double fine   = finetune;
     const double factor = std::pow(2.0, -fine / 128.0 / 12.0);
     return static_cast<uint16_t>(period * factor + 0.5);
+}
+
+// Сдвиг linear_pitch на finetune: linear_pitch - в 1/64 полутона,
+// finetune - в 1/128, отсюда *64/128.
+int32_t linear_finetune_units(int8_t finetune) {
+    return (static_cast<int32_t>(finetune) * kLinearAmountUnitsPerSemitone) / 128;
+}
+
+// Период ноты с finetune - та же формула, что на Note-Trigger.
+uint16_t amiga_period_with_finetune(uint8_t note, int8_t finetune) {
+    const uint16_t period = soundsinth::model::amiga_note_to_period(note);
+    if (finetune == 0) return period;
+    return period_with_finetune(period, finetune);
 }
 
 // Arpeggio: эффективная нота по tick%3 - 0 база, 1 +arpeggio_x, 2
@@ -364,18 +387,13 @@ uint16_t amiga_period_with_finetune(uint8_t note, int8_t finetune) {
 // периоды нот, посчитанные на строке с finetune канала: период нелинеен по
 // ноте, дельтой не выразить. Linear - offset*64 (полутон = 64 единицы).
 // Возвращает смещение высоты этого тика.
-int32_t arpeggio_offset_amiga(const ChannelState& cs, uint16_t tick_in_row) {
+int32_t arpeggio_offset(const ChannelState& cs, uint16_t tick_in_row, bool amiga_pitch) {
     const uint8_t phase  = static_cast<uint8_t>(tick_in_row % 3);
     const uint8_t offset = phase == 1 ? cs.arpeggio_x : (phase == 2 ? cs.arpeggio_y : 0);
+    if (!amiga_pitch) return static_cast<int32_t>(offset) * kLinearAmountUnitsPerSemitone;
     if (offset == 0) return 0;
     const int32_t target = phase == 1 ? cs.arpeggio_period_x : cs.arpeggio_period_y;
     return target - cs.period;
-}
-
-int32_t arpeggio_offset_linear(const ChannelState& cs, uint16_t tick_in_row) {
-    const uint8_t phase  = static_cast<uint8_t>(tick_in_row % 3);
-    const uint8_t offset = phase == 1 ? cs.arpeggio_x : (phase == 2 ? cs.arpeggio_y : 0);
-    return static_cast<int32_t>(offset) * kLinearAmountUnitsPerSemitone;
 }
 
 // Tremolo: та же синус-таблица, что Vibrato, но на громкости и без <<2 у
@@ -672,15 +690,9 @@ void process_volume_column(ChannelState& cs, const VolumeColumnCommand& vc, cons
         case VolumeColumnType::PortamentoUp:
         case VolumeColumnType::PortamentoDown: {
             // vol<<2 перед тем же путём PortaUp/PortaDown, что у колонки эффекта.
-            uint16_t param = static_cast<uint16_t>(vc.param << 2);
-            if (param == 0) {
-                param = cs.porta_memory;
-            } else {
-                param           = porta_units(param, amiga_pitch);
-                cs.porta_memory = param;
-            }
-            cs.porta_delta  = porta_signed(param, vc.type == VolumeColumnType::PortamentoUp, amiga_pitch);
-            cs.porta_active = true;
+            const uint16_t param = recall_porta(cs, static_cast<uint16_t>(vc.param << 2), amiga_pitch);
+            cs.porta_delta       = porta_signed(param, vc.type == VolumeColumnType::PortamentoUp, amiga_pitch);
+            cs.porta_active      = true;
             break;
         }
         case VolumeColumnType::TonePorta: {
@@ -1059,7 +1071,8 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
         } else {
             uint16_t sample_idx   = 0;
             uint8_t resolved_note = cs.last_note;
-            if (resolve_sample_index(song, cell.instrument, cs.last_note, &sample_idx, &resolved_note) && song.samples[sample_idx].length_samples > 0) {
+            if (resolve_sample_index(song, cell.instrument, cs.last_note, &sample_idx, &resolved_note) == SampleLookup::Found &&
+                song.samples[sample_idx].length_samples > 0) {
                 cs.volume = song.samples[sample_idx].default_volume;
             }
         }
@@ -1070,12 +1083,12 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     // Ссылку на пустой слот (обычное дело в файлах) ProTracker игнорирует:
     // канал продолжает то, что играло, - сверено с libxmp. Явные команды строки
     // ниже применяются в любом случае.
-    if (is_real_note(cell.note) && cell.instrument != 0) {
-        uint16_t sample_idx   = 0;
-        uint8_t resolved_note = cell.note; // keymap может переопределить ноту (IT) - resolve_sample_index
-        bool unmapped         = true;
-        const bool playable =
-            resolve_sample_index(song, cell.instrument, cell.note, &sample_idx, &resolved_note, &unmapped) && song.samples[sample_idx].length_samples > 0;
+    if (note_is_real(cell.note) && cell.instrument != 0) {
+        uint16_t sample_idx       = 0;
+        uint8_t resolved_note     = cell.note; // keymap может переопределить ноту (IT) - resolve_sample_index
+        const SampleLookup lookup = resolve_sample_index(song, cell.instrument, cell.note, &sample_idx, &resolved_note);
+        const bool unmapped       = lookup == SampleLookup::Unmapped;
+        const bool playable       = lookup == SampleLookup::Found && song.samples[sample_idx].length_samples > 0;
         if (suppress_retrigger_for_tone_porta) {
             // Нота с инструментом на строке с TonePorta не ретриггерит сэмпл, но
             // громкость всё равно сбрасывается на умолчание сэмпла, если колонки
@@ -1100,10 +1113,11 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     // начала, и доигравший тоже. Громкость и панорама прежние - их
     // возвращает только номер инструмента. У XM прежние и огибающие с
     // затуханием.
-    if (is_real_note(cell.note) && cell.instrument == 0 && cs.last_instrument != 0 && !suppress_retrigger_for_tone_porta) {
+    if (note_is_real(cell.note) && cell.instrument == 0 && cs.last_instrument != 0 && !suppress_retrigger_for_tone_porta) {
         uint16_t sample_idx   = 0;
         uint8_t resolved_note = cell.note;
-        if (resolve_sample_index(song, cs.last_instrument, cell.note, &sample_idx, &resolved_note) && song.samples[sample_idx].length_samples > 0) {
+        if (resolve_sample_index(song, cs.last_instrument, cell.note, &sample_idx, &resolved_note) == SampleLookup::Found &&
+            song.samples[sample_idx].length_samples > 0) {
             PatternCell with_instrument = cell;
             with_instrument.instrument  = cs.last_instrument;
             const uint8_t volume        = cs.volume;
@@ -1160,7 +1174,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     // иначе держится прежняя - слайд продолжается. Высота цели - после switch:
     // E5x той же строки меняет finetune.
     int16_t porta_target_note = -1;
-    if (cs.voice_active && is_tone_porta_family && is_real_note(cell.note)) {
+    if (cs.voice_active && is_tone_porta_family && note_is_real(cell.note)) {
         // Тот же поиск по keymap, что у Note-Trigger: сэмпл не меняется (TonePorta не
         // переключает инструмент, берётся cs.last_instrument), но целевую ноту
         // keymap инструмента (IT) переопределить может.
@@ -1242,14 +1256,9 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                     }
                     break;
                 }
-                if (param == 0) {
-                    // "00 повторяет последний ненулевой"; память общая, раздельная
-                    // память FT2 (kQuirkXmFt2SeparatePortaMemory) не учтена.
-                    param = cs.porta_memory;
-                } else {
-                    param           = porta_units(param, amiga_pitch);
-                    cs.porta_memory = param;
-                }
+                // Память общая, раздельная память FT2
+                // (kQuirkXmFt2SeparatePortaMemory) не учтена.
+                param                      = recall_porta(cs, param, amiga_pitch);
                 const int16_t signed_delta = porta_signed(param, is_up, amiga_pitch);
                 if (effect.rate == SlideRate::PerTick) {
                     cs.porta_delta  = signed_delta;
@@ -1284,15 +1293,8 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 break;
             case Effect::Vibrato:
             case Effect::FineVibrato: {
-                // Память раздельная по ниблам: скорость и глубина хранят своё последнее
-                // ненулевое значение независимо. Vibrato: depth<<2; FineVibrato:
-                // depth без сдвига.
-                const uint8_t speed_nibble = static_cast<uint8_t>(effect.param >> 4);
-                const uint8_t depth_nibble = static_cast<uint8_t>(effect.param & 0x0fu);
-                if (speed_nibble != 0) cs.vibrato_speed = speed_nibble;
-                if (depth_nibble != 0) {
-                    cs.vibrato_depth = effect.type == Effect::Vibrato ? static_cast<uint8_t>(depth_nibble << 2) : depth_nibble;
-                }
+                // Vibrato: depth<<2; FineVibrato: depth без сдвига.
+                nibble_memory(effect.param, cs.vibrato_speed, cs.vibrato_depth, effect.type == Effect::Vibrato ? 2 : 0);
                 cs.vibrato_active = true; // pitch_offset считается в apply_continuous_effects каждый тик, включая тик 0
                 break;
             }
@@ -1320,17 +1322,15 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                     // OpenMPT: иначе интервалы шире или уже на finetune сэмпла.
                     const int8_t finetune = effective_finetune(cs, song.samples[cs.sample_index].finetune);
                     const uint8_t base    = cs.effective_note;
-                    cs.arpeggio_period_x  = amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_x > 119 ? 119 : base + cs.arpeggio_x), finetune);
-                    cs.arpeggio_period_y  = amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_y > 119 ? 119 : base + cs.arpeggio_y), finetune);
+                    cs.arpeggio_period_x =
+                        amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_x > kTopNote ? kTopNote : base + cs.arpeggio_x), finetune);
+                    cs.arpeggio_period_y =
+                        amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_y > kTopNote ? kTopNote : base + cs.arpeggio_y), finetune);
                 }
                 break;
             case Effect::Tremolo: {
-                // Память раздельная по ниблам, как у Vibrato; от модели частоты не
-                // зависит.
-                const uint8_t speed_nibble = static_cast<uint8_t>(effect.param >> 4);
-                const uint8_t depth_nibble = static_cast<uint8_t>(effect.param & 0x0fu);
-                if (speed_nibble != 0) cs.tremolo_speed = speed_nibble;
-                if (depth_nibble != 0) cs.tremolo_depth = depth_nibble; // без <<2, в отличие от вибрато
+                // От модели частоты не зависит; depth без <<2, в отличие от вибрато.
+                nibble_memory(effect.param, cs.tremolo_speed, cs.tremolo_depth, 0);
                 // volume_offset считается в apply_continuous_effects каждый тик, включая тик 0.
                 cs.tremolo_active = true;
                 break;
@@ -1395,11 +1395,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 break;
             }
             case Effect::Panbrello: {
-                // Память раздельная по ниблам, как у Vibrato/Tremolo; depth<<4.
-                const uint8_t speed_nibble = static_cast<uint8_t>(effect.param >> 4);
-                const uint8_t depth_nibble = static_cast<uint8_t>(effect.param & 0x0fu);
-                if (speed_nibble != 0) cs.panbrello_speed = speed_nibble;
-                if (depth_nibble != 0) cs.panbrello_depth = static_cast<uint8_t>(depth_nibble << 4);
+                nibble_memory(effect.param, cs.panbrello_speed, cs.panbrello_depth, 4); // depth<<4
                 cs.panbrello_active = true; // pan_offset считается в apply_continuous_effects каждый тик, включая тик 0
                 break;
             }
@@ -1454,9 +1450,9 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 cs.retrig_interval  = speed == 0 ? 1 : speed;
                 cs.retrig_active    = true;
                 uint32_t count      = static_cast<uint32_t>(cs.retrig_counter) + 1;
-                if (cell.instrument != 0 && (cell.note == soundsinth::model::kNoteNone || is_real_note(cell.note))) count = 1;
+                if (cell.instrument != 0 && (cell.note == soundsinth::model::kNoteNone || note_is_real(cell.note))) count = 1;
                 if (!(cell.volume.type == VolumeColumnType::SetVolume && cell.volume.param != 0)) {
-                    if (count >= cs.retrig_interval && !is_real_note(cell.note) && cs.voice_active) {
+                    if (count >= cs.retrig_interval && !note_is_real(cell.note) && cs.voice_active) {
                         count             = 0;
                         cs.retrig_pending = true;
                         apply_retrigger_volume(cs);
@@ -1513,15 +1509,9 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
         const int8_t finetune = effective_finetune(cs, song.samples[cs.sample_index].finetune);
         if (finetune != 0) {
             if (amiga_pitch) {
-                // period *= 2^(-finetune/128/12) - та же непрерывная формула, что у
-                // libxmp в модели Amiga: период обратно пропорционален
-                // частоте, поэтому степень отрицательная.
-                const double fine   = finetune;
-                const double factor = std::pow(2.0, -fine / 128.0 / 12.0);
-                cs.period           = static_cast<uint16_t>(cs.period * factor + 0.5);
+                cs.period = period_with_finetune(cs.period, finetune);
             } else {
-                // linear_pitch - в 1/64 полутона, finetune - в 1/128, отсюда *64/128 = /2.
-                cs.linear_pitch += (static_cast<int32_t>(finetune) * kLinearAmountUnitsPerSemitone) / 128;
+                cs.linear_pitch += linear_finetune_units(finetune);
             }
         }
     }
@@ -1534,7 +1524,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             cs.tone_porta_target = amiga_period_with_finetune(note, finetune);
         } else {
             const int32_t reference     = linear_reference_note(song.quirks);
-            cs.linear_tone_porta_target = (note - reference) * kLinearAmountUnitsPerSemitone + (finetune * kLinearAmountUnitsPerSemitone) / 128;
+            cs.linear_tone_porta_target = (note - reference) * kLinearAmountUnitsPerSemitone + linear_finetune_units(finetune);
         }
     }
 }
@@ -1595,7 +1585,7 @@ uint16_t glissando_amiga_period(const ChannelState& cs, int8_t sample_finetune, 
     const float fine   = finetune;
     const float factor = std::exp2(-fine / 1536.0f);
     auto note_period   = [factor](uint32_t n) -> uint64_t {
-        const uint16_t period = soundsinth::model::amiga_note_to_period(static_cast<uint8_t>(n > 119 ? 119 : n));
+        const uint16_t period = soundsinth::model::amiga_note_to_period(static_cast<uint8_t>(n > kTopNote ? kTopNote : n));
         return static_cast<uint16_t>(period * factor + 0.5f);
     };
     const uint64_t p2 = static_cast<uint64_t>(cs.period) * cs.period;
@@ -1617,7 +1607,7 @@ uint16_t glissando_amiga_period(const ChannelState& cs, int8_t sample_finetune, 
 int32_t glissando_linear_pitch(const ChannelState& cs, int8_t sample_finetune, bool nearest) {
     const int8_t finetune   = effective_finetune(cs, sample_finetune);
     constexpr int32_t kUnit = kLinearAmountUnitsPerSemitone;
-    const int32_t offset    = (finetune * kUnit) / 128; // та же формула, что на Note-Trigger
+    const int32_t offset    = linear_finetune_units(finetune); // та же формула, что на Note-Trigger
     // У FT2 граница - полтона ниже ноты. Деление вниз и для отрицательных.
     const int32_t x    = cs.linear_pitch - offset + (nearest ? kUnit / 2 - 1 : kUnit - 1);
     const int32_t note = x >= 0 ? x / kUnit : -((-x + kUnit - 1) / kUnit);
@@ -1666,7 +1656,7 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
         if (cs.voice_active) {
             int32_t offset = 0;
             if (cs.arpeggio_active) {
-                offset = amiga_pitch ? arpeggio_offset_amiga(cs, ps.tick_in_row) : arpeggio_offset_linear(cs, ps.tick_in_row);
+                offset = arpeggio_offset(cs, ps.tick_in_row, amiga_pitch);
             }
             // Вибрато - временное отклонение: period и linear_pitch не трогаются.
             if (cs.vibrato_active) {
@@ -1710,13 +1700,7 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
         if (cs.voice_active && cs.porta_active) {
             porta_step(cs, cs.porta_delta, amiga_pitch, (quirks & soundsinth::model::kQuirkAmigaLimits) != 0);
         }
-        if (cs.voice_active && cs.tone_porta_active) {
-            if (amiga_pitch) {
-                apply_tone_porta(cs);
-            } else {
-                apply_tone_porta_linear(cs);
-            }
-        }
+        if (cs.voice_active && cs.tone_porta_active) tone_porta_step(cs, amiga_pitch);
         if (cs.voice_active && cs.pan_slide_active) {
             apply_bounded_slide_delta(cs.pan, cs.pan_slide_step, down_priority);
         }

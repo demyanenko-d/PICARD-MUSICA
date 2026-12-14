@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "core/config.h"
+#include "core/midi/midi_codes.h"
 #include "core/midi/midi_live.h"
 
 namespace soundsinth::midi {
@@ -63,7 +64,7 @@ public:
         lead_tight_    = 0;
         last_event_ms_ = 0;
         have_event_    = false;
-        for (uint32_t c = 0; c < 16; ++c) {
+        for (uint32_t c = 0; c < kChannels; ++c) {
             ahead_program_[c] = 0;
             ahead_bank_[c]    = 0;
             ahead_drum_[c]    = live->drum_channel(static_cast<uint8_t>(c));
@@ -168,16 +169,16 @@ private:
             if (e.status == midi::kDrumChannelStatus) {
                 // Ударным канал объявляют по ходу игры, и ноте нужен тот
                 // набор, который будет к ней, а не нынешний.
-                if (e.d1 < 16) ahead_drum_[e.d1] = e.d2 != 0;
+                if (e.d1 < kChannels) ahead_drum_[e.d1] = e.d2 != 0;
                 continue;
             }
-            const uint8_t kind = e.status & 0xf0u;
-            const uint8_t ch   = e.status & 0x0fu;
-            if (kind == 0xc0u) {
+            const uint8_t kind = e.status & kKindMask;
+            const uint8_t ch   = e.status & kChannelMask;
+            if (kind == kStatusProgram) {
                 ahead_program_[ch] = e.d1;
-            } else if (kind == 0xb0u && e.d1 == 0) {
+            } else if (kind == kStatusControl && e.d1 == cc::kBankSelect) {
                 ahead_bank_[ch] = e.d2;
-            } else if (kind == 0x90u && e.d2 != 0) {
+            } else if (kind == kStatusNoteOn && e.d2 != 0) {
                 // Запас ноты: сколько ещё ждать её форы. Знаковая разность -
                 // событие бывает и старше форы, если подготовка отстала.
                 const int32_t waited   = static_cast<int32_t>(now_ms_ - e.at_ms);
@@ -211,9 +212,9 @@ private:
     uint32_t lookahead_ms_  = 0;
     midi::LiveMidi* live_   = nullptr;
     // Программа, банк и ударность канала на конец очереди, а не на сыгранное.
-    uint8_t ahead_program_[16] = {};
-    uint8_t ahead_bank_[16]    = {};
-    bool ahead_drum_[16]       = {};
+    uint8_t ahead_program_[kChannels] = {};
+    uint8_t ahead_bank_[kChannels]    = {};
+    bool ahead_drum_[kChannels]       = {};
 };
 
 } // namespace soundsinth::midi

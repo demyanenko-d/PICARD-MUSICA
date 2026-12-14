@@ -9,6 +9,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/io/byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/vgm/vgm.h"
@@ -63,7 +65,7 @@ struct Track {
 // service (может быть nullptr) зовётся во время перевода в журнал.
 // search - модуль ищется по подписи по всему файлу; не нашёлся - false,
 // а error не тронут.
-bool load_track(soundsinth::io::ByteSource src, soundsinth::memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error,
-                void (*service)(void*) = nullptr, void* user = nullptr, bool search = false);
+bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error, util::ServiceFn service = nullptr,
+                void* user = nullptr, bool search = false);
 
 } // namespace soundsinth::chiptune

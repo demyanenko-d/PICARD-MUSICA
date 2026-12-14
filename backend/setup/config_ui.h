@@ -64,10 +64,15 @@ private:
     void go_back();
     void edit_field(uint8_t f);
     void set_value(uint8_t f, uint8_t v);
+    // shown_ - draft_ после settings_clamp.
+    void reclamp();
     void set_text(uint8_t f, const char* s);
 
     bool active(uint8_t f) const;
     bool changed(uint8_t f) const;
+
+    void render_title(ui::Pen& p) const;
+    void render_item(ui::Pen& p, uint32_t i, uint32_t y) const;
 
     player::config::Settings saved_;
     player::config::Settings draft_; // выбор человека
@@ -85,7 +90,6 @@ private:
     uint8_t col_    = 0;
     uint8_t top_    = 0; // первый показанный пункт, когда список не влез
 
-    uint8_t field_ = 0; // правимое поле
     // Окна по одному каждого вида; открытое - dlg_, nullptr - нет.
     ui::UiDialog* dlg_ = nullptr;
     ui::ListDialog list_;

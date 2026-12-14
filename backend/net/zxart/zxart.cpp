@@ -5,10 +5,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <new>
 
+#include "platform/memory.h"
 #include "platform/mono_time.h"
+#include "util/decimal.h"
+#include "util/hex.h"
 
+#include "net/hal/net.h"
 #include "net/vdisk/vdisk.h"
 #include "net/zxart/json_stream.h"
 
@@ -24,8 +29,9 @@ using vdisk::kNameBytes;
 // раздел 4, год 7, жанр 20.
 struct DictList {
     uint32_t key;
-    uint16_t first; // первый префикс в kDictPrefixes
+    uint16_t first; // номер первого префикса списка
     uint16_t count;
+    uint32_t bit; // начало дерева префиксов списка в kDictTrie, в битах
 };
 struct Genre {
     uint8_t section;
@@ -70,16 +76,16 @@ constexpr uint32_t kRootSection = 15; // авторы всего сайта
 constexpr uint32_t kLowMax      = (1u << 27) - 1u;
 constexpr uint32_t kGenreMax    = (1u << 20) - 1u;
 constexpr uint32_t kFileIdMax   = (1u << 29) - 1u;
-constexpr unsigned kKindLsb     = 58;
-constexpr unsigned kSecLsb      = 54;
-constexpr unsigned kYearLsb     = 47;
-constexpr unsigned kGenreLsb    = 27;
-constexpr unsigned kReleaseLsb  = 29;
-constexpr uint32_t kSecMask     = 15u;
-constexpr uint32_t kYearMask    = 127u;
+constexpr uint32_t kKindLsb     = 58;
+constexpr uint32_t kSecLsb      = 54;
+constexpr uint32_t kYearLsb     = 47;
+constexpr uint32_t kGenreLsb    = 27;
+constexpr uint32_t kReleaseLsb  = 29;
+constexpr uint32_t kSecMax      = 15u;
+constexpr uint32_t kYearMax     = 127u;
 
 constexpr Key make_key(uint32_t kind, uint32_t sec = 0, uint32_t year = 0, uint32_t genre = 0, uint32_t low = 0) {
-    return (static_cast<Key>(kind) << kKindLsb) | (static_cast<Key>(sec & kSecMask) << kSecLsb) | (static_cast<Key>(year & kYearMask) << kYearLsb) |
+    return (static_cast<Key>(kind) << kKindLsb) | (static_cast<Key>(sec & kSecMax) << kSecLsb) | (static_cast<Key>(year & kYearMax) << kYearLsb) |
            (static_cast<Key>(genre & kGenreMax) << kGenreLsb) | static_cast<Key>(low & kLowMax);
 }
 constexpr Key file_key(uint32_t release, uint32_t node) {
@@ -89,10 +95,10 @@ constexpr uint32_t kind_of(Key k) {
     return static_cast<uint32_t>(k >> kKindLsb);
 }
 constexpr uint32_t sec_of(Key k) {
-    return static_cast<uint32_t>(k >> kSecLsb) & kSecMask;
+    return static_cast<uint32_t>(k >> kSecLsb) & kSecMax;
 }
 constexpr uint32_t year_of(Key k) {
-    return static_cast<uint32_t>(k >> kYearLsb) & kYearMask;
+    return static_cast<uint32_t>(k >> kYearLsb) & kYearMax;
 }
 constexpr uint32_t genre_of(Key k) {
     return static_cast<uint32_t>(k >> kGenreLsb) & kGenreMax;
@@ -107,15 +113,17 @@ constexpr uint32_t node_of(Key k) {
     return static_cast<uint32_t>(k) & kFileIdMax;
 }
 static_assert(make_key(kRootKind) == vdisk::kRoot, "root key");
-static_assert(sizeof(kDictPrefixes) / sizeof(kDictPrefixes[0]) <= kLowMax, "prefix index must fit the key");
+static_assert(kDictLeafCount <= kLowMax, "prefix index must fit the key");
 
-// Поле года: 0 - нет, 1 - не указан (zxProdYear=0), иначе год - 1978.
+// Поле года: 0 - нет, 1 - не указан (zxProdYear=0), иначе год - kYearBase.
 constexpr uint32_t kYearUnknown = 1;
+constexpr uint32_t kYearBase    = 1978;
+constexpr uint32_t kLastYear    = kYearBase + kYearMax; // последний, что влезает в поле
 constexpr uint32_t year_field(uint32_t year) {
-    return year == 0u ? kYearUnknown : year - 1978u;
+    return year == 0u ? kYearUnknown : year - kYearBase;
 }
 constexpr uint32_t year_value(uint32_t field) {
-    return field == kYearUnknown ? 0u : field + 1978u;
+    return field == kYearUnknown ? 0u : field + kYearBase;
 }
 
 struct Section {
@@ -125,12 +133,14 @@ struct Section {
 constexpr Section kSections[] = {
     {"games", 92177}, {"demos", 204819}, {"system", 92183}, {"applied", 244880}, {"educat", 92534}, {"press", 244858}, {"compils", 202588}, {"misc", 92188},
 };
-constexpr uint32_t kSectionCount = sizeof(kSections) / sizeof(kSections[0]);
+constexpr uint32_t kSectionCount = std::size(kSections);
 static_assert(kSectionCount < kRootSection, "section index must fit the key");
 
 constexpr uint32_t kFirstYear   = 1982;
 constexpr uint32_t kDefaultYear = 2026;
-constexpr uint32_t kPageItems   = 200; // авторы, релизы программы: записи короткие
+static_assert(kFirstYear - kYearBase > kYearUnknown, "a real year differs from the unknown one");
+static_assert(kDefaultYear <= kLastYear, "the default year fits the key");
+constexpr uint32_t kPageItems = 200; // авторы, релизы программы: записи короткие
 // Программы: около 1 КБ полей на запись, страница по 200 - больше 120 КБ, и
 // сайт рвёт такой ответ на середине.
 constexpr uint32_t kProdPage    = 100;
@@ -199,24 +209,18 @@ struct Path {
     }
     Path& add(uint32_t v) {
         char d[11];
-        char* p = d + sizeof(d) - 1u;
-        *p      = '\0';
-        do {
-            *--p  = static_cast<char>('0' + v % 10u);
-            v    /= 10u;
-        } while (v != 0u);
-        return add(p);
+        d[util::put_dec(d, v)] = '\0';
+        return add(d);
     }
     // Префикс в адресе: буквы и цифры ASCII как есть, прочее - %XX.
     Path& add_escaped(const char* s) {
-        static constexpr char kHex[] = "0123456789ABCDEF";
         for (; *s != '\0'; ++s) {
             const auto c = static_cast<uint8_t>(*s);
             if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
                 const char one[2] = {static_cast<char>(c), '\0'};
                 add(one);
             } else {
-                const char three[4] = {'%', kHex[c >> 4], kHex[c & 15u], '\0'};
+                const char three[4] = {'%', util::hex_digit(c >> 4), util::hex_digit(c), '\0'};
                 add(three);
             }
         }
@@ -224,10 +228,8 @@ struct Path {
     }
 };
 
-HttpGet s_get       = nullptr;
-HttpCancel s_cancel = nullptr;
-// Путь живёт от build_path до передачи транспорту (s_get копирует его к
-// себе), запись - только в разборе ответа на этот запрос: одна память на
+// Путь живёт от build_path до передачи транспорту (net_http_get копирует
+// его к себе), запись - только в разборе ответа на этот запрос: одна память на
 // двоих. Путь начинается с clear(), запись - с начала объекта.
 union RecordOrPath {
     Record rec;
@@ -248,6 +250,7 @@ struct State {
     BatchProd batch[kPrefetchBatch];
 };
 static_assert(sizeof(State) <= kStateBytes, "zxart state fits its memory");
+static_assert(alignof(State) <= 8, "the port gives the state memory aligned to 8");
 State* s_z = nullptr;
 JsonStream s_json;
 Stats s_stats{};
@@ -304,43 +307,45 @@ void put_utf8(char* dst, uint32_t size, uint32_t& n, uint32_t c) {
     n += k;
 }
 
-// Название с раскрытыми HTML-сущностями: сайт отдаёт "Heaven&#039;s".
-void copy_title(char* dst, uint32_t size, const char* src) {
+// HTML-сущность после '&': именованная или &#NNN; / &#xHH; до 0xFFFF.
+// Возврат - конец сущности, code - знак; nullptr - не сущность.
+const char* decode_entity(const char* p, uint32_t& code) {
     static constexpr struct {
         const char* name;
         char c;
     } kNamed[] = {{"amp;", '&'}, {"quot;", '"'}, {"apos;", '\''}, {"lt;", '<'}, {"gt;", '>'}, {"nbsp;", ' '}};
+    code       = 0;
+    if (*p != '#') {
+        for (const auto& e : kNamed) {
+            const uint32_t len = static_cast<uint32_t>(std::strlen(e.name));
+            if (std::strncmp(p, e.name, len) == 0) {
+                code = static_cast<uint8_t>(e.c);
+                return p + len;
+            }
+        }
+        return nullptr;
+    }
+    const bool hex  = p[1] == 'x' || p[1] == 'X';
+    p              += hex ? 2 : 1;
+    const char* d   = p;
+    for (;; ++p) {
+        const int v = hex ? util::hex_value(*p) : (*p >= '0' && *p <= '9' ? *p - '0' : -1);
+        if (v < 0) break;
+        code = code * (hex ? 16u : 10u) + static_cast<uint32_t>(v);
+        if (code > 0xffffu) break;
+    }
+    return p != d && *p == ';' && code != 0u && code <= 0xffffu ? p + 1 : nullptr;
+}
+
+// Название с раскрытыми HTML-сущностями: сайт отдаёт "Heaven&#039;s".
+void copy_title(char* dst, uint32_t size, const char* src) {
     uint32_t n = 0;
     while (*src != '\0' && n + 1u < size) {
+        uint32_t code = 0;
         if (*src == '&') {
-            const char* p = src + 1;
-            uint32_t code = 0;
-            bool ok       = false;
-            if (*p == '#') {
-                const bool hex  = p[1] == 'x' || p[1] == 'X';
-                p              += hex ? 2 : 1;
-                const char* d   = p;
-                for (; (*p >= '0' && *p <= '9') || (hex && ((*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F'))); ++p) {
-                    const uint32_t v = *p <= '9' ? static_cast<uint32_t>(*p - '0') : static_cast<uint32_t>((*p | 0x20) - 'a' + 10);
-                    code             = code * (hex ? 16u : 10u) + v;
-                    if (code > 0xffffu) break;
-                }
-                ok = p != d && *p == ';' && code != 0u && code <= 0xffffu;
-                if (ok) ++p;
-            } else {
-                for (const auto& e : kNamed) {
-                    const uint32_t len = static_cast<uint32_t>(std::strlen(e.name));
-                    if (std::strncmp(p, e.name, len) == 0) {
-                        code  = static_cast<uint8_t>(e.c);
-                        p    += len;
-                        ok    = true;
-                        break;
-                    }
-                }
-            }
-            if (ok) {
+            if (const char* end = decode_entity(src + 1, code); end != nullptr) {
                 put_utf8(dst, size, n, code);
-                src = p;
+                src = end;
                 continue;
             }
         }
@@ -388,11 +393,33 @@ void add_entry(Key key, const char* name, bool dir, uint32_t size = 0, uint16_t 
 
 // --- Словарь ---
 
-constexpr uint32_t kDictListCount   = sizeof(kDictLists) / sizeof(kDictLists[0]);
-constexpr uint32_t kDictPrefixCount = sizeof(kDictPrefixes) / sizeof(kDictPrefixes[0]);
+constexpr uint32_t kDictListCount = std::size(kDictLists);
+// Алфавиты позиций префикса; знак - до 3 байт UTF-8.
+struct Alphabet {
+    const char (*sym)[4];
+    uint32_t size;
+};
+constexpr Alphabet kDictAlphabets[] = {
+    {kDictAlphabet0, std::size(kDictAlphabet0)},
+    {kDictAlphabet1, std::size(kDictAlphabet1)},
+    {kDictAlphabet2, std::size(kDictAlphabet2)},
+};
+constexpr uint32_t kDictDepth = std::size(kDictAlphabets);
+// Номер знака больше любого: "знака ещё не было".
+constexpr uint32_t kAlphabetMax = 256;
+// Префикс словаря - до kPrefixBytes байт.
+constexpr uint32_t kPrefixBytes = kDictDepth * 3;
+
+// Ключ списка словаря: признак авторов, раздел, год, жанр.
+constexpr uint32_t kListAuthorsLsb = 31;
+constexpr uint32_t kListSecLsb     = 27;
+constexpr uint32_t kListYearLsb    = 20;
+static_assert(kSecMax < (1u << (kListAuthorsLsb - kListSecLsb)), "the section fits its list key field");
+static_assert(kYearMax < (1u << (kListSecLsb - kListYearLsb)), "the year fits its list key field");
+static_assert(kGenreMax < (1u << kListYearLsb), "the genre fits its list key field");
 
 constexpr uint32_t list_key(bool authors, uint32_t sec, uint32_t year, uint32_t genre) {
-    return (authors ? 1u << 31 : 0u) | (sec << 27) | (year << 20) | genre;
+    return (authors ? 1u << kListAuthorsLsb : 0u) | (sec << kListSecLsb) | (year << kListYearLsb) | genre;
 }
 
 const DictList* find_list(uint32_t key) {
@@ -416,9 +443,66 @@ uint32_t char_len(const char* s) {
     return c < 0xf0u ? 3u : 4u;
 }
 
-bool same_first(const char* a, const char* b) {
-    const uint32_t n = char_len(a);
-    return n == char_len(b) && std::memcmp(a, b, n) == 0;
+// Лист дерева префиксов: номер в списке, префикс, знак первого уровня и
+// делится ли он (буква с одним префиксом из одного знака не делится).
+struct DictLeaf {
+    uint32_t rank;
+    char text[kPrefixBytes + 1];
+    uint32_t bytes;
+    uint32_t top;
+    bool top_split;
+};
+
+bool trie_bit(uint32_t pos) {
+    return ((kDictTrie[pos >> 3] >> (pos & 7u)) & 1u) != 0;
+}
+
+// Узел дерева (формат - в zxart_dict.js) с бита pos: листья по порядку в
+// fn, pos - за узлом со всеми потомками. Маска знаков читается прямо из
+// потока, биты деления лежат сразу за ней. false от fn - обход прекращён.
+// Рекурсия не глубже kDictDepth уровней.
+template <class Fn>
+// NOLINTNEXTLINE(misc-no-recursion)
+bool walk_node(uint32_t& pos, uint32_t depth, DictLeaf& leaf, Fn& fn) {
+    const Alphabet& a    = kDictAlphabets[depth];
+    const uint32_t mask  = pos;
+    const bool can_split = depth + 1 < kDictDepth;
+    uint32_t n           = 0;
+    for (uint32_t i = 0; i < a.size; ++i) {
+        n += trie_bit(mask + i) ? 1u : 0u;
+    }
+    uint32_t split_at = mask + a.size;
+    pos               = split_at + (can_split ? n : 0u);
+    const uint32_t at = leaf.bytes;
+    for (uint32_t i = 0; i < a.size; ++i) {
+        if (!trie_bit(mask + i)) continue;
+        const bool split   = can_split && trie_bit(split_at++);
+        const char* sym    = a.sym[i];
+        const uint32_t len = static_cast<uint32_t>(std::strlen(sym));
+        std::memcpy(leaf.text + at, sym, len);
+        leaf.bytes = at + len;
+        if (depth == 0) {
+            leaf.top       = i;
+            leaf.top_split = split;
+        }
+        if (split) {
+            if (!walk_node(pos, depth + 1, leaf, fn)) return false;
+            continue;
+        }
+        leaf.text[leaf.bytes] = 0;
+        if (!fn(static_cast<const DictLeaf&>(leaf))) return false;
+        ++leaf.rank;
+    }
+    leaf.bytes = at;
+    return true;
+}
+
+// Листья списка по порядку.
+template <class Fn>
+void dict_walk(const DictList& l, Fn fn) {
+    uint32_t pos  = l.bit;
+    DictLeaf leaf = {};
+    walk_node(pos, 0, leaf, fn);
 }
 
 // Имя каталога префикса: знак ASCII не буква и не цифра - '_'.
@@ -433,22 +517,33 @@ void prefix_name(const char* prefix, uint32_t bytes, char* out) {
     out[i] = '\0';
 }
 
+// Префикс номер idx; false - номера нет в словаре.
+bool dict_prefix(uint32_t idx, char (&out)[kPrefixBytes + 1]) {
+    const DictList* l = list_of_prefix(idx);
+    if (l == nullptr) return false;
+    const uint32_t rank = idx - l->first;
+    bool found          = false;
+    dict_walk(*l, [&](const DictLeaf& f) {
+        if (f.rank != rank) return true;
+        std::memcpy(out, f.text, f.bytes + 1u);
+        found = true;
+        return false;
+    });
+    return found;
+}
+
 // Буквы списка, разбитого по словарю: буква с единственным префиксом из
 // одного знака - сразу каталог префикса.
 void add_letters(const DictList& l, Key ctx, uint32_t letter_kind, uint32_t part_kind) {
-    const uint32_t end = static_cast<uint32_t>(l.first) + l.count;
-    for (uint32_t i = l.first; i < end;) {
-        uint32_t j = i + 1u;
-        while (j < end && same_first(kDictPrefixes[i], kDictPrefixes[j])) {
-            ++j;
-        }
-        const char* p     = kDictPrefixes[i];
-        const bool single = j == i + 1u && char_len(p) == std::strlen(p);
-        char name[8];
-        prefix_name(p, char_len(p), name);
-        add_entry(make_key(single ? part_kind : letter_kind, sec_of(ctx), year_of(ctx), genre_of(ctx), i), name, true);
-        i = j;
-    }
+    uint32_t last = kAlphabetMax;
+    dict_walk(l, [&](const DictLeaf& f) {
+        if (f.top == last) return true;
+        last = f.top;
+        char name[kPrefixBytes + 1];
+        prefix_name(f.text, char_len(f.text), name);
+        add_entry(make_key(f.top_split ? letter_kind : part_kind, sec_of(ctx), year_of(ctx), genre_of(ctx), l.first + f.rank), name, true);
+        return true;
+    });
 }
 
 // Префиксы одной буквы.
@@ -456,18 +551,29 @@ void add_letter_parts(Key k, uint32_t part_kind) {
     const uint32_t idx = low_of(k);
     const DictList* l  = list_of_prefix(idx);
     if (l == nullptr) return;
-    const uint32_t end = static_cast<uint32_t>(l->first) + l->count;
-    for (uint32_t i = idx; i < end && same_first(kDictPrefixes[i], kDictPrefixes[idx]); ++i) {
-        char name[8];
-        prefix_name(kDictPrefixes[i], 8, name);
-        add_entry(make_key(part_kind, sec_of(k), year_of(k), genre_of(k), i), name, true);
-    }
+    const uint32_t from = idx - l->first;
+    uint32_t top        = kAlphabetMax;
+    dict_walk(*l, [&](const DictLeaf& f) {
+        if (f.rank < from) return true;
+        if (top == kAlphabetMax) {
+            top = f.top;
+        } else if (f.top != top) {
+            return false;
+        }
+        char name[kPrefixBytes + 1];
+        prefix_name(f.text, f.bytes, name);
+        add_entry(make_key(part_kind, sec_of(k), year_of(k), genre_of(k), l->first + f.rank), name, true);
+        return true;
+    });
 }
 
+// Раздела у категории нет.
+constexpr uint8_t kNoSection = 0xff;
+
 uint8_t section_of_category(uint32_t id) {
-    const CategorySection* end = kCategorySections + sizeof(kCategorySections) / sizeof(kCategorySections[0]);
+    const CategorySection* end = kCategorySections + std::size(kCategorySections);
     const CategorySection* c   = std::lower_bound(kCategorySections, end, id, [](const CategorySection& s, uint32_t k) { return s.id < k; });
-    return c != end && c->id == id ? c->section : 0xffu;
+    return c != end && c->id == id ? c->section : kNoSection;
 }
 
 uint64_t year_mask(uint32_t sec, uint32_t genre) {
@@ -478,8 +584,25 @@ uint64_t year_mask(uint32_t sec, uint32_t genre) {
     return 0;
 }
 
+// Наборы видов ключа масками по номеру вида.
+constexpr uint32_t kind_bit(uint32_t kind) {
+    return 1u << kind;
+}
+static_assert(kFile < 32, "a kind fits the mask");
+// Листинг - программы (страница kProdPage).
+constexpr uint32_t kProdKinds = kind_bit(kNames) | kind_bit(kNamesPart) | kind_bit(kAuthorProds) | kind_bit(kBest) | kind_bit(kAuthorSection);
+// Листинг постраничный.
+constexpr uint32_t kPagedKinds =
+    kind_bit(kNames) | kind_bit(kNamesPart) | kind_bit(kAuthors) | kind_bit(kAuthorsPart) | kind_bit(kAuthorProds) | kind_bit(kAuthorSection);
+// В ключе - номер префикса словаря.
+constexpr uint32_t kPrefixKinds = kind_bit(kNamesLetter) | kind_bit(kNamesPart) | kind_bit(kAuthorsLetter) | kind_bit(kAuthorsPart);
+
+constexpr bool kind_in(uint32_t kind, uint32_t kinds) {
+    return kind <= kFile && (kinds & kind_bit(kind)) != 0;
+}
+
 bool prods_kind(uint32_t kind) {
-    return kind == kNames || kind == kNamesPart || kind == kAuthorProds || kind == kBest || kind == kAuthorSection;
+    return kind_in(kind, kProdKinds);
 }
 
 uint32_t page_items(uint32_t kind) {
@@ -487,7 +610,7 @@ uint32_t page_items(uint32_t kind) {
 }
 
 bool paged(uint32_t kind) {
-    return kind == kNames || kind == kNamesPart || kind == kAuthors || kind == kAuthorsPart || kind == kAuthorProds || kind == kAuthorSection;
+    return kind_in(kind, kPagedKinds);
 }
 
 // --- Кэш релизов ---
@@ -522,15 +645,14 @@ constexpr uint32_t kFileOff    = kChunkOff + kCacheChunks * sizeof(Chunk);
 constexpr uint32_t kCacheFiles = (kCacheBytes - kFileOff) / sizeof(CachedFile);
 static_assert(kCacheFiles >= 1024u, "release cache must hold at least 1024 files");
 
-enum : uint8_t { kQueued = 0, kDone = 1 };
+enum class QueueState : uint8_t { Queued = 0, Done = 1 };
 
 // Кэш в памяти порта, очередь и принимаемая пачка.
 struct Cache {
     uint8_t* mem;
-    platform::WriteAliasFn alias;
     Key queue_list; // список, из которого очередь
     uint32_t queue_n;
-    uint32_t queued;       // записей kQueued: ноль - next_batch не обходит очередь
+    uint32_t queued;       // записей Queued: ноль - next_batch не обходит очередь
     uint32_t queue_cursor; // с этого места - следующая пачка
     uint32_t chunk_head;   // сплошные номера
     uint32_t chunk_tail;
@@ -545,7 +667,7 @@ struct Cache {
 Cache s_c{};
 
 void mem_write(uint32_t off, const void* src, uint32_t n) {
-    std::memcpy(s_c.alias(s_c.mem + off, n), src, n);
+    std::memcpy(platform::psram_write_alias(s_c.mem + off, n), src, n);
 }
 
 uint32_t queue_id(uint32_t i) {
@@ -554,11 +676,12 @@ uint32_t queue_id(uint32_t i) {
     return v;
 }
 
-uint8_t queue_state(uint32_t i) {
-    return s_c.mem[kStateOff + i];
+QueueState queue_state(uint32_t i) {
+    return static_cast<QueueState>(s_c.mem[kStateOff + i]);
 }
 
-void set_queue_state(uint32_t i, uint8_t v) {
+void set_queue_state(uint32_t i, QueueState st) {
+    const auto v = static_cast<uint8_t>(st);
     mem_write(kStateOff + i, &v, 1);
 }
 
@@ -641,7 +764,7 @@ void queue_reset(Key list) {
 void queue_push(uint32_t prod) {
     if (s_c.mem == nullptr || s_c.queue_n >= kQueueMax) return;
     mem_write(kQueueOff + s_c.queue_n * 4u, &prod, 4);
-    set_queue_state(s_c.queue_n, kQueued);
+    set_queue_state(s_c.queue_n, QueueState::Queued);
     ++s_c.queue_n;
     ++s_c.queued;
 }
@@ -659,8 +782,8 @@ void queue_focus(uint32_t prod) {
 // Запись взята: счёт - только на настоящем переходе, программа бывает в
 // очереди дважды, а после переполнения на месте пачки - чужая запись.
 void queue_done(uint32_t i) {
-    if (queue_state(i) != kQueued) return;
-    set_queue_state(i, kDone);
+    if (queue_state(i) != QueueState::Queued) return;
+    set_queue_state(i, QueueState::Done);
     --s_c.queued;
 }
 
@@ -671,7 +794,7 @@ bool next_batch() {
     if (s_c.queued == 0u) return false;
     for (uint32_t n = 0; n < s_c.queue_n && s_c.batch_n < kPrefetchBatch; ++n) {
         const uint32_t i = (s_c.queue_cursor + n) % s_c.queue_n;
-        if (queue_state(i) != kQueued) continue;
+        if (queue_state(i) != QueueState::Queued) continue;
         const uint32_t id = queue_id(i);
         if (cached(id)) {
             queue_done(i);
@@ -704,33 +827,54 @@ void batch_commit() {
     }
 }
 
-// Релиз пачки закрыт: его файлы - программе, если она из пачки.
-void batch_release_done(uint32_t prod) {
+// Релиз пачки закрыт: его файлы - программе, если она из пачки. false -
+// программы в пачке нет.
+bool batch_take_release(uint32_t prod) {
     for (uint32_t i = 0; i < s_c.batch_n; ++i) {
         if (s_z->batch[i].id != prod) continue;
         s_z->batch[i].seen = true;
         put_chunk(prod, s_c.rec_file0, s_c.file_head - s_c.rec_file0);
-        return;
+        return true;
     }
+    return false;
+}
+
+// Файлы закрытого релиза, принятые в кэш, выбросить.
+void drop_release_files() {
     s_c.file_head = s_c.rec_file0;
 }
 
 // --- Ответ ---
 
-// Узлы дерева файлов релиза - на глубине 6, 8, 10 ...
+// Глубины ответа JSON: верх, запись списка, категории записи, узлы дерева
+// файлов релиза (6, 8, 10 ...).
+constexpr uint32_t kTopDepth       = 1;
+constexpr uint32_t kRecordDepth    = 4;
+constexpr uint32_t kCategoryDepth  = 5;
+constexpr uint32_t kFirstNodeDepth = 6;
+constexpr uint32_t kNodeDepthStep  = 2;
+
+// Уровень узла дерева файлов по глубине; -1 - не узел.
 int node_level(uint32_t depth) {
-    if (depth < 6u || (depth & 1u) != 0u) return -1;
-    const int level = static_cast<int>((depth - 6u) / 2u);
+    if (depth < kFirstNodeDepth || (depth - kFirstNodeDepth) % kNodeDepthStep != 0u) return -1;
+    const int level = static_cast<int>((depth - kFirstNodeDepth) / kNodeDepthStep);
     return level < kNodeLevels ? level : -1;
+}
+
+// Запись листинга - не из первых skip, принятых до обрыва (страница
+// повторяется с начала). Звать до счёта закрытой записи.
+bool in_accepted_part() {
+    return s_z->work.records >= s_z->work.skip;
 }
 
 void record_done() {
     if (s_z->work.job == Job::Prefetch) {
-        batch_release_done(s_z->rp.rec.prod);
+        if (!batch_take_release(s_z->rp.rec.prod)) drop_release_files();
         return;
     }
+    const bool accepted = in_accepted_part();
     ++s_z->work.records;
-    if (s_z->work.records <= s_z->work.skip) return;
+    if (!accepted) return;
     const Key k         = s_z->work.key;
     const uint32_t kind = kind_of(k);
     const uint32_t id   = s_z->rp.rec.id;
@@ -750,7 +894,7 @@ void record_done() {
 
 void node_done(const Node& n) {
     const bool prefetch = s_z->work.job == Job::Prefetch;
-    if ((!prefetch && kind_of(s_z->work.key) != kProd) || !is_image(n.type, n.name) || s_z->work.records < s_z->work.skip) return;
+    if ((!prefetch && kind_of(s_z->work.key) != kProd) || !is_image(n.type, n.name) || !in_accepted_part()) return;
     if (n.element == 0u || n.id == 0u) return;
     if (n.element > kFileIdMax || n.id > kFileIdMax) {
         ++s_stats.ids_dropped;
@@ -763,25 +907,27 @@ void node_done(const Node& n) {
     }
 }
 
-void on_open(void*, uint32_t depth, bool array) {
+void on_open(uint32_t depth, bool array) {
     if (array) return;
-    if (depth == 4u) {
+    const int level = node_level(depth);
+    if (depth == kRecordDepth) {
         s_z->rp.rec.id       = 0;
         s_z->rp.rec.year     = 0;
         s_z->rp.rec.prod     = 0;
         s_z->rp.rec.title[0] = '\0';
         s_c.rec_file0        = s_c.file_head;
-    } else if (node_level(depth) >= 0) {
-        s_z->rp.rec.nodes[node_level(depth)] = Node{};
+    } else if (level >= 0) {
+        s_z->rp.rec.nodes[level] = Node{};
     }
 }
 
-void on_close(void*, uint32_t depth, bool array) {
+void on_close(uint32_t depth, bool array) {
     if (array) return;
-    if (depth == 4u) {
+    const int level = node_level(depth);
+    if (depth == kRecordDepth) {
         record_done();
-    } else if (node_level(depth) >= 0) {
-        node_done(s_z->rp.rec.nodes[node_level(depth)]);
+    } else if (level >= 0) {
+        node_done(s_z->rp.rec.nodes[level]);
     }
 }
 
@@ -793,10 +939,11 @@ void top_value(const char* key, const char* text) {
     }
 }
 
-void on_value(void*, uint32_t depth, const char* key, const char* text, bool) {
-    if (depth == 1u) {
+void on_value(uint32_t depth, const char* key, const char* text, bool) {
+    const int level = node_level(depth);
+    if (depth == kTopDepth) {
         top_value(key, text);
-    } else if (depth == 4u) {
+    } else if (depth == kRecordDepth) {
         if (same_text(key, "id")) {
             s_z->rp.rec.id = parse_uint(text);
         } else if (same_text(key, "year")) {
@@ -806,11 +953,11 @@ void on_value(void*, uint32_t depth, const char* key, const char* text, bool) {
         } else if (same_text(key, "title")) {
             copy_title(s_z->rp.rec.title, sizeof(s_z->rp.rec.title), text);
         }
-    } else if (depth == 5u && kind_of(s_z->work.key) == kAuthor && same_text(key, "connectedCategoriesIds")) {
+    } else if (depth == kCategoryDepth && kind_of(s_z->work.key) == kAuthor && same_text(key, "connectedCategoriesIds")) {
         const uint8_t sec = section_of_category(parse_uint(text));
         if (sec < kSectionCount) s_z->work.sections |= 1u << sec;
-    } else if (node_level(depth) >= 0) {
-        Node& n = s_z->rp.rec.nodes[node_level(depth)];
+    } else if (level >= 0) {
+        Node& n = s_z->rp.rec.nodes[level];
         if (same_text(key, "id")) {
             n.id = parse_uint(text);
         } else if (same_text(key, "elementId")) {
@@ -825,7 +972,7 @@ void on_value(void*, uint32_t depth, const char* key, const char* text, bool) {
     }
 }
 
-constexpr JsonHandler kHandler = {nullptr, &on_open, &on_close, &on_value};
+constexpr JsonHandler kHandler = {&on_open, &on_close, &on_value};
 
 // --- Запросы ---
 
@@ -837,7 +984,7 @@ void add_context(Path& p, uint32_t sec, uint32_t year, uint32_t genre) {
 
 void add_images(Path& p) {
     p.add(";zxReleaseFormat=");
-    for (uint32_t i = 0; i < sizeof(kImageTypes) / sizeof(kImageTypes[0]); ++i) {
+    for (uint32_t i = 0; i < std::size(kImageTypes); ++i) {
         if (i != 0u) p.add(",");
         p.add(kImageTypes[i]);
     }
@@ -848,6 +995,9 @@ void build_path() {
     const Key k         = s_z->work.key;
     const uint32_t kind = kind_of(k);
     const uint32_t sec  = sec_of(k);
+    // Префикс каталога буквы - фильтр сайта; у остальных видов не нужен.
+    char prefix[kPrefixBytes + 1] = {};
+    if (kind == kNamesPart || kind == kAuthorsPart) dict_prefix(low_of(k), prefix);
     p.clear();
     if (s_z->work.job == Job::Prefetch) {
         p.add("/api/language:eng/export:zxRelease/limit:1000/filter:zxProdId=");
@@ -882,9 +1032,9 @@ void build_path() {
             if (sec != kRootSection) {
                 p.add("/filter:");
                 add_context(p, sec, year_of(k), genre_of(k));
-                if (kind == kAuthorsPart) p.add(";authorFirstLetter=").add_escaped(kDictPrefixes[low_of(k)]);
+                if (kind == kAuthorsPart) p.add(";authorFirstLetter=").add_escaped(prefix);
             } else if (kind == kAuthorsPart) {
-                p.add("/filter:authorFirstLetter=").add_escaped(kDictPrefixes[low_of(k)]);
+                p.add("/filter:authorFirstLetter=").add_escaped(prefix);
             }
             return;
         default:
@@ -894,7 +1044,7 @@ void build_path() {
     const bool by_author = kind == kAuthorProds || kind == kAuthorSection;
     if (by_author) p.add("authorId=").add(low_of(k)).add(";");
     add_context(p, sec, kind == kAuthorSection ? 0u : year_of(k), kind == kAuthorSection ? 0u : genre_of(k));
-    if (kind == kNamesPart) p.add(";zxProdFirstLetter=").add_escaped(kDictPrefixes[low_of(k)]);
+    if (kind == kNamesPart) p.add(";zxProdFirstLetter=").add_escaped(prefix);
     // У автора - все его программы: фильтр форматов сайт с authorId не
     // складывает; программа без образов - пустой каталог.
     if (!by_author) add_images(p);
@@ -963,7 +1113,7 @@ void send_refused(uint32_t now) {
 // Послать отложенный запрос, если позволяют пауза и бюджет минуты.
 void try_send(uint32_t now) {
     if (s_th.gap.active(now)) return;
-    if (now - s_th.window_ms >= 60000u) {
+    if (now - s_th.window_ms >= kWindowMs) {
         s_th.window_ms    = now;
         s_th.window_count = 0;
     }
@@ -986,7 +1136,7 @@ void try_send(uint32_t now) {
     s_z->work.records      = 0;
     s_z->work.activity_ms  = now;
     s_json.reset(&kHandler);
-    if (s_get == nullptr || !s_get(s_z->rp.path.text, s_z->work.job == Job::File)) {
+    if (!net::hal::net_http_get(s_z->rp.path.text, s_z->work.job == Job::File)) {
         send_refused(now);
         return;
     }
@@ -1085,6 +1235,7 @@ bool static_listing(Key k) {
 bool key_valid(Key k) {
     const uint32_t kind = kind_of(k);
     const uint32_t sec  = sec_of(k);
+    if (kind > kFile) return false;
     switch (kind) {
         case kRootKind:
         case kProd:
@@ -1100,8 +1251,7 @@ bool key_valid(Key k) {
             if (sec >= kSectionCount) return false;
             break;
     }
-    if (kind == kNamesLetter || kind == kNamesPart || kind == kAuthorsLetter || kind == kAuthorsPart) return low_of(k) < kDictPrefixCount;
-    return kind <= kFile;
+    return !kind_in(kind, kPrefixKinds) || low_of(k) < kDictLeafCount;
 }
 
 void finish_listing() {
@@ -1141,7 +1291,7 @@ void begin_work(Job job, Key key, uint32_t now) {
 // Предзагрузка берёт не больше половины бюджета минуты.
 void start_prefetch(uint32_t now) {
     if (s_c.mem == nullptr || s_th.block.active(now) || s_c.pause.active(now) || s_th.gap.active(now)) return;
-    if (now - s_th.window_ms < 60000u && s_th.window_count >= kRequestsPerMinute / 2u) return;
+    if (now - s_th.window_ms < kWindowMs && s_th.window_count >= kRequestsPerMinute / 2u) return;
     if (!next_batch()) return;
     begin_work(Job::Prefetch, 0, now);
     s_z->work.need_request = true;
@@ -1154,78 +1304,65 @@ bool held_back(Key key, uint32_t now) {
     return s_th.block.active(now) || (key == s_th.bad_key && s_th.bad.active(now));
 }
 
-} // namespace
-
-void zxart_init(HttpGet get, HttpCancel cancel, uint8_t* state, uint8_t* cache, platform::WriteAliasFn to_write) {
-    s_z            = new (state) State{};
-    s_get          = get;
-    s_cancel       = cancel;
-    s_c            = Cache{};
-    s_c.mem        = cache != nullptr && to_write != nullptr ? cache : nullptr;
-    s_c.alias      = to_write;
-    s_th           = Throttle{};
-    s_th.window_ms = platform::mono_ms();
-    s_stats        = Stats{};
-    s_year         = kDefaultYear;
-}
-
-void zxart_set_year(uint32_t year) {
-    if (year > kDefaultYear && year < 2200u) s_year = year;
-}
-
-void zxart_poll() {
-    if (s_z == nullptr) return;
-    const uint32_t now = platform::mono_ms();
-    // У диска есть запрос - пачка заранее бросается.
-    if (s_z->work.job == Job::Prefetch && vdisk::vdisk_want().kind != vdisk::WantKind::None) {
-        if (!s_z->work.need_request && s_cancel != nullptr) s_cancel();
+// Работа, которой диск больше не ждёт: пачку заранее бросает любой запрос
+// диска, приём файла - уход диска к другому файлу. true - приём файла
+// брошен, в этом проходе больше ничего не делать.
+bool drop_stale_job(uint32_t now) {
+    Work& w = s_z->work;
+    if (w.job == Job::Prefetch && vdisk::vdisk_want().kind != vdisk::WantKind::None) {
+        if (!w.need_request) net::hal::net_http_cancel();
         end_job(false);
     }
-    if (s_z->work.job == Job::File && !s_z->work.need_request) {
-        // vdisk_want - уже не этот файл: приём бросается, окно не нужно.
-        const vdisk::Want w = vdisk::vdisk_want();
-        if (w.kind != vdisk::WantKind::File || w.key != s_z->work.key) {
-            if (s_cancel != nullptr) s_cancel();
-            end_job(false);
-            return;
-        }
-        // Окно полно: чтение секторов отстаёт от сети, соединение ждёт -
-        // это не молчание.
-        if (vdisk::vdisk_file_room() == 0u) s_z->work.activity_ms = now;
+    if (w.job != Job::File || w.need_request) return false;
+    const vdisk::Want want = vdisk::vdisk_want();
+    if (want.kind != vdisk::WantKind::File || want.key != w.key) {
+        net::hal::net_http_cancel();
+        end_job(false);
+        return true;
     }
-    if (s_z->work.job != Job::None) {
-        if (s_z->work.need_request) {
-            try_send(now);
-        } else if (now - s_z->work.activity_ms >= kQuietMs) {
-            ++s_stats.timeouts;
-            if (s_cancel != nullptr) s_cancel();
-            if (!retry_job()) fail_job();
-        }
-        return;
+    // Окно полно: чтение секторов отстаёт от сети, соединение ждёт - это не
+    // молчание.
+    if (vdisk::vdisk_file_room() == 0u) w.activity_ms = now;
+    return false;
+}
+
+// Идущая работа: послать отложенный запрос или бросить замолчавший.
+void tend_job(uint32_t now) {
+    Work& w = s_z->work;
+    if (w.need_request) {
+        try_send(now);
+    } else if (now - w.activity_ms >= kQuietMs) {
+        ++s_stats.timeouts;
+        net::hal::net_http_cancel();
+        if (!retry_job()) fail_job();
     }
-    const vdisk::Want w = vdisk::vdisk_want();
-    if (w.kind == vdisk::WantKind::List) {
-        if (!vdisk::vdisk_list_begin(w.key)) return;
-        begin_work(Job::List, w.key, now);
-        if (!key_valid(w.key)) {
+}
+
+// Работы нет: взять запрос диска (листинг или файл), иначе пачку заранее.
+void take_job(uint32_t now) {
+    const vdisk::Want want = vdisk::vdisk_want();
+    if (want.kind == vdisk::WantKind::List) {
+        if (!vdisk::vdisk_list_begin(want.key)) return;
+        begin_work(Job::List, want.key, now);
+        if (!key_valid(want.key)) {
             ++s_stats.format_errors;
             fail_job();
             return;
         }
-        if (kind_of(w.key) == kProd) queue_focus(low_of(w.key));
-        if (static_listing(w.key)) {
+        if (kind_of(want.key) == kProd) queue_focus(low_of(want.key));
+        if (static_listing(want.key)) {
             finish_listing();
             return;
         }
-        if (prods_kind(kind_of(w.key))) queue_reset(w.key);
-    } else if (w.kind == vdisk::WantKind::File) {
-        if (kind_of(w.key) != kFile || !vdisk::vdisk_file_begin(w.key)) return;
-        begin_work(Job::File, w.key, now);
+        if (prods_kind(kind_of(want.key))) queue_reset(want.key);
+    } else if (want.kind == vdisk::WantKind::File) {
+        if (kind_of(want.key) != kFile || !vdisk::vdisk_file_begin(want.key)) return;
+        begin_work(Job::File, want.key, now);
     } else {
         start_prefetch(now);
         return;
     }
-    if (held_back(w.key, now)) {
+    if (held_back(want.key, now)) {
         ++s_stats.throttled;
         fail_job();
         return;
@@ -1234,8 +1371,35 @@ void zxart_poll() {
     try_send(now);
 }
 
+} // namespace
+
+void zxart_init(uint8_t* state, uint8_t* cache) {
+    s_z            = new (state) State{};
+    s_c            = Cache{};
+    s_c.mem        = cache;
+    s_th           = Throttle{};
+    s_th.window_ms = platform::mono_ms();
+    s_stats        = Stats{};
+    s_year         = kDefaultYear;
+}
+
+void zxart_set_year(uint32_t year) {
+    if (year > kDefaultYear && year <= kLastYear) s_year = year;
+}
+
+void zxart_poll() {
+    if (s_z == nullptr) return;
+    const uint32_t now = platform::mono_ms();
+    if (drop_stale_job(now)) return;
+    if (s_z->work.job != Job::None) {
+        tend_job(now);
+        return;
+    }
+    take_job(now);
+}
+
 void zxart_http_status(int code) {
-    if (s_z->work.job == Job::None) return;
+    if (s_z == nullptr || s_z->work.job == Job::None) return;
     s_z->work.status      = code;
     s_z->work.activity_ms = platform::mono_ms();
     if (code == 403 || code == 429) {
@@ -1244,23 +1408,23 @@ void zxart_http_status(int code) {
 }
 
 void zxart_http_body(const uint8_t* p, uint32_t n) {
-    if (s_z->work.job == Job::None || s_z->work.need_request || s_z->work.status != 200) return;
+    if (s_z == nullptr || s_z->work.job == Job::None || s_z->work.need_request || s_z->work.status != 200) return;
     s_z->work.activity_ms = platform::mono_ms();
     if (s_z->work.job == Job::List || s_z->work.job == Job::Prefetch) s_json.feed(p, n);
     if (s_z->work.job == Job::File && !vdisk::vdisk_file_data(p, n)) {
         // Окно отдано другому файлу: этот приём брошен.
-        if (s_cancel != nullptr) s_cancel();
+        net::hal::net_http_cancel();
         end_job(false);
     }
 }
 
 uint32_t zxart_http_room() {
-    if (s_z == nullptr || s_z->work.job != Job::File || s_z->work.need_request) return 0xffffffffu;
+    if (s_z == nullptr || s_z->work.job != Job::File || s_z->work.need_request) return vdisk::kRoomUnlimited;
     return vdisk::vdisk_file_room();
 }
 
 void zxart_http_end(bool ok) {
-    if (s_z->work.job == Job::None || s_z->work.need_request) return;
+    if (s_z == nullptr || s_z->work.job == Job::None || s_z->work.need_request) return;
     if (s_z->work.job == Job::Prefetch) {
         if (ok && s_z->work.status == 200 && !s_json.failed() && s_json.done() && s_z->work.status_ok) {
             batch_commit();

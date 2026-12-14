@@ -17,7 +17,6 @@ public:
 
 private:
     AudioView view_{};
-    bool shown_ = false; // экран открыт: на закрытии генератор гасится
 };
 
 } // namespace setup::tools

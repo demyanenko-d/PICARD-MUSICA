@@ -340,7 +340,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             const int16_t amt   = static_cast<int16_t>(rd16(base + i * 10 + 4));
             if (dest != GEN_INITIAL_FILTER_FC || amt == 0) continue;
             if (src & 0x80) continue;        // источник - контроллер, не velocity
-            if ((src & 0x7F) != 2) continue; // 2 = сила удара
+            if ((src & 0x7f) != 2) continue; // 2 = сила удара
             const bool descending = (src & 0x0100) != 0;
             const bool bipolar    = (src & 0x0200) != 0;
             int32_t swing         = bipolar ? 2 * int32_t(amt) : int32_t(amt);
@@ -363,7 +363,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             const uint16_t amt_src = rd16(base + i * 10 + 6);
             if (dest != GEN_MOD_ENV_TO_FILTER_FC || amt == 0) continue;
             if (src & 0x80) continue;        // источник - контроллер, не velocity
-            if ((src & 0x7F) != 2) continue; // 2 = сила удара
+            if ((src & 0x7f) != 2) continue; // 2 = сила удара
             if (amt_src != 0) continue;      // множитель от второго источника не переносится
             mods.push_back(VelMod{src, amt});
         }
@@ -1055,9 +1055,9 @@ Profile profile_of(const GenSet& g, int32_t vel_to_fc_cents = 0, int32_t vel_to_
     p.filter_q       = g.get(GEN_INITIAL_FILTER_Q, 0);
     p.vel_to_fc      = vel_to_fc_cents;
     p.exclusive      = g.get(GEN_EXCLUSIVE_CLASS, 0);
-    const int32_t vr = g.get(GEN_VEL_RANGE, 0x7F00);
-    p.vel_lo         = vr & 0xFF;
-    p.vel_hi         = (vr >> 8) & 0xFF;
+    const int32_t vr = g.get(GEN_VEL_RANGE, 0x7f00);
+    p.vel_lo         = vr & 0xff;
+    p.vel_hi         = (vr >> 8) & 0xff;
     if (!g.has(GEN_VEL_RANGE)) {
         p.vel_lo = 0;
         p.vel_hi = 127;
@@ -1971,8 +1971,8 @@ int main(int argc, char** argv) {
                     r.g[i] = pre.g[i];
                     continue;
                 }
-                const int32_t lo = std::max(pre.g[i] & 0xFF, ins.g[i] & 0xFF);
-                const int32_t hi = std::min((pre.g[i] >> 8) & 0xFF, (ins.g[i] >> 8) & 0xFF);
+                const int32_t lo = std::max(pre.g[i] & 0xff, ins.g[i] & 0xff);
+                const int32_t hi = std::min((pre.g[i] >> 8) & 0xff, (ins.g[i] >> 8) & 0xff);
                 r.g[i]           = (hi << 8) | lo;
             } else if (i == GEN_SAMPLE_ID || i == GEN_INSTRUMENT || i == GEN_SAMPLE_MODES || i == GEN_EXCLUSIVE_CLASS || i == GEN_OVERRIDING_ROOT ||
                        i == GEN_SCALE_TUNING || i == GEN_START_OFFSET || i == GEN_END_OFFSET || i == GEN_LOOP_START_OFFSET || i == GEN_LOOP_END_OFFSET) {
@@ -2014,8 +2014,8 @@ int main(int argc, char** argv) {
                 const int32_t sid = g.get(GEN_SAMPLE_ID, -1);
                 if (sid < 0 || sid >= static_cast<int>(sf2.samples.size())) continue;
 
-                const int32_t kr = g.get(GEN_KEY_RANGE, 0x7F00);
-                int key_lo = kr & 0xFF, key_hi = (kr >> 8) & 0xFF;
+                const int32_t kr = g.get(GEN_KEY_RANGE, 0x7f00);
+                int key_lo = kr & 0xff, key_hi = (kr >> 8) & 0xff;
                 if (!g.has(GEN_KEY_RANGE)) {
                     key_lo = 0;
                     key_hi = 127;
@@ -2023,8 +2023,8 @@ int main(int argc, char** argv) {
                 if (key_lo > key_hi) continue;
                 // Диапазоны velocity пресета и зоны не пересекаются - зона к пресету не
                 // относится, как и при пустом диапазоне нот: слой не выбирался бы никогда.
-                const int32_t vr = g.get(GEN_VEL_RANGE, 0x7F00);
-                if (g.has(GEN_VEL_RANGE) && (vr & 0xFF) > ((vr >> 8) & 0xFF)) {
+                const int32_t vr = g.get(GEN_VEL_RANGE, 0x7f00);
+                if (g.has(GEN_VEL_RANGE) && (vr & 0xff) > ((vr >> 8) & 0xff)) {
                     ++stat_vel_empty;
                     continue;
                 }
@@ -2209,8 +2209,8 @@ int main(int argc, char** argv) {
                 // Модулятор velocity->срез: зона инструмента и зона
                 // пресета складываются, как и генераторы-смещения. Так же и
                 // модуляторы velocity->глубина огибающей фильтра.
-                const int32_t vr_all   = g.get(GEN_VEL_RANGE, 0x7F00);
-                const int typical_vel  = g.has(GEN_VEL_RANGE) ? layer_typical_velocity(vr_all & 0xFF, (vr_all >> 8) & 0xFF) : layer_typical_velocity(0, 127);
+                const int32_t vr_all   = g.get(GEN_VEL_RANGE, 0x7f00);
+                const int typical_vel  = g.has(GEN_VEL_RANGE) ? layer_typical_velocity(vr_all & 0xff, (vr_all >> 8) & 0xff) : layer_typical_velocity(0, 127);
                 const int32_t menv_mod = vel_mod_cents(iz.vel_to_menv, typical_vel) + vel_mod_cents(pz.vel_to_menv, typical_vel);
                 if (menv_mod != 0) ++stat_menv_vel;
                 const Profile prof = profile_of(g, iz.vel_to_fc_cents + pz.vel_to_fc_cents, menv_mod);
@@ -2359,7 +2359,7 @@ int main(int argc, char** argv) {
             for (auto& ib : kv.second) {
                 // Потолок - пятнадцать бит поля, а не 255: на 255 молча терялись верхние
                 // полосы velocity целых пресетов (bank_format.h, BankPreset).
-                if (ib.zones.empty() || layer_count >= 0x7FFF) continue;
+                if (ib.zones.empty() || layer_count >= 0x7fff) continue;
                 std::sort(ib.zones.begin(), ib.zones.end(), [](const ZoneOut& a, const ZoneOut& b) { return a.key_lo < b.key_lo; });
 
                 // --- Прореживание зон, строго вниз ---
@@ -2590,7 +2590,7 @@ int main(int argc, char** argv) {
         if (layer_count) {
             BankPreset& slot           = presets[pre.bank * kProgramCount + pre.program];
             slot.first_layer           = first_layer;
-            slot.layer_count_and_flags = static_cast<uint16_t>(layer_count & 0x7FFFu);
+            slot.layer_count_and_flags = static_cast<uint16_t>(layer_count & 0x7fffu);
         }
         if (layer_count > stat_max_layers) stat_max_layers = static_cast<uint32_t>(layer_count);
     }
@@ -2875,7 +2875,7 @@ int main(int argc, char** argv) {
             uint16_t cp_page     = soundsinth::memory::kPageChainEnd;
             soundsinth::memory::psram_reset_track(store);
             // Блок трека держит весь чип; паттернов нет - отдать его сэмплам.
-            (void)soundsinth::memory::psram_freeze_pattern_zone(store);
+            (void)soundsinth::memory::psram_freeze_track_data(store);
             const uint16_t first = bank_make_resident(rb, dec_table.get(), static_cast<uint16_t>(i), store, &cp_page);
             if (first == soundsinth::memory::kPageChainEnd) {
                 ++bad;

@@ -49,27 +49,16 @@ SampleCacheEntry* sample_cache_alloc_slot(SampleCacheCatalog& catalog, uint16_t 
     return nullptr;
 }
 
-void sample_cache_free_slot(SampleCacheCatalog& /*catalog*/, SampleCacheEntry* entry) {
+void sample_cache_free_slot(SampleCacheEntry* entry) {
     // Барьер после снятия ключа: освобождение страниц не переставится до него.
     entry->sample_index.store(kSampleCacheFreeSlot, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
 }
 
-void sample_cache_evict(SampleCacheCatalog& catalog, PsramStore& psram, SampleCacheEntry* entry) {
-    const uint16_t first_page = entry->first_page;
-    const bool shared_chain   = sample_cache_chain_shared(catalog, entry);
-    sample_cache_free_slot(catalog, entry);
-    if (!shared_chain && first_page != kPageChainEnd) psram_free_chain(psram, first_page);
-}
+namespace {
 
-uint32_t sample_cache_used_count(const SampleCacheCatalog& catalog) {
-    uint32_t n = 0;
-    for (const auto& e : catalog.entries) {
-        if (sample_cache_slot_index(e) != kSampleCacheFreeSlot) ++n;
-    }
-    return n;
-}
-
+// Делит ли цепочку страниц другой слот. У .mid записи одного прогона PCM
+// (ослабление, панорама, строй) живут на одной цепочке; общую освобождать нельзя.
 bool sample_cache_chain_shared(const SampleCacheCatalog& catalog, const SampleCacheEntry* entry) {
     if (entry == nullptr || entry->first_page == kPageChainEnd) return false;
     const uint32_t end = catalog.used_end.load(std::memory_order_acquire);
@@ -80,6 +69,23 @@ bool sample_cache_chain_shared(const SampleCacheCatalog& catalog, const SampleCa
         if (e.first_page == entry->first_page) return true;
     }
     return false;
+}
+
+} // namespace
+
+void sample_cache_evict(SampleCacheCatalog& catalog, PsramStore& psram, SampleCacheEntry* entry) {
+    const uint16_t first_page = entry->first_page;
+    const bool shared_chain   = sample_cache_chain_shared(catalog, entry);
+    sample_cache_free_slot(entry);
+    if (!shared_chain && first_page != kPageChainEnd) psram_free_chain(psram, first_page);
+}
+
+uint32_t sample_cache_used_count(const SampleCacheCatalog& catalog) {
+    uint32_t n = 0;
+    for (const auto& e : catalog.entries) {
+        if (sample_cache_slot_index(e) != kSampleCacheFreeSlot) ++n;
+    }
+    return n;
 }
 
 } // namespace soundsinth::memory

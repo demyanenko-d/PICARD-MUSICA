@@ -67,7 +67,7 @@ bool volume_refresh(uint8_t drive) {
     if (drive >= FF_VOLUMES || s_fs[drive] == nullptr) return false;
     FATFS* const m = s_fs[drive];
     if (m->wflag == 0) m->winsect = static_cast<LBA_t>(0) - 1u;
-    m->free_clst = 0xFFFFFFFFu;
+    m->free_clst = 0xffffffffu;
     return true;
 }
 

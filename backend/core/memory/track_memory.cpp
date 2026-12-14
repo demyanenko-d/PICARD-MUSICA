@@ -29,7 +29,7 @@ void track_memory_poison(TrackMemory& mem) {
     psram_poison_track(mem.psram);
 }
 
-bool track_hot_code(TrackMemory& mem, platform::HotCode which) {
+bool track_memory_hot_code(TrackMemory& mem, platform::HotCode which) {
     if (!arena_hold_top(mem.resident, kHotWindowBytes)) return false;
     platform::hot_code_load(which);
     return true;

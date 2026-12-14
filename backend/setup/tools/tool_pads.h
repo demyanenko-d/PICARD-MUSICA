@@ -53,26 +53,12 @@ public:
     bool dirty() const;
     void render(ui::ToolScreen& scr, const PadLive* live, uint32_t n) const;
 
-    // Строки профиля: код строки - орган, kRowGroup + группа, kRowSpeed,
-    // kRowBack, kRowBlank или действие с профилем (kRowSave, kRowLoad,
-    // kRowPreset). Строка группы - и шапка колонок. Ячейка - орган, с
-    // kRowShift - его слой модификатора.
-    static constexpr uint8_t kRowShift  = 0x80;
-    static constexpr uint8_t kRowGroup  = 0xf0;
-    static constexpr uint8_t kRowSave   = 0xf8;
-    static constexpr uint8_t kRowLoad   = 0xf9;
-    static constexpr uint8_t kRowPreset = 0xfa;
-    static constexpr uint8_t kRowBlank  = 0xfd;
-    static constexpr uint8_t kRowBack   = 0xfe;
-    static constexpr uint8_t kRowSpeed  = 0xff;
-    static constexpr uint32_t kMaxRows  = 7 + 8 + devices::hid::kPadControls;
-
 private:
     enum class View : uint8_t { Menu, Controls, Combos };
     enum class Wait : uint8_t { None, Dialog, Button }; // диалог события, кнопка геймпада
 
     // Поля диалога сверху вниз.
-    enum Field : uint8_t { FieldType, FieldEvent, FieldKey1, FieldKey2, FieldModifier, FieldApply, FieldCancel, kFields };
+    enum Field : uint8_t { FieldType, FieldEvent, FieldKey1, FieldKey2, FieldModifier, FieldApply, FieldCancel, FieldCount };
     struct Dialog {
         uint8_t code; // строка, с которой открыт
         uint8_t type;
@@ -100,17 +86,25 @@ private:
     uint8_t col_                            = 0; // колонка профиля: 1 - с модификатором
     uint8_t top_                            = 0; // первая показанная строка
     Dialog dlg_                             = {};
-    devices::hid::PadControls last_pressed_ = 0; // нажатые не в покое
-    devices::hid::PadControls resting_      = 0; // нажатые при появлении геймпада
-    uint8_t held_                           = 0; // орган-кандидат + 1, 0 - нет
-    uint8_t flash_                          = 0; // опросов подсветки назначенной строки
+    devices::hid::PadControls last_pressed_ = 0;  // нажатые не в покое
+    devices::hid::PadControls resting_      = 0;  // нажатые при появлении геймпада
+    int8_t held_                            = -1; // орган-кандидат, -1 - нет
+    uint8_t flash_                          = 0;  // опросов подсветки назначенной строки
     uint8_t flash_row_                      = 0;
     uint16_t last_vid_                      = 0;
     uint16_t last_pid_                      = 0;
     uint32_t last_crc_                      = 0;
 
-    int find(const PadLive& p) const;
-    uint8_t own(const PadLive& p);
+    int entry_shown(const PadLive& p) const;
+    // Откуда показывается настройка геймпада: своя запись, иначе пресет
+    // вида; все nullptr - умолчание.
+    struct Src {
+        const devices::hid::PadProfile* profile; // kPadProfiles штук
+        const devices::hid::PadSystem* system;
+        const devices::hid::PadModifier* modifier;
+    };
+    Src src(const PadLive& p) const;
+    uint8_t entry_for_edit(const PadLive& p);
     const devices::hid::PadProfile& shown(const PadLive& p) const;
     devices::hid::PadSystem shown_system(const PadLive& p) const;
     uint8_t shown_modifier(const PadLive& p) const;
@@ -124,17 +118,26 @@ private:
     void go_to(const uint8_t* r, uint32_t n, uint8_t code);
     void scroll_to_row(uint32_t n);
     void flash(uint8_t row);
-    bool capture(const PadLive& p, uint8_t control);
+    bool capture_menu_button(const PadLive& p, uint8_t control);
+    bool capture_combo(const PadLive& p, uint8_t control);
+    bool pad_switched(const PadLive& p);
+    int debounced_control(devices::hid::PadControls now);
     bool field_shown(const PadLive& p, uint8_t f) const;
     bool field_selectable(const PadLive& p, uint8_t f) const;
     uint8_t dialog_target() const;
+    // Клавиша поля KEY 1 или KEY 2 окна события.
+    uint8_t& key_slot() { return dlg_.t[dlg_.field == FieldKey2 ? 1 : 0]; }
     bool apply(const PadLive& p);
     bool menu_key(const PadLive& p, uint8_t k, uint32_t n);
     bool controls_key(const PadLive& p, uint8_t k);
     bool dialog_key(const PadLive& p, uint8_t k);
     bool combos_key(const PadLive& p, uint8_t k);
     void render_menu(ui::ToolScreen& scr, const PadLive& p, uint32_t n) const;
+    // Колонка ячейки под курсором: 1 - с модификатором (если он назначен).
+    uint8_t shift_column(uint8_t mod) const { return col_ != 0 && mod != 0 ? 1u : 0u; }
     void render_controls(ui::ToolScreen& scr, const PadLive& p) const;
+    void render_control_row(ui::ToolScreen& scr, const PadLive& p, uint32_t line, uint32_t i, uint8_t code, uint8_t sys, uint8_t mod) const;
+    void render_controls_hint(ui::ToolScreen& scr, uint8_t at, uint8_t mod) const;
     void render_dialog(ui::ToolScreen& scr, const PadLive& p) const;
     void render_combos(ui::ToolScreen& scr, const PadLive& p) const;
     void render_saved(ui::ToolScreen& scr, const char* idle) const;

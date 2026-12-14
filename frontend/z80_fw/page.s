@@ -22,6 +22,8 @@
         .globl  fat_page_enter
         .globl  fat_page_leave
 
+        .include "fw_ports.inc"
+
         .area   _DATA
 
 _fat_page_work::   .ds  1       ; отрезки файла
@@ -38,17 +40,18 @@ fat_page_enter::
         ld      a, (_fat_port_shadow)
         ld      (fat_page_saved), a
         ld      a, c
+        ;; переходим к _fat_page_set ниже
 
 ;; Включить страницу A в окно 0xC000. Портит A, BC и флаги.
 _fat_page_set::
-        and     #0x07
+        and     #P7FFD_PAGE_MASK
         ld      c, a
         ld      a, (_fat_port_shadow)
-        and     #0xF8
+        and     #0xFF - P7FFD_PAGE_MASK
         or      c
 fat_page_out:
         ld      (_fat_port_shadow), a
-        ld      bc, #0x7FFD
+        ld      bc, #PORT_7FFD
         out     (c), a
         ret
 
@@ -72,6 +75,7 @@ _fat_page_check::
         cp      (hl)
         jr      z, fat_page_fail
         ld      a, (hl)
+        ;; переходим к fat_page_bad ниже
 
 ;; A не портит.
 fat_page_bad:

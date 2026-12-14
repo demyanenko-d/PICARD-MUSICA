@@ -6,6 +6,8 @@
 // Оба обслуживаются циклом Core1 и только им: у карты обмен по SPI
 // блокирующий, у флешки виток стека крутится там же.
 
+#include "devices/hal/media.h"
+
 #include <atomic>
 #include <cinttypes>
 
@@ -14,7 +16,6 @@
 #include "platform/hot_path.h"
 #include "platform/log.h"
 
-#include "devices/hal/media.h"
 #include "devices/sd/card_protocol.h"
 
 #include "usb/usb_msc.h"

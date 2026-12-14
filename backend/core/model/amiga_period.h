@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <iterator>
 
+#include "util/saturate.h"
+
 namespace soundsinth::model {
 
 // 3 октавы, C-1..B-3 в терминах Amiga (совпадает с libxmp побайтово). Индекс 0..35 - нота 36+index в общей шкале
@@ -50,9 +52,7 @@ uint16_t amiga_snap_period(uint16_t period, bool nearest);
 inline uint16_t clamp_amiga_period(int32_t period, bool amiga_limits) {
     const int32_t low  = amiga_limits ? kAmigaPeriodMin : 1;
     const int32_t high = amiga_limits ? kAmigaPeriodMax : 0xffff;
-    if (period < low) return static_cast<uint16_t>(low);
-    if (period > high) return static_cast<uint16_t>(high);
-    return static_cast<uint16_t>(period);
+    return static_cast<uint16_t>(util::clamp_i32(period, low, high));
 }
 
 } // namespace soundsinth::model

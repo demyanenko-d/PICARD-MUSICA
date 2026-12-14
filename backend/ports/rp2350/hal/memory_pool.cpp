@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: MIT
+// Без кучи: арена - статический пул из скрипта компоновщика. Размер пула и
+// окна сменного кода расходится с ядром (kResidentMetadataBytes,
+// kHotWindowBytes) - panic в resident_storage_acquire на первом старте.
+//
+// PSRAM на МК - фиксированный адрес QMI XIP; QMI настраивает psram_init()
+// при старте (Core0, до multicore_launch_core1), после записи флеша его
+// восстанавливает config_flash; здесь только отдаётся указатель.
+
+#include "platform/memory.h"
+
 #include <cstdint>
 #include <cstring>
 
 #include "hardware/sync.h" // __dsb, __isb
 #include "pico.h"          // panic()
 
-#include "hardware/xip_cache.h"
-
-#include "platform/memory.h"
 #include "platform/psram_tune.h"
 
 #include "core/memory/track_memory.h" // kResidentMetadataBytes, kArenaBaseAlign
 
 #include "psram/psram_driver.h"
 #include "psram/psram_pins.h"
-
-// Без кучи: арена - статический пул, переполнение - ошибка линковки, а не
-// паника pico_malloc в работе.
-//
-// PSRAM на МК - фиксированный адрес QMI XIP; QMI настраивает psram_init()
-// при старте (Core0, до multicore_launch_core1), после записи флеша его
-// восстанавливает config_flash; здесь только отдаётся указатель.
 
 // Пул арены, окно сменного кода в его верхе и образы кода, загружаемого в
 // окно, во флеше: символы компоновщика.
@@ -56,14 +56,21 @@ uint8_t* resident_storage_acquire(size_t bytes) {
 }
 
 void hot_code_load(HotCode which) {
-    const uint8_t* from = __load_start_hot_opm;
-    const uint8_t* to   = __load_stop_hot_opm;
-    if (which == HotCode::Z80) {
-        from = __load_start_hot_z80;
-        to   = __load_stop_hot_z80;
-    } else if (which == HotCode::M68k) {
-        from = __load_start_hot_m68k;
-        to   = __load_stop_hot_m68k;
+    const uint8_t* from = nullptr;
+    const uint8_t* to   = nullptr;
+    switch (which) {
+        case HotCode::Z80:
+            from = __load_start_hot_z80;
+            to   = __load_stop_hot_z80;
+            break;
+        case HotCode::Opm:
+            from = __load_start_hot_opm;
+            to   = __load_stop_hot_opm;
+            break;
+        case HotCode::M68k:
+            from = __load_start_hot_m68k;
+            to   = __load_stop_hot_m68k;
+            break;
     }
     std::memcpy(__hot_window_start__, from, static_cast<size_t>(to - from));
 }
@@ -98,7 +105,7 @@ uint8_t* __not_in_flash_func(psram_write_alias)(uint8_t* p, size_t bytes) {
     }
     __dsb();
     __isb();
-    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(p) + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE));
+    return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(p) + rp2350::psram::kXipNocacheOffset);
 }
 
 PsramTiming psram_timing() {
@@ -112,15 +119,14 @@ void psram_timing_set(PsramTiming t) {
 }
 
 PsramTestWindow psram_test_window() {
-    return {reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase), reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase + (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)),
+    return {reinterpret_cast<uint8_t*>(rp2350::psram::kXipBase), reinterpret_cast<uint8_t*>(rp2350::psram::kXipNocacheBase),
             static_cast<uint32_t>(rp2350::psram::kSizeBytes)};
 }
 
 // Кэш общий, в нём и код флеша: в конфигураторе звука нет, лишние промахи
 // не слышны.
 void psram_test_sync() {
-    __dsb();
-    xip_cache_clean_all();
+    rp2350::psram::psram_flush();
     __dsb();
     __isb();
 }

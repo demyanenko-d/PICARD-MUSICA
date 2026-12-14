@@ -4,6 +4,8 @@
 // Переходник: сам сеанс про PIO, DMA и мост GS не знает, а они про сеанс -
 // только через колбэки протокола.
 
+#include "machine/hal/host_link.h"
+
 #include "hardware/irq.h"
 #include "hardware/structs/timer.h"
 #include "hardware/sync.h"
@@ -14,10 +16,8 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
-#include "machine/hal/host_link.h"
-
-#include "bus.h"
-#include "divmmc.h"
+#include "hostlink/bus.h"
+#include "hostlink/divmmc.h"
 #include "hostlink/hostlink.h"
 #include "hw_config.h"
 
@@ -47,7 +47,7 @@ void machine::hal::idle_wait_init() {
     const auto alarm = static_cast<uint>(s_sleep_alarm);
     const uint irq   = hardware_alarm_get_irq_num(alarm);
     irq_set_exclusive_handler(irq, sleep_alarm_isr);
-    irq_set_priority(irq, rp2350::hostlink::IRQ_PRIO_RELAXED);
+    irq_set_priority(irq, rp2350::hostlink::kIrqPrioRelaxed);
     hw_set_bits(&timer_hw->inte, 1u << alarm);
     irq_set_enabled(irq, true);
 }

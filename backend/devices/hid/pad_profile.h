@@ -39,13 +39,14 @@ static_assert(kPadControls <= 64, "a control set fits one word");
 // Kempston.
 inline constexpr uint8_t kTargetNone       = 0;
 inline constexpr uint8_t kTargetJoyFirst   = 0x01;
+inline constexpr uint8_t kJoyTargets       = 8; // разрядов Kempston
 inline constexpr uint8_t kTargetKeyFirst   = 0x10;
 inline constexpr uint8_t kTargetKeyLast    = kTargetKeyFirst + kKeyboardRows * kKeyboardKeysPerRow - 1;
 inline constexpr uint8_t kTargetMouseFirst = 0x40;
 
 // Цели мыши; номера лежат во флеше.
-enum class PadMouse : uint8_t { Up, Down, Left, Right, ButtonL, ButtonR, ButtonM, WheelUp, WheelDown };
-inline constexpr uint8_t kPadMouseTargets = 9;
+enum class PadMouse : uint8_t { Up, Down, Left, Right, ButtonL, ButtonR, ButtonM, WheelUp, WheelDown, Count };
+inline constexpr uint8_t kPadMouseTargets = static_cast<uint8_t>(PadMouse::Count);
 inline constexpr uint8_t kTargetMouseLast = kTargetMouseFirst + kPadMouseTargets - 1;
 
 constexpr uint8_t target_joy(uint8_t bit) {
@@ -152,8 +153,8 @@ static_assert(sizeof(PadEntry) == 8 + kPadProfiles * sizeof(PadProfile), "the en
 
 // Системная кнопка геймпада, одна на три профиля: сама ничего не нажимает,
 // а с органом даёт действие. Номера действий лежат во флеше.
-enum class PadAction : uint8_t { Profile1, Profile2, Profile3, Nmi, Reset, FullReset, Configurator };
-inline constexpr uint8_t kPadActions = 7;
+enum class PadAction : uint8_t { Profile1, Profile2, Profile3, Nmi, Reset, FullReset, Configurator, Count };
+inline constexpr uint8_t kPadActions = static_cast<uint8_t>(PadAction::Count);
 struct PadSystem {
     uint8_t button;             // орган + 1, 0 - нет
     uint8_t combo[kPadActions]; // орган + 1 при зажатой системной, 0 - нет

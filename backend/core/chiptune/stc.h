@@ -10,8 +10,10 @@
 // kImageMax байт и открываются по нему.
 
 #include <cstdint>
+#include <new>
+#include <type_traits>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -26,7 +28,7 @@ public:
     static constexpr uint32_t kImageMax = 2877 + 32 * 3 * (64 * 4 + 1);
     static_assert(kImageMax >= 2877 + 0x1800, "the ST3 image must fit too");
 
-    enum class Variant : uint8_t { Stc, St1, St3 };
+    enum class Variant : uint8_t { Stc, St1, St3, Count };
 
     // Заголовок и раскладка областей по проверкам ZXTune.
     static bool sniff(const uint8_t* data, uint32_t size);
@@ -40,19 +42,29 @@ public:
     bool open_st1(const uint8_t* data, uint32_t size, uint8_t* buf);
     bool open_st3(const uint8_t* data, uint32_t size, uint8_t* buf);
     Variant variant() const { return variant_; }
+    // Образ ST1: код kLowNote - нота -1.
+    bool low_note() const { return variant_ == Variant::St1; }
+    // Образ (ST1, ST3): сэмпл и орнамент обязаны найтись в таблице.
+    bool strict() const { return variant_ != Variant::Stc; }
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Название из поля идентификатора; пустая строка - поля нет или там имя программы.
-    void title(char* out, uint32_t cap) const;
+    void text(bool author, char* out, uint32_t cap) const;
+    // ST3 - 3.0, STC и ST1 - 1.0.
+    uint16_t version() const { return bcd_version(variant_ == Variant::St3 ? 3 : 1, 0); }
 
 private:
+    void reset() { new (this) Stc(); }
+
+    // Огибающая канала: нет, включена командой этой строки, держится дальше.
+    enum Env : uint8_t { Off, ThisLine, Held };
     struct Chan {
         int32_t note       = 0;
         int32_t countdown  = -1; // строк сэмпла до петли или конца; -1 - молчит
         uint32_t position  = 0;
         const uint8_t* smp = nullptr; // 99 байт записи сэмпла, nullptr - пустой
         const uint8_t* orn = nullptr; // 33 байта записи орнамента
-        uint32_t env       = 0;       // 1 - огибающая в этой строке, 2 - дальше
+        Env env            = Off;
     };
     // Разобранные строки паттерна: номер строки (пропуск доходит до 255
     // строк, номер - до 318) и начало ячейки канала в файле, 0 - ячейки нет.
@@ -73,21 +85,19 @@ private:
         bool env_last  = false; // огибающая позже своего выключения
     };
 
-    bool scan(const uint8_t* entry, Rows& rows, uint32_t* used_samples, uint32_t* used_orns, bool* sounds);
+    bool scan(const uint8_t* entry, Rows& rows, ScanUse* use);
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) const;
     bool table(uint32_t base, uint32_t bytes, uint32_t count, uint32_t used, bool patterns, const uint8_t** out);
     bool load(const uint8_t* data, uint32_t size);
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell);
-    void next(const Chan& c, int32_t& countdown, uint32_t& position) const;
+    void next(Chan& c) const;
 
     const uint8_t* data_        = nullptr;
     uint32_t size_              = 0;
     uint32_t end_               = 0; // конец задействованных данных
     uint32_t positions_         = 0;
     Variant variant_            = Variant::Stc;
-    bool low_note_              = false;   // образ ST1: код kLowNote - нота -1
-    bool strict_                = false;   // образ: сэмпл и орнамент обязаны найтись в таблице
     const uint8_t* title_       = nullptr; // поле названия, у ST1 нет
     uint32_t title_len_         = 0;
     uint32_t pos_off_           = 0;
@@ -98,12 +108,14 @@ private:
     uint32_t pos_      = 0;
     uint32_t line_     = 0;
     uint32_t row_      = 0; // следующая разобранная строка
-    uint32_t quirk_    = 0;
+    uint32_t tick_     = 0;
     uint32_t loops_    = 0;
-    uint32_t env_type_ = 0, env_tone_ = 0;
+    uint32_t env_type_ = 0;
+    uint32_t env_tone_ = 0;
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;
 };
+static_assert(std::is_trivially_destructible_v<Stc>, "reset() constructs over the object without destroying it");
 
 } // namespace soundsinth::chiptune

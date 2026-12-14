@@ -23,14 +23,14 @@
 // Слоты 0..channel_count-1 - каналы, за ними фоновые голоса NNA. Звучит не
 // больше SOUNDSINTH_MAX_VOICES, каналы первыми. 32 слота - около 10 КБ
 // статики; голос - 257 нс на плате, 64 голоса - загрузка 70-76%.
-#define SOUNDSINTH_MAX_SLOTS    96u // записей состояния: 64 канала и фоновые голоса NNA
 #define SOUNDSINTH_MAX_CHANNELS 64u // каналов паттерна
 #define SOUNDSINTH_MAX_VOICES   80u // физических голосов одновременно
 
 // Слотов под фоновые голоса NNA (IT и .mid); звучат в пределах
-// SOUNDSINTH_MAX_VOICES. SOUNDSINTH_MAX_SLOTS не меньше суммы с
-// SOUNDSINTH_MAX_CHANNELS - проверяет движок.
+// SOUNDSINTH_MAX_VOICES.
 #define SOUNDSINTH_MAX_NNA_VOICES 32u
+// Записей состояния: каналы и за ними фоновые голоса NNA (96).
+#define SOUNDSINTH_MAX_SLOTS (SOUNDSINTH_MAX_CHANNELS + SOUNDSINTH_MAX_NNA_VOICES)
 
 // Антиклик: за сколько выходных отсчётов громкость голоса доходит до
 // нового значения; без него ступенька на границе тика щёлкает на каждой
@@ -59,15 +59,6 @@
 #endif
 
 // --- Сброс голосов при перегрузке ---
-
-// Сброс лишних голосов при перегрузке процессора. Если рендер не успевает,
-// DMA повторяет прошлый буфер и заикается вся музыка - на filt_ace-light.it
-// до 30 с за трек. Уронить несколько тихих голосов заметно меньше.
-// Читает только звуковая цепочка платы; на ПК сброс выключен ради
-// воспроизводимого выхода.
-#ifndef SOUNDSINTH_VOICE_CULL_ON_OVERLOAD
-#define SOUNDSINTH_VOICE_CULL_ON_OVERLOAD 1
-#endif
 
 // Пороги с гистерезисом, в процентах загрузки рендера. 95: при 100% кольцо
 // и два заряженных канала DMA дают 17-23 мс нагнать, при 90 голоса режутся
@@ -126,16 +117,13 @@
 #ifndef SOUNDSINTH_VOICE_COST_DECODE_NS
 #define SOUNDSINTH_VOICE_COST_DECODE_NS 281u
 #endif
-// Raw8/Raw16: один прыжок, от step не зависит.
-#ifndef SOUNDSINTH_VOICE_COST_JUMP_NS
-#define SOUNDSINTH_VOICE_COST_JUMP_NS 281u
-#endif
 #ifndef SOUNDSINTH_VOICE_COST_FILTER_NS
 #define SOUNDSINTH_VOICE_COST_FILTER_NS 156u
 #endif
 
 // --- Вывод звука: пул буферов ---
 #define SOUNDSINTH_AUDIO_BUFFER_FRAMES 256u // размер одного буфера, стерео-фреймов
+
 // --- Только .mid ---
 
 // На сколько выше основного тона держать срез фильтра у .mid, в единицах

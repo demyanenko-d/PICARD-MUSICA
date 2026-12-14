@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/vgm/vgm_pcm.h"
 
+#include "util/le_bytes.h"
+
 namespace soundsinth::vgm {
 
 namespace {
@@ -30,13 +32,13 @@ uint8_t masked_read(void* ctx, uint32_t addr) {
 
 } // namespace
 
-Oki::Oki(const Unit& u, const Blocks& b) : Unit(u), rom{b, kOkiRom, u.spec.second} {
+Okim6295Unit::Okim6295Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kOkiRom, u.spec.second} {
     // Разряд 31 частоты - вывод 7; он же разряд 31 в ChipSpec::clock не
     // доходит, поэтому - через ym.
     chip.init(spec.clock | (spec.ym ? 0x80000000u : 0u), &oki_read, &rom);
 }
 
-void Oki::run(int32_t* l, int32_t* r, uint32_t n) {
+void Okim6295Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         int32_t v[1];
         lerp.take(chip.rate(), v, [&](int32_t* s) { s[0] = chip.next(); });
@@ -46,16 +48,16 @@ void Oki::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 // Делитель - разряды 0-1 байта 0x94 заголовка.
-Oki6258::Oki6258(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
+Okim6258Unit::Okim6258Unit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
     chip.init(spec.clock, spec.flags & 3u);
 }
 
-void Oki6258::stream_cmd(uint32_t at, const uint8_t* p) {
+void Okim6258Unit::stream_cmd(uint32_t at, const uint8_t* p) {
     stream_command(stream, blocks, p, 0x17, spec.second, [&] { run_to(*this, at); });
 }
 
 // Поток пишет в чип перед каждым отсчётом выхода, после записей журнала.
-void Oki6258::run(int32_t* l, int32_t* r, uint32_t n) {
+void Okim6258Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         if (stream.s.running) vgm::stream_tick(stream, blocks, [this](uint8_t v) { chip.write(stream.reg, v); });
         int32_t v[2];
@@ -65,7 +67,7 @@ void Oki6258::run(int32_t* l, int32_t* r, uint32_t n) {
     }
 }
 
-K539::K539(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK539Rom, u.spec.second} {
+K054539Unit::K054539Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK539Rom, u.spec.second} {
     chip.init(spec.clock, spec.flags, &masked_read, &rom);
     // Частота ниже 1 МГц в заголовке - это частота отсчётов: вход - в 384 раза
     // выше.
@@ -73,41 +75,41 @@ K539::K539(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK539Rom, u.spec.se
     set_span(*this, 384);
 }
 
-void K539::run(int32_t* l, int32_t* r, uint32_t n) {
+void K054539Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     box2_run(*this, box, [](void* c, int16_t* a, int16_t* b, uint32_t k) { static_cast<K054539*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 
-Namco140::Namco140(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC140Rom, u.spec.second} {
+C140Unit::C140Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC140Rom, u.spec.second} {
     chip.init(spec.clock, spec.flags, &oki_read, &rom);
 }
 
-void Namco140::run(int32_t* l, int32_t* r, uint32_t n) {
+void C140Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     lerp_run(*this, lerp, chip.rate(), chip, l, r, n);
 }
 
-Seta::Seta(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSetaRom, u.spec.second} {
+X1010Unit::X1010Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSetaRom, u.spec.second} {
     chip.init(spec.clock, &oki_read, &rom);
 }
 
-void Seta::run(int32_t* l, int32_t* r, uint32_t n) {
+void X1010Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     lerp_run(*this, lerp, chip.rate(), chip, l, r, n);
 }
 
-Irem::Irem(const Unit& u, const Blocks& b) : Unit(u), rom{b, kGa20Rom, u.spec.second} {
+Ga20Unit::Ga20Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kGa20Rom, u.spec.second} {
     chip.init(&oki_read, &rom);
     set_span(*this, 4);
 }
 
-void Irem::run(int32_t* l, int32_t* r, uint32_t n) {
+void Ga20Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     box1_run(*this, box, [](void* c, int16_t* o, uint32_t k) { static_cast<Ga20*>(c)->generate(o, k); }, &chip, l, r, n);
 }
 
-K260::K260(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK260Rom, u.spec.second} {
+K053260Unit::K053260Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK260Rom, u.spec.second} {
     chip.init(spec.clock, &oki_read, &rom_size, &rom);
     set_span(*this, 32);
 }
 
-void K260::run(int32_t* l, int32_t* r, uint32_t n) {
+void K053260Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     box2_run(*this, box, [](void* c, int16_t* a, int16_t* b, uint32_t k) { static_cast<K053260*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 
@@ -131,14 +133,12 @@ struct RicohIds<Rf5c164> {
     static constexpr uint8_t kMem = 0xc2, kBlock = 0xc1, kBank = 0x02;
 };
 
-uint32_t le24(const uint8_t* p) {
-    return static_cast<uint32_t>(p[0] | (p[1] << 8) | (p[2] << 16));
-}
+using util::le24;
 
 } // namespace
 
 template <class Core>
-void Ricoh<Core>::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
+void Rf5cUnit<Core>::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
     run_to(*this, at);
     attach();
     if (cmd == RicohIds<Core>::kMem) {
@@ -149,10 +149,10 @@ void Ricoh<Core>::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t 
 }
 
 template <class Core>
-void Ricoh<Core>::data_cmd(uint32_t at, const uint8_t* p, uint32_t len) {
+void Rf5cUnit<Core>::data_cmd(uint32_t at, const uint8_t* p, uint32_t len) {
     RamSource next{};
     uint32_t start = 0, size = 0;
-    if (p[0] == 0x67) {
+    if (p[0] == fmt::kCmdDataBlock) {
         if (p[2] != RicohIds<Core>::kBlock) return;
         next.ptr = p + 9;
         start    = le16(p + 7);
@@ -174,12 +174,12 @@ void Ricoh<Core>::data_cmd(uint32_t at, const uint8_t* p, uint32_t len) {
 }
 
 template <class Core>
-void Ricoh<Core>::run(int32_t* l, int32_t* r, uint32_t n) {
+void Rf5cUnit<Core>::run(int32_t* l, int32_t* r, uint32_t n) {
     lerp_run(*this, lerp, chip.rate(), chip, l, r, n);
 }
 
-template struct Ricoh<Rf5c68>;
-template struct Ricoh<Rf5c164>;
+template struct Rf5cUnit<Rf5c68>;
+template struct Rf5cUnit<Rf5c164>;
 
 SegaPcmUnit::SegaPcmUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSpcmRom, u.spec.second} {
     rom.fill    = 0x80;
@@ -187,7 +187,7 @@ SegaPcmUnit::SegaPcmUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSpcm
     chip.init(spec.flags, &oki_read, &rom_size, &rom);
 }
 
-void SegaPcmUnit::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t d) {
+void SegaPcmUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) {
     run_to(*this, at);
     chip.write((static_cast<uint32_t>(b & 0x7fu) << 8) | a, d);
 }
@@ -196,26 +196,26 @@ void SegaPcmUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     lerp_run(*this, lerp, spec.clock / 128u, chip, l, r, n);
 }
 
-Namco352::Namco352(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC352Rom, u.spec.second} {
+C352Unit::C352Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC352Rom, u.spec.second} {
     chip.init(spec.ym, &masked_read, &rom);
     set_span(*this, spec.flags != 0 ? spec.flags * 4u : 288u);
 }
 
-void Namco352::long_cmd(uint32_t at, const uint8_t* p) {
+void C352Unit::long_cmd(uint32_t at, const uint8_t* p) {
     run_to(*this, at);
     chip.write((static_cast<uint32_t>(p[1] & 0x7fu) << 8) | p[2], static_cast<uint16_t>((p[3] << 8) | p[4]));
 }
 
-void Namco352::run(int32_t* l, int32_t* r, uint32_t n) {
+void C352Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     wide2_run(*this, box, [](void* c, int32_t* a, int32_t* b, uint32_t k) { static_cast<C352*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 
-SegaMulti::SegaMulti(const Unit& u, const Blocks& b) : Unit(u), rom{b, kMultiRom, u.spec.second} {
+MultiPcmUnit::MultiPcmUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kMultiRom, u.spec.second} {
     chip.init(spec.clock, &oki_read, &masked_read, &rom);
     set_span(*this, 180);
 }
 
-void SegaMulti::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
+void MultiPcmUnit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
     run_to(*this, at);
     if (cmd == 0xc3) {
         chip.bank(a & 0x7fu, static_cast<uint16_t>(b | (d << 8)));
@@ -224,21 +224,21 @@ void SegaMulti::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d)
     }
 }
 
-void SegaMulti::run(int32_t* l, int32_t* r, uint32_t n) {
+void MultiPcmUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     wide2_run(*this, box, [](void* c, int32_t* a, int32_t* b, uint32_t k) { static_cast<MultiPcm*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 
-Pcmd8::Pcmd8(const Unit& u, const Blocks& b) : Unit(u), rom{b, kYmzRom, u.spec.second} {
+Ymz280bUnit::Ymz280bUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kYmzRom, u.spec.second} {
     chip.init(spec.clock, &oki_read, &rom);
     set_span(*this, 192);
 }
 
-void Pcmd8::write(uint32_t at, uint8_t, uint8_t a, uint8_t b, uint8_t) {
+void Ymz280bUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     run_to(*this, at);
     chip.write(a, b);
 }
 
-void Pcmd8::run(int32_t* l, int32_t* r, uint32_t n) {
+void Ymz280bUnit::run(int32_t* l, int32_t* r, uint32_t n) {
     wide2_run(*this, box, [](void* c, int32_t* a, int32_t* b, uint32_t k) { static_cast<Ymz280b*>(c)->generate(a, b, k); }, &chip, l, r, n);
 }
 

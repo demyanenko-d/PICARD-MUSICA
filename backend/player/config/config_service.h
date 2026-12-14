@@ -24,7 +24,6 @@
 #include "core/memory/track_memory.h"
 
 #include "player/config/config.h"
-
 #include "player/config/config_page.h"
 
 namespace player::config {
@@ -66,11 +65,11 @@ void settings_set(const Settings& s);
 
 // Геймпады для записи блока: правленая конфигуратором копия
 // (kPadStoreBytes), без неё - из нынешнего блока флеша; bytes - длина.
-const uint8_t* pads_to_save(uint32_t* bytes);
+const uint8_t* pads_to_save(uint32_t& bytes_out);
 void pads_edit_set(const uint8_t* pads);
 // Геймпады из флеша, nullptr - нет; bytes - длина записи: kPadStoreBytes,
 // kPadSystemBytes или kPadEntriesBytes.
-const uint8_t* pads_stored(uint32_t* bytes = nullptr);
+const uint8_t* pads_stored(uint32_t* bytes_out = nullptr);
 
 // Поднять настройки. Возвращает то, что случилось, - для одной строки в
 // журнал; сама ничего не печатает.

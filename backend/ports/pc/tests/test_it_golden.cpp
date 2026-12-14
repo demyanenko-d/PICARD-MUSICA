@@ -35,8 +35,8 @@ struct FoundBlock {
     uint32_t block_data_offset = 0; // после 2-байтного префикса длины
     uint16_t compressed_size   = 0;
     uint32_t sample_count      = 0; // сколько сэмплов в этом (первом) блоке
-    bool is16bit               = false;
-    bool is215                 = false;
+    bool is_16bit              = false;
+    bool is_215                = false;
 };
 
 // Минимальный самостоятельный разбор IT-заголовка, только чтобы найти
@@ -66,8 +66,8 @@ bool find_first_compressed_sample(const char* path, FoundBlock& out, bool want_1
         const bool is_compressed = (flags & 0x08) != 0;
         if (!is_compressed) continue;
 
-        const bool is16bit = (flags & 0x02) != 0;
-        if (is16bit != want_16bit) continue;
+        const bool is_16bit = (flags & 0x02) != 0;
+        if (is_16bit != want_16bit) continue;
         const uint32_t length_samples = read_u32le(&file[ptr + 48]);
         const uint32_t sample_pointer = read_u32le(&file[ptr + 72]);
         if (length_samples == 0 || sample_pointer + 2 > file.size()) continue;
@@ -76,13 +76,13 @@ bool find_first_compressed_sample(const char* path, FoundBlock& out, bool want_1
         const uint32_t block_data_offset = sample_pointer + 2;
         if (compressed_size == 0 || block_data_offset + compressed_size > file.size()) continue;
 
-        const uint32_t block_capacity = is16bit ? 16384u : 32768u;
-        out.is215                     = (file[ptr + 46] & 0x04) != 0; // бит 2 cvt сэмпла, как у загрузчика; до move
+        const uint32_t block_capacity = is_16bit ? 16384u : 32768u;
+        out.is_215                    = (file[ptr + 46] & 0x04) != 0; // бит 2 cvt сэмпла, как у загрузчика; до move
         out.file                      = std::move(file);
         out.block_data_offset         = block_data_offset;
         out.compressed_size           = compressed_size;
         out.sample_count              = (length_samples < block_capacity) ? length_samples : block_capacity;
-        out.is16bit                   = is16bit;
+        out.is_16bit                  = is_16bit;
         return true;
     }
     return false;
@@ -103,8 +103,8 @@ void run_one_bit_depth(bool want_16bit) {
     bool found = false;
     for (const char* path : kCandidates) {
         if (find_first_compressed_sample(path, block, want_16bit)) {
-            std::printf("  using %s (%s, %u samples in the first block, is215=%d)\n", path, block.is16bit ? "16 bit" : "8 bit", block.sample_count,
-                        block.is215 ? 1 : 0);
+            std::printf("  using %s (%s, %u samples in the first block, is215=%d)\n", path, block.is_16bit ? "16 bit" : "8 bit", block.sample_count,
+                        block.is_215 ? 1 : 0);
             found = true;
             break;
         }
@@ -116,16 +116,16 @@ void run_one_bit_depth(bool want_16bit) {
 
     const uint8_t* bitstream = block.file.data() + block.block_data_offset;
 
-    if (block.is16bit) {
+    if (block.is_16bit) {
         std::vector<int16_t> ours(block.sample_count);
         soundsinth::tracker::it::DecompressState state{};
-        state.is16bit      = true;
-        state.is215        = block.is215;
+        state.is_16bit     = true;
+        state.is_215       = block.is_215;
         const uint32_t got = soundsinth::tracker::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
         CHECK_EQ(got, block.sample_count);
 
         std::vector<int16_t> theirs(block.sample_count);
-        const int rc = libxmp_itsex::decompress16(bitstream, block.compressed_size, theirs.data(), static_cast<int>(block.sample_count), block.is215 ? 1 : 0);
+        const int rc = libxmp_itsex::decompress16(bitstream, block.compressed_size, theirs.data(), static_cast<int>(block.sample_count), block.is_215 ? 1 : 0);
         CHECK_EQ(rc, 0);
 
         for (uint32_t i = 0; i < block.sample_count; ++i) {
@@ -134,12 +134,12 @@ void run_one_bit_depth(bool want_16bit) {
     } else {
         std::vector<int16_t> ours(block.sample_count);
         soundsinth::tracker::it::DecompressState state{};
-        state.is215        = block.is215;
+        state.is_215       = block.is_215;
         const uint32_t got = soundsinth::tracker::it::decompress_step(state, bitstream, block.compressed_size, block.sample_count, ours.data());
         CHECK_EQ(got, block.sample_count);
 
         std::vector<int8_t> theirs(block.sample_count);
-        const int rc = libxmp_itsex::decompress8(bitstream, block.compressed_size, theirs.data(), static_cast<int>(block.sample_count), block.is215 ? 1 : 0);
+        const int rc = libxmp_itsex::decompress8(bitstream, block.compressed_size, theirs.data(), static_cast<int>(block.sample_count), block.is_215 ? 1 : 0);
         CHECK_EQ(rc, 0);
 
         for (uint32_t i = 0; i < block.sample_count; ++i) {
@@ -173,7 +173,7 @@ void check_all_blocks(const char* path, bool found[2][2], uint32_t& blocks, uint
         const uint8_t flags = file[ptr + 18];
         if ((flags & 0x08) == 0) continue; // не сжат
         const bool is16         = (flags & 0x02) != 0;
-        const bool is215        = (file[ptr + 46] & 0x04) != 0;
+        const bool is_215       = (file[ptr + 46] & 0x04) != 0;
         uint32_t left           = read_u32le(&file[ptr + 48]);
         uint32_t pos            = read_u32le(&file[ptr + 72]);
         const uint32_t capacity = is16 ? 16384u : 32768u;
@@ -186,22 +186,22 @@ void check_all_blocks(const char* path, bool found[2][2], uint32_t& blocks, uint
             std::vector<int16_t> theirs(n);
             int rc;
             if (is16) {
-                rc = libxmp_itsex::decompress16(bits, size, theirs.data(), static_cast<int>(n), is215 ? 1 : 0);
+                rc = libxmp_itsex::decompress16(bits, size, theirs.data(), static_cast<int>(n), is_215 ? 1 : 0);
             } else {
                 std::vector<int8_t> t8(n);
-                rc = libxmp_itsex::decompress8(bits, size, t8.data(), static_cast<int>(n), is215 ? 1 : 0);
+                rc = libxmp_itsex::decompress8(bits, size, t8.data(), static_cast<int>(n), is_215 ? 1 : 0);
                 for (uint32_t k = 0; k < n; ++k)
                     theirs[k] = t8[k];
             }
             if (rc == 0) {
-                found[is16][is215] = true;
+                found[is16][is_215] = true;
                 ++blocks;
                 for (uint32_t chunk : {n, 1u, 7u, soundsinth::tracker::it::kStepSamples}) {
                     std::vector<int16_t> ours(n);
                     soundsinth::tracker::it::DecompressState state{};
-                    state.is16bit = is16;
-                    state.is215   = is215;
-                    uint32_t done = 0;
+                    state.is_16bit = is16;
+                    state.is_215   = is_215;
+                    uint32_t done  = 0;
                     while (done < n) {
                         const uint32_t want       = n - done < chunk ? n - done : chunk;
                         const uint32_t pos_before = state.byte_pos;
@@ -289,7 +289,7 @@ void test_loader_matches_libxmp() {
             const uint8_t flags = file[ptr + 18];
             if ((flags & 0x08) == 0 || (flags & 0x04) != 0) continue; // не сжат или стерео
             const bool is16                               = (flags & 0x02) != 0;
-            const bool is215                              = (file[ptr + 46] & 0x04) != 0;
+            const bool is_215                             = (file[ptr + 46] & 0x04) != 0;
             const uint32_t length                         = read_u32le(&file[ptr + 48]);
             const soundsinth::model::SampleDescriptor& sd = song.samples[i];
             if (sd.resident_encoding == soundsinth::model::ResidentEncoding::Dpcm8 || sd.length_samples != length) {
@@ -307,10 +307,10 @@ void test_loader_matches_libxmp() {
                 const uint32_t n = left < capacity ? left : capacity;
                 std::vector<int16_t> block(n);
                 if (is16) {
-                    libxmp_itsex::decompress16(file.data() + pos, size, block.data(), static_cast<int>(n), is215 ? 1 : 0);
+                    libxmp_itsex::decompress16(file.data() + pos, size, block.data(), static_cast<int>(n), is_215 ? 1 : 0);
                 } else {
                     std::vector<int8_t> b8(n);
-                    libxmp_itsex::decompress8(file.data() + pos, size, b8.data(), static_cast<int>(n), is215 ? 1 : 0);
+                    libxmp_itsex::decompress8(file.data() + pos, size, b8.data(), static_cast<int>(n), is_215 ? 1 : 0);
                     for (uint32_t k = 0; k < n; ++k)
                         block[k] = b8[k];
                 }

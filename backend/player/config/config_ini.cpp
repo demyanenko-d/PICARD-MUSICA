@@ -368,7 +368,7 @@ uint32_t ini_render(const Settings& s, char* out, uint32_t cap) {
         put("=", out, cap, len);
         put_value(k, s.*(k.field), out, cap, len);
         put("\n", out, cap, len);
-        if (k.field == &Settings::joy_8bit) put_joy_keys(s, kDefaults, out, cap, len);
+        if (k.field == kJoyKeysAfterField) put_joy_keys(s, kDefaults, out, cap, len);
     }
     put_texts(s, out, cap, len);
 

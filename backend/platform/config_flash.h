@@ -34,10 +34,10 @@ inline constexpr uint32_t kRomAreas       = static_cast<uint32_t>(RomArea::Count
 inline constexpr uint32_t kRomSectorBytes = 4096;
 // Длины по порядку RomArea: ПЗУ DivMMC, два своих ПЗУ Пентагона, ударные
 // YM2608.
-inline constexpr uint32_t kRomAreaBytes[kRomAreas] = {8192, 65536, 65536, 8192};
 inline constexpr uint32_t kRomSlots                = 2;
 inline constexpr uint32_t kRomSlotBytes            = 65536;
-inline constexpr uint32_t rom_area_bytes(RomArea a) {
+inline constexpr uint32_t kRomAreaBytes[kRomAreas] = {8192, kRomSlotBytes, kRomSlotBytes, 8192};
+constexpr uint32_t rom_area_bytes(RomArea a) {
     return kRomAreaBytes[static_cast<uint32_t>(a)];
 }
 // Область на чтение по месту; nullptr - платформа не умеет.

@@ -57,21 +57,7 @@ void SOUNDSINTH_HOT_PATH(read_row_and_scan)(const Song& song, memory::PsramStore
     const Pattern& pat = song.patterns[ps.pattern_idx];
     PatternCell cells[soundsinth::model::kMaxPatternChannels];
 
-    if (song.row_fetch != nullptr) {
-        // Строку делает источник (у .mid - конвертер из файла): в зоне
-        // паттернов её нет вовсе.
-        for (uint8_t ch = 0; ch < pat.channel_count; ++ch) {
-            cells[ch] = PatternCell{};
-        }
-        song.row_fetch(song.row_fetch_user, ps.pattern_idx, ps.row, cells, pat.channel_count);
-    } else if (pat.psram_offset != Pattern::kInvalidOffset && pat.channel_count > 0) {
-        codec::PatternReader reader(memory::psram_pattern_ptr(psram, pat.psram_offset), pat.row_count, pat.channel_count);
-        reader.read_row(ps.row, cells);
-    } else {
-        for (uint8_t ch = 0; ch < pat.channel_count; ++ch) {
-            cells[ch] = PatternCell{};
-        }
-    }
+    codec::read_song_row(song, psram, ps.pattern_idx, ps.row, pat.channel_count, cells);
 
     if (on_new_row) on_new_row(user, cells, pat.channel_count);
 
@@ -186,6 +172,7 @@ bool SOUNDSINTH_HOT_PATH(advance_row_or_pattern)(const Song& song, PlayState& ps
 // строки 0: на тике с новой строкой - после её чтения (Txx с тика 0), у MOD -
 // до (со второго тика).
 void SOUNDSINTH_HOT_PATH(compute_tick_samples)(PlayState& ps) {
+    // Тик - 2.5 / tempo секунды (правило ProTracker): rate * 5 / (tempo * 2).
     const uint32_t denom = static_cast<uint32_t>(ps.tempo) * 2u;
     ps.last_tick_samples = (kSampleRateHz * 5u + denom / 2u) / denom; // к ближайшему
 }

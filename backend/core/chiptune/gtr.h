@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -25,19 +25,20 @@ public:
     bool open(const uint8_t* data, uint32_t size);
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
-    void title(char* out, uint32_t cap) const;
-    uint32_t version() const { return data_ != nullptr ? data_[4] & 15u : 0u; }
+    void text(bool author, char* out, uint32_t cap) const;
+    // Версия в BCD: 1.x, x - младшая тетрада байта 4.
+    uint16_t version() const { return bcd_version(1, data_ != nullptr ? data_[4] & 0x0fu : 0u); }
 
 private:
     struct Chan {
-        bool enabled     = false;
-        bool envelope    = false;
-        int32_t note     = 0;
-        uint32_t sample  = 0;
-        uint32_t pos_smp = 0;
-        uint32_t orn     = 0;
-        uint32_t pos_orn = 0;
-        uint32_t volume  = 0; // ослабление 0..14
+        bool enabled         = false;
+        bool envelope        = false;
+        int32_t note         = 0;
+        uint32_t sample      = 0;
+        uint32_t pos_smp     = 0;
+        uint32_t orn         = 0;
+        uint32_t pos_orn     = 0;
+        uint32_t attenuation = 0; // 0..14
     };
     struct Rows {
         uint32_t size = 0;
@@ -53,8 +54,12 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns, bool* notes, uint32_t* end) const;
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
+    Object sample(uint32_t off, uint32_t& end) const;
+    Object orn(uint32_t off, uint32_t& end) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
+    // Байт данных; аргумент за концом данных - ноль.
+    uint8_t byte(uint32_t at) const { return at < size_ ? data_[at] : 0u; }
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell);
     void synth(Chan& c, uint32_t index, uint32_t& noise);
@@ -70,7 +75,7 @@ private:
 
     uint32_t pos_   = 0;
     uint32_t line_  = 0;
-    uint32_t quirk_ = 0;
+    uint32_t tick_  = 0;
     uint32_t loops_ = 0;
     Rows rows_;
     Chan ch_[3];

@@ -14,6 +14,7 @@
         .globl  nav_exit_ei
 
         .include "obj/nav_page.inc"
+        .include "../z80_fw/fw_ports.inc"
 
 PAGE    .equ    0x2000
 SCREEN  .equ    0x4000
@@ -89,14 +90,14 @@ copy_wait:
 ;; Регистры снимаются со страницы как со стека; IY - последним, до него он
 ;; держит путь выхода: с EI или с DI.
 _nav_run::
-        ld      a, (REGS + 26)
+        ld      a, (REGS + NP_RUN_REG_BORDER)
         out     (0xFE), a
-        ld      a, (REGS + 27)
-        ld      bc, #0x7FFD
+        ld      a, (REGS + NP_RUN_REG_PORT)
+        ld      bc, #PORT_7FFD
         out     (c), a
-        ld      a, (REGS + 22)
+        ld      a, (REGS + NP_RUN_REG_I)
         ld      i, a
-        ld      a, (REGS + 24)
+        ld      a, (REGS + NP_RUN_REG_IM)
         im      0
         or      a
         jr      z, run_im
@@ -106,12 +107,12 @@ _nav_run::
         im      2
 run_im:
         ld      iy, #run_di
-        ld      a, (REGS + 25)
+        ld      a, (REGS + NP_RUN_REG_IFF)
         or      a
         jr      z, run_iff
         ld      iy, #run_ei
 run_iff:
-        ld      a, (REGS + 23)
+        ld      a, (REGS + NP_RUN_REG_R)
         ld      r, a
         ld      sp, #REGS
         pop     af
@@ -128,17 +129,17 @@ run_iff:
         jp      (iy)
 run_ei:
         pop     iy
-        ld      sp, (REGS + 20)
+        ld      sp, (REGS + NP_RUN_REG_SP)
         jp      nav_exit_ei
 run_di:
         pop     iy
-        ld      sp, (REGS + 20)
+        ld      sp, (REGS + NP_RUN_REG_SP)
         di
         jp      nav_exit
 
 ;; void nav_out_7ffd(u8 v)
 _nav_out_7ffd::
-        ld      bc, #0x7FFD
+        ld      bc, #PORT_7FFD
         out     (c), a
         ret
 

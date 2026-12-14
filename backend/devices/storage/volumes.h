@@ -16,7 +16,7 @@ namespace devices::storage {
 
 inline constexpr uint8_t kVolumeCard  = 0;
 inline constexpr uint8_t kVolumeUsb   = 1;
-inline constexpr uint8_t kVolumeCount = 2;
+inline constexpr uint8_t kVolumeCount = hal::kMediumCount; // том на носитель
 static_assert(kVolumeCount <= FF_VOLUMES, "a FatFs volume per medium");
 
 // Том drive: уже есть - true сразу; иначе зарегистрировать с fs и
@@ -28,7 +28,8 @@ void volume_detach(uint8_t drive);
 // Том смонтирован кем-то: снимать его может только тот, кто монтировал.
 bool volume_mounted(uint8_t drive);
 
-// Путь тома: "0:" или "1:".
+// Путь тома: "0:" или "1:", kVolumePrefixBytes знаков.
+inline constexpr uint32_t kVolumePrefixBytes = 2;
 inline const char* volume_prefix(uint8_t drive) {
     return drive == kVolumeCard ? "0:" : "1:";
 }

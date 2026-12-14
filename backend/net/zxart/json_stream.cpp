@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "util/hex.h"
+
 namespace net::zxart {
 namespace {
 
@@ -44,10 +46,8 @@ void JsonStream::feed(const uint8_t* p, uint32_t n) {
     for (uint32_t i = 0; i < n && state_ != State::Failed; ++i) {
         // Знак, закрывший число или прервавший знак UTF-8, разбирается ещё
         // раз в новом состоянии.
-        do {
-            again_ = false;
-            step(static_cast<char>(p[i]));
-        } while (again_);
+        while (step(static_cast<char>(p[i]))) {
+        }
     }
 }
 
@@ -84,7 +84,7 @@ void JsonStream::open(bool array) {
     array_[depth_]  = array;
     key_[depth_][0] = '\0';
     ++depth_;
-    handler_->open(handler_->ctx, depth_, array);
+    handler_->open(depth_, array);
     state_ = array ? State::ValueOrEnd : State::KeyOrEnd;
 }
 
@@ -93,7 +93,7 @@ void JsonStream::close(bool array) {
         state_ = State::Failed;
         return;
     }
-    handler_->close(handler_->ctx, depth_, array);
+    handler_->close(depth_, array);
     --depth_;
     state_ = depth_ == 0u ? State::Done : State::After;
 }
@@ -108,7 +108,7 @@ const char* JsonStream::value_key() const {
 // Значение готово: обработчику, дальше запятая или конец контейнера.
 void JsonStream::finish_value(bool quoted) {
     text_[len_] = '\0';
-    handler_->value(handler_->ctx, depth_, value_key(), text_, quoted);
+    handler_->value(depth_, value_key(), text_, quoted);
     state_ = depth_ == 0u ? State::Done : State::After;
 }
 
@@ -144,20 +144,27 @@ void JsonStream::step_skip(char c) {
     }
 }
 
-// Знак внутри строки: сборка UTF-8, конец строки, начало escape.
-void JsonStream::step_string(char c) {
+void JsonStream::begin_string(bool key) {
+    len_    = 0;
+    code_n_ = 0;
+    is_key_ = key;
+    state_  = State::String;
+}
+
+// Знак внутри строки: сборка UTF-8, конец строки, начало escape. true -
+// знак разобрать ещё раз (оборвал знак UTF-8).
+bool JsonStream::step_string(char c) {
     const auto u = static_cast<uint8_t>(c);
     if (code_n_ != 0u) {
         // Продолжение знака UTF-8; оборванный знак - '_'.
         if ((u & 0xc0u) != 0x80u) {
             put('_');
             code_n_ = 0;
-            again_  = true;
-            return;
+            return true;
         }
         code_ = (code_ << 6) | (u & 0x3fu);
         if (--code_n_ == 0u) put_code(code_);
-        return;
+        return false;
     }
     if (c == '\\') {
         state_ = State::Escape;
@@ -177,28 +184,25 @@ void JsonStream::step_string(char c) {
     } else {
         put('_');
     }
+    return false;
 }
 
-void JsonStream::step(char c) {
+bool JsonStream::step(char c) {
     switch (state_) {
         case State::ValueOrEnd:
-            if (space(c)) return;
+            if (space(c)) return false;
             if (c == ']') {
                 close(true);
-                return;
+                return false;
             }
             state_ = State::Value;
-            again_ = true;
-            return;
+            return true;
         case State::Value:
-            if (space(c)) return;
+            if (space(c)) return false;
             if (c == '{' || c == '[') {
                 open(c == '[');
             } else if (c == '"') {
-                len_    = 0;
-                code_n_ = 0;
-                is_key_ = false;
-                state_  = State::String;
+                begin_string(false);
             } else if (c == '-' || (c >= '0' && c <= '9') || c == 't' || c == 'f' || c == 'n') {
                 len_ = 0;
                 put(c);
@@ -206,27 +210,24 @@ void JsonStream::step(char c) {
             } else {
                 state_ = State::Failed;
             }
-            return;
+            return false;
         case State::KeyOrEnd:
         case State::Key:
-            if (space(c)) return;
+            if (space(c)) return false;
             if (c == '}' && state_ == State::KeyOrEnd) {
                 close(false);
             } else if (c == '"') {
-                len_    = 0;
-                code_n_ = 0;
-                is_key_ = true;
-                state_  = State::String;
+                begin_string(true);
             } else {
                 state_ = State::Failed;
             }
-            return;
+            return false;
         case State::Colon:
-            if (space(c)) return;
+            if (space(c)) return false;
             state_ = c == ':' ? State::Value : State::Failed;
-            return;
+            return false;
         case State::After:
-            if (space(c)) return;
+            if (space(c)) return false;
             if (c == ',') {
                 state_ = array_[depth_ - 1u] ? State::Value : State::Key;
             } else if (c == '}' || c == ']') {
@@ -234,10 +235,9 @@ void JsonStream::step(char c) {
             } else {
                 state_ = State::Failed;
             }
-            return;
+            return false;
         case State::String:
-            step_string(c);
-            return;
+            return step_string(c);
         case State::Escape:
             state_ = State::String;
             switch (c) {
@@ -247,52 +247,46 @@ void JsonStream::step(char c) {
                 case 'r':
                 case 't':
                     put(' ');
-                    return;
+                    return false;
                 case 'u':
                     code_   = 0;
                     code_n_ = 4;
                     state_  = State::Hex;
-                    return;
+                    return false;
                 default:
                     put(c);
-                    return;
+                    return false;
             }
         case State::Hex: {
-            uint32_t v = 0;
-            if (c >= '0' && c <= '9') {
-                v = static_cast<uint32_t>(c - '0');
-            } else if (c >= 'a' && c <= 'f') {
-                v = static_cast<uint32_t>(c - 'a' + 10);
-            } else if (c >= 'A' && c <= 'F') {
-                v = static_cast<uint32_t>(c - 'A' + 10);
-            } else {
+            const int v = util::hex_value(static_cast<char>(c));
+            if (v < 0) {
                 state_ = State::Failed;
-                return;
+                return false;
             }
-            code_ = code_ * 16u + v;
-            if (--code_n_ != 0u) return;
+            code_ = code_ * 16u + static_cast<uint32_t>(v);
+            if (--code_n_ != 0u) return false;
             // Вторая половина суррогатной пары знака не добавляет.
             if (code_ < 0xdc00u || code_ > 0xdfffu) put_code(code_);
             state_ = State::String;
-            return;
+            return false;
         }
         case State::Literal:
             if (c == ',' || c == '}' || c == ']' || space(c)) {
                 finish_value(false);
-                again_ = state_ == State::After;
-                return;
+                return state_ == State::After;
             }
             put(c);
-            return;
+            return false;
         case State::Skip:
             step_skip(c);
-            return;
+            return false;
         case State::Done:
             if (!space(c)) state_ = State::Failed;
-            return;
+            return false;
         case State::Failed:
-            return;
+            return false;
     }
+    return false;
 }
 
 } // namespace net::zxart

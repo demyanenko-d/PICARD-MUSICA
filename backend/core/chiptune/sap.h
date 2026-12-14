@@ -17,15 +17,10 @@
 
 #include <cstdint>
 
+#include "core/chiptune/cmd_sink.h"
 #include "core/cpu/m6502.h"
 
 namespace soundsinth::chiptune {
-
-// Команда журнала VGM: отсчёт 44100 Гц от начала периода, байты команды.
-struct SapSink {
-    void* self;
-    void (*write)(void* self, uint32_t sample, const uint8_t* bytes, uint32_t n);
-};
 
 class Sap {
 public:
@@ -33,6 +28,7 @@ public:
     static constexpr uint32_t kLineCycles  = 114;
     static constexpr uint32_t kDefaultSecs = 180; // без TIME
     static constexpr uint32_t kTextBytes   = 72;
+    static constexpr uint32_t kMaxSongs    = 32;
 
     static bool sniff(const uint8_t* d, uint32_t size);
     // mem - kMemBytes байт; song < 0 - DEFSONG. false - не SAP, тип не
@@ -40,7 +36,7 @@ public:
     bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1);
     // Период PLAYER: записи POKEY в sink; начальное состояние регистров -
     // в первом периоде.
-    void frame(const SapSink& sink);
+    void frame(const CmdSink& sink);
     // Отсчётов 44100 Гц в следующем периоде (дробь копится).
     uint32_t period_samples() const;
 
@@ -70,24 +66,34 @@ private:
     uint64_t now() const { return base_ + cpu_.t; }
 
     cpu::M6502 cpu_;
-    const SapSink* sink_   = nullptr;
-    uint8_t* mem_          = nullptr;
-    uint64_t base_         = 0; // тактов машины до начала периода
-    uint64_t periods_done_ = 0;
-    uint32_t period_       = 0; // тактов в периоде
-    uint32_t fastplay_     = 312;
-    uint32_t periods_      = 0;
-    uint32_t song_ = 0, songs_ = 1, defsong_ = 0;
-    uint32_t time_ms_[32] = {};
-    bool loop_flags_[32]  = {};
-    uint16_t init_ = 0, music_ = 0, player_ = 0;
-    char type_   = 'B';
-    bool stereo_ = false, ntsc_ = false, loop_ = false;
-    bool have_init_ = false, have_player_ = false, have_music_ = false;
-    bool primed_           = false; // начальные регистры отданы
-    uint32_t random_       = 0x1FFFF;
-    uint8_t regs_[2][16]   = {};
-    char name_[kTextBytes] = {}, author_[kTextBytes] = {}, date_[kTextBytes] = {};
+    const CmdSink* sink_         = nullptr;
+    uint8_t* mem_                = nullptr;
+    uint64_t base_               = 0; // тактов машины до начала периода
+    uint64_t periods_done_       = 0;
+    uint32_t period_             = 0; // тактов в периоде
+    uint32_t fastplay_           = 312;
+    uint32_t periods_            = 0;
+    uint32_t song_               = 0;
+    uint32_t songs_              = 1;
+    uint32_t defsong_            = 0;
+    uint32_t time_ms_[kMaxSongs] = {};
+    bool loop_flags_[kMaxSongs]  = {};
+    uint16_t init_               = 0;
+    uint16_t music_              = 0;
+    uint16_t player_             = 0;
+    char type_                   = 'B';
+    bool stereo_                 = false;
+    bool ntsc_                   = false;
+    bool loop_                   = false;
+    bool have_init_              = false;
+    bool have_player_            = false;
+    bool have_music_             = false;
+    bool primed_                 = false; // начальные регистры отданы
+    uint32_t random_             = 0x1ffff;
+    uint8_t regs_[2][16]         = {};
+    char name_[kTextBytes]       = {};
+    char author_[kTextBytes]     = {};
+    char date_[kTextBytes]       = {};
 };
 
 } // namespace soundsinth::chiptune

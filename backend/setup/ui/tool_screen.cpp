@@ -2,8 +2,11 @@
 #include "setup/ui/tool_screen.h"
 
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+
+#include "setup/ui/term_draw.h"
 
 namespace setup::ui {
 
@@ -57,28 +60,29 @@ void ToolScreen::title(const char* s) {
     std::snprintf(a_->title, sizeof(a_->title), "%s", s);
 }
 
+void scroll_mark(char* row, uint32_t w, bool more) {
+    std::memset(row, ' ', w);
+    if (more) std::memset(row + (w - 3u) / 2u, '-', 3);
+}
+
 void ToolScreen::put(uint32_t line, const char* s, uint8_t attr) {
     if (line >= kToolLines) return;
     char* row = a_->text[line];
     std::memset(row, ' ', kToolCols);
     for (uint32_t n = 0; s != nullptr && s[n] != 0 && n < kToolTextCols; ++n) {
-        const auto c = static_cast<uint8_t>(s[n]);
-        row[1u + n]  = ascii_or_q(c);
+        const auto c         = static_cast<uint8_t>(s[n]);
+        row[kToolIndent + n] = ascii_or_q(c);
     }
     a_->attr[line] = attr;
 }
 
-void ToolScreen::vputf(uint32_t line, uint8_t attr, const char* fmt, va_list ap) {
-    char buf[kToolCols + 1];
-    std::vsnprintf(buf, sizeof(buf), fmt, ap);
-    put(line, buf, attr);
-}
-
 void ToolScreen::putf(uint32_t line, uint8_t attr, const char* fmt, ...) {
+    char buf[kToolCols + 1];
     va_list ap;
     va_start(ap, fmt);
-    vputf(line, attr, fmt, ap);
+    std::vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+    put(line, buf, attr);
 }
 
 void ToolScreen::row(uint32_t line, uint8_t attr, const char* label, const char* fmt, ...) {
@@ -97,13 +101,7 @@ void ToolScreen::hint(const char* text, uint8_t attr) {
         while (*s == ' ') {
             ++s;
         }
-        uint32_t len = 0, cut = 0;
-        while (s[len] != 0 && s[len] != '\n' && len < kToolTextCols) {
-            if (s[len] == ' ') cut = len;
-            ++len;
-        }
-        // Слово не влезло: перенос по последнему пробелу.
-        if (len == kToolTextCols && s[len] != 0 && s[len] != '\n' && s[len] != ' ' && cut != 0) len = cut;
+        const uint32_t len = wrap_len(s, kToolTextCols);
         char buf[kToolTextCols + 1];
         std::memcpy(buf, s, len);
         buf[len] = 0;
@@ -128,7 +126,7 @@ void ToolScreen::progress(uint32_t line, uint32_t done, uint32_t total) {
 
 void ToolScreen::cursor(uint32_t line, uint32_t col, uint32_t len) {
     a_->cur_row = static_cast<uint8_t>(line);
-    a_->cur_col = static_cast<uint8_t>(col + 1u);
+    a_->cur_col = static_cast<uint8_t>(col + kToolIndent);
     a_->cur_len = static_cast<uint8_t>(len);
 }
 

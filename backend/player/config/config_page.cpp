@@ -8,8 +8,8 @@
 
 namespace player::config {
 
-// Поле страницы за ключами таблицы - клавиша действия джойстика.
 namespace {
+// Поле страницы за ключами таблицы - клавиша действия джойстика.
 template <class S>
 auto* joy_slot(S& s, uint32_t i) {
     const uint32_t k = i - kKeyCount;
@@ -73,7 +73,7 @@ bool config_choice_allowed(Kind kind, uint8_t value) {
 
 // Вместо SLOT1 и SLOT2 - имя прошитого в область файла: в списке выбора
 // ПЗУ человек ищет файл, а не номер. Недоступный вариант - с причиной.
-const char* config_choice_name(const Settings&, Kind kind, uint32_t n) {
+const char* config_choice_name(Kind kind, uint32_t n) {
     const NameTable t = names_of(kind);
     if (t.items != nullptr && n < t.count && !config_choice_allowed(kind, t.items[n].value)) return "DIVMMC: NO ROM";
     // В файле TRDOS_EXT, в меню - словами.
@@ -108,7 +108,7 @@ uint64_t settings_active_mask(const Settings& s) {
     // Привязки - клавиатуры: без неё их не нажать. Кнопки 2..4 - только у
     // восьмиразрядного Kempston.
     for (uint32_t k = 0; k < kJoyKeyFields; ++k) {
-        const bool wide_only = k / kJoyKeysPerAction >= 5u;
+        const bool wide_only = k / kJoyKeysPerAction >= kJoyFirstWideAction;
         const bool on        = keyboard_enabled(s) && (!wide_only || s.joy_8bit != 0);
         if (!on) mask &= ~(uint64_t{1} << (kKeyCount + k));
     }

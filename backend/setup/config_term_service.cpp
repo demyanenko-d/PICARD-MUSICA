@@ -18,7 +18,12 @@ struct TermMem {
     TermGrid grid;
     uint32_t drawn;     // stamp() выложенного кадра
     uint8_t rom_starts; // счётчик стартов ПЗУ, при котором выложен кадр
+
+    // Следующий кадр - целиком: отметка выложенного заведомо не совпадёт.
+    void force_redraw() { drawn = ui.stamp() - 1u; }
 };
+
+static_assert(sizeof(TermMem) <= kTermMemBytes, "the menu fits its block");
 
 // Блок до config_term_begin - сырой, после - меню.
 TermMem* s_mem = nullptr;
@@ -32,10 +37,6 @@ const ConfigUiHost kHost{
 
 } // namespace
 
-uint32_t config_term_mem_bytes() {
-    return sizeof(TermMem);
-}
-
 void config_term_reserve(void* mem) {
     s_mem = static_cast<TermMem*>(mem);
 }
@@ -47,7 +48,7 @@ bool config_term_begin(uint8_t* page) {
     s_mem = new (s_mem) TermMem();
     s_on  = true;
     s_mem->ui.start(player::config::settings(), kHost, reinterpret_cast<ToolArea*>(page + kToolOffset));
-    s_mem->drawn      = s_mem->ui.stamp() - 1u;
+    s_mem->force_redraw();
     s_mem->rom_starts = page[kTermStartsAt];
     return true;
 }
@@ -68,7 +69,7 @@ ConfigUiExit config_term_serve(uint8_t* page) {
     const uint8_t starts = *static_cast<volatile uint8_t*>(page + kTermStartsAt);
     if (starts != s_mem->rom_starts) {
         s_mem->rom_starts = starts;
-        s_mem->drawn      = ui.stamp() - 1u;
+        s_mem->force_redraw();
         term_resend(page);
     }
     // Кадр рисуется, когда экран сменился; не выложен (ПЗУ ещё выводит

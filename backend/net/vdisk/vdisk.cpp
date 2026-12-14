@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "platform/memory.h"
+#include "util/decimal.h"
 #include "util/fnv1a.h"
 #include "util/le_bytes.h"
 
@@ -15,18 +17,30 @@
 namespace net::vdisk {
 namespace {
 
+// Попыток подобрать свободное имя ("ИМЯ (n)", "~n" короткого).
+constexpr uint32_t kRenameMax = 1000;
+
 // Ячейка в таблице. Флаги - в старших разрядах размера.
+constexpr uint32_t kUsedBit  = 1u << 31;
+constexpr uint32_t kDirBit   = 1u << 30;
+constexpr uint32_t kSizeMask = kDirBit - 1u;
+
 struct Slot {
     Key key;
-    uint32_t size_flags;
+    uint32_t size_flags; // kUsedBit, kDirBit и размер файла
     uint16_t parent;
     uint16_t issuer; // листинг, который выдал ячейку
+
+    bool used() const { return (size_flags & kUsedBit) != 0u; }
+    bool is_dir() const { return (size_flags & kDirBit) != 0u; }
+    uint32_t size() const { return size_flags & kSizeMask; }
 };
 static_assert(sizeof(Slot) == kSlotRecordBytes, "slot record size");
 
-constexpr uint32_t kUsedBit   = 1u << 31;
-constexpr uint32_t kDirBit    = 1u << 30;
-constexpr uint32_t kSizeMask  = kDirBit - 1u;
+constexpr Slot make_slot(Key key, bool dir, uint32_t size, uint16_t parent, uint16_t issuer) {
+    return Slot{key, kUsedBit | (dir ? kDirBit : 0u) | size, parent, issuer};
+}
+
 constexpr uint16_t kPermanent = 0xffffu; // выдана навсегда: корень
 constexpr uint16_t kNoSlot    = 0xffffu;
 constexpr uint32_t kMaxDepth  = 32;
@@ -51,6 +65,7 @@ struct DirRec {
     bool loading;
 };
 constexpr uint32_t kDirRecs = 32;
+constexpr uint32_t kNoDir   = kDirRecs; // номер листинга: нет
 
 enum class FileState : uint8_t { Free, Requested, Loading, Done };
 
@@ -65,21 +80,19 @@ struct Stream {
     FileState state;
 };
 
-uint8_t* s_mem              = nullptr;
-platform::WriteAliasFn s_wr = nullptr;
-uint8_t* s_slots_mem        = nullptr;
-uint8_t* s_stamps_mem       = nullptr;
-uint8_t* s_hashes_mem       = nullptr;
-uint8_t* s_dir_mem          = nullptr;
-uint8_t* s_stream_mem       = nullptr;
-uint32_t s_ring_head        = 0; // сплошная позиция конца самого нового листинга
-uint32_t s_dir_seq          = 0;
-uint16_t s_dir_id           = 0;
-uint32_t s_clock            = 0;
-int32_t s_listing           = -1; // листинг, который сейчас принимается
-uint16_t s_want_slot        = kNoSlot;
-WantKind s_want_kind        = WantKind::None;
-uint16_t s_failed_slot      = kNoSlot; // отказ поставщика: одно чтение вернёт Error
+uint8_t* s_mem         = nullptr; // блок vdisk; таблица ячеек - с начала
+uint8_t* s_stamps_mem  = nullptr;
+uint8_t* s_hashes_mem  = nullptr;
+uint8_t* s_dir_mem     = nullptr;
+uint8_t* s_stream_mem  = nullptr;
+uint32_t s_ring_head   = 0; // сплошная позиция конца самого нового листинга
+uint32_t s_dir_seq     = 0;
+uint16_t s_dir_id      = 0;
+uint32_t s_clock       = 0;
+uint32_t s_listing     = kNoDir; // листинг, который сейчас принимается
+uint16_t s_want_slot   = kNoSlot;
+WantKind s_want_kind   = WantKind::None;
+uint16_t s_failed_slot = kNoSlot; // отказ поставщика: одно чтение вернёт Error
 Stats s_stats{};
 
 // Записи - в хвосте блока: читает и пишет только поток диска, через кэш.
@@ -95,7 +108,7 @@ Tables* s_t = nullptr;
 // --- Память ---
 
 void write_bytes(uint8_t* dst, const void* src, uint32_t n) {
-    std::memcpy(s_wr(dst, n), src, n);
+    std::memcpy(platform::psram_write_alias(dst, n), src, n);
 }
 
 void fill_zero(uint8_t* dst, uint32_t n) {
@@ -127,12 +140,12 @@ void wrap_write(uint8_t* ring, uint32_t size, uint32_t pos, const uint8_t* p, ui
 
 Slot get_slot(uint32_t i) {
     Slot s;
-    std::memcpy(&s, s_slots_mem + i * sizeof(Slot), sizeof(Slot));
+    std::memcpy(&s, s_mem + i * sizeof(Slot), sizeof(Slot));
     return s;
 }
 
 void put_slot(uint32_t i, const Slot& s) {
-    write_bytes(s_slots_mem + i * sizeof(Slot), &s, sizeof(Slot));
+    write_bytes(s_mem + i * sizeof(Slot), &s, sizeof(Slot));
 }
 
 uint32_t get_stamp(uint32_t i) {
@@ -232,13 +245,13 @@ void build_fat(uint32_t index, uint8_t* out) {
     constexpr uint32_t kPerSector = kSectorBytes / 4u;
     for (uint32_t j = 0; j < kPerSector; ++j) {
         const uint32_t c = index * kPerSector + j;
-        uint32_t v       = 0x0ffffff7u;
+        uint32_t v       = fat::kFat32Bad;
         if (c == 0u) {
-            v = 0x0ffffff8u;
+            v = fat::kFat32Eoc; // запись 0: носитель 0xF8 в младшем байте
         } else if (c == 1u) {
-            v = 0x0fffffffu;
+            v = fat::kFat32EocMax;
         } else if (c < kClusters + 2u) {
-            v = (c - 2u) % kSlotClusters == kSlotClusters - 1u ? 0x0fffffffu : c + 1u;
+            v = (c - 2u) % kSlotClusters == kSlotClusters - 1u ? fat::kFat32EocMax : c + 1u;
         }
         put_le32(out + j * 4u, v);
     }
@@ -246,11 +259,11 @@ void build_fat(uint32_t index, uint8_t* out) {
 
 // --- Листинги ---
 
-int32_t find_dir(uint32_t slot) {
+uint32_t find_dir(uint32_t slot) {
     for (uint32_t i = 0; i < kDirRecs; ++i) {
-        if (s_t->dirs[i].live && s_t->dirs[i].slot == slot) return static_cast<int32_t>(i);
+        if (s_t->dirs[i].live && s_t->dirs[i].slot == slot) return i;
     }
-    return -1;
+    return kNoDir;
 }
 
 bool issuer_live(uint16_t id) {
@@ -290,7 +303,7 @@ bool slot_reusable(uint32_t i, const Slot& s) {
     if (i == 0u || i == s_want_slot) return false;
     if (issuer_live(s.issuer)) return false;
     if (streamed(i)) return false;
-    return (s.size_flags & kDirBit) == 0u || !on_live_path(i);
+    return !s.is_dir() || !on_live_path(i);
 }
 
 void evict_dir(DirRec& r) {
@@ -300,13 +313,13 @@ void evict_dir(DirRec& r) {
 
 // Самый старый листинг, кроме принимаемого.
 bool evict_oldest_dir() {
-    int32_t oldest = -1;
+    uint32_t oldest = kNoDir;
     for (uint32_t i = 0; i < kDirRecs; ++i) {
         const DirRec& r = s_t->dirs[i];
-        if (!r.live || static_cast<int32_t>(i) == s_listing) continue;
-        if (oldest < 0 || r.seq < s_t->dirs[oldest].seq) oldest = static_cast<int32_t>(i);
+        if (!r.live || i == s_listing) continue;
+        if (oldest == kNoDir || r.seq < s_t->dirs[oldest].seq) oldest = i;
     }
-    if (oldest < 0) return false;
+    if (oldest == kNoDir) return false;
     evict_dir(s_t->dirs[oldest]);
     return true;
 }
@@ -325,7 +338,7 @@ struct Pick {
 
     void offer(uint32_t i, const Slot& s) {
         if (empty) return;
-        if ((s.size_flags & kUsedBit) == 0u) {
+        if (!s.used()) {
             slot  = static_cast<uint16_t>(i);
             empty = true;
             return;
@@ -347,7 +360,7 @@ uint16_t alloc_slot(Key key, uint32_t parent, bool dir, bool& same) {
     for (uint32_t p = 0; p < kProbes; ++p) {
         const uint32_t i = (h - 1u + p) % (kSlots - 1u) + 1u;
         const Slot s     = get_slot(i);
-        if ((s.size_flags & kUsedBit) != 0u && s.key == key && s.parent == parent && ((s.size_flags & kDirBit) != 0u) == dir) {
+        if (s.used() && s.key == key && s.parent == parent && s.is_dir() == dir) {
             same = true;
             return static_cast<uint16_t>(i);
         }
@@ -372,15 +385,25 @@ uint32_t dir_read(const DirRec& d, uint32_t off, uint8_t* out) {
     return n;
 }
 
-// Приписать байты к принимаемому листингу. Листинги, чьё начало кольцо
-// сейчас перезапишет, вытесняются.
-void dir_append(const uint8_t* p, uint32_t n) {
-    DirRec& r            = s_t->dirs[s_listing];
+// Сплошная позиция кольца a раньше b (с переходом через ноль счётчика).
+constexpr bool ring_before(uint32_t a, uint32_t b) {
+    return static_cast<int32_t>(a - b) < 0;
+}
+
+// Листинги, чьё начало кольцо перезапишет следующими n байтами, кроме
+// принимаемого, вытесняются.
+void evict_overwritten(uint32_t n) {
     const uint32_t floor = s_ring_head + n - kDirCacheBytes;
     for (uint32_t i = 0; i < kDirRecs; ++i) {
         DirRec& o = s_t->dirs[i];
-        if (o.live && static_cast<int32_t>(i) != s_listing && static_cast<int32_t>(o.start - floor) < 0) evict_dir(o);
+        if (o.live && i != s_listing && ring_before(o.start, floor)) evict_dir(o);
     }
+}
+
+// Приписать байты к принимаемому листингу.
+void dir_append(const uint8_t* p, uint32_t n) {
+    evict_overwritten(n);
+    DirRec& r = s_t->dirs[s_listing];
     wrap_write(s_dir_mem, kDirCacheBytes, s_ring_head, p, n);
     s_ring_head += n;
     r.bytes     += n;
@@ -392,14 +415,10 @@ void dir_append(const uint8_t* p, uint32_t n) {
 uint32_t number_name(uint16_t* name, uint32_t len, uint32_t number) {
     uint16_t tail[8] = {' ', '('};
     uint32_t t       = 2;
-    char d[4];
-    uint32_t k = 0;
-    do {
-        d[k++]  = static_cast<char>('0' + number % 10u);
-        number /= 10u;
-    } while (number != 0u && k < 3u);
-    while (k > 0u) {
-        tail[t++] = static_cast<uint16_t>(d[--k]);
+    char d[3];
+    const uint32_t k = util::put_dec(d, number, 3);
+    for (uint32_t i = 0; i < k; ++i) {
+        tail[t++] = static_cast<uint16_t>(d[i]);
     }
     tail[t++]          = ')';
     const uint32_t ext = fat_ext_len(name, len);
@@ -426,16 +445,16 @@ uint16_t fat_date(uint16_t year) {
 }
 
 void short_entry(uint8_t* e, const uint8_t sfn[11], uint8_t attr, uint32_t cluster, uint32_t size, uint16_t year) {
-    std::memset(e, 0, 32);
-    std::memcpy(e, sfn, 11);
-    e[11]             = attr;
+    std::memset(e, 0, fat::kDirEntryBytes);
+    std::memcpy(e, sfn, fat::kDirNameBytes);
+    e[fat::kDirAttr]  = attr;
     const uint16_t dt = fat_date(year);
-    put_le16(e + 16, dt);
-    put_le16(e + 18, dt);
-    put_le16(e + 20, cluster >> 16);
-    put_le16(e + 24, dt);
-    put_le16(e + 26, cluster);
-    put_le32(e + 28, size);
+    put_le16(e + fat::kDirCrtDate, dt);
+    put_le16(e + fat::kDirAccDate, dt);
+    put_le16(e + fat::kDirClusterHi, cluster >> 16);
+    put_le16(e + fat::kDirWrtDate, dt);
+    put_le16(e + fat::kDirClusterLo, cluster);
+    put_le32(e + fat::kDirSize, size);
 }
 
 // Короткая запись с именем name, дополненным пробелами до 11 знаков.
@@ -451,28 +470,28 @@ void named_entry(uint8_t* e, const char* name, uint8_t attr, uint32_t cluster) {
 // число байтов.
 uint32_t dir_head(uint32_t slot, uint8_t* out) {
     if (slot == 0u) {
-        named_entry(out, kLabel, 0x08, 0);
-        return 32;
+        named_entry(out, kLabel, fat::kAttrVolume, 0);
+        return fat::kDirEntryBytes;
     }
     const uint32_t parent = get_slot(slot).parent;
-    named_entry(out, ".", 0x10, slot_cluster(slot));
-    named_entry(out + 32, "..", 0x10, parent == 0u ? 0u : slot_cluster(parent));
-    return 64;
+    named_entry(out, ".", fat::kAttrDir, slot_cluster(slot));
+    named_entry(out + fat::kDirEntryBytes, "..", fat::kAttrDir, parent == 0u ? 0u : slot_cluster(parent));
+    return 2u * fat::kDirEntryBytes;
 }
 
 // Записи длинного имени, последняя часть первой.
 uint32_t long_entries(uint8_t* out, const uint16_t* name, uint32_t len, uint8_t sum) {
-    static constexpr uint8_t kPos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
-    const uint32_t parts              = (len + 12u) / 13u;
+    static constexpr uint8_t kPos[fat::kLfnChars] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+    const uint32_t parts                          = (len + fat::kLfnChars - 1u) / fat::kLfnChars;
     for (uint32_t k = 0; k < parts; ++k) {
         const uint32_t part = parts - 1u - k;
-        uint8_t* e          = out + k * 32u;
-        std::memset(e, 0, 32);
-        e[0]  = static_cast<uint8_t>((part + 1u) | (k == 0u ? 0x40u : 0u));
-        e[11] = 0x0f;
-        e[13] = sum;
-        for (uint32_t j = 0; j < 13u; ++j) {
-            const uint32_t i = part * 13u + j;
+        uint8_t* e          = out + k * fat::kDirEntryBytes;
+        std::memset(e, 0, fat::kDirEntryBytes);
+        e[0]                 = static_cast<uint8_t>((part + 1u) | (k == 0u ? fat::kLfnLast : 0u));
+        e[fat::kDirAttr]     = fat::kAttrLongName;
+        e[fat::kLfnChecksum] = sum;
+        for (uint32_t j = 0; j < fat::kLfnChars; ++j) {
+            const uint32_t i = part * fat::kLfnChars + j;
             uint16_t ch      = 0xffffu;
             if (i < len) {
                 ch = name[i];
@@ -482,7 +501,7 @@ uint32_t long_entries(uint8_t* out, const uint16_t* name, uint32_t len, uint8_t 
             put_le16(e + kPos[j], ch);
         }
     }
-    return parts * 32u;
+    return parts * fat::kDirEntryBytes;
 }
 
 // Хэш длинного имени без учёта регистра, как сравнивает FAT.
@@ -494,38 +513,38 @@ uint32_t long_hash(const uint16_t* name, uint32_t len) {
     return h;
 }
 
-// Ключ уже есть в принимаемом листинге; нет - запоминается. Хэш-таблица в
-// памяти диска, ноль - пусто. Длинные и короткие имена - в одной таблице,
-// их ключи разведены младшим разрядом.
-bool hash_taken(uint32_t h) {
+// Занять ключ в принимаемом листинге: true - его не было, теперь записан;
+// false - уже занят. Хэш-таблица в памяти диска, ноль - пусто. Длинные и
+// короткие имена - в одной таблице, их ключи разведены младшим разрядом.
+bool claim_hash(uint32_t h) {
     for (uint32_t i = h % kNameHashes;; i = (i + 1u) % kNameHashes) {
         uint32_t v;
         std::memcpy(&v, s_hashes_mem + i * 4u, 4);
-        if (v == h) return true;
+        if (v == h) return false;
         if (v == 0u) {
             write_bytes(s_hashes_mem + i * 4u, &h, 4);
-            return false;
+            return true;
         }
     }
 }
 
-bool long_taken(const uint16_t* name, uint32_t len) {
-    return hash_taken(long_hash(name, len) | 1u);
+bool claim_long_name(const uint16_t* name, uint32_t len) {
+    return claim_hash(long_hash(name, len) | 1u);
 }
 
-bool sfn_taken(const uint8_t sfn[11]) {
+bool claim_sfn(const uint8_t sfn[11]) {
     const uint32_t h = util::fnv1a(util::kFnvSeed, sfn, 11) & ~1u;
-    return hash_taken(h == 0u ? 2u : h);
+    return claim_hash(h == 0u ? 2u : h);
 }
 
 // Длинное имя записи; повтор в листинге получает номер " (n)".
 uint32_t unique_long_name(const char* utf8, uint16_t* name) {
     uint32_t len = fat_long_name(utf8, name);
-    if (!long_taken(name, len)) return len;
+    if (claim_long_name(name, len)) return len;
     const uint32_t base_len = len;
     uint16_t base[kNameMax];
     std::memcpy(base, name, base_len * sizeof(uint16_t));
-    for (uint32_t n = 2; long_taken(name, len) && n < 1000u; ++n) {
+    for (uint32_t n = 2; !claim_long_name(name, len) && n < kRenameMax; ++n) {
         std::memcpy(name, base, base_len * sizeof(uint16_t));
         len = number_name(name, base_len, n);
     }
@@ -537,12 +556,12 @@ uint32_t unique_long_name(const char* utf8, uint16_t* name) {
 // хвоста, если она точна, иначе ~1..~4, дальше с хэшем длинного имени; тогда
 // в lfn - записи длинного имени. Возвращает их байты.
 uint32_t short_name(const uint16_t* name, uint32_t len, uint8_t sfn[11], uint8_t& case_bits, uint8_t* lfn) {
-    if (fat_exact_sfn(name, len, sfn, case_bits) && !sfn_taken(sfn)) return 0;
+    if (fat_exact_sfn(name, len, sfn, case_bits) && claim_sfn(sfn)) return 0;
     const SfnBasis basis = fat_sfn_basis(name, len);
     const auto hash      = static_cast<uint16_t>(long_hash(name, len) >> 8);
     uint32_t k           = basis.lossy ? 1u : 0u;
     fat_sfn_candidate(basis, k, hash, sfn);
-    while (sfn_taken(sfn) && k < 1000u) {
+    while (!claim_sfn(sfn) && k < kRenameMax) {
         fat_sfn_candidate(basis, ++k, hash, sfn);
     }
     case_bits = 0;
@@ -561,7 +580,7 @@ uint16_t place(const Entry& in, const DirRec& r, uint32_t size) {
         put_stamp(slot, s_clock);
         if (s_failed_slot == slot) s_failed_slot = kNoSlot;
     }
-    put_slot(slot, Slot{in.key, kUsedBit | (in.dir ? kDirBit : 0u) | size, static_cast<uint16_t>(r.slot), r.id});
+    put_slot(slot, make_slot(in.key, in.dir, size, static_cast<uint16_t>(r.slot), r.id));
     return slot;
 }
 
@@ -614,8 +633,8 @@ ReadResult loading_stub(uint32_t slot, uint32_t off, uint8_t* out, const DirRec*
 }
 
 ReadResult read_dir(uint32_t slot, uint32_t off, uint8_t* out, bool placeholder) {
-    const int32_t r = find_dir(slot);
-    if (r >= 0) {
+    const uint32_t r = find_dir(slot);
+    if (r != kNoDir) {
         const DirRec& d = s_t->dirs[r];
         if (d.loading && off + kSectorBytes > d.bytes) return placeholder ? loading_stub(slot, off, out, &d) : pending(WantKind::List, slot);
         dir_read(d, off, out);
@@ -647,12 +666,10 @@ ReadResult read_file(uint32_t slot, uint32_t size, uint32_t off, uint8_t* out) {
 
 } // namespace
 
-bool vdisk_init(uint8_t* mem, uint32_t bytes, platform::WriteAliasFn to_write) {
-    if (mem == nullptr || to_write == nullptr || bytes < kMemoryBytes) return false;
+bool vdisk_init(uint8_t* mem, uint32_t bytes) {
+    if (mem == nullptr || bytes < kMemoryBytes) return false;
     s_mem        = mem;
-    s_wr         = to_write;
-    s_slots_mem  = mem;
-    s_stamps_mem = s_slots_mem + kSlotTableBytes;
+    s_stamps_mem = s_mem + kSlotTableBytes;
     s_hashes_mem = s_stamps_mem + kStampBytes;
     s_dir_mem    = s_hashes_mem + kNameHashBytes;
     s_stream_mem = s_dir_mem + kDirCacheBytes;
@@ -665,14 +682,14 @@ bool vdisk_init(uint8_t* mem, uint32_t bytes, platform::WriteAliasFn to_write) {
     s_dir_seq     = 0;
     s_dir_id      = 0;
     s_clock       = 0;
-    s_listing     = -1;
+    s_listing     = kNoDir;
     s_want_slot   = kNoSlot;
     s_want_kind   = WantKind::None;
     s_failed_slot = kNoSlot;
     s_stats       = Stats{};
     // Таблица пустая целиком: ячейка без флага занятости свободна.
-    fill_zero(s_slots_mem, kSlotTableBytes + kStampBytes);
-    put_slot(0, Slot{kRoot, kUsedBit | kDirBit, 0, kPermanent});
+    fill_zero(s_mem, kSlotTableBytes + kStampBytes);
+    put_slot(0, make_slot(kRoot, true, 0, 0, kPermanent));
     return true;
 }
 
@@ -701,10 +718,10 @@ ReadResult vdisk_read(uint32_t lba, uint8_t* out, bool placeholder) {
     const uint32_t slot = d / kSlotSectors;
     const uint32_t off  = (d % kSlotSectors) * kSectorBytes;
     const Slot s        = get_slot(slot);
-    if ((s.size_flags & kUsedBit) == 0u) return ReadResult::Ready;
+    if (!s.used()) return ReadResult::Ready;
     touch(slot);
-    if ((s.size_flags & kDirBit) != 0u) return read_dir(slot, off, out, placeholder);
-    return read_file(slot, s.size_flags & kSizeMask, off, out);
+    if (s.is_dir()) return read_dir(slot, off, out, placeholder);
+    return read_file(slot, s.size(), off, out);
 }
 
 Want vdisk_want() {
@@ -713,15 +730,15 @@ Want vdisk_want() {
 }
 
 bool vdisk_list_begin(Key dir) {
-    if (s_want_kind != WantKind::List || s_listing >= 0) return false;
+    if (s_want_kind != WantKind::List || s_listing != kNoDir) return false;
     const Slot ws = get_slot(s_want_slot);
-    if (ws.key != dir || (ws.size_flags & kDirBit) == 0u) return false;
-    int32_t free_rec = -1;
-    while (free_rec < 0) {
+    if (ws.key != dir || !ws.is_dir()) return false;
+    uint32_t free_rec = kNoDir;
+    while (free_rec == kNoDir) {
         for (uint32_t i = 0; i < kDirRecs; ++i) {
-            if (!s_t->dirs[i].live) free_rec = static_cast<int32_t>(i);
+            if (!s_t->dirs[i].live) free_rec = i;
         }
-        if (free_rec < 0 && !evict_oldest_dir()) return false;
+        if (free_rec == kNoDir && !evict_oldest_dir()) return false;
     }
     if (++s_dir_id == kPermanent) s_dir_id = 1;
     DirRec& r = s_t->dirs[free_rec];
@@ -734,7 +751,7 @@ bool vdisk_list_begin(Key dir) {
 }
 
 bool vdisk_list_add(const Entry& in) {
-    if (s_listing < 0) return false;
+    if (s_listing == kNoDir) return false;
     DirRec& r = s_t->dirs[s_listing];
     if (r.entries >= kDirEntriesMax || (!in.dir && in.size > kFileMax)) {
         ++s_stats.entries_dropped;
@@ -764,9 +781,9 @@ bool vdisk_list_add(const Entry& in) {
 }
 
 void vdisk_list_end(bool ok) {
-    if (s_listing < 0) return;
+    if (s_listing == kNoDir) return;
     DirRec& r         = s_t->dirs[s_listing];
-    s_listing         = -1;
+    s_listing         = kNoDir;
     const bool waited = s_want_kind == WantKind::List && s_want_slot == r.slot;
     if (waited) s_want_kind = WantKind::None;
     if (ok) {
@@ -783,7 +800,7 @@ void vdisk_list_end(bool ok) {
 bool vdisk_file_begin(Key file) {
     if (s_want_kind != WantKind::File) return false;
     const Slot ws = get_slot(s_want_slot);
-    if (ws.key != file || (ws.size_flags & kDirBit) != 0u) return false;
+    if (ws.key != file || ws.is_dir()) return false;
     Stream& f = s_t->stream;
     if (f.slot != s_want_slot || f.state != FileState::Requested) return false;
     f.state    = FileState::Loading;
@@ -792,7 +809,7 @@ bool vdisk_file_begin(Key file) {
 }
 
 uint32_t vdisk_file_room() {
-    if (!receiving()) return 0xffffffffu;
+    if (!receiving()) return kRoomUnlimited;
     const Stream& f      = s_t->stream;
     const uint32_t floor = f.read_pos > kStreamBackBytes ? f.read_pos - kStreamBackBytes : 0u;
     const uint32_t kept  = f.received > floor ? f.received - floor : 0u;

@@ -20,6 +20,12 @@ void unit_write(Unit& u, uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t
     visit(u, [&](auto* c) { c->write(at, cmd, a, b, d); });
 }
 
+// Кусок шага: подача держит лишь несколько кадров, рендер - kPieceFrames.
+constexpr uint32_t kPieceFrames = 8u * kBatch;
+constexpr uint32_t piece(uint32_t left) {
+    return left < kPieceFrames ? left : kPieceFrames;
+}
+
 } // namespace
 
 uint32_t command_bytes(const uint8_t* p, uint32_t left, uint32_t version) {
@@ -35,15 +41,15 @@ uint32_t command_bytes(const uint8_t* p, uint32_t left, uint32_t version) {
         len = 2;
     } else if (cmd >= 0x51 && cmd <= 0x5f) {
         len = 3;
-    } else if (cmd == 0x61) {
+    } else if (cmd == fmt::kCmdWait) {
         len = 3;
-    } else if (cmd == 0x62 || cmd == 0x63 || (cmd >= 0x70 && cmd <= 0x8f)) {
+    } else if (cmd == fmt::kCmdWait60 || cmd == fmt::kCmdWait50 || (cmd >= fmt::kCmdWaitShort && cmd <= fmt::kCmdOpn2DacLast)) {
         len = 1;
     } else if (cmd == 0x64) {
         len = 4;
-    } else if (cmd == 0x67) {
-        len = left >= 7 ? 7 + (le32(p + 3) & 0x7fffffffu) : 0;
-    } else if (cmd == 0x68) {
+    } else if (cmd == fmt::kCmdDataBlock) {
+        len = left >= fmt::kDataBlockHeadBytes ? fmt::kDataBlockHeadBytes + (le32(p + 3) & fmt::kDataBlockSizeMask) : 0;
+    } else if (cmd == fmt::kCmdRamCopy) {
         len = 12;
     } else if (cmd == 0x90 || cmd == 0x91 || cmd == 0x95) {
         len = 5;
@@ -207,14 +213,14 @@ uint8_t Blocks::pcm_byte(uint8_t type, uint32_t pos, PcmCursor& cur) const {
 // Команды чужих чипов и их блоки данных пропускаются по длине. skip -
 // перемотка: все записи ложатся в отсчёт 0, времени чипам она не даёт.
 void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
-    uint32_t at = 0;
-    bool dry    = false; // петля пройдена без единой паузы
+    uint32_t at              = 0;
+    bool looped_without_wait = false; // петля пройдена без единой паузы
     while (at < n) {
         if (c.wait != 0) {
             const uint32_t step  = c.wait < n - at ? c.wait : n - at;
             c.wait              -= step;
             at                  += step;
-            dry                  = false;
+            looped_without_wait  = false;
             continue;
         }
         if (c.ended) return;
@@ -225,17 +231,17 @@ void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
             stalled_ = true;
             return;
         }
-        const uint8_t cmd = left != 0 ? data_[c.pos] : uint8_t{0x66};
+        const uint8_t cmd = left != 0 ? data_[c.pos] : fmt::kCmdEnd;
         const uint8_t* p  = data_ + c.pos;
-        if (cmd == 0x66) {
-            const bool again = info_.loop_start != 0 && !dry && (loops_ == 0 || c.loops + 1u < loops_);
+        if (cmd == fmt::kCmdEnd) {
+            const bool again = info_.loop_start != 0 && !looped_without_wait && (loops_ == 0 || c.loops + 1u < loops_);
             if (!again) {
                 c.ended = true;
                 return;
             }
             c.loops++;
-            c.pos = info_.loop_start;
-            dry   = true;
+            c.pos               = info_.loop_start;
+            looped_without_wait = true;
             continue;
         }
         // Неизвестная или обрезанная команда: длины нет, дальше не пройти.
@@ -250,26 +256,26 @@ void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
             return;
         }
         const uint32_t to = skip ? 0u : at;
-        if (cmd == 0x61) {
+        if (cmd == fmt::kCmdWait) {
             c.wait = le16(p + 1);
-        } else if (cmd == 0x62) {
-            c.wait = 735;
-        } else if (cmd == 0x63) {
-            c.wait = 882;
-        } else if (cmd >= 0x70 && cmd <= 0x7f) {
+        } else if (cmd == fmt::kCmdWait60) {
+            c.wait = fmt::kWait60Samples;
+        } else if (cmd == fmt::kCmdWait50) {
+            c.wait = fmt::kWait50Samples;
+        } else if (cmd >= fmt::kCmdWaitShort && cmd <= fmt::kCmdWaitShortLast) {
             c.wait = (cmd & 0x0fu) + 1u;
-        } else if (cmd >= 0x80 && cmd <= 0x8f) {
-            unit_write(u, to, 0x52, 0x2a, blocks_.pcm_byte(0, c.pcm++, pcm_cursor_));
+        } else if (cmd >= fmt::kCmdOpn2Dac && cmd <= fmt::kCmdOpn2DacLast) {
+            unit_write(u, to, fmt::kCmdOpn2, fmt::kOpn2DacReg, blocks_.pcm_byte(0, c.pcm++, pcm_cursor_));
             c.wait = cmd & 0x0fu;
-        } else if (cmd == 0xe0) {
+        } else if (cmd == fmt::kCmdPcmSeek) {
             c.pcm = le32(p + 1);
-        } else if (cmd == 0x67) {
-            if (p[2] < 0x40) blocks_.pcm_add(p[2], c.pos + 7u, len - 7u);
+        } else if (cmd == fmt::kCmdDataBlock) {
+            if (p[2] < 0x40) blocks_.pcm_add(p[2], c.pos + fmt::kDataBlockHeadBytes, len - fmt::kDataBlockHeadBytes);
             // Образ памяти: полный размер, адрес начала куска, данные;
             // разряд 31 длины блока - образ второго чипа.
             // Запись в память чипа: адрес начала (16 разрядов у видов до 0xE0)
             // и данные.
-            const bool two = (le32(p + 3) & 0x80000000u) != 0;
+            const bool two = (le32(p + 3) & fmt::kDataBlockSecondChip) != 0;
             if (p[2] >= 0x80 && p[2] < 0xc0 && len >= 15u) {
                 blocks_.rom_add(RomBlock{le32(p + 11), len - 15u, c.pos + 15u, le32(p + 7), two, p[2]});
             } else if (p[2] >= 0xc0 && p[2] < 0xe0 && len >= 9u) {
@@ -278,7 +284,7 @@ void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
             } else if (p[2] >= 0xe0 && len >= 11u) {
                 blocks_.rom_add(RomBlock{le32(p + 7), len - 11u, c.pos + 11u, 0, two, p[2]});
             }
-        } else if (cmd == 0x68) {
+        } else if (cmd == fmt::kCmdRamCopy) {
             visit(u, [&](auto* chip) { chip->data_cmd(to, p, len); });
         } else if (cmd >= 0x90 && cmd <= 0x95) {
             visit(u, [&](auto* chip) { chip->stream_cmd(to, p); });
@@ -339,7 +345,7 @@ void Player::skip(uint32_t n) {
     }
     // С подачей - шагами: буфер держит лишь несколько кадров.
     for (uint32_t at = 0; at < n;) {
-        const uint32_t k = n - at < 8u * kBatch ? n - at : 8u * kBatch;
+        const uint32_t k = piece(n - at);
         fill(k);
         batch(&sink[0], &sink[1], k, true);
         ahead_  = ahead_ > k ? ahead_ - k : 0u;
@@ -351,7 +357,7 @@ void Player::skip(uint32_t n) {
 // против 5000 мс музыки - доля ядра по чипам.
 void Player::log_units() const {
     char m[160];
-    int len = std::snprintf(m, sizeof(m), "vgm: render ms at %" PRIu32 " s:", frames_ / 44100u);
+    int len = std::snprintf(m, sizeof(m), "vgm: render ms at %" PRIu32 " s:", frames_ / kRate);
     for (uint32_t i = 0; i < info_.count && len > 0 && len < static_cast<int>(sizeof(m)); i++) {
         len += std::snprintf(m + len, sizeof(m) - static_cast<size_t>(len), " %s %" PRIu32, chip_name(info_.chips[i].kind), unit_us_[i] / 1000u);
     }
@@ -360,7 +366,7 @@ void Player::log_units() const {
 
 bool Player::render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n) {
     for (uint32_t at = 0; at < n;) {
-        const uint32_t k = n - at < 8u * kBatch ? n - at : 8u * kBatch;
+        const uint32_t k = piece(n - at);
         if (feed_buf_ != nullptr) fill(k);
         batch(mix_l + at, mix_r + at, k, false);
         ahead_  = ahead_ > k ? ahead_ - k : 0u;
@@ -368,7 +374,7 @@ bool Player::render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n) {
     }
 #if PICO_ON_DEVICE
     // Раз в 5 с музыки - время чипов в журнал.
-    constexpr uint32_t kReportFrames  = 5u * 44100u;
+    constexpr uint32_t kReportFrames  = 5u * kRate;
     const uint32_t was                = frames_ / kReportFrames;
     frames_                          += n;
     if (frames_ / kReportFrames != was) log_units();

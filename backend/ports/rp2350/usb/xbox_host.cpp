@@ -11,7 +11,7 @@
 // Пакеты запуска и раскладка - по фактам драйвера Linux xpad; кода оттуда
 // здесь нет.
 
-#include "xbox_host.h"
+#include "usb/xbox_host.h"
 
 #include <cstring>
 #include <iterator>
@@ -25,7 +25,7 @@
 
 #include "devices/hid/pad_layouts.h"
 
-#include "usb_internal.h"
+#include "usb/usb_internal.h"
 
 namespace rp2350::usb {
 namespace {
@@ -128,15 +128,8 @@ void send_next_init(Pad& p) {
 }
 
 void log_first(const Pad& p, const uint8_t* in, uint16_t len) {
-    static const char kHex[] = "0123456789ABCDEF";
-    char hex[3 * 20 + 1];
-    const uint16_t n = len < 20u ? len : 20u;
-    for (uint16_t i = 0; i < n; ++i) {
-        hex[i * 3u]      = kHex[in[i] >> 4];
-        hex[i * 3u + 1u] = kHex[in[i] & 0x0fu];
-        hex[i * 3u + 2u] = ' ';
-    }
-    hex[n * 3u] = '\0';
+    char hex[3 * 20 + 1]; // первые 20 байт
+    hex_bytes(hex, sizeof(hex), in, len);
     debug_logf("usb: first report Xbox pad %u, %u B: %s\n", p.addr, len, hex);
 }
 
@@ -170,8 +163,7 @@ bool xbox_deinit() {
     return true;
 }
 
-uint16_t xbox_open(uint8_t rhport, uint8_t addr, const tusb_desc_interface_t* itf, uint16_t max_len) {
-    (void)rhport;
+uint16_t xbox_open([[maybe_unused]] uint8_t rhport, uint8_t addr, const tusb_desc_interface_t* itf, uint16_t max_len) {
     if (itf->bInterfaceClass != TUSB_CLASS_VENDOR_SPECIFIC || itf->bAlternateSetting != 0 || itf->bNumEndpoints != 2) return 0;
     XboxProto proto = XboxProto::X360;
     if (itf->bInterfaceSubClass == kSubOne && itf->bInterfaceProtocol == kProtoOne && itf->bInterfaceNumber == 0) {

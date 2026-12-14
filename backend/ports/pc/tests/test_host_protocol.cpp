@@ -112,7 +112,7 @@ struct Host {
 // Доставка окна ожидающему: take_received после шага, как цикл источника.
 struct Received {
     int calls       = 0;
-    uint16_t length = 0xFFFF;
+    uint16_t length = 0xffff;
     std::vector<uint8_t> bytes;
     void collect(HostProtocol& p) {
         uint16_t len = 0;
@@ -314,7 +314,7 @@ void test_no_arm_over_unacked_command() {
     // И оно доводится до конца обычным путём.
     uint8_t a[13];
     CHECK(h.read_args(a, 13));
-    std::vector<uint8_t> data(4096, 0x5A);
+    std::vector<uint8_t> data(4096, 0x5a);
     h.send_data(data.data(), 4096);
     h.done(4096);
     got.collect(p);
@@ -335,7 +335,7 @@ void test_read_frame_echoes_offset() {
     Host h(p);
 
     h.command(HostProtocol::kHcStart, 0x00, 0x00, 0x10, 0x00, 2, 0);
-    p.request_file_chunk(0x003B8200u, 4096);
+    p.request_file_chunk(0x003b8200u, 4096);
     p.poll();
 
     uint8_t a[13];
@@ -352,7 +352,7 @@ void test_read_frame_echoes_offset() {
     // собой.
     const uint32_t echo =
         static_cast<uint32_t>(a[6]) | (static_cast<uint32_t>(a[7]) << 8) | (static_cast<uint32_t>(a[8]) << 16) | (static_cast<uint32_t>(a[9]) << 24);
-    CHECK_EQ(echo, 0x003B8200u);
+    CHECK_EQ(echo, 0x003b8200u);
     CHECK_EQ(static_cast<uint16_t>(a[10] | (a[11] << 8)), static_cast<uint16_t>(4096));
 }
 
@@ -717,7 +717,7 @@ void test_telemetry_between_windows() {
     while (h.poll_status() != static_cast<uint8_t>(HostProtocol::kStNone))
         h.command(HostProtocol::kHcDone);
 
-    std::vector<uint8_t> data(4096, 0x5A);
+    std::vector<uint8_t> data(4096, 0x5a);
     p.request_file_chunk(0, 4096);
     p.poll();
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStReadFast));
@@ -992,7 +992,7 @@ void test_done_command_is_not_rearmed() {
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStReadFast));
     uint8_t a[13];
     CHECK(h.read_args(a, 13));
-    std::vector<uint8_t> data(4096, 0x5A);
+    std::vector<uint8_t> data(4096, 0x5a);
     h.send_data(data.data(), 4096);
     h.done(4096);
     got.collect(p);
@@ -1016,14 +1016,14 @@ void test_unknown_command_rearms_unacked() {
     uint8_t first[13];
     CHECK(h.read_args(first, 13));
 
-    h.command(0x7E);
+    h.command(0x7e);
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStReadFast));
     uint8_t again[13];
     CHECK(h.read_args(again, 13));
     CHECK_EQ(std::memcmp(first, again, sizeof(first)), 0);
 
     for (uint8_t i = 1; i < HostProtocol::kMaxNak; ++i)
-        h.command(0x7E);
+        h.command(0x7e);
     CHECK_EQ(p.nak_giveups(), 1u);
     got.collect(p);
     CHECK_EQ(got.calls, 1);
@@ -1051,7 +1051,7 @@ void test_nak_mid_data_restarts_window() {
     // Без периода 256: сдвиг повтора на 1024 байта на таком шаблоне виден.
     std::vector<uint8_t> first(1024), data(4096);
     for (size_t i = 0; i < first.size(); ++i)
-        first[i] = static_cast<uint8_t>(0xA5u ^ i);
+        first[i] = static_cast<uint8_t>(0xa5u ^ i);
     for (size_t i = 0; i < data.size(); ++i)
         data[i] = static_cast<uint8_t>(i * 7 + (i >> 8) * 13 + 3);
 
@@ -1513,7 +1513,7 @@ void test_track_meta_audio_and_found() {
     CHECK_EQ(out[0], kMetaFormat);
     CHECK(track_meta_frame(&mp3, 1, out));
     CHECK_EQ(out[0], static_cast<uint8_t>(kMetaParams | HostProtocol::kTrackMetaLast));
-    CHECK_EQ(out[1], 0xFB);
+    CHECK_EQ(out[1], 0xfb);
     const uint8_t numbers[12] = {0x28, 0x01, 0, 0, 0x00, 0x41, 0x04, 0, 0x02, 0, 0, 0};
     CHECK(std::memcmp(out + 2, numbers, sizeof(numbers)) == 0);
     CHECK(!track_meta_frame(&mp3, 2, out));
@@ -1524,11 +1524,11 @@ void test_track_meta_audio_and_found() {
     std::snprintf(chip.found, sizeof(chip.found), "AT #1A2B, PACKED BY Hrust 1");
     CHECK(track_meta_frame(&chip, 2, out)); // формат, чип MUSICA, место
     CHECK_EQ(out[0], kMetaFound);
-    CHECK_EQ(out[1], 0x0F);
+    CHECK_EQ(out[1], 0x0f);
     CHECK(std::memcmp(out + 2, "AT #1A2B, PACKED", 16) == 0);
     CHECK(track_meta_frame(&chip, 3, out));
     CHECK_EQ(out[0], static_cast<uint8_t>(kMetaFound | HostProtocol::kTrackMetaLast));
-    CHECK_EQ(out[1], 0xFA);
+    CHECK_EQ(out[1], 0xfa);
     CHECK(std::memcmp(out + 2, " BY Hrust 1", 11) == 0);
     chip.found[0] = 0; // модуль - весь файл: строки нет
     CHECK(!track_meta_frame(&chip, 2, out));

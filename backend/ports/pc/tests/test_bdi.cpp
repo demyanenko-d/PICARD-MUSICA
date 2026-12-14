@@ -136,11 +136,11 @@ void test_mfm_golden() {
     s[4].bad_crc = kBadIdCrc;
     s[6].bad_crc = kBadDataCrc;
     CHECK_EQ(mfm_hash(s, 16, 54), 0x52894745u);
-    CHECK_EQ(mfm_hash(s, 0, 0), 0x6318C89Fu);
+    CHECK_EQ(mfm_hash(s, 0, 0), 0x6318c89fu);
     for (int i = 0; i < 6; i++) {
         s[i] = SectorSpec{5, 0, static_cast<uint8_t>(i + 1), 3, false, data[i], 0};
     }
-    CHECK_EQ(mfm_hash(s, 6, 1), 0x9CDD6494u);
+    CHECK_EQ(mfm_hash(s, 6, 1), 0x9cdd6494u);
     // Пять секторов целы, у шестого данные за концом оборота - CRC не сходится.
     static uint8_t bits[kTrackBytes];
     static FoundSector f[8];
@@ -203,14 +203,14 @@ void test_image_trd() {
     for (int i = 0; i < 16; i++) {
         const int r = f[i].r;
         std::memcpy(sec[i], data + f[i].data_off, 256);
-        if (r == 4) std::memset(sec[i], 0xA5, 256);
+        if (r == 4) std::memset(sec[i], 0xa5, 256);
         spec[i] = SectorSpec{37, 1, static_cast<uint8_t>(r), 1, false, sec[i], 0};
     }
     build_mfm_track(bits, spec, 16, 54);
     CHECK(img.store_cells(37, 1, bits, a.arena));
     CHECK(img.dirty());
     CHECK(img.can_save());
-    CHECK(trd[(37 * 2 + 1) * 4096 + 3 * 256] == 0xA5 && trd[(37 * 2 + 1) * 4096 + 4 * 256 - 1] == 0xA5);
+    CHECK(trd[(37 * 2 + 1) * 4096 + 3 * 256] == 0xa5 && trd[(37 * 2 + 1) * 4096 + 4 * 256 - 1] == 0xa5);
     // Не по разметке (15 секторов) - дорожка потоком, в TRD не сохранить.
     build_mfm_track(bits, spec, 15, 54);
     CHECK(img.store_cells(37, 1, bits, a.arena));
@@ -254,11 +254,11 @@ void test_image_scl() {
         const uint8_t* info = data + s9->data_off;
         CHECK(std::memcmp(cat, "FIRST   ", 8) == 0 && cat[14] == 0 && cat[15] == 1);
         CHECK(std::memcmp(cat + 16, "SECOND  ", 8) == 0 && cat[16 + 14] == 3 && cat[16 + 15] == 1);
-        CHECK_EQ(info[0xE4], 2);
-        CHECK_EQ(info[0xE3], 0x16);
-        CHECK_EQ(info[0xE1], 4); // первый свободный: сектор 4 дорожки 2
-        CHECK_EQ(info[0xE2], 2);
-        CHECK_EQ(info[0xE5] | (info[0xE6] << 8), 2544 - 20);
+        CHECK_EQ(info[0xe4], 2);
+        CHECK_EQ(info[0xe3], 0x16);
+        CHECK_EQ(info[0xe1], 4); // первый свободный: сектор 4 дорожки 2
+        CHECK_EQ(info[0xe2], 2);
+        CHECK_EQ(info[0xe5] | (info[0xe6] << 8), 2544 - 20);
     }
     // Файл SECOND с сектора 3 дорожки 1 (цилиндр 0, сторона 1).
     img.track_cells(0, 1, bits);
@@ -354,38 +354,38 @@ size_t udi_track(uint8_t* bytes, uint8_t* marks, int cyl, int side) {
         for (int i = 0; i < k; i++)
             put(b, false);
     };
-    run(0x4E, 80);
+    run(0x4e, 80);
     run(0x00, 12);
     for (int i = 0; i < 3; i++)
-        put(0xC2, true);
-    put(0xFC, false);
-    run(0x4E, 50);
+        put(0xc2, true);
+    put(0xfc, false);
+    run(0x4e, 50);
     for (int r = 1; r <= 16; r++) {
         run(0x00, 12);
         for (int i = 0; i < 3; i++)
-            put(0xA1, true);
-        uint8_t id[8] = {0xA1, 0xA1, 0xA1, 0xFE, static_cast<uint8_t>(cyl), static_cast<uint8_t>(side), static_cast<uint8_t>(r), 1};
+            put(0xa1, true);
+        uint8_t id[8] = {0xa1, 0xa1, 0xa1, 0xfe, static_cast<uint8_t>(cyl), static_cast<uint8_t>(side), static_cast<uint8_t>(r), 1};
         for (int i = 3; i < 8; i++)
             put(id[i], false);
-        uint16_t crc = crc16(0xFFFF, id, 8);
+        uint16_t crc = crc16(0xffff, id, 8);
         put(static_cast<uint8_t>(crc >> 8), false);
         put(static_cast<uint8_t>(crc), false);
-        run(0x4E, 22);
+        run(0x4e, 22);
         run(0x00, 12);
         for (int i = 0; i < 3; i++)
-            put(0xA1, true);
-        uint8_t d[4 + 256] = {0xA1, 0xA1, 0xA1, 0xFB};
+            put(0xa1, true);
+        uint8_t d[4 + 256] = {0xa1, 0xa1, 0xa1, 0xfb};
         for (int k = 0; k < 256; k++)
             d[4 + k] = pattern(cyl, side, r, k);
         for (int i = 3; i < 4 + 256; i++)
             put(d[i], false);
-        crc = crc16(0xFFFF, d, sizeof d);
+        crc = crc16(0xffff, d, sizeof d);
         put(static_cast<uint8_t>(crc >> 8), false);
         put(static_cast<uint8_t>(crc), false);
-        run(0x4E, 54);
+        run(0x4e, 54);
     }
     while (n < 6250)
-        put(0x4E, false);
+        put(0x4e, false);
     return n;
 }
 
@@ -440,7 +440,7 @@ void test_image_td0() {
         td.push_back(static_cast<uint8_t>(k));
     }
     // R2: метка F8, способ 1 - 128 раз AA 55.
-    const uint8_t h2[] = {5, 0, 2, 1, 0x04, 0, 5, 0, 1, 128, 0, 0xAA, 0x55};
+    const uint8_t h2[] = {5, 0, 2, 1, 0x04, 0, 5, 0, 1, 128, 0, 0xaa, 0x55};
     td.insert(td.end(), h2, h2 + 13);
     // R3: ошибка CRC, способ 2 - 16 литералов, затем 120 раз 12 34.
     const uint8_t h3[] = {5, 0, 3, 1, 0x02, 0, 23, 0, 2, 0, 16};
@@ -448,7 +448,7 @@ void test_image_td0() {
     for (int k = 0; k < 16; k++) {
         td.push_back(static_cast<uint8_t>(k));
     }
-    const uint8_t h3b[] = {1, 120, 0x12, 0x34, 0xFF};
+    const uint8_t h3b[] = {1, 120, 0x12, 0x34, 0xff};
     td.insert(td.end(), h3b, h3b + 5);
     ImageArena a;
     DiskImage img;
@@ -467,7 +467,7 @@ void test_image_td0() {
     CHECK(s1 != nullptr && s2 != nullptr && s3 != nullptr);
     if (s1 != nullptr && s2 != nullptr && s3 != nullptr) {
         CHECK(data[s1->data_off + 200] == 200 && s1->data_crc_ok && !s1->deleted);
-        CHECK(data[s2->data_off + 10] == 0xAA && data[s2->data_off + 11] == 0x55 && s2->deleted);
+        CHECK(data[s2->data_off + 10] == 0xaa && data[s2->data_off + 11] == 0x55 && s2->deleted);
         CHECK(data[s3->data_off + 15] == 15 && data[s3->data_off + 16] == 0x12 && data[s3->data_off + 255] == 0x34);
         CHECK(!s3->data_crc_ok);
     }
@@ -483,7 +483,7 @@ void test_image_hfe() {
     format_trdos(d, 1, 0);
     format_trdos(d, 1, 1);
     const size_t blocks = (2 * kTrackBytes + 511) / 512;
-    std::vector<uint8_t> hfe(512 * (2 + 2 * blocks), 0xFF);
+    std::vector<uint8_t> hfe(512 * (2 + 2 * blocks), 0xff);
     std::memcpy(hfe.data(), "HXCPICFE", 8);
     hfe[8]  = 0;
     hfe[9]  = 2;
@@ -525,7 +525,7 @@ int bdi_command(BetaDisk& b, uint8_t cmd, uint8_t* in, int cap, const uint8_t* o
         const uint8_t st = b.read_system();
         if ((st & 0x40) != 0) {
             if (out != nullptr) {
-                b.write_reg(kRegData, n < len ? out[n] : 0x4E);
+                b.write_reg(kRegData, n < len ? out[n] : 0x4e);
             } else {
                 const uint8_t v = b.read_reg(kRegData);
                 if (in != nullptr && n < cap) in[n] = v;
@@ -581,7 +581,7 @@ void test_reset_skip_exact() {
         same();
         static uint8_t buf[2][256];
         for (BetaDisk& d : b)
-            d.write_system(0x3C);
+            d.write_system(0x3c);
         for (int i = 0; i < 3000; i++) {
             for (BetaDisk& d : b)
                 d.advance(d.now() + 10);
@@ -623,7 +623,7 @@ void test_beta_disk() {
     b.insert(1, &src_b);
     // После сброса машины #FF = 0: контроллер в сбросе.
     CHECK(b.fdc().mr);
-    b.write_system(0x3C); // дисковод A, /MR снят, HLT, сторона 0
+    b.write_system(0x3c); // дисковод A, /MR снят, HLT, сторона 0
     // Конец /MR: микросхема сама выполняет RESTORE 03h без загрузки
     // головки. HLD = 0 - дисковод не выбран, TR00 не виден, 255 шагов по
     // 30 мс. Команда, записанная до конца, теряется - сначала Force
@@ -631,7 +631,7 @@ void test_beta_disk() {
     b.advance(b.now() + 100);
     CHECK((b.fdc().status() & 1) != 0);
     // Прерывание срабатывает на слове EI микрокода - в цикле шага не сразу.
-    bdi_wr(b, kRegCmd, 0xD0);
+    bdi_wr(b, kRegCmd, 0xd0);
     for (long i = 0; i < 10000 && (b.fdc().status() & 1) != 0; i++) {
         b.advance(b.now() + 10);
     }
@@ -645,13 +645,13 @@ void test_beta_disk() {
     bdi_wr(b, kRegData, 7);
     bdi_command(b, 0x18, nullptr, 0, nullptr, 0);
     CHECK_EQ(b.fdc().peek(kRegTrk), 7);
-    b.write_system(0x2C); // сторона 1
+    b.write_system(0x2c); // сторона 1
     bdi_wr(b, kRegSec, 12);
     CHECK_EQ(bdi_command(b, 0x80, buf, 256, nullptr, 0), 256);
-    CHECK_EQ(b.fdc().status() & 0x1C, 0);
+    CHECK_EQ(b.fdc().status() & 0x1c, 0);
     CHECK(std::memcmp(buf, trd_a.data() + (7 * 2 + 1) * 4096 + 11 * 256, 256) == 0);
     // B: свой образ; цилиндр головки B ещё 0, TR-DOS переписывает TRK.
-    b.write_system(0x3D);
+    b.write_system(0x3d);
     bdi_wr(b, kRegTrk, 0);
     bdi_command(b, 0x08, nullptr, 0, nullptr, 0);
     bdi_wr(b, kRegData, 2);
@@ -662,16 +662,16 @@ void test_beta_disk() {
     // Запись на B, сброс кэша - в TRD.
     static uint8_t out[256];
     for (int k = 0; k < 256; k++) {
-        out[k] = static_cast<uint8_t>(0xC0 ^ k);
+        out[k] = static_cast<uint8_t>(0xc0 ^ k);
     }
     bdi_wr(b, kRegSec, 5);
-    CHECK_EQ(bdi_command(b, 0xA0, nullptr, 0, out, 256), 256);
-    CHECK_EQ(b.fdc().status() & 0x5C, 0);
+    CHECK_EQ(bdi_command(b, 0xa0, nullptr, 0, out, 256), 256);
+    CHECK_EQ(b.fdc().status() & 0x5c, 0);
     CHECK(b.flush());
     CHECK(std::memcmp(trd_b.data() + (2 * 2 + 0) * 4096 + 4 * 256, out, 256) == 0);
     CHECK(img_b.dirty() && img_b.can_save());
     // Снова A: головка A осталась на 7-м цилиндре.
-    b.write_system(0x3C);
+    b.write_system(0x3c);
     bdi_wr(b, kRegTrk, 7);
     bdi_wr(b, kRegSec, 1);
     CHECK_EQ(bdi_command(b, 0x80, buf, 256, nullptr, 0), 256);
@@ -682,7 +682,7 @@ void test_beta_disk() {
     b.write_reg(kRegCmd, 0x80);
     b.advance(b.now() + 3000000);
     CHECK((b.fdc().status() & 1) != 0);
-    bdi_wr(b, kRegCmd, 0xD0); // Force Interrupt
+    bdi_wr(b, kRegCmd, 0xd0); // Force Interrupt
     b.advance(b.now() + 100);
     CHECK((b.fdc().status() & 1) == 0);
 }
@@ -714,17 +714,17 @@ struct HostBus {
         tick(24);
     }
     int command(uint8_t cmd, uint8_t* buf, const uint8_t* src, int len) {
-        out(0x1F, cmd);
+        out(0x1f, cmd);
         const bool by_status = status && (cmd & 0x80) != 0;
         int n                = 0;
         bool busy            = false;
         for (long i = 0; i < 2000000; i++) {
-            const uint8_t st = in(by_status ? 0x1F : 0xFF);
+            const uint8_t st = in(by_status ? 0x1f : 0xff);
             if ((st & (by_status ? 0x02 : 0x40)) != 0) {
                 if (src != nullptr) {
-                    out(0x7F, n < len ? src[n] : 0);
+                    out(0x7f, n < len ? src[n] : 0);
                 } else {
-                    const uint8_t v = in(0x7F);
+                    const uint8_t v = in(0x7f);
                     if (buf != nullptr && n < len) buf[n] = v;
                 }
                 n++;
@@ -733,7 +733,7 @@ struct HostBus {
             if (by_status ? busy && (st & 1) == 0 : (st & 0x80) != 0) break;
             busy = busy || (st & 1) != 0;
         }
-        (void)in(0x1F);
+        (void)in(0x1f);
         return n;
     }
 };
@@ -754,24 +754,24 @@ bool bdi_host_run(uint64_t start, uint64_t lag, bool status = false) {
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, static_cast<uint32_t>(start));
     HostBus z{h, start, lag, 0, status};
-    z.out(0xFF, 0x3C);
+    z.out(0xff, 0x3c);
     z.tick(200);
-    z.out(0x1F, 0xD0);
+    z.out(0x1f, 0xd0);
     z.tick(20000);
-    (void)z.in(0x1F);
+    (void)z.in(0x1f);
     z.command(0x08, nullptr, nullptr, 0);
-    z.out(0x7F, 5);
+    z.out(0x7f, 5);
     z.command(0x18, nullptr, nullptr, 0);
-    bool ok = z.in(0x3F) == 5;
+    bool ok = z.in(0x3f) == 5;
     static uint8_t buf[256], out[256];
-    z.out(0x5F, 9);
-    ok = ok && z.command(0x80, buf, nullptr, 256) == 256 && (*h.cell(0x1F) & 0x1C) == 0;
+    z.out(0x5f, 9);
+    ok = ok && z.command(0x80, buf, nullptr, 256) == 256 && (*h.cell(0x1f) & 0x1c) == 0;
     ok = ok && std::memcmp(buf, trd.data() + (5 * 2) * 4096 + 8 * 256, 256) == 0;
     for (int k = 0; k < 256; k++) {
-        out[k] = static_cast<uint8_t>(0x5A ^ k);
+        out[k] = static_cast<uint8_t>(0x5a ^ k);
     }
-    z.out(0x5F, 3);
-    ok = ok && z.command(0xA0, nullptr, out, 256) == 256 && (*h.cell(0x1F) & 0x5C) == 0;
+    z.out(0x5f, 3);
+    ok = ok && z.command(0xa0, nullptr, out, 256) == 256 && (*h.cell(0x1f) & 0x5c) == 0;
     ok = ok && !src.failed() && std::memcmp(trd.data() + (5 * 2) * 4096 + 2 * 256, out, 256) == 0;
     // Записанное читается обратно.
     ok = ok && z.command(0x80, buf, nullptr, 256) == 256 && std::memcmp(buf, out, 256) == 0;
@@ -792,17 +792,17 @@ bool bdi_host_dal() {
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, 1000);
     HostBus z{h, 1000, 0, 0, false};
-    z.out(0xFF, 0x3C);
+    z.out(0xff, 0x3c);
     z.tick(200);
     z.command(0x08, nullptr, nullptr, 0);
     z.tick(1000);
     const uint64_t t = z.now + 16;
-    h.bus_write(0x7F, 5, static_cast<uint32_t>(t));
-    h.bus_write(0x1F, 0x18, static_cast<uint32_t>(t));
+    h.bus_write(0x7f, 5, static_cast<uint32_t>(t));
+    h.bus_write(0x1f, 0x18, static_cast<uint32_t>(t));
     z.now = t + 8;
-    for (long i = 0; i < 2000000 && (z.in(0xFF) & 0x80) == 0; i++) {
+    for (long i = 0; i < 2000000 && (z.in(0xff) & 0x80) == 0; i++) {
     }
-    return z.in(0x3F) == 0x18;
+    return z.in(0x3f) == 0x18;
 }
 
 // Посреди чтения сектора машина 10 мс стоит в навигаторе: диск стоит с ней,
@@ -823,20 +823,20 @@ bool bdi_host_pause() {
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, 1000);
     HostBus z{h, 1000, 0, 0, false};
-    z.out(0xFF, 0x3C);
+    z.out(0xff, 0x3c);
     z.tick(200);
-    z.out(0x1F, 0xD0);
+    z.out(0x1f, 0xd0);
     z.tick(20000);
-    (void)z.in(0x1F);
+    (void)z.in(0x1f);
     z.command(0x08, nullptr, nullptr, 0);
-    z.out(0x5F, 4);
-    z.out(0x1F, 0x80);
+    z.out(0x5f, 4);
+    z.out(0x1f, 0x80);
     static uint8_t buf[256];
     int n = 0;
     for (long i = 0; i < 2000000; i++) {
-        const uint8_t st = z.in(0xFF);
+        const uint8_t st = z.in(0xff);
         if ((st & 0x40) != 0) {
-            const uint8_t v = z.in(0x7F);
+            const uint8_t v = z.in(0x7f);
             if (n < 256) buf[n] = v;
             if (++n == 100) {
                 g_bdi_paused = true;
@@ -846,8 +846,8 @@ bool bdi_host_pause() {
         }
         if ((st & 0x80) != 0) break;
     }
-    const uint8_t st = z.in(0x1F);
-    return n == 256 && (st & 0x1C) == 0 && std::memcmp(buf, trd.data() + 3 * 256, 256) == 0 && h.stats().pauses == 1;
+    const uint8_t st = z.in(0x1f);
+    return n == 256 && (st & 0x1c) == 0 && std::memcmp(buf, trd.data() + 3 * 256, 256) == 0 && h.stats().pauses == 1;
 }
 
 // Чтение #7F пришло, пока поток разбирал кольцо: метка позже взятого now.
@@ -862,7 +862,7 @@ uint64_t clock() {
     const uint64_t t = *g_now + g_extra;
     if (g_armed) {
         g_armed = false;
-        g_host->bus_read_done(0x7F, static_cast<uint32_t>(t + 5));
+        g_host->bus_read_done(0x7f, static_cast<uint32_t>(t + 5));
         g_extra = 10;
     }
     return t;
@@ -883,26 +883,26 @@ bool bdi_host_late_read() {
     static ImageTracks src;
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, 1000);
-    z.out(0xFF, 0x3C);
+    z.out(0xff, 0x3c);
     z.tick(200);
-    z.out(0x1F, 0xD0);
+    z.out(0x1f, 0xd0);
     z.tick(20000);
-    (void)z.in(0x1F);
+    (void)z.in(0x1f);
     z.command(0x08, nullptr, nullptr, 0);
-    z.out(0x5F, 1);
-    z.out(0x1F, 0x80);
+    z.out(0x5f, 1);
+    z.out(0x1f, 0x80);
     bool drq = false;
     for (long i = 0; i < 2000000 && !drq; i++) {
-        drq = (z.in(0xFF) & 0x40) != 0;
+        drq = (z.in(0xff) & 0x40) != 0;
     }
     if (!drq) return false;
     // Z80 видит DRQ в ячейке и читает #7F, пока поток в разборе.
     late_read::g_armed = true;
     const uint32_t ev0 = h.stats().events;
     h.service(z.now);
-    std::printf("  late read: extra %u, cell %02X, events %u, vg sys %02X\n", (unsigned)late_read::g_extra, *h.cell(0xFF), (unsigned)(h.stats().events - ev0),
+    std::printf("  late read: extra %u, cell %02X, events %u, vg sys %02X\n", (unsigned)late_read::g_extra, *h.cell(0xff), (unsigned)(h.stats().events - ev0),
                 h.vg93().sys());
-    return late_read::g_extra == 10 && (*h.cell(0xFF) & 0x40) == 0;
+    return late_read::g_extra == 10 && (*h.cell(0xff) & 0x40) == 0;
 }
 
 void test_bdi_host() {
@@ -912,7 +912,7 @@ void test_bdi_host() {
     CHECK(bdi_host_run(1000, 0));
     CHECK(bdi_host_dal());
     // Метка шины переходит через 2^32.
-    CHECK(bdi_host_run(0xFFFFFFFFull - 5000, 0));
+    CHECK(bdi_host_run(0xffffffffull - 5000, 0));
     // Поток отстаёт: на 10 мкс, дольше байта (32 мкс) и до 200 мкс. Часы
     // диска ждут его, потери данных нет.
     for (const uint64_t lag : {20, 30, 40, 60, 80, 200, 400}) {
@@ -928,7 +928,7 @@ void test_bdi_host() {
     // считает срок около 2^64 (на плате - Core1 в потоке навсегда).
     static BdiHost h;
     h.init(1000);
-    h.bus_write(0xFF, 0x3C, 9000);
+    h.bus_write(0xff, 0x3c, 9000);
     CHECK(h.service(5000) != 0);
     CHECK_EQ(h.stats().events, 0u);
     h.service(9500);
@@ -941,37 +941,39 @@ void test_bdi_host_ring() {
     std::printf("test_bdi_host_ring\n");
     static BdiHost h;
     h.init(1000);
-    h.bus_write(0xFF, 0x3C, 1000);
-    h.bus_write(0x1F, 0xD8, 1100);
+    h.bus_write(0xff, 0x3c, 1000);
+    h.bus_write(0x1f, 0xd8, 1100);
     h.service(2000);
-    CHECK((*h.cell(0xFF) & kSysIntrqBit) != 0);
+    CHECK((*h.cell(0xff) & kSysIntrqBit) != 0);
     for (int i = 0; i < 48; i++) {
-        h.bus_write(0x3F, static_cast<uint8_t>(i), 2000);
+        h.bus_write(0x3f, static_cast<uint8_t>(i), 2000);
     }
-    h.bus_read_done(0x1F, 2000);
+    h.bus_read_done(0x1f, 2000);
     CHECK_EQ(h.stats().lost, 1u);
-    CHECK((*h.cell(0xFF) & kSysIntrqBit) == 0);
+    CHECK((*h.cell(0xff) & kSysIntrqBit) == 0);
     for (int i = 0; i < 16; i++) {
-        h.bus_write(0x3F, static_cast<uint8_t>(i), 2000);
+        h.bus_write(0x3f, static_cast<uint8_t>(i), 2000);
     }
     CHECK_EQ(h.stats().lost, 1u);
-    h.bus_write(0x3F, 0x77, 2000);
+    h.bus_write(0x3f, 0x77, 2000);
     CHECK_EQ(h.stats().lost, 2u);
     const uint32_t ev = h.stats().events;
     h.service(3000);
     CHECK_EQ(h.stats().events, ev + 64u);
-    CHECK_EQ(*h.cell(0x3F), 15);
+    CHECK_EQ(*h.cell(0x3f), 15);
 }
 
 // Носитель в памяти: файл образа раскидан по трём участкам секторов.
 struct Media {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(8000 * 512);
     MediaExtent ext[3]         = {{100, 300}, {2000, 500}, {5000, 1000}};
+    unsigned writes            = 0;
     static bool rd(void* u, uint32_t lba, uint8_t* d) {
         std::memcpy(d, static_cast<Media*>(u)->bytes.data() + static_cast<size_t>(lba) * 512, 512);
         return true;
     }
     static bool wr(void* u, uint32_t lba, const uint8_t* s) {
+        static_cast<Media*>(u)->writes++;
         std::memcpy(static_cast<Media*>(u)->bytes.data() + static_cast<size_t>(lba) * 512, s, 512);
         return true;
     }
@@ -997,7 +999,7 @@ struct Media {
 // Размер блока дисковода на плате берётся из той же константы.
 void test_media_image_arena() {
     std::printf("test_bdi_media_image_arena\n");
-    std::vector<uint8_t> trd(655360, 0xE5);
+    std::vector<uint8_t> trd(655360, 0xe5);
     static Media media;
     media = Media{};
     media.put(trd);
@@ -1077,15 +1079,24 @@ void test_media_image() {
         const uint32_t v = (1 * 2 + 0) * 16 + 3;
         CHECK(m.cylinder(1) == nullptr);
         CHECK(m.service());
-        put_sector(m.cylinder(1)[0], 4, 0xA5);
+        put_sector(m.cylinder(1)[0], 4, 0xa5);
         m.written(2, 0); // дорожек цилиндра 2 нет: не принято
         CHECK(m.idle());
         m.written(1, 0);
         CHECK(!m.idle());
+        media.writes = 0;
         CHECK(!m.service());
         CHECK(m.idle());
         const size_t off = fmt == ImageFormat::Trd ? v * 256 : 9 + 2 * 14 + (v - 16) * 256;
-        CHECK(media.get(off) == 0xA5 && media.get(off + 255) == 0xA5);
+        CHECK(media.get(off) == 0xa5 && media.get(off + 255) == 0xa5);
+        // На носитель - только изменённый сектор (в SCL он лежит на двух
+        // секторах карты); та же запись повторно - ничего.
+        CHECK_EQ(media.writes, fmt == ImageFormat::Trd ? 1u : 2u);
+        const unsigned writes = media.writes;
+        put_sector(m.cylinder(1)[0], 4, 0xa5);
+        m.written(1, 0);
+        CHECK(!m.service());
+        CHECK_EQ(media.writes, writes);
         if (fmt == ImageFormat::Scl) {
             // Каталог: сектор 1 дорожки 0 - в памяти, файл SCL не меняется.
             const std::vector<uint8_t> before = media.bytes;
@@ -1111,7 +1122,7 @@ void test_media_image_set() {
     std::printf("test_bdi_media_image_set\n");
     static Media media;
     media = Media{};
-    std::memset(media.bytes.data(), 0xEE, media.bytes.size()); // за концом файла на носителе - мусор
+    std::memset(media.bytes.data(), 0xee, media.bytes.size()); // за концом файла на носителе - мусор
     const devices::hal::SectorIo io{&Media::rd, &Media::wr, &media};
     auto place = [&](const std::vector<uint8_t>& file, const MediaExtent* ext, int n) {
         size_t off = 0;
@@ -1187,17 +1198,17 @@ void test_media_image_set() {
         CHECK_EQ(m.cylinders(), 80);
         // Каталог: имя 8, тип, начало, длина, секторов, сектор, дорожка.
         const uint8_t dir[4][16] = {
-            {'m', 'u', 's', 'i', 'c', ' ', ' ', ' ', 'p', 0, 0, 0x2C, 0x01, 2, 0, 1},
+            {'m', 'u', 's', 'i', 'c', ' ', ' ', ' ', 'p', 0, 0, 0x2c, 0x01, 2, 0, 1},
             {'b', 'o', 'o', 't', ' ', ' ', ' ', ' ', 'B', 0x34, 0x12, 0x00, 0x01, 1, 2, 1},
-            {'V', 'e', 'r', 'y', ' ', 'l', 'o', 'n', 'M', 0, 0, 0x00, 0xFF, 255, 3, 1},
+            {'V', 'e', 'r', 'y', ' ', 'l', 'o', 'n', 'M', 0, 0, 0x00, 0xff, 255, 3, 1},
             {'_', '_', '_', ' ', ' ', ' ', ' ', ' ', 'x', 0, 0, 0x00, 0x01, 1, 2, 17},
         };
         const uint8_t* s = sector(m, 0);
         CHECK(s != nullptr && std::memcmp(s, dir, sizeof(dir)) == 0 && s[64] == 0);
         // Служебный сектор: свободное место с 17:3, 4 файла, свободно 2285.
         s = sector(m, 8);
-        CHECK(s != nullptr && s[0xE1] == 3 && s[0xE2] == 17 && s[0xE3] == 0x16 && s[0xE4] == 4 && s[0xE5] == (2285 & 0xFF) && s[0xE6] == (2285 >> 8) &&
-              s[0xE7] == 0x10);
+        CHECK(s != nullptr && s[0xe1] == 3 && s[0xe2] == 17 && s[0xe3] == 0x16 && s[0xe4] == 4 && s[0xe5] == (2285 & 0xff) && s[0xe6] == (2285 >> 8) &&
+              s[0xe7] == 0x10);
         // Данные: хвост последнего сектора файла - нули, Hobeta - без заголовка.
         s = sector(m, 16);
         CHECK(s != nullptr && std::memcmp(s, f1.data(), 256) == 0);
@@ -1253,7 +1264,7 @@ void test_media_image_set() {
         m.seal();
         CHECK_EQ(m.cylinders(), 128);
         const uint8_t* s = sector(m, 8);
-        CHECK(s != nullptr && s[0xE4] == 16 && s[0xE5] == 0 && s[0xE6] == 0);
+        CHECK(s != nullptr && s[0xe4] == 16 && s[0xe5] == 0 && s[0xe6] == 0);
         s = sector(m, 4095);
         CHECK(s != nullptr && std::memcmp(s, f3.data() + 254 * 256, 256) == 0);
     }
@@ -1262,7 +1273,7 @@ void test_media_image_set() {
 // Носитель навигатора: SD с каталогами, USB по флагу.
 namespace fake_nav {
 bool g_usb = false;
-bool present(int vol) {
+bool present(uint8_t vol) {
     return vol == 0 || (vol == 1 && g_usb);
 }
 void put(nav::Item* out, int& n, nav::Kind k, const char* name, uint32_t size = 0) {
@@ -1270,8 +1281,7 @@ void put(nav::Item* out, int& n, nav::Kind k, const char* name, uint32_t size = 
     std::strncpy(out[n].name, name, nav::kNameBytes - 1);
     n++;
 }
-int list(int vol, const char* path, nav::Item* out, int cap) {
-    (void)cap;
+int list(uint8_t vol, const char* path, nav::Item* out, [[maybe_unused]] int cap) {
     int n = 0;
     if (vol == 1) {
         put(out, n, nav::Kind::Image, "U.TRD");
@@ -1308,7 +1318,7 @@ void test_bdi_nav() {
     std::printf("test_bdi_nav\n");
     static nav::Item items[64];
     static nav::Memory mem;
-    std::memset(&mem, 0xEE, sizeof(mem)); // мусор PSRAM при включении
+    std::memset(&mem, 0xee, sizeof(mem)); // мусор PSRAM при включении
     nav::Navigator n;
     fake_nav::g_usb = false;
     n.init(items, 64, &mem, nav::Media{&fake_nav::present, &fake_nav::list});
@@ -1376,7 +1386,7 @@ char g_name[4][16];
 bool g_ro[4];
 std::string g_set;      // имена файлов набора через ';'
 const char* g_bad = ""; // файл с этим именем не открывается
-uint8_t mount_set(int drive, const nav::Navigator& nv, int& bad) {
+machine::nav::page::Result mount_set(int drive, const nav::Navigator& nv, int& bad) {
     g_set.clear();
     int files = 0;
     for (int i = 0; i < nv.count(); i++) {
@@ -1412,7 +1422,7 @@ int g_emu       = -1; // последний заказ эмулятору
 uint8_t flags() {
     return g_flags;
 }
-uint8_t emulator(bool on) {
+machine::nav::page::Result switch_emulator(bool on) {
     g_emu = on ? 1 : 0;
     return on ? machine::nav::page::Ok : machine::nav::page::Reset;
 }
@@ -1430,7 +1440,7 @@ int32_t read(const nav::Place&, uint32_t at, uint8_t* dst, uint32_t len) {
 uint8_t* data() {
     return g_data;
 }
-int list(int, const char*, nav::Item* out, int) {
+int list(uint8_t, const char*, nav::Item* out, int) {
     out[0] = nav::Item{nav::Kind::File, 0, true, {}, false, nav::kSna48Bytes};
     std::strcpy(out[0].name, "game.sna");
     out[1] = nav::Item{nav::Kind::File, 0, true, {}, false, 100};
@@ -1455,6 +1465,35 @@ struct Machine {
 };
 } // namespace fake_run
 
+// Два образа одного имени из разных каталогов в RECENT: вход во второй,
+// каталог образа, back - курсор на втором, а не на последнем по имени.
+void test_bdi_nav_recent_same_name() {
+    std::printf("test_bdi_nav_recent_same_name\n");
+    static nav::Item items[64];
+    static nav::Memory mem;
+    std::memset(&mem, 0, sizeof(mem));
+    nav::Navigator n;
+    fake_nav::g_usb = false;
+    n.init(items, 64, &mem, nav::Media{&fake_nav::present, &fake_nav::list});
+    n.remember(nav::Place{0, "/A/GAME.TRD"});
+    n.remember(nav::Place{0, "/B/GAME.TRD"});
+    n.remember(nav::Place{0, "/C/OTHER.TRD"});
+    // RECENT: "..", OTHER, GAME из /B, GAME из /A.
+    n.open();
+    while (n.level() != nav_page::Level::Top) {
+        n.back();
+    }
+    nav::Place picked{};
+    CHECK(n.enter(n.count() - 1, picked) == nav::Pick::Moved);
+    CHECK_EQ(n.count(), 4);
+    CHECK(n.enter(2, picked) == nav::Pick::Image && std::strcmp(picked.path, "/B/GAME.TRD") == 0);
+    fake_run::g_file.assign(4096, 0); // каталог TRD без файлов
+    CHECK(n.show_files(picked, false, &fake_run::read));
+    n.back();
+    CHECK(n.level() == nav_page::Level::Recent);
+    CHECK_EQ(n.cursor(), 2);
+}
+
 // Страница обмена глазами ПЗУ навигатора: запрос - ack - строки.
 void test_bdi_nav_page() {
     std::printf("test_bdi_nav_page\n");
@@ -1469,8 +1508,8 @@ void test_bdi_nav_page() {
     nav::Place picked{};
     fake_nav::g_usb = false;
     n.init(items, 200, &mem, nav::Media{&fake_nav::present, &fake_nav::list});
-    const nav::Board board{&fake_board::mount,    &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
-                           &fake_board::emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
+    const nav::Board board{&fake_board::mount,           &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
+                           &fake_board::switch_emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
     fake_board::g_flags = pg::kFlagExt | pg::kFlagReset;
     fake_board::g_emu   = -1;
     auto ask            = [&](uint8_t cmd, unsigned arg, uint8_t drive = 0) {
@@ -1606,8 +1645,8 @@ void test_bdi_nav_run() {
     CHECK(n.enter(3, picked) == nav::Pick::Program && std::strcmp(picked.path, "/game.sna") == 0);
     CHECK(n.enter(2, picked) == nav::Pick::Program && std::strcmp(picked.path, "/code.$C") == 0);
     CHECK(n.enter(1, picked) == nav::Pick::None);
-    const nav::Board board{&fake_board::mount,    &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
-                           &fake_board::emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
+    const nav::Board board{&fake_board::mount,           &fake_board::eject, &fake_board::drive_name, &fake_board::mount_set, &fake_board::flags,
+                           &fake_board::switch_emulator, &fake_run::read,    &fake_run::data,         &fake_board::writable};
     // Запуск целиком, как ПЗУ: куски по порядку, затем RETN.
     // Куски Run по порядку, затем RETN; запуск файла path - с куска 0.
     auto load = [&](uint8_t port) {
@@ -1845,6 +1884,7 @@ void run_bdi_tests() {
     test_media_image_arena();
     test_media_image_set();
     test_bdi_nav();
+    test_bdi_nav_recent_same_name();
     test_bdi_nav_page();
     test_bdi_nav_run();
     test_image_trd();

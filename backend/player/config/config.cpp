@@ -10,14 +10,20 @@ namespace {
 
 // Незнакомый носитель (его писала прошивка новее) - устройство выключено:
 // отвечать машине с чужого носителя хуже, чем молчать.
+// Значение за концом перечисления: его писала прошивка новее.
+template <class E>
+bool unknown(uint8_t v) {
+    return v >= static_cast<uint8_t>(E::Count);
+}
+
 void clamp_media(uint8_t& v) {
-    if (v > static_cast<uint8_t>(Media::None)) v = static_cast<uint8_t>(Media::None);
+    if (unknown<Media>(v)) v = static_cast<uint8_t>(Media::None);
 }
 
 // Незнакомая роль - лучше никакая: чужой модификатор, вставший в CAPS
 // SHIFT, ломает набор молча.
 void clamp_mod(uint8_t& v) {
-    if (v > static_cast<uint8_t>(ModRole::SymbolShift)) v = static_cast<uint8_t>(ModRole::None);
+    if (unknown<ModRole>(v)) v = static_cast<uint8_t>(ModRole::None);
 }
 
 // Строка обрывается на первом непечатном знаке и всегда кончается нулём.
@@ -70,16 +76,16 @@ void settings_clamp(Settings& s) {
 
     // Незнакомая дисковая система - ни одной: подставлять чужую значит
     // отдать машине память или ПЗУ не тем способом.
-    if (s.disksys > static_cast<uint8_t>(DiskSys::TrDosExt)) s.disksys = static_cast<uint8_t>(DiskSys::None);
+    if (unknown<DiskSys>(s.disksys)) s.disksys = static_cast<uint8_t>(DiskSys::None);
     // Незнакомая область - ПЗУ машины: чужой образ машину не запустит.
-    if (s.rom > static_cast<uint8_t>(RomSource::Slot2)) s.rom = static_cast<uint8_t>(RomSource::Board);
+    if (unknown<RomSource>(s.rom)) s.rom = static_cast<uint8_t>(RomSource::Board);
 
     if (s.sd_speed >= kSdSpeedCount) s.sd_speed = kSdSpeedDefault;
     if (s.psram_clock >= kPsramClockCount) s.psram_clock = kPsramClockDefault;
     if (s.psram_rxdelay > kPsramRxMax) s.psram_rxdelay = kPsramRxDefault;
-    if (s.ay_emulation > static_cast<uint8_t>(AyEmulation::TsfmYm2203)) s.ay_emulation = static_cast<uint8_t>(AyEmulation::None);
-    if (s.ay_stereo > static_cast<uint8_t>(AyStereo::Mono)) s.ay_stereo = static_cast<uint8_t>(AyStereo::Acb);
-    if (s.dac > static_cast<uint8_t>(Dac::Both)) s.dac = static_cast<uint8_t>(Dac::None);
+    if (unknown<AyEmulation>(s.ay_emulation)) s.ay_emulation = static_cast<uint8_t>(AyEmulation::None);
+    if (unknown<AyStereo>(s.ay_stereo)) s.ay_stereo = static_cast<uint8_t>(AyStereo::Acb);
+    if (unknown<Dac>(s.dac)) s.dac = static_cast<uint8_t>(Dac::None);
     clamp_media(s.divmmc_card1);
     clamp_media(s.divmmc_card2);
     clamp_media(s.zcontroller);
@@ -92,7 +98,7 @@ void settings_clamp(Settings& s) {
 
     // Незнакомая раскладка - не выключение клавиатуры, а наша: выключать
     // её из-за чужого номера пользователь не просил.
-    if (s.keyboard_layout > static_cast<uint8_t>(Layout::Picard)) {
+    if (unknown<Layout>(s.keyboard_layout)) {
         s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     }
 

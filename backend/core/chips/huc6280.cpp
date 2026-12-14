@@ -3,6 +3,8 @@
 
 #include <cstring>
 
+#include "core/chips/bit_table.h"
+
 namespace soundsinth::chips {
 
 namespace {
@@ -20,7 +22,21 @@ inline int32_t dda_gain(int32_t x) {
     return x + (x >> 3) + (x >> 4) + (x >> 5) + (x >> 7) + (x >> 12) + (x >> 14) + (x >> 15);
 }
 
+// Множители шума сдвигами: около 0.5 на самой высокой частоте шума
+// (noise_frq 0), около 1.0 на прочих.
+inline int32_t noise_gain_fast(int32_t x) {
+    return (x >> 1) + (x >> 12) + (x >> 14);
+}
+inline int32_t noise_gain(int32_t x) {
+    return x + (x >> 11) + (x >> 14) + (x >> 15);
+}
+
 constexpr double kFade = 0.305998999951; // остаток DDA при выключении
+// Волна после сброса: -14 у всех, у канала 4 (шумового) - 17.
+constexpr int32_t kWaveReset    = -14;
+constexpr int32_t kWaveResetCh4 = 17;
+// Шаг фазы: 2^27 на период волны из 32 отсчётов, делитель частоты f.
+constexpr double kPhaseScale = 65536.0 * 256.0 * 8.0;
 
 } // namespace
 
@@ -32,17 +48,17 @@ void Huc6280::init(uint32_t clock, uint32_t rate, bool honey) {
     for (uint32_t i = 0; i < 32768; i++) {
         const uint32_t bit0 = reg & 1u, bit1 = (reg >> 1) & 1u;
         reg = (reg >> 1) | ((bit0 ^ bit1) << 14);
-        if (bit0 != 0) noise_[i >> 3] = static_cast<uint8_t>(noise_[i >> 3] | (1u << (i & 7u)));
+        if (bit0 != 0) bit_set(noise_, i);
     }
     honey_    = honey;
     resample_ = static_cast<double>(clock) / rate;
     for (Channel& c : ch_) {
         for (int32_t& w : c.wave) {
-            w = -14;
+            w = kWaveReset;
         }
     }
     for (int32_t& w : ch_[3].wave) {
-        w = 17;
+        w = kWaveResetCh4;
     }
 }
 
@@ -53,7 +69,7 @@ void Huc6280::levels(Channel& c) const {
 
 uint32_t Huc6280::delta_of(uint32_t frq) const {
     const uint32_t f = (frq - 1u) & 0xfffu;
-    return f != 0 ? static_cast<uint32_t>(65536.0 * 256.0 * 8.0 * resample_ / f + 0.5) : 0u;
+    return f != 0 ? static_cast<uint32_t>(kPhaseScale * resample_ / f + 0.5) : 0u;
 }
 
 void Huc6280::write(uint8_t reg, uint8_t data) {
@@ -91,7 +107,7 @@ void Huc6280::write(uint8_t reg, uint8_t data) {
                 c.wave_index = 0;
                 if (wave_crash_) {
                     for (int32_t& w : c.wave) {
-                        w = -14;
+                        w = kWaveReset;
                     }
                     wave_crash_ = false;
                 }
@@ -152,15 +168,13 @@ void Huc6280::generate(int32_t* l, int32_t* r, uint32_t n) {
                     sr += dda_gain(c.dda_sample * c.out_r);
                 } else if (c.noise_on) {
                     const uint32_t at = c.phase >> 17;
-                    const int32_t s   = ((noise_[at >> 3] >> (at & 7u)) & 1u) != 0 ? -18 : -1;
+                    const int32_t s   = bit_at(noise_, at) != 0 ? -18 : -1;
                     if (c.noise_frq == 0) {
-                        const int32_t a = s * c.out_l, b = s * c.out_r;
-                        sl += (a >> 1) + (a >> 12) + (a >> 14);
-                        sr += (b >> 1) + (b >> 12) + (b >> 14);
+                        sl += noise_gain_fast(s * c.out_l);
+                        sr += noise_gain_fast(s * c.out_r);
                     } else {
-                        const int32_t a = s * c.out_l, b = s * c.out_r;
-                        sl += a + (a >> 11) + (a >> 14) + (a >> 15);
-                        sr += b + (b >> 11) + (b >> 14) + (b >> 15);
+                        sl += noise_gain(s * c.out_l);
+                        sr += noise_gain(s * c.out_r);
                     }
                     c.phase += c.noise_delta;
                 } else if (c.delta != 0) {
@@ -171,7 +185,7 @@ void Huc6280::generate(int32_t* l, int32_t* r, uint32_t n) {
                     if (i == 0 && lfo_ctrl_ > 0) {
                         // LFO: частоту канала 1 сдвигает волна канала 2.
                         const int32_t lfo = ch_[1].wave[ch_[1].phase >> 27] << ((lfo_ctrl_ - 1u) << 1);
-                        const double k    = 65536.0 * 256.0 * 8.0 * resample_;
+                        const double k    = kPhaseScale * resample_;
                         const int32_t f0  = static_cast<int32_t>(ch_[0].frq) + lfo;
                         const uint32_t f1 = ch_[1].frq * lfo_frq_;
                         if (f0 > 0) ch_[0].phase += static_cast<uint32_t>(k / f0 + 0.5);

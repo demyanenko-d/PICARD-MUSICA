@@ -22,6 +22,8 @@ namespace machine::config {
 using namespace devices;
 
 // Запись геймпадов в странице настроек - PadStore байт в байт.
+static_assert(player::config::kPadStoreEntries == hid::kPadEntries && player::config::kPadStoreProfiles == hid::kPadProfiles,
+              "the pad record layout follows the pad store");
 static_assert(player::config::kPadStoreBytes == sizeof(hid::PadStore), "the pad record holds the pad store");
 static_assert(player::config::kPadEntriesBytes == sizeof(hid::PadEntry) * hid::kPadEntries, "the old pad record holds the entries");
 static_assert(player::config::kPadSystemBytes == offsetof(hid::PadStore, modifier), "the old pad record holds the system buttons");

@@ -29,7 +29,7 @@ struct Area {
     uint8_t add_sample(uint32_t len) {
         dev.write_command(0x38);
         const uint8_t h = dev.fx_loading();
-        dev.write_command(0xD2);
+        dev.write_command(0xd2);
         dev.set_fx_length(h, 0, len);
         return h;
     }

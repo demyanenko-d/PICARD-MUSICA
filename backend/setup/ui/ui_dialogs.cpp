@@ -19,12 +19,12 @@ const char kFootKey[]  = "PRESS A KEY ON USB  ESC-CANCEL";
 
 // Выбранная строка окна: полоса и стрелки по краям.
 void mark_row(Pen& p, const Box& b, uint32_t y) {
-    p.attr_run(b.x + 1u, y, b.w - 2u, A_CELL);
-    p.attr = A_ARROW;
+    p.attr_run(b.x + 1u, y, b.w - 2u, kAttrCell);
+    p.attr = kAttrArrow;
     p.at(b.x + 1u, y);
-    p.putc(CH_SEL_L);
+    p.putc(kChSelLeft);
     p.at(b.x + b.w - 2u, y);
-    p.putc(CH_SEL_R);
+    p.putc(kChSelRight);
 }
 
 } // namespace
@@ -32,6 +32,7 @@ void mark_row(Pen& p, const Box& b, uint32_t y) {
 // --- Список ---
 
 void ListDialog::open(const ConfigUi& ui, uint8_t f) {
+    field_                            = f;
     sel_                              = 0;
     const player::config::NameTable t = player::config::names_of(player::config::config_field_info(f).kind);
     const uint8_t v                   = player::config::config_field_value(ui.shown_, f);
@@ -39,70 +40,67 @@ void ListDialog::open(const ConfigUi& ui, uint8_t f) {
     for (uint32_t n = 0; n < t.count; ++n) {
         if (t.items[n].value == v) sel_ = static_cast<uint8_t>(n);
     }
-    // Первая видимая - так, чтобы текущая была в окне.
-    const uint32_t vis = count_ < DLG_ROWS ? count_ : DLG_ROWS;
-    top_               = sel_ >= vis ? static_cast<uint8_t>(sel_ - vis + 1u) : 0u;
+    top_ = 0;
+    (void)list_window(count_, kDlgListRows, sel_, top_);
 }
 
-const char* ListDialog::option(const ConfigUi& ui, uint32_t n) const {
-    return player::config::config_choice_name(ui.shown_, player::config::config_field_info(ui.field_).kind, n);
+const char* ListDialog::option(uint32_t n) const {
+    return player::config::config_choice_name(player::config::config_field_info(field_).kind, n);
 }
 
 bool ListDialog::key(ConfigUi& ui, uint8_t k) {
-    const uint32_t vis = count_ < DLG_ROWS ? count_ : DLG_ROWS;
-    if (k == KEY_UP && sel_ > 0) {
+    if (k == kToolKeyUp && sel_ > 0) {
         --sel_;
-        if (sel_ < top_) top_ = sel_;
-    } else if (k == KEY_DOWN && sel_ + 1u < count_) {
+    } else if (k == kToolKeyDown && sel_ + 1u < count_) {
         ++sel_;
-        if (sel_ >= top_ + vis) ++top_;
-    } else if ((k == KEY_LEFT || k == KEY_RIGHT) && count_ != 0) {
+    } else if ((k == kToolKeyLeft || k == kToolKeyRight) && count_ != 0) {
         // В начало и в конец списка.
-        sel_ = k == KEY_LEFT ? 0u : static_cast<uint8_t>(count_ - 1u);
-        top_ = k == KEY_LEFT ? 0u : static_cast<uint8_t>(count_ - vis);
-    } else if (k == KEY_ENTER || k == KEY_SPACE) {
-        const player::config::Kind kind   = player::config::config_field_info(ui.field_).kind;
+        sel_ = k == kToolKeyLeft ? 0u : static_cast<uint8_t>(count_ - 1u);
+    } else if (k == kToolKeyEnter || k == kToolKeySpace) {
+        const player::config::Kind kind   = player::config::config_field_info(field_).kind;
         const player::config::NameTable t = player::config::names_of(kind);
         if (t.items == nullptr || sel_ >= t.count) return true;
         // Недоступный вариант не выбирается, окно остаётся.
         if (!player::config::config_choice_allowed(kind, t.items[sel_].value)) return false;
-        ui.set_value(ui.field_, t.items[sel_].value);
+        ui.set_value(field_, t.items[sel_].value);
         return true;
-    } else if (k == KEY_ESC || k == KEY_DEL) {
+    } else if (k == kToolKeyEsc || k == kToolKeyDel) {
         return true;
     }
+    (void)list_window(count_, kDlgListRows, sel_, top_);
     return false;
 }
 
-const char* ListDialog::render(const ConfigUi& ui, Pen& p, const char* label) const {
+const char* ListDialog::render(const ConfigUi&, Pen& p, const char* label) const {
     uint32_t w = len_of(label) + 2u;
     for (uint32_t n = 0; n < count_; ++n) {
-        if (len_of(option(ui, n)) > w) w = len_of(option(ui, n));
+        if (len_of(option(n)) > w) w = len_of(option(n));
     }
     w += 4u;
-    if (w > DLG_W_MAX) w = DLG_W_MAX;
-    const uint32_t vis = count_ < DLG_ROWS ? count_ : DLG_ROWS;
+    if (w > kDlgWidthMax) w = kDlgWidthMax;
+    uint8_t top        = top_;
+    const uint32_t vis = list_window(count_, kDlgListRows, sel_, top);
     const uint32_t ind = count_ != vis ? 1u : 0u;
     Box b;
-    b.place(w, 2u * ind + vis + DLG_BODY + 1u);
+    b.place(w, 2u * ind + vis + kDlgBody + 1u);
     b.draw(p, label);
-    const uint32_t y0 = b.y + DLG_BODY + ind;
-    p.attr            = A_DLG;
+    const uint32_t y0 = b.y + kDlgBody + ind;
+    p.attr            = kAttrDialog;
     for (uint32_t r = 0; r < vis; ++r) {
         p.at(b.x + 1u, y0 + r);
         p.putc(' ');
-        p.puts_pad(option(ui, top_ + r), b.w - 3u);
+        p.puts_pad(option(top_ + r), b.w - 3u);
     }
     if (ind != 0) {
         // Выше есть ещё - черта над списком, ниже - под ним.
-        const uint8_t marks[2] = {static_cast<uint8_t>(top_ != 0 ? '-' : ' '), static_cast<uint8_t>(top_ + vis < count_ ? '-' : ' ')};
+        const bool more[2]     = {top != 0, top + vis < count_};
         const uint32_t rows[2] = {y0 - 1u, y0 + vis};
+        char mark[kDlgWidthMax + 1];
         for (uint32_t k = 0; k < 2; ++k) {
+            scroll_mark(mark, b.w - 2u, more[k]);
+            mark[b.w - 2u] = 0;
             p.at(b.x + 1u, rows[k]);
-            const uint32_t room = b.w - 5u;
-            p.spaces(room / 2u);
-            p.repeat(marks[k], 3);
-            p.spaces(room - room / 2u);
+            p.puts_max(mark, b.w - 2u);
         }
     }
     mark_row(p, b, y0 + sel_ - top_);
@@ -112,17 +110,17 @@ const char* ListDialog::render(const ConfigUi& ui, Pen& p, const char* label) co
 // --- Число ---
 
 bool NumberDialog::key(ConfigUi& ui, uint8_t k) {
-    const player::config::PageFieldInfo fi = player::config::config_field_info(ui.field_);
-    const uint32_t step                    = k == KEY_LEFT || k == KEY_RIGHT ? 1u : 10u;
-    if (k == KEY_RIGHT || k == KEY_UP) {
+    const player::config::PageFieldInfo fi = player::config::config_field_info(field_);
+    const uint32_t step                    = k == kToolKeyLeft || k == kToolKeyRight ? 1u : 10u;
+    if (k == kToolKeyRight || k == kToolKeyUp) {
         const uint32_t v = value_ + step;
         value_           = static_cast<uint8_t>(v > 255u || v > fi.max ? fi.max : v);
-    } else if (k == KEY_LEFT || k == KEY_DOWN) {
+    } else if (k == kToolKeyLeft || k == kToolKeyDown) {
         value_ = static_cast<uint8_t>(value_ < step || value_ - step < fi.min ? fi.min : value_ - step);
-    } else if (k == KEY_ENTER || k == KEY_SPACE) {
-        ui.set_value(ui.field_, value_);
+    } else if (k == kToolKeyEnter || k == kToolKeySpace) {
+        ui.set_value(field_, value_);
         return true;
-    } else if (k == KEY_ESC || k == KEY_DEL) {
+    } else if (k == kToolKeyEsc || k == kToolKeyDel) {
         return true;
     }
     return false;
@@ -130,42 +128,39 @@ bool NumberDialog::key(ConfigUi& ui, uint8_t k) {
 
 const char* NumberDialog::render(const ConfigUi&, Pen& p, const char* label) const {
     Box b;
-    b.place(22, DLG_BODY + 2u);
+    b.place(22, kDlgBody + 2u);
     b.draw(p, label);
-    p.attr = A_DLG;
-    p.at(b.x + 8u, b.y + DLG_BODY);
-    p.putc(CH_LEFT);
+    p.attr = kAttrDialog;
+    p.at(b.x + 8u, b.y + kDlgBody);
+    p.putc(kChLeft);
     char num[4];
-    char* q = num;
-    if (value_ >= 100) *q++ = static_cast<char>('0' + value_ / 100);
-    if (value_ >= 10) *q++ = static_cast<char>('0' + value_ / 10 % 10);
-    *q++ = static_cast<char>('0' + value_ % 10);
-    *q   = 0;
+    number(value_, num);
     p.spaces(4u - len_of(num));
     p.puts_max(num, 3);
     p.putc(' ');
-    p.putc(CH_RIGHT);
+    p.putc(kChRight);
     return kFootNum;
 }
 
 // --- Строка ---
 
-void TextDialog::open(const char* t) {
-    len_ = static_cast<uint8_t>(len_of(t) < kTextMax ? len_of(t) : kTextMax);
+void TextDialog::open(uint8_t f, const char* t) {
+    field_ = f;
+    len_   = static_cast<uint8_t>(len_of(t) < kTextMax ? len_of(t) : kTextMax);
     std::memcpy(text_, t, len_);
 }
 
 bool TextDialog::key(ConfigUi& ui, uint8_t k) {
-    const player::config::PageFieldInfo fi = player::config::config_field_info(ui.field_);
-    if (k == KEY_ESC) return true;
-    if (k == KEY_ENTER) {
+    const player::config::PageFieldInfo fi = player::config::config_field_info(field_);
+    if (k == kToolKeyEsc) return true;
+    if (k == kToolKeyEnter) {
         text_[len_] = 0;
-        ui.set_text(ui.field_, text_);
+        ui.set_text(field_, text_);
         return true;
     }
-    if (k == KEY_DEL) {
+    if (k == kToolKeyDel) {
         if (len_ != 0) --len_;
-    } else if (k >= 0x20 && k < 0x7f && len_ < fi.max && len_ < kTextMax) {
+    } else if (player::config::ascii_printable(k) && len_ < fi.max && len_ < kTextMax) {
         text_[len_++] = static_cast<char>(k);
     }
     return false;
@@ -173,18 +168,18 @@ bool TextDialog::key(ConfigUi& ui, uint8_t k) {
 
 const char* TextDialog::render(const ConfigUi&, Pen& p, const char* label) const {
     Box b;
-    b.place(DLG_W_MAX, DLG_BODY + 2u);
+    b.place(kDlgWidthMax, kDlgBody + 2u);
     b.draw(p, label);
-    p.attr = A_DLG;
-    p.at(b.x + 1u, b.y + DLG_BODY);
+    p.attr = kAttrDialog;
+    p.at(b.x + 1u, b.y + kDlgBody);
     uint32_t from = 0;
-    if (len_ >= TEXT_VIEW) {
-        from = len_ - TEXT_VIEW + 1u;
+    if (len_ >= kTextView) {
+        from = len_ - kTextView + 1u;
         p.putc('<');
     } else {
         p.putc(' ');
     }
-    uint32_t d = TEXT_VIEW + 1u;
+    uint32_t d = kTextView + 1u;
     for (uint32_t i = from; i < len_; ++i, --d) {
         p.putc(static_cast<uint8_t>(text_[i]));
     }
@@ -197,7 +192,7 @@ const char* TextDialog::render(const ConfigUi&, Pen& p, const char* label) const
 
 // Клавишу отменяют ESC и забой и с клавиатуры машины, и с USB.
 bool KeyDialog::key(ConfigUi& ui, uint8_t k) {
-    if (k != KEY_ESC && k != KEY_DEL) return false;
+    if (k != kToolKeyEsc && k != kToolKeyDel) return false;
     if (ui.host_.capture_cancel != nullptr) ui.host_.capture_cancel();
     return true;
 }
@@ -205,19 +200,19 @@ bool KeyDialog::key(ConfigUi& ui, uint8_t k) {
 bool KeyDialog::poll(ConfigUi& ui) {
     uint8_t code = 0;
     if (ui.host_.capture_take == nullptr || !ui.host_.capture_take(code)) return false;
-    if (code != kHidEsc && code != kHidBackspace) ui.set_value(ui.field_, code);
+    if (code != player::config::kKeyEsc && code != player::config::kKeyBackspace) ui.set_value(field_, code);
     return true;
 }
 
-const char* KeyDialog::render(const ConfigUi& ui, Pen& p, const char* label) const {
+const char* KeyDialog::render(const ConfigUi&, Pen& p, const char* label) const {
     Box b;
-    b.place(26, DLG_BODY + 2u);
+    b.place(26, kDlgBody + 2u);
     b.draw(p, "PRESS A KEY FOR");
-    p.attr = A_DLG;
-    p.at(b.x + 8u, b.y + DLG_BODY);
+    p.attr = kAttrDialog;
+    p.at(b.x + 8u, b.y + kDlgBody);
     p.puts_max(label, 10);
     p.putc(' ');
-    p.putc(static_cast<uint8_t>('1' + ui.col_));
+    p.putc(static_cast<uint8_t>('1' + col_));
     return kFootKey;
 }
 
@@ -246,7 +241,7 @@ void ToolDialog::send(uint8_t k) {
 
 // ESC закрывает экран, пока плата не занята; занятой уходит ей.
 bool ToolDialog::key(ConfigUi&, uint8_t k) {
-    if (k == KEY_ESC && static_cast<volatile ToolArea*>(area_)->state != static_cast<uint8_t>(ToolState::Busy)) {
+    if (k == kToolKeyEsc && static_cast<volatile ToolArea*>(area_)->state != static_cast<uint8_t>(ToolState::Busy)) {
         send(kToolKeyClose);
         return true;
     }
@@ -284,9 +279,13 @@ void ToolDialog::file_done(bool ok) {
     send(kToolKeyFile);
 }
 
+// Отметка экрана инструмента над changes_ меню: те - в младших 16 разрядах.
+constexpr uint32_t kStampUpdShift   = 16;
+constexpr uint32_t kStampStateShift = 24;
+
 uint32_t ToolDialog::stamp() const {
     const volatile ToolArea& a = *area_;
-    return (static_cast<uint32_t>(a.upd) << 16) + (static_cast<uint32_t>(a.state) << 24);
+    return (static_cast<uint32_t>(a.upd) << kStampUpdShift) + (static_cast<uint32_t>(a.state) << kStampStateShift);
 }
 
 // 14 строк над чертой, 3 под ней, клетка курсора; окно инструмента -
@@ -298,41 +297,42 @@ const char* ToolDialog::render(const ConfigUi&, Pen& p, const char*) const {
     auto row                   = [](uint32_t i) { return i < kToolBodyLines ? kRowList + 2u + i : kRowHelp + i - kToolBodyLines; };
     for (uint32_t i = 0; i < kToolLines; ++i) {
         p.attr = a.attr[i];
-        p.at(1, row(i));
+        p.at(kFrameX, row(i));
         for (uint32_t c = 0; c < kToolCols; ++c) {
             p.putc(static_cast<uint8_t>(a.text[i][c]));
         }
     }
-    if (a.cur_row < kToolLines) p.attr_run(a.cur_col + 1u, row(a.cur_row), a.cur_len > 1 ? a.cur_len : 1u, A_CELL);
-    const uint32_t top = a.box_top, rows = a.box_rows;
-    if (rows == 0 || top + rows + DLG_BODY + 1u > kToolBodyLines) return "ESC-BACK";
+    if (a.cur_row < kToolLines) p.attr_run(kFrameX + a.cur_col, row(a.cur_row), a.cur_len > 1 ? a.cur_len : 1u, kAttrCell);
+    const uint32_t top  = a.box_top;
+    const uint32_t rows = a.box_rows;
+    if (rows == 0 || top + rows + kDlgBody + 1u > kToolBodyLines) return "ESC-BACK";
     char text[kDlgToolRows + 1][kToolCols];
     for (uint32_t i = 0; i <= rows && i <= kDlgToolRows; ++i) {
         uint32_t n = 0;
-        for (uint32_t c = 1; c < kToolCols; ++c) {
-            text[i][c - 1u] = a.text[top + i][c];
+        for (uint32_t c = kToolIndent; c < kToolCols; ++c) {
+            text[i][c - kToolIndent] = a.text[top + i][c];
             if (a.text[top + i][c] != ' ') n = c;
         }
         text[i][n] = 0;
     }
     // Ширина постоянная: поля меняются, окно - нет.
     Box b;
-    b.place(DLG_W_MAX, DLG_BODY + rows + 1u);
+    b.place(kDlgWidthMax, kDlgBody + rows + 1u);
     b.y = row(top);
     // Под окном строки пусты: в них текст самого окна.
-    p.attr = A_N;
+    p.attr = kAttrNormal;
     for (uint32_t y = b.y; y < b.y + b.h; ++y) {
-        p.at(1, y);
+        p.at(kFrameX, y);
         p.spaces(kInner);
     }
     b.draw(p, text[0]);
-    p.attr = A_DLG;
+    p.attr = kAttrDialog;
     for (uint32_t r = 0; r < rows && r < kDlgToolRows; ++r) {
-        p.at(b.x + 1u, b.y + DLG_BODY + r);
+        p.at(b.x + 1u, b.y + kDlgBody + r);
         p.putc(' ');
         p.puts_pad(text[r + 1u], b.w - 3u);
     }
-    if (a.box_sel < rows) mark_row(p, b, b.y + DLG_BODY + a.box_sel);
+    if (a.box_sel < rows) mark_row(p, b, b.y + kDlgBody + a.box_sel);
     return kFootDlg;
 }
 

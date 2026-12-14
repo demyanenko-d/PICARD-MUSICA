@@ -16,8 +16,8 @@
 #include "devices/hid/pad_profile.h"
 #include "devices/hid/report_map.h"
 
-#include "usb_internal.h"
-#include "xbox_host.h"
+#include "usb/usb_internal.h"
+#include "usb/xbox_host.h"
 
 namespace rp2350::usb {
 namespace {
@@ -74,10 +74,9 @@ void serial_done(tuh_xfer_t* x) {
     const uint16_t got = x->actual_len < sizeof(s_serial) ? static_cast<uint16_t>(x->actual_len) : static_cast<uint16_t>(sizeof(s_serial));
     const uint32_t crc = util::crc32_update(util::kCrc32Init, s_serial + 2, got - 2u);
     for (uint8_t slot = 0; slot < devices::hid::kPadSlots; ++slot) {
-        if (devices::hid::pad_slot_dev(slot) == x->daddr) pad_bind(slot, x->daddr, crc);
-    }
-    for (uint8_t slot = 0; slot < devices::hid::kPadSlots && s_pad_diag != nullptr; ++slot) {
-        if (devices::hid::pad_slot_dev(slot) == x->daddr) s_pad_diag[slot].serial_crc = crc;
+        if (devices::hid::pad_slot_dev(slot) != x->daddr) continue;
+        pad_bind(slot, x->daddr, crc);
+        if (s_pad_diag != nullptr) s_pad_diag[slot].serial_crc = crc;
     }
     // Строка UTF-16LE после двух байт заголовка; не ASCII - знаком '?'.
     char text[sizeof(s_serial) / 2u];
@@ -151,9 +150,7 @@ void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap
     d.present = devices::hid::pad_present(map);
 }
 
-uint32_t pad_diag_bytes() {
-    return sizeof(PadDiag) * devices::hid::kPadSlots;
-}
+static_assert(sizeof(PadDiag) * devices::hid::kPadSlots <= kPadDiagBytes, "the gamepad copies fit their block");
 
 void pad_diag_attach(void* mem) {
     s_pad_diag = static_cast<PadDiag*>(mem);

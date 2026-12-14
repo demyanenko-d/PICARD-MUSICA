@@ -24,7 +24,7 @@ public:
     static constexpr uint32_t kMaxSize  = 0x8000;
     static constexpr uint32_t kChannels = 6;
     // Смещение данных в песне с проигрывателем.
-    static constexpr uint32_t kCompiledAt = 0x4B3;
+    static constexpr uint32_t kCompiledAt = 0x4b3;
 
     // Начало данных E-Tracker в файле: 0 - файл данных, kCompiledAt - песня
     // с проигрывателем; -1 - не E-Tracker. avail - доступно байт начала
@@ -42,12 +42,25 @@ private:
     // Канал: поля исходного проигрывателя. Указатели -
     // смещения в данных или адреса пустых сэмпла и орнамента за ними.
     struct Chan {
-        uint32_t pattern = 0, sample = 0, sample_loop = 0, orn = 0, orn_loop = 0;
-        uint32_t sample_start = 0, orn_start = 0;
-        uint8_t dev_lo = 0, dev_hi = 0; // отклонение тона; в dev_hi - и флаги строки
-        uint8_t levels = 0, orn_value = 0, note = 0;
-        uint8_t row_count = 0, orn_count = 1, dev_count = 1, vol_count = 1;
-        uint8_t swap = 0, att = 0;
+        uint32_t pattern      = 0;
+        uint32_t sample       = 0;
+        uint32_t sample_loop  = 0;
+        uint32_t orn          = 0;
+        uint32_t orn_loop     = 0;
+        uint32_t sample_start = 0;
+        uint32_t orn_start    = 0;
+        // отклонение тона; в dev_hi - и флаги строки
+        uint8_t dev_lo    = 0;
+        uint8_t dev_hi    = 0;
+        uint8_t levels    = 0;
+        uint8_t orn_value = 0;
+        uint8_t note      = 0;
+        uint8_t row_count = 0;
+        uint8_t orn_count = 1;
+        uint8_t dev_count = 1;
+        uint8_t vol_count = 1;
+        uint8_t swap      = 0;
+        uint8_t att       = 0;
     };
 
     uint8_t byte(uint32_t at) const;
@@ -56,6 +69,10 @@ private:
     void row(uint32_t c);
     // Тон канала: младший байт - номер, старший - октава с флагами строки.
     uint16_t synth(Chan& ch);
+    void step_sample(Chan& ch);
+    void step_ornament(Chan& ch);
+    uint32_t tone(const Chan& ch) const;
+    void step_levels(Chan& ch);
 
     const uint8_t* data_ = nullptr;
     uint32_t size_       = 0;

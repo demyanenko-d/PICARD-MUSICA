@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "usb_msc.h"
+#include "usb/usb_msc.h"
 
 #include <cinttypes>
 
@@ -12,8 +12,8 @@
 
 #include "devices/hal/media.h"
 
-#include "usb_host.h"
-#include "usb_internal.h"
+#include "usb/usb_host.h"
+#include "usb/usb_internal.h"
 
 namespace rp2350::usb {
 namespace {

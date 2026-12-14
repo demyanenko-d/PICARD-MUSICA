@@ -66,7 +66,7 @@ void test_detect_like_real_software() {
 
     // То же, что драйвер nihirash делает в init: холодный рестарт и
     // ожидание.
-    b.sc(0xF4);
+    b.sc(0xf4);
     CHECK(b.wc());
 }
 
@@ -80,7 +80,7 @@ void test_status_never_sets_command_bit() {
     // Удержания ставит автомат на долгих работах, снимает платформа: #30
     // открывает поток, и на #D2 взводится удержание разбора. Поэтому после
     // каждой команды удержания снимаются, как на платформе.
-    for (uint16_t cmd = 0; cmd <= 0xFF; ++cmd) {
+    for (uint16_t cmd = 0; cmd <= 0xff; ++cmd) {
         d.write_command(static_cast<uint8_t>(cmd));
         d.hold_reserve_done();
         d.hold_parse_done();
@@ -132,7 +132,7 @@ void test_data_on_roundtrip() {
     b.sc(0x36);
     CHECK(b.wc());
     CHECK(b.wn());
-    CHECK(b.gd() == 0xFF);
+    CHECK(b.gd() == 0xff);
 }
 
 void test_busy_flag_visible_in_hx() {
@@ -140,16 +140,16 @@ void test_busy_flag_visible_in_hx() {
     GsDevice d;
     d.reset();
     Bus b{d};
-    b.sc(0xF5); // busy on
+    b.sc(0xf5); // busy on
     CHECK(b.wc());
-    b.sc(0xF7); // get HX
+    b.sc(0xf7); // get HX
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK((b.gd() & 0x80u) != 0);
 
-    b.sc(0xF6); // busy off
+    b.sc(0xf6); // busy off
     CHECK(b.wc());
-    b.sc(0xF7);
+    b.sc(0xf7);
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK((b.gd() & 0x80u) == 0);
@@ -163,7 +163,7 @@ void test_arguments_are_taken_before_command() {
     // #2E "выбрать текущий эффект": аргумент кладётся в регистр данных
     // до кода команды - так описано в руководстве и так делает софт.
     b.sd(7);
-    b.sc(0x2E);
+    b.sc(0x2e);
     CHECK(b.wc());
     // Аргументы съедаются командой, кроме #D1: #12 без своего аргумента
     // пишет в порт страниц то, что осталось, #11 с аргументом 0 его читает.
@@ -181,8 +181,8 @@ void test_arguments_are_taken_before_command() {
         CHECK(bus.wn());
         return bus.gd();
     };
-    CHECK_EQ(page_after(0x2E), 0x00);
-    CHECK_EQ(page_after(0xD1), 0x35);
+    CHECK_EQ(page_after(0x2e), 0x00);
+    CHECK_EQ(page_after(0xd1), 0x35);
 }
 
 void test_unknown_commands_are_counted() {
@@ -190,9 +190,9 @@ void test_unknown_commands_are_counted() {
     GsDevice d;
     d.reset();
     CHECK(d.unknown_count() == 0);
-    d.write_command(0x7F); // зарезервировано, не реализовано
+    d.write_command(0x7f); // зарезервировано, не реализовано
     CHECK(d.unknown_count() == 1);
-    CHECK(d.unknown_command() == 0x7F);
+    CHECK(d.unknown_command() == 0x7f);
     // Счётчик переживает рестарт карты: он мерит покрытие за всё время
     // работы, а не за сессию.
     d.reset();
@@ -203,8 +203,8 @@ void test_reset_notifies_outside() {
     std::printf("test_gs_reset_notifies_outside\n");
     GsDevice d;
     d.reset();
-    CHECK(d.write_command(0xF3) == gs::Event::Reset); // тёплый рестарт
-    CHECK(d.write_command(0xF4) == gs::Event::Reset); // холодный
+    CHECK(d.write_command(0xf3) == gs::Event::Reset); // тёплый рестарт
+    CHECK(d.write_command(0xf4) == gs::Event::Reset); // холодный
     CHECK(d.write_command(0x00) == gs::Event::None);  // сброс флагов - не сброс карты
 }
 
@@ -223,14 +223,14 @@ void test_module_stream_events() {
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK(b.gd() == 1);
-    CHECK(b.sc(0xD1) == gs::Event::None);
-    const uint8_t module[] = {0x4D, 0x2E, 0x4B, 0x2E, 0x00, 0xFF};
+    CHECK(b.sc(0xd1) == gs::Event::None);
+    const uint8_t module[] = {0x4d, 0x2e, 0x4b, 0x2e, 0x00, 0xff};
     for (uint8_t v : module) {
         CHECK(b.sd(v));
     }
     CHECK(d.stream_bytes() == sizeof(module));
 
-    CHECK(b.sc(0xD2) == gs::Event::StreamEnd);
+    CHECK(b.sc(0xd2) == gs::Event::StreamEnd);
     CHECK(d.stream() == gs::Stream::None);
     CHECK(!b.wc()); // разбор идёт, плеер ждёт
     d.hold_parse_done();
@@ -238,7 +238,7 @@ void test_module_stream_events() {
     CHECK(!b.sd(0x00)); // поток закрыт
 
     // #D2 без открытого потока - не событие и не удержание.
-    CHECK(b.sc(0xD2) == gs::Event::None);
+    CHECK(b.sc(0xd2) == gs::Event::None);
     CHECK(b.wc());
 
     CHECK(b.sc(0x31) == gs::Event::Play);
@@ -284,7 +284,7 @@ void test_two_holds_are_independent() {
     CHECK(b.sc(0x30) == gs::Event::StreamBegin);
     d.hold_reserve_begin();
     CHECK(!b.wc());
-    CHECK(b.sc(0xD2) == gs::Event::StreamEnd); // hold_parse_begin внутри
+    CHECK(b.sc(0xd2) == gs::Event::StreamEnd); // hold_parse_begin внутри
     CHECK(!b.wc());
 
     // Резерв отпущен - плеер всё ещё ждёт разбора.
@@ -295,7 +295,7 @@ void test_two_holds_are_independent() {
 
     // Брошенный разбор: удержание снимает тот, кто бросил.
     CHECK(b.sc(0x30) == gs::Event::StreamBegin);
-    CHECK(b.sc(0xD2) == gs::Event::StreamEnd);
+    CHECK(b.sc(0xd2) == gs::Event::StreamEnd);
     CHECK(!b.wc());
     d.hold_parse_done(); // так делает мост, когда гасит s_load_pending
     CHECK(b.wc());
@@ -338,7 +338,7 @@ void test_card_memory_commands_are_stubbed() {
     b.sd(0x00);
     b.sd(0x80); // LEN.H, ADR.L, ADR.H
     for (uint32_t i = 0; i < 0x103u; ++i) {
-        CHECK(!b.sd(static_cast<uint8_t>(0xA0u + i)));
+        CHECK(!b.sd(static_cast<uint8_t>(0xa0u + i)));
         CHECK(b.wd());
     }
     CHECK(pages_roundtrip(b, 0x22));
@@ -385,22 +385,22 @@ void test_card_memory_commands_are_stubbed() {
     b.sd(0x55);
     b.sc(0x19);
     CHECK(b.wc());
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK(b.gd() == 0);
-    b.sc(0x1B);
+    b.sc(0x1b);
     CHECK(b.wc());
     CHECK(pages_roundtrip(b, 0x26));
 
     // #1C Poke (#20XX): SD ADR.L / SC / WC / SD Byte. #1D Peek (#20XX).
     b.sd(0x10);
-    b.sc(0x1C);
+    b.sc(0x1c);
     CHECK(b.wc());
     b.sd(0x55);
     CHECK(b.wd());
     b.sd(0x10);
-    b.sc(0x1D);
+    b.sc(0x1d);
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK(b.gd() == 0);
@@ -411,7 +411,7 @@ void test_card_memory_commands_are_stubbed() {
     b.sd(0x05);
     b.sc(0x14);
     b.sd(0x01);
-    b.sc(0x1B);
+    b.sc(0x1b);
     CHECK(b.wc());
     CHECK(pages_roundtrip(b, 0x28));
 
@@ -423,7 +423,7 @@ void test_card_memory_commands_are_stubbed() {
 // двигает DE, #17 читает по адресу из аргумента и хвоста.
 // Залить в карту программу и запустить её командой #13.
 static void upload_blob(Bus& b, uint16_t addr, const std::vector<uint8_t>& body) {
-    b.sd(static_cast<uint8_t>(addr & 0xFF));
+    b.sd(static_cast<uint8_t>(addr & 0xff));
     b.sc(0x18);
     CHECK(b.wc());
     b.sd(static_cast<uint8_t>(addr >> 8));
@@ -432,10 +432,10 @@ static void upload_blob(Bus& b, uint16_t addr, const std::vector<uint8_t>& body)
         b.sd(byte);
         b.sc(0x19);
         CHECK(b.wc());
-        b.sc(0x1B);
+        b.sc(0x1b);
         CHECK(b.wc());
     }
-    b.sd(static_cast<uint8_t>(addr & 0xFF));
+    b.sd(static_cast<uint8_t>(addr & 0xff));
     b.sc(0x13);
     CHECK(b.wc());
     b.sd(static_cast<uint8_t>(addr >> 8));
@@ -453,7 +453,7 @@ void test_loader_blob_opens_stream() {
     d.reset();
 
     // Программа без вызова приёмника потока: #13 поток не открывает.
-    upload_blob(b, 0x5B00, {0xF3, 0xCD, 0x0A, 0x0C, 0xC9});
+    upload_blob(b, 0x5b00, {0xf3, 0xcd, 0x0a, 0x0c, 0xc9});
     CHECK(d.stream_bytes() == 0);
     b.sd(0x11); // пошёл бы в поток - сосчитался бы
     CHECK(d.stream_bytes() == 0);
@@ -461,7 +461,7 @@ void test_loader_blob_opens_stream() {
     d.reset();
 
     // Та же, но с CD 09 0C: #13 открывает поток.
-    upload_blob(b, 0x5B00, {0xF3, 0xCD, 0x09, 0x0C, 0xC9});
+    upload_blob(b, 0x5b00, {0xf3, 0xcd, 0x09, 0x0c, 0xc9});
     CHECK(d.stream_bytes() == 0); // старший байт адреса - хвост, не поток
     b.sd(0x11);
     b.sd(0x22);
@@ -476,7 +476,7 @@ void test_loader_blob_opens_stream() {
     CHECK(d.stream_bytes() == 4);
 
     // Закрывают поток только #D2, #F3 и #F4.
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.hold_parse_done();
     b.sd(0x55);
     CHECK(d.stream_bytes() == 4);
@@ -497,7 +497,7 @@ void test_card_identity_blobs() {
     };
     const Probe probes[] = {
         {"ZPlayer/v41/gs_port0f_5B00.bin", 64, 0x00}, // не NeoGS
-        {"ZPlayer/v41/gs_cpu_5B00.bin", 15, 0xFF},    // КМОП Z84C
+        {"ZPlayer/v41/gs_cpu_5B00.bin", 15, 0xff},    // КМОП Z84C
         {"ZPlayer/v41/gs_clk_5B00.bin", 125, 12},     // 12 МГц
     };
     for (const Probe& p : probes) {
@@ -515,8 +515,8 @@ void test_card_identity_blobs() {
         b.sc(0x12);
         CHECK(b.wc());
 
-        upload_blob(b, 0x5B00, body);
-        b.sc(0xFC); // будилка - любой байт
+        upload_blob(b, 0x5b00, body);
+        b.sc(0xfc); // будилка - любой байт
         CHECK(b.wc());
         CHECK(b.wn());
         CHECK(b.gd() == p.want);
@@ -542,14 +542,14 @@ void test_resident_telemetry() {
     const std::vector<uint8_t> body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK_EQ(body.size(), 428u);
 
-    const uint8_t notes[4]  = {0x24, 0x30, 0xFF, 0x47};
+    const uint8_t notes[4]  = {0x24, 0x30, 0xff, 0x47};
     const uint8_t levels[4] = {0, 64, 32, 0};
     d.set_telemetry(0x05, 0x11, notes, levels, 6, true);
 
-    upload_blob(b, 0x5B00, body);
+    upload_blob(b, 0x5b00, body);
 
     // #EE: одиннадцать байт состояния.
-    b.sc(0xEE);
+    b.sc(0xee);
     CHECK(b.wc());
     uint8_t got[11];
     for (uint8_t i = 0; i < 11; ++i) {
@@ -571,13 +571,13 @@ void test_resident_telemetry() {
     CHECK(got[5] == 127);  // уровень 0
 
     // Следом резидент ждёт ещё команду. #FF - паттерн не нужен.
-    b.sc(0xFF);
+    b.sc(0xff);
     CHECK(b.wc());
     CHECK((d.read_status() & gs::kDataBit) == 0);
 
     // Вторая выдача того же: прошивка взводит бит 7 в самой переменной
     // после выдачи, значит повтор обязан прийти с ним.
-    b.sc(0xEE);
+    b.sc(0xee);
     CHECK(b.wc());
     for (uint8_t i = 0; i < 11; ++i) {
         CHECK(b.wn());
@@ -585,11 +585,11 @@ void test_resident_telemetry() {
     }
     CHECK(got[2] == (127 | 0x80));
     CHECK(got[3] == (0x30 | 0x80));
-    b.sc(0xFF);
+    b.sc(0xff);
     CHECK(b.wc());
 
     // А с номером позиции - отдаёт килобайт.
-    b.sc(0xEE);
+    b.sc(0xee);
     CHECK(b.wc());
     for (uint8_t i = 0; i < 11; ++i) {
         CHECK(b.wn());
@@ -635,8 +635,8 @@ void test_resident_pattern_from_module() {
         mod[1084 + 2 * 1024 + i] = static_cast<uint8_t>(i * 7 + 1);
     d.set_module_image(mod.data(), static_cast<uint32_t>(mod.size()));
 
-    upload_blob(b, 0x5B00, body);
-    b.sc(0xEE);
+    upload_blob(b, 0x5b00, body);
+    b.sc(0xee);
     CHECK(b.wc());
     for (uint8_t i = 0; i < 11; ++i) {
         CHECK(b.wn());
@@ -655,13 +655,13 @@ void test_resident_pattern_from_module() {
     CHECK((d.read_status() & gs::kDataBit) == 0); // ровно килобайт, не больше
 
     // Позиция за пределами таблицы - нули, а не мусор и не отказ.
-    b.sc(0xEE);
+    b.sc(0xee);
     CHECK(b.wc());
     for (uint8_t i = 0; i < 11; ++i) {
         CHECK(b.wn());
         b.gd();
     }
-    b.sc(0x7F);
+    b.sc(0x7f);
     CHECK(b.wc());
     uint32_t zeros = 0;
     while (zeros < 1024) {
@@ -698,9 +698,9 @@ void test_data_write_raises_data_bit() {
 
     // Аргумент команды бит тоже взводит, а команда его снимает: иначе
     // разошлись бы проба и обычный порядок "SD аргумент / SC код".
-    b.sd(0x2A);
+    b.sd(0x2a);
     CHECK((d.read_status() & gs::kDataBit) == gs::kDataBit);
-    b.sc(0x2A); // Set Module Master Volume: прежнее значение в регистр вывода
+    b.sc(0x2a); // Set Module Master Volume: прежнее значение в регистр вывода
     CHECK(b.wc());
     CHECK((d.read_status() & gs::kDataBit) == 0); // аргумент съеден - бит снят
     CHECK(b.gd() == 0x40);
@@ -725,7 +725,7 @@ void test_midi_blob_probe_refuses() {
     b.sc(0x36); // Data on: в регистр вывода #FF
     CHECK(b.wc());
     CHECK(b.wn());
-    CHECK(b.gd() == 0xFF);
+    CHECK(b.gd() == 0xff);
     b.sc(0x02);
     CHECK(b.wc());
     CHECK(!b.wn()); // ответа нет: бит данных не взведён
@@ -744,7 +744,7 @@ void test_midi_blob_probe_refuses() {
         // конкретного файла. Ставим заведомо чужие байты - сумма в обход
         // обязана опознать блоб всё равно.
         const uint16_t patched[] = {0x62d, 0x62e, 0x63c, 0x76b, 0x7bc, 0x853, 0x854};
-        uint8_t fill             = 0xA1;
+        uint8_t fill             = 0xa1;
         for (uint16_t at : patched)
             body[at] = fill++;
 
@@ -758,10 +758,10 @@ void test_midi_blob_probe_refuses() {
         // Блоб зовёт приёмник потока из ПЗУ (CD 09 0C), поэтому #13 открыл
         // поток: следом плеер льёт в карту сам файл и закрывает его #D2.
         // Пока поток открыт, команды карта не разбирает.
-        b.sd(0x4D);
+        b.sd(0x4d);
         b.sd(0x54);
         CHECK(d.stream_bytes() == 2);
-        b.sc(0xD2);
+        b.sc(0xd2);
         d.hold_parse_done();
 
         b.sc(0x02);
@@ -794,12 +794,12 @@ void test_fx_sample_load() {
 
     // #D1 в этом месте ничего не делает: поток уже открыт, и затвор потока
     // команду проглатывает - ровно как у модуля.
-    b.sc(0xD1);
+    b.sc(0xd1);
     b.sd(0x11);
     b.sd(0x22);
     b.sd(0x33);
     CHECK(d.stream_bytes() == 3);
-    b.sc(0xD2);
+    b.sc(0xd2);
     // Удержания разбора у сэмпла нет: разбирать нечего, и плеер идёт
     // дальше сразу. У модуля оно есть, и снимает его платформа.
     CHECK((d.read_status() & gs::kCommandBit) == 0);
@@ -811,8 +811,8 @@ void test_fx_sample_load() {
     CHECK(s.note == 60);
     CHECK(s.volume == 0x40);
     CHECK(s.finetune == 0);
-    CHECK(s.seek_first == 0x0F);
-    CHECK(s.seek_last == 0x0F);
+    CHECK(s.seek_first == 0x0f);
+    CHECK(s.seek_last == 0x0f);
     CHECK(s.priority == 0x80);
     CHECK(!s.signed_pcm);
     CHECK(!s.loop); // петли нет
@@ -820,14 +820,14 @@ void test_fx_sample_load() {
     // #3E с аргументом #01 - знаковый сэмпл (Amiga), без аргумента - тот
     // же #38. Перепутать их - перевернуть полярность.
     b.sd(0x01);
-    b.sc(0x3E);
+    b.sc(0x3e);
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK(b.gd() == 2);
     CHECK(d.stream() == gs::Stream::FxSigned);
     CHECK(d.fx_sample(2).signed_pcm);
     CHECK(d.current_fx() == 2);
-    b.sc(0xD2);
+    b.sc(0xd2);
 
     // Длину ставит платформа: автомат байтов не считает, в кольце могло
     // потеряться.
@@ -844,7 +844,7 @@ void test_fx_sample_load() {
         CHECK(b.wc());
         CHECK(b.wn());
         b.gd();
-        b.sc(0xD2);
+        b.sc(0xd2);
     }
     b.sc(0x38);
     CHECK(b.wc());
@@ -871,16 +871,16 @@ void test_fx_parameters() {
     b.sd(0x11);
     b.sd(0x22);
     b.sd(0x33);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(1, 0, 3);
     b.sc(0x38);
     CHECK(b.gd() == 2);
-    b.sc(0xD2);
+    b.sc(0xd2);
     CHECK(d.current_fx() == 2); // заливка сделала текущим второй
 
     // #2E возвращает прежний текущий регистром вывода.
     b.sd(0x01);
-    b.sc(0x2E);
+    b.sc(0x2e);
     CHECK(b.wc());
     CHECK((d.read_status() & gs::kDataBit) == 0);
     CHECK(b.gd() == 2);
@@ -891,7 +891,7 @@ void test_fx_parameters() {
     b.sc(0x40);
     CHECK(b.gd() == 2); // прежний байт регистра на месте
     CHECK(d.fx_sample(1).note == 72);
-    b.sd(0xFF);
+    b.sd(0xff);
     b.sc(0x40);
     CHECK(d.fx_sample(1).note == gs::kNoteMax);
 
@@ -900,7 +900,7 @@ void test_fx_parameters() {
     b.sc(0x41);
     CHECK(b.gd() == 2);
     CHECK(d.fx_sample(1).volume == 0x20);
-    b.sd(0xFF);
+    b.sd(0xff);
     b.sc(0x41);
     CHECK(d.fx_sample(1).volume == 0x40);
 
@@ -909,9 +909,9 @@ void test_fx_parameters() {
     b.sc(0x42);
     CHECK(b.gd() == 0x00); // finetune по умолчанию
     CHECK(d.fx_sample(1).finetune == 0x11);
-    b.sd(0xFF);
+    b.sd(0xff);
     b.sc(0x42);
-    CHECK(d.fx_sample(1).finetune == 0xFF); // потолка у finetune нет
+    CHECK(d.fx_sample(1).finetune == 0xff); // потолка у finetune нет
 
     b.sd(0x33);
     b.sc(0x45);
@@ -923,12 +923,12 @@ void test_fx_parameters() {
 
     b.sd(0x03);
     b.sc(0x46);
-    CHECK(b.gd() == 0x0F);
+    CHECK(b.gd() == 0x0f);
     CHECK(d.fx_sample(1).seek_first == 0x03);
-    b.sd(0x0C);
+    b.sd(0x0c);
     b.sc(0x47);
-    CHECK(b.gd() == 0x0F);
-    CHECK(d.fx_sample(1).seek_last == 0x0C);
+    CHECK(b.gd() == 0x0f);
+    CHECK(d.fx_sample(1).seek_last == 0x0c);
 
     // Границы петли: LEN.L аргументом, LEN.M и LEN.H хвостом.
     b.sd(0x34);
@@ -947,21 +947,21 @@ void test_fx_parameters() {
     b.sd(0x00);
     b.sc(0x48);
     b.sd(0x00);
-    b.sd(0xFF);
+    b.sd(0xff);
     CHECK(!d.fx_sample(1).loop);
     CHECK(d.fx_sample(1).loop_begin == 0x1234); // границу не трогали
 
     // #2B и #3D: обе режутся по #40 и отдают прежнее значение.
     b.sd(0x30);
-    b.sc(0x2B);
+    b.sc(0x2b);
     CHECK(b.gd() == 0x40);
     CHECK(d.fx_master_volume() == 0x30);
-    b.sd(0xFF);
-    b.sc(0x2B);
+    b.sd(0xff);
+    b.sc(0x2b);
     CHECK(b.gd() == 0x30);
     CHECK(d.fx_master_volume() == 0x40);
     b.sd(0x28);
-    b.sc(0x3D);
+    b.sc(0x3d);
     CHECK(b.gd() == 0x40);
     CHECK(d.fx_volume() == 0x28);
 
@@ -972,7 +972,7 @@ void test_fx_parameters() {
 
     // Текущего нет - команда съедает аргумент и молчит, а не портит чужое.
     b.sd(0x00);
-    b.sc(0x2E);
+    b.sc(0x2e);
     b.sd(99);
     b.sc(0x40);
     CHECK(d.fx_sample(1).note == gs::kNoteMax);
@@ -993,7 +993,7 @@ void test_fx_play_and_stop() {
     // Один сэмпл с настоящей длиной: пустой играть нечем.
     b.sc(0x38);
     CHECK(b.gd() == 1);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(1, 0, 256);
 
     // Все каналы свободны - первый из SeekFirst.
@@ -1014,7 +1014,7 @@ void test_fx_play_and_stop() {
     // уводит выбор в SeekLast.
     b.sd(0x01);
     b.sc(0x46);
-    b.sd(0x0F);
+    b.sd(0x0f);
     b.sc(0x47);
     d.set_fx_active(0x03);
     b.sd(0x01);
@@ -1029,7 +1029,7 @@ void test_fx_play_and_stop() {
     CHECK(d.fx_start().channel == 3);
 
     // Все заняты и приоритет равен - канал не отнимается.
-    d.set_fx_active(0x0F);
+    d.set_fx_active(0x0f);
     b.sd(0x01);
     CHECK(b.sc(0x39) == gs::Event::None);
 
@@ -1041,11 +1041,11 @@ void test_fx_play_and_stop() {
     b.sc(0x46);
     b.sd(0x04);
     b.sc(0x47); // SeekLast - только канал 2
-    d.set_fx_active(0x0F);
+    d.set_fx_active(0x0f);
     b.sd(0x01);
     CHECK(b.sc(0x39) == gs::Event::None); // #10 против #80 в канале 2 - мало
 
-    b.sd(0x0F);
+    b.sd(0x0f);
     b.sc(0x47); // SeekLast обратно на все четыре
     b.sd(0x81);
     b.sc(0x45);
@@ -1065,16 +1065,16 @@ void test_fx_play_and_stop() {
 
     // #3A: порядок бит перевёрнут, бит 7 гасит нулевой канал.
     b.sd(0x80);
-    CHECK(b.sc(0x3A) == gs::Event::FxStop);
+    CHECK(b.sc(0x3a) == gs::Event::FxStop);
     CHECK(d.fx_stop_mask() == 0x01);
     b.sd(0x40);
-    b.sc(0x3A);
+    b.sc(0x3a);
     CHECK(d.fx_stop_mask() == 0x02);
-    b.sd(0xFF);
-    b.sc(0x3A);
-    CHECK(d.fx_stop_mask() == 0x0F); // рекомендованный способ - гасить всё
-    b.sd(0x0F);
-    b.sc(0x3A);
+    b.sd(0xff);
+    b.sc(0x3a);
+    CHECK(d.fx_stop_mask() == 0x0f); // рекомендованный способ - гасить всё
+    b.sd(0x0f);
+    b.sc(0x3a);
     CHECK(d.fx_stop_mask() == 0x00); // младшая половина не гасит ничего
 
     CHECK(d.unknown_count() == 0);
@@ -1089,10 +1089,10 @@ void test_fx_player_renders() {
     d.reset();
 
     // Беззнаковый сэмпл: середина шкалы #80, края дают полный размах.
-    static const uint8_t pcm[8] = {0xFF, 0x80, 0x00, 0x80, 0xFF, 0x80, 0x00, 0x80};
+    static const uint8_t pcm[8] = {0xff, 0x80, 0x00, 0x80, 0xff, 0x80, 0x00, 0x80};
     b.sc(0x38);
     CHECK(b.gd() == 1);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(1, 0, sizeof(pcm));
 
     machine::gs::FxPlayer fx;
@@ -1115,8 +1115,8 @@ void test_fx_player_renders() {
     // Канал 0 - левый, и только левый. Уровень - как у голоса трекера на
     // той же громкости: сэмпл на полной шкале при громкостях #40 даёт
     // 127 x 32768, то есть половину шкалы шины.
-    CHECK(l[0] == (0xFF - 128) * 32768);
-    CHECK(l[0] == (0xFF - 128) * 64 * 64 * 8);
+    CHECK(l[0] == (0xff - 128) * 32768);
+    CHECK(l[0] == (0xff - 128) * 64 * 64 * 8);
     CHECK(r[0] == 0);
     CHECK(fx.active_mask() == 0x01);
 
@@ -1138,11 +1138,11 @@ void test_fx_player_renders() {
     for (int32_t& v : r)
         v = 0;
     src->render_add(src->self, l, r, 4);
-    CHECK(r[0] == (0xFF - 128) * 64 * 64 * 8);
+    CHECK(r[0] == (0xff - 128) * 64 * 64 * 8);
     CHECK(l[0] == 0);
 
     // Громкость сэмпла вдвое тише - и вклад вдвое меньше.
-    fx.request_stop(0x0F);
+    fx.request_stop(0x0f);
     cmd.channel = 0;
     cmd.volume  = 0x20;
     gs::fx_snapshot(cmd, d.fx_sample(cmd.handle));
@@ -1150,7 +1150,7 @@ void test_fx_player_renders() {
     for (int32_t& v : l)
         v = 0;
     src->render_add(src->self, l, r, 4);
-    CHECK(l[0] == (0xFF - 128) * 32 * 64 * 8);
+    CHECK(l[0] == (0xff - 128) * 32 * 64 * 8);
 
     // Петля: #48 с нулевым старшим байтом включает её, #49 задаёт конец.
     // Голос после неё не замолкает.
@@ -1164,7 +1164,7 @@ void test_fx_player_renders() {
     b.sd(0x00); // конец петли 4
     CHECK(d.fx_sample(1).loop);
 
-    fx.request_stop(0x0F);
+    fx.request_stop(0x0f);
     cmd.volume = gs::kFxDefaultVolume;
     gs::fx_snapshot(cmd, d.fx_sample(cmd.handle));
     fx.request_start(cmd);
@@ -1188,7 +1188,7 @@ void test_fx_direct_play() {
 
     b.sc(0x38);
     CHECK(b.gd() == 1);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(1, 0, 256);
 
     // #80..#83: только номер сэмпла, нота и громкость из заголовка.
@@ -1219,7 +1219,7 @@ void test_fx_direct_play() {
 
     // #98..#9B: сперва нота, потом громкость - порядок из руководства.
     b.sd(0x01);
-    CHECK(b.sc(0x9B) == gs::Event::None);
+    CHECK(b.sc(0x9b) == gs::Event::None);
     b.sd(48);
     CHECK(d.take_event() == gs::Event::None); // хвост ещё не кончился
     b.sd(0x30);
@@ -1240,11 +1240,11 @@ void test_fx_direct_play() {
 
     // #A0..#A3 и #A8..#AB: смена на лету, значение аргументом до кода.
     b.sd(80);
-    CHECK(b.sc(0xA1) == gs::Event::FxSetNote);
+    CHECK(b.sc(0xa1) == gs::Event::FxSetNote);
     CHECK(d.fx_start().channel == 1);
     CHECK(d.fx_start().note == 80);
     b.sd(0x11);
-    CHECK(b.sc(0xAA) == gs::Event::FxSetVolume);
+    CHECK(b.sc(0xaa) == gs::Event::FxSetVolume);
     CHECK(d.fx_start().channel == 2);
     CHECK(d.fx_start().volume == 0x11);
 
@@ -1253,8 +1253,8 @@ void test_fx_direct_play() {
     CHECK(b.sc(0x84) == gs::Event::None);
     CHECK(d.unknown_command() == 0x84);
     b.sd(0x01);
-    b.sc(0xA4);
-    CHECK(d.unknown_command() == 0xA4);
+    b.sc(0xa4);
+    CHECK(d.unknown_command() == 0xa4);
 }
 
 // #35 - тот же #2A другим кодом, а #2B и #3D ставят одну и ту же громкость
@@ -1272,11 +1272,11 @@ void test_fx_volume_aliases() {
 
     CHECK(d.fx_volume_effective() == 0x40);
     b.sd(0x10);
-    b.sc(0x2B);
+    b.sc(0x2b);
     CHECK(d.fx_master_volume() == 0x10);
     CHECK(d.fx_volume_effective() == 0x10);
     b.sd(0x30);
-    b.sc(0x3D);
+    b.sc(0x3d);
     CHECK(d.fx_volume() == 0x30);
     CHECK(d.fx_master_volume() == 0x10); // своё значение каждая помнит
     CHECK(d.fx_volume_effective() == 0x30);
@@ -1326,16 +1326,16 @@ void build_synthetic_mid(MidiFile& f, uint16_t division) {
     f.put_be32(0);
     const uint32_t body1 = f.n;
     f.put(0x00);
-    f.put(0xFF);
+    f.put(0xff);
     f.put(0x03);
     f.put(4);
     f.put_str("LEAD");
     f.put(0x00);
-    f.put(0xFF);
+    f.put(0xff);
     f.put(0x51);
     f.put(3);
     f.put(0x07); // 500000 мкс на долю - те же 120
-    f.put(0xA1);
+    f.put(0xa1);
     f.put(0x20);
     f.put(0x00);
     f.put(0x90); // нота взята
@@ -1346,8 +1346,8 @@ void build_synthetic_mid(MidiFile& f, uint16_t division) {
     f.put(60);
     f.put(0);
     f.put(0x00);
-    f.put(0xFF);
-    f.put(0x2F);
+    f.put(0xff);
+    f.put(0x2f);
     f.put(0);
     const uint32_t len1  = f.n - body1;
     f.bytes[len1_at]     = static_cast<uint8_t>(len1 >> 24);
@@ -1361,7 +1361,7 @@ void build_synthetic_mid(MidiFile& f, uint16_t division) {
     f.put_be32(0);
     const uint32_t body2 = f.n;
     f.put(0x00);
-    f.put(0xFF);
+    f.put(0xff);
     f.put(0x03);
     f.put(4);
     f.put_str("BASS");
@@ -1373,8 +1373,8 @@ void build_synthetic_mid(MidiFile& f, uint16_t division) {
     f.put(38);
     f.put(90);
     f.put(0x00);
-    f.put(0xFF);
-    f.put(0x2F);
+    f.put(0xff);
+    f.put(0x2f);
     f.put(0);
     const uint32_t len2  = f.n - body2;
     f.bytes[len2_at]     = static_cast<uint8_t>(len2 >> 24);
@@ -1422,7 +1422,7 @@ void test_midi_sched() {
     CHECK(frame[0] == 0x90);
     CHECK(frame[1] == 60);
     CHECK(frame[2] == 100);
-    CHECK(frame[3] == 0xFF);
+    CHECK(frame[3] == 0xff);
     CHECK(sched.tempo_us() == 500000); // темп прочитан из файла
 
     // 96 PPQN при 120 долях в минуту - 3.84 такта на кадр. Снятие ноты
@@ -1455,12 +1455,12 @@ void test_midi_sched() {
     CHECK(sched.frame()[3] == 0x91); // сжатый статус развёрнут
     CHECK(sched.frame()[4] == 38);
     CHECK(sched.frame()[5] == 90);
-    CHECK(sched.frame()[6] == 0xFF);
+    CHECK(sched.frame()[6] == 0xff);
 
     // Дальше играть нечего: порции пустые, и это один #FF.
     for (uint16_t i = 0; i < 4; ++i) {
         CHECK(sched.next_frame() == 1);
-        CHECK(sched.frame()[0] == 0xFF);
+        CHECK(sched.frame()[0] == 0xff);
     }
     CHECK(sched.finished());
 
@@ -1470,7 +1470,7 @@ void test_midi_sched() {
     // Темп лежит за MThd (14), заголовком дорожки (8), именем (8) и
     // четырьмя байтами самого события.
     fast.bytes[14 + 8 + 8 + 4] = 0x03; // 250000 = #03D090
-    fast.bytes[14 + 8 + 8 + 5] = 0xD0;
+    fast.bytes[14 + 8 + 8 + 5] = 0xd0;
     fast.bytes[14 + 8 + 8 + 6] = 0x90;
     machine::gs::MidiSched quick;
     CHECK(quick.begin(fast.bytes, fast.n, facts, work, state));
@@ -1488,7 +1488,7 @@ void test_midi_sched() {
 
     // Разрешение SMPTE не поддерживаем, и это отказ, а не мусор.
     gs::MidiFileFacts smpte = facts;
-    smpte.division          = 0xE278;
+    smpte.division          = 0xe278;
     machine::gs::MidiSched no;
     CHECK(!no.begin(f.bytes, f.n, smpte, work, state));
     CHECK(!no.ready());
@@ -1519,10 +1519,10 @@ void test_midi_blob_serves() {
     // проверяем, что поймали верно.
     body[0x62d] = 96; // разрешение
     body[0x62e] = 0;
-    body[0x63c] = 0xFF; // седьмое правимое место; что значит, не выяснено
+    body[0x63c] = 0xff; // седьмое правимое место; что значит, не выяснено
     body[0x76b] = 14;   // первая дорожка сразу за MThd
     body[0x7bc] = 2;    // дорожек
-    body[0x853] = static_cast<uint8_t>(f.n & 0xFF);
+    body[0x853] = static_cast<uint8_t>(f.n & 0xff);
     body[0x854] = static_cast<uint8_t>(f.n >> 8);
 
     b.sd(0x00);
@@ -1535,7 +1535,7 @@ void test_midi_blob_serves() {
     for (uint8_t byte : body) {
         b.sd(byte);
         b.sc(0x19);
-        b.sc(0x1B);
+        b.sc(0x1b);
     }
     b.sd(0x00);
     CHECK(b.sc(0x13) == gs::Event::StreamBegin);
@@ -1554,7 +1554,7 @@ void test_midi_blob_serves() {
     for (uint32_t i = 0; i < f.n; ++i)
         b.sd(f.bytes[i]);
     CHECK(d.stream_bytes() == f.n);
-    b.sc(0xD2);
+    b.sc(0xd2);
 
     // До разбора готовности нет: ноль увёл бы плеер в ожидание таблиц,
     // которых ещё не собрали.
@@ -1644,7 +1644,7 @@ void test_midi_blob_serves() {
     CHECK(b.gd() == 0x90); // нота первого такта
     CHECK(b.gd() == 60);
     CHECK(b.gd() == 100);
-    CHECK(b.gd() == 0xFF);
+    CHECK(b.gd() == 0xff);
     CHECK(d.midi_frames_served() == served0 + 1);
     CHECK(d.take_midi_frame_request()); // платформе готовить следующую
     CHECK(!d.take_midi_frame_request());
@@ -1653,7 +1653,7 @@ void test_midi_blob_serves() {
     // были бы те же ноты дважды. Пустая порция - пропущенный кадр.
     b.sc(0x00);
     CHECK(b.wn());
-    CHECK(b.gd() == 0xFF);
+    CHECK(b.gd() == 0xff);
     CHECK(d.midi_frames_empty() == empty0 + 1);
 
     // Картинка нот: нота 60 (до пятой октавы) - это клавиша 36, третья
@@ -1719,7 +1719,7 @@ void test_module_master_volume() {
     CHECK(d.module_volume() == gs::kModuleVolumeMax); // включились на полной
 
     b.sd(0x20);
-    b.sc(0x2A);
+    b.sc(0x2a);
     CHECK(b.wc());
     // Бит данных снят: карта кладёт прежнюю громкость в регистр вывода, а
     // потом забирает аргумент, и забор бит снимает. Порядок обменов на
@@ -1730,14 +1730,14 @@ void test_module_master_volume() {
 
     // Прежняя теперь #20, и она же ложится в регистр на следующую смену.
     b.sd(0x00);
-    b.sc(0x2A);
+    b.sc(0x2a);
     CHECK(b.wc());
     CHECK(b.gd() == 0x20);
     CHECK(d.module_volume() == 0x00);
 
     // Выше потолка обрезается, а не заворачивается.
-    b.sd(0xFF);
-    b.sc(0x2A);
+    b.sd(0xff);
+    b.sc(0x2a);
     CHECK(b.wc());
     CHECK(b.gd() == 0x00);
     CHECK(d.module_volume() == gs::kModuleVolumeMax);
@@ -1764,14 +1764,14 @@ void test_rom_version_readable() {
     b.sd(0x00);
     CHECK(b.wd());
 
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
     const uint8_t high = b.gd();
 
-    b.sc(0x1B);
+    b.sc(0x1b);
     CHECK(b.wc());
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
     const uint8_t low = b.gd();
@@ -1792,31 +1792,31 @@ void test_rom_variables_through_de() {
     CHECK(b.wc());
     b.sd(0x41);
     CHECK(b.wd());
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
-    CHECK(b.gd() == 0xC3);
+    CHECK(b.gd() == 0xc3);
 
     // #1B: DE = #4152 - не переменная, ноль.
-    b.sc(0x1B);
+    b.sc(0x1b);
     CHECK(b.wc());
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
     CHECK(b.gd() == 0x00);
 
-    b.sd(0x9F);
+    b.sd(0x9f);
     b.sc(0x18);
     CHECK(b.wc());
     b.sd(0x40);
     CHECK(b.wd());
-    b.sc(0x1A);
+    b.sc(0x1a);
     CHECK(b.wc());
     CHECK(b.wn());
-    CHECK(b.gd() == 0x0F);
+    CHECK(b.gd() == 0x0f);
 
     // #17 Peek: SD ADR.L / SC / WD / SD ADR.H / GD Byte.
-    b.sd(0xA4);
+    b.sd(0xa4);
     b.sc(0x17);
     CHECK(b.wd());
     b.sd(0x40);
@@ -1846,7 +1846,7 @@ void test_inner_ports_drive_status_bits() {
         b.sc(0x10);
         CHECK(b.wc());
         b.sd(static_cast<uint8_t>(bit0)); // страницы := bit0
-        b.sd(0x0A);
+        b.sd(0x0a);
         b.sc(0x10);
         CHECK(b.wc());
         b.sd(0x00); // тронуть #0A
@@ -1861,7 +1861,7 @@ void test_inner_ports_drive_status_bits() {
         b.sc(0x10);
         CHECK(b.wc());
         b.sd(vol);
-        b.sd(0x0B);
+        b.sd(0x0b);
         b.sc(0x10);
         CHECK(b.wc());
         b.sd(0x00);
@@ -1876,7 +1876,7 @@ void test_inner_ports_drive_status_bits() {
     b.sc(0x10);
     CHECK(b.wc());
     b.sd(0x01);
-    b.sd(0x0A);
+    b.sd(0x0a);
     b.sc(0x11);
     CHECK(b.wc());
     CHECK(b.wn());
@@ -1896,11 +1896,11 @@ void test_inner_port_roundtrip() {
     b.sd(0x07);
     b.sc(0x10);
     CHECK(b.wc());
-    b.sd(0x2A); // громкость канала 2 := 0x2A
+    b.sd(0x2a); // громкость канала 2 := 0x2A
     b.sd(0x07);
     b.sc(0x11);
     CHECK(b.wc());
-    CHECK(b.gd() == 0x2A);
+    CHECK(b.gd() == 0x2a);
     // #12 - та же запись в регистр страниц, но аргументом до команды.
     b.sd(0x35);
     b.sc(0x12);
@@ -2081,8 +2081,8 @@ void test_detect_sequence_from_real_player() {
 
     b.sd(0x03);
     b.sc(0x10);
-    b.sd(0xAA);
-    CHECK(b.gd() == 0xAA);
+    b.sd(0xaa);
+    CHECK(b.gd() == 0xaa);
     b.sd(0x03);
     b.sc(0x10);
     b.sd(0x55);
@@ -2123,7 +2123,7 @@ void test_link_ports_report_traffic() {
     b.sc(0x10);
     CHECK(b.wc());
     b.sd(0x20); // бит 5 громкости 4
-    b.sd(0x0B);
+    b.sd(0x0b);
     b.sc(0x10);
     b.sd(0x00); // взвести бит команд
     CHECK((d.read_status() & gs::kCommandBit) != 0);
@@ -2156,18 +2156,18 @@ void test_player_mode_and_relooper() {
     CHECK(b.gd() == gs::kDeclaredPages); // объявляемся двухмегабайтной картой
 
     b.sd(0x01);
-    b.sc(0x6A);
+    b.sc(0x6a);
     CHECK(b.wc());
     b.sd(0x00);
-    b.sc(0x6B);
+    b.sc(0x6b);
     CHECK(b.wc());
-    b.sc(0xF3);
+    b.sc(0xf3);
     CHECK(b.wc()); // тёплый рестарт, старший байт длины не пришёл
 
     // Старший байт длины, если пришёл, съедается хвостом #6B и в
     // аргументы следующей команды не попадает.
     b.sd(0x40);
-    b.sc(0x6B);
+    b.sc(0x6b);
     b.sd(0x01);
     CHECK(pages_roundtrip(b, 0x29));
 
@@ -2201,11 +2201,11 @@ void test_position_feedback() {
 
     // Строка шире шести бит в упаковку не влезает, старшее отбрасывается;
     // потери нет: у MOD в паттерне 64 строки.
-    d.set_position(0x03, 0x3F);
+    d.set_position(0x03, 0x3f);
     b.sc(0x62);
     CHECK(b.wc());
     CHECK(b.wn());
-    CHECK(b.gd() == 0xFF);
+    CHECK(b.gd() == 0xff);
 
     CHECK(d.unknown_count() == 0);
 }
@@ -2307,15 +2307,15 @@ std::vector<uint8_t> read_bin(const char* path) {
 // Заливка как upload_blob, без проверок на каждом байте: сверка зовёт её
 // тысячи раз.
 void sweep_upload(Bus& b, uint16_t addr, const std::vector<uint8_t>& body) {
-    b.sd(static_cast<uint8_t>(addr & 0xFF));
+    b.sd(static_cast<uint8_t>(addr & 0xff));
     b.sc(0x18);
     b.sd(static_cast<uint8_t>(addr >> 8));
     for (uint8_t byte : body) {
         b.sd(byte);
         b.sc(0x19);
-        b.sc(0x1B);
+        b.sc(0x1b);
     }
-    b.sd(static_cast<uint8_t>(addr & 0xFF));
+    b.sd(static_cast<uint8_t>(addr & 0xff));
     b.sc(0x13);
     b.sd(static_cast<uint8_t>(addr >> 8));
 }
@@ -2329,25 +2329,25 @@ void sweep_prepare(GsDevice& d, World w, const std::vector<uint8_t>& resident, c
     b.sc(0x38);
     b.sd(0x11);
     b.sd(0x22);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(1, 0, 100);
     b.sd(0x01);
-    b.sc(0x3E);
+    b.sc(0x3e);
     b.sd(0x33);
-    b.sc(0xD2);
+    b.sc(0xd2);
     d.set_fx_length(2, 100, 50);
     d.set_position(0x25, 0x13);
-    const uint8_t notes[4]  = {0x24, 0x30, 0xFF, 0x47};
+    const uint8_t notes[4]  = {0x24, 0x30, 0xff, 0x47};
     const uint8_t levels[4] = {0, 64, 32, 70};
     d.set_telemetry(0x05, 0x11, notes, levels, 6, true);
     if (w == World::Resident) {
-        sweep_upload(b, 0x5B00, resident);
+        sweep_upload(b, 0x5b00, resident);
         d.set_module_image(module.data(), static_cast<uint32_t>(module.size()));
     } else if (w == World::MidiBlob) {
         sweep_upload(b, 0x5000, midi_blob);
         for (int i = 0; i < 40; ++i)
             b.sd(static_cast<uint8_t>(i));
-        b.sc(0xD2);
+        b.sc(0xd2);
         d.hold_parse_done();
         d.set_midi_tables(midi_tables, midi_tables + gs::kMidiNamesBytes);
         d.set_midi_tracks(midi_tables + 100, 20);
@@ -2403,7 +2403,7 @@ void test_command_sweep_golden() {
     for (size_t i = 0; i < tables.size(); ++i)
         tables[i] = static_cast<uint8_t>(i * 13u + 1u);
 
-    const int kArgs[] = {-1, 0x00, 0x01, 0x03, 0x0F, 0x40, 0x41, 0x80, 0xFF};
+    const int kArgs[] = {-1, 0x00, 0x01, 0x03, 0x0f, 0x40, 0x41, 0x80, 0xff};
     Fnv single;
     for (World w : {World::Firmware, World::Resident, World::MidiBlob}) {
         for (int arg : kArgs) {
@@ -2427,22 +2427,22 @@ void test_command_sweep_golden() {
         }
     }
     std::printf("  single %08X pairs %08X\n", single.h, pairs.h);
-    CHECK_EQ(single.h, 0x976EAD63u); // с #65 - играть с позиции
-    CHECK_EQ(pairs.h, 0xB4CFACF1u);
+    CHECK_EQ(single.h, 0x976ead63u); // с #65 - играть с позиции
+    CHECK_EQ(pairs.h, 0xb4cfacf1u);
 
     // Регулятор Z-Player 3.x/5.x: громкость в регистре данных, затем #EF
     // резиденту - громкость модуля, как от #2A прошивки.
     GsDevice r;
     sweep_prepare(r, World::Resident, resident, midi_blob, module, tables.data());
     r.write_data(0x20);
-    r.write_command(0xEF);
+    r.write_command(0xef);
     std::printf("  resident #EF with 0x20: module volume %02X\n", r.module_volume());
     CHECK_EQ(r.module_volume(), 0x20u);
     // Второй #EF берёт свою громкость, а не первую: аргумент съеден и на
     // выходе резидента. #FF между ними - отказ от паттерна, как у плеера.
-    r.write_command(0xFF);
+    r.write_command(0xff);
     r.write_data(0x10);
-    r.write_command(0xEF);
+    r.write_command(0xef);
     CHECK_EQ(r.module_volume(), 0x10u);
 
     // Брошенный блок не закрывает ответ следующей команды: блок состояния
@@ -2472,17 +2472,17 @@ void test_reset_equals_power_on() {
         return;
     }
     const std::vector<uint8_t> module = sweep_module();
-    std::vector<uint8_t> tables(gs::kMidiNamesBytes + gs::kMidiInfoBytes, 0x5A);
+    std::vector<uint8_t> tables(gs::kMidiNamesBytes + gs::kMidiInfoBytes, 0x5a);
     for (World w : {World::Firmware, World::Resident, World::MidiBlob}) {
-        for (uint8_t reset_cmd : {0xF3, 0xF4}) {
+        for (uint8_t reset_cmd : {0xf3, 0xf4}) {
             GsDevice dirty;
             sweep_prepare(dirty, w, resident, midi_blob, module, tables.data());
             Bus b{dirty};
             // Посреди всего: хвост #48, начатый прямой запуск, ответ #20.
             b.sd(0x05);
-            b.sc(0x2A);
+            b.sc(0x2a);
             b.sd(0x07);
-            b.sc(0x2E);
+            b.sc(0x2e);
             b.sd(0x01);
             b.sc(0x39);
             b.sd(0x10);
@@ -2500,7 +2500,7 @@ void test_reset_equals_power_on() {
             Fnv hd, hf;
             observe(dirty, hd, false);
             observe(fresh, hf, false);
-            for (uint8_t c : {0x02, 0x20, 0x2A, 0x2B, 0x2E, 0x3D, 0x39, 0x00, 0x01, 0xEE, 0x60, 0x62, 0xF7, 0x3A, 0x30, 0xD2}) {
+            for (uint8_t c : {0x02, 0x20, 0x2a, 0x2b, 0x2e, 0x3d, 0x39, 0x00, 0x01, 0xee, 0x60, 0x62, 0xf7, 0x3a, 0x30, 0xd2}) {
                 sweep_step(dirty, hd, 0x03, c, false);
                 sweep_step(fresh, hf, 0x03, c, false);
             }

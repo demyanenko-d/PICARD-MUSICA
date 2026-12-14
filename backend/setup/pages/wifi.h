@@ -8,11 +8,12 @@
 namespace setup::pages {
 
 inline constexpr MenuItemDesc kWifiItems[] = {
-    SOUNDSINTH_BACK,
+    kBackItem,
+    kBlankItem,
     {T::Field, "WIFI", 0, "WI-FI", "WI-FI MODULE ON GPIO38 AND GPIO39."},
     {T::Field, "WIFI_SSID", 0, "NETWORK", "WI-FI NETWORK NAME, UP TO 32 CHARACTERS."},
     {T::Field, "WIFI_PASSWORD", 0, "PASSWORD", "WI-FI PASSWORD, UP TO 63 CHARACTERS. EMPTY FOR AN OPEN NETWORK."},
-    {T::Blank, nullptr, 0, nullptr, nullptr},
+    kBlankItem,
     {T::Tool, nullptr, tool(ui::ToolId::AtTerminal), "AT TERMINAL", "TYPE AT COMMANDS TO THE WI-FI MODULE. UP AND DOWN GIVE READY ONES."},
 };
 

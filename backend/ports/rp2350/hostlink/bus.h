@@ -22,16 +22,16 @@ namespace rp2350::hostlink {
 
 // --- Пины и режим ---
 
-constexpr uint PIN_BUFF_OE_N = 2; // 0 - данные МК на шину, 1 - с шины на МК
-constexpr uint PIN_M1_N      = 3; // используется эмуляцией ПЗУ
-constexpr uint PIN_WR_N      = 4;
-constexpr uint PIN_RD_N      = 5;
-constexpr uint PIN_IORQ_N    = 6;
-constexpr uint PIN_MREQ_N    = 7;  // используется эмуляцией ПЗУ
-constexpr uint PIN_A0        = 8;  // A0..A7 = GPIO 8..15
-constexpr uint PIN_D0        = 24; // D0..D7 = GPIO 24..31
-constexpr uint ADDR_LINES    = 16; // A0..A15
-constexpr uint DATA_LINES    = 8;  // D0..D7
+constexpr uint kPinBuffOeN = 2; // 0 - данные МК на шину, 1 - с шины на МК
+constexpr uint kPinM1N     = 3; // используется эмуляцией ПЗУ
+constexpr uint kPinWrN     = 4;
+constexpr uint kPinRdN     = 5;
+constexpr uint kPinIorqN   = 6;
+constexpr uint kPinMreqN   = 7;  // используется эмуляцией ПЗУ
+constexpr uint kPinA0      = 8;  // A0..A7 = GPIO 8..15
+constexpr uint kPinD0      = 24; // D0..D7 = GPIO 24..31
+constexpr uint kAddrLines  = 16; // A0..A15
+constexpr uint kDataLines  = 8;  // D0..D7
 
 // Резерв: разведены, ни к чему не привязаны, с загрузки - входы. Не входят
 // GPIO0 (PSRAM CS, XIP_CS1: gpio_init отнимет его у контроллера памяти,
@@ -50,50 +50,50 @@ constexpr uint RESERVED_PINS[] = {32, 33};
 // В режиме DivMMC пином владеет детектор чтения памяти (rom_detect): уровень
 // - по чётности варианта таблицы, и склейщик rom_join - по странице (окно
 // 3Dxx без подстановки).
-constexpr uint PIN_ROM_BLK_N = 1;
+constexpr uint kPinRomBlkN = 1;
 
 // До передачи пина автомату: уровень через SIO.
 inline void release_host_rom() {
-    gpio_put(PIN_ROM_BLK_N, 1);
+    gpio_put(kPinRomBlkN, 1);
 }
 
-constexpr uint PIN_NMI_N   = 35;
-constexpr uint PIN_RESET_N = 47;
+constexpr uint kPinNmiN   = 35;
+constexpr uint kPinResetN = 47;
 
 // Признак ПЗУ TR-DOS для машины с интерфейсом Beta: ноль - страничено ПЗУ
 // TR-DOS. С загрузки - вход с подтяжкой; выходом его делает только dos_drive
 // в pio2 (TR-DOS без EXT BDI, своё ПЗУ с DOS_N).
-constexpr uint PIN_DOS_N = 34;
+constexpr uint kPinDosN = 34;
 
 // Перемычка режима загрузки: замкнута на землю - плата поднимает
 // конфигуратор. Вывод уже несёт перемычку на плате и прошивкой больше
 // нигде не читается; подтяжка вверх своя, внешней на нём нет.
-constexpr uint PIN_BOOT_JUMPER = 37;
+constexpr uint kPinBootJumper = 37;
 
 // /WAIT шины Z80 - открытый сток: в выходном регистре всегда ноль, линию
 // тянет вниз включение выхода, отпускает выключение. Единицу плата не
 // выдаёт никогда: к ней линию тянет машина. Вывод берут Wi-Fi (через SIO;
 // CTS модуля на нём не используется) и TR-DOS (автомат port_join_hold).
-constexpr uint PIN_WAIT_N = 36;
+constexpr uint kPinWaitN = 36;
 
 inline void wait_line_init() {
-    gpio_init(PIN_WAIT_N);
-    gpio_disable_pulls(PIN_WAIT_N);
-    gpio_put(PIN_WAIT_N, 0);
-    gpio_set_dir(PIN_WAIT_N, GPIO_IN);
+    gpio_init(kPinWaitN);
+    gpio_disable_pulls(kPinWaitN);
+    gpio_put(kPinWaitN, 0);
+    gpio_set_dir(kPinWaitN, GPIO_IN);
 }
 
 inline void assert_wait() {
-    sio_hw->gpio_hi_oe_set = 1u << (PIN_WAIT_N - 32u);
+    sio_hw->gpio_hi_oe_set = 1u << (kPinWaitN - 32u);
 }
 
 inline void release_wait() {
-    sio_hw->gpio_hi_oe_clr = 1u << (PIN_WAIT_N - 32u);
+    sio_hw->gpio_hi_oe_clr = 1u << (kPinWaitN - 32u);
 }
 
 // Единица в выходной регистр DOS_N; пока вывод - вход, линия не меняется.
 inline void release_host_trdos() {
-    gpio_put(PIN_DOS_N, 1);
+    gpio_put(kPinDosN, 1);
 }
 
 // Включить или выключить эмуляцию ПЗУ: DivMMC или конфигуратор настроек.
@@ -165,10 +165,10 @@ uint8_t* pentagon_rom_block();
 // Единица на выводе - хост в сбросе: на плате линию инвертирует 74HCT04,
 // за ним диод (сброс на шине двунаправленный).
 inline void assert_host_reset() {
-    gpio_put(PIN_RESET_N, 1);
+    gpio_put(kPinResetN, 1);
 }
 inline void release_host_reset() {
-    gpio_put(PIN_RESET_N, 0);
+    gpio_put(kPinResetN, 0);
 }
 
 // --- Плагинная шина ---

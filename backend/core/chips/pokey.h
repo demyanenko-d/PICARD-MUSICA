@@ -12,6 +12,8 @@
 
 #include <cstdint>
 
+#include "core/chips/pokey_regs.h"
+
 namespace soundsinth::chips {
 
 class Pokey {
@@ -30,19 +32,25 @@ public:
     uint32_t heard() const;
 
 private:
+    static constexpr uint32_t kChannels = kPokeyChannels;
+
     void fire(uint32_t ch);
 
-    int32_t counter_[4]  = {};
-    int32_t divisor_[4]  = {4, 4, 4, 4};
-    uint32_t volume_[4]  = {};
-    uint8_t output_[4]   = {};
-    bool audible_[4]     = {};
-    uint32_t polyadjust_ = 0;
-    uint32_t p4_ = 0, p5_ = 0, p9_ = 0, p17_ = 0;
-    uint32_t clockmult_ = 28;
-    uint8_t audf_[4] = {}, audc_[4] = {};
-    uint8_t audctl_ = 0;
-    uint32_t sum_   = 0;
+    int32_t counter_[kChannels] = {};
+    int32_t divisor_[kChannels] = {4, 4, 4, 4};
+    uint32_t volume_[kChannels] = {};
+    uint8_t output_[kChannels]  = {};
+    bool audible_[kChannels]    = {};
+    uint32_t polyadjust_        = 0;
+    uint32_t p4_                = 0;
+    uint32_t p5_                = 0;
+    uint32_t p9_                = 0;
+    uint32_t p17_               = 0;
+    uint32_t clockmult_         = kClocks64kHz;
+    uint8_t audf_[kChannels]    = {};
+    uint8_t audc_[kChannels]    = {};
+    uint8_t audctl_             = 0;
+    uint32_t sum_               = 0;
     // Шум poly17 по битам: 16 КБ в объекте (в арене трека), считает init().
     uint8_t p17_bits_[((1u << 17) - 1u + 7u) / 8u] = {};
 };

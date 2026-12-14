@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::vector<char> text(player::config::kIniMaxBytes);
+    std::vector<char> text(player::config::kIniBytesMax);
     const uint32_t len = player::config::ini_render(s, text.data(), static_cast<uint32_t>(text.size()));
     if (len == 0 || len >= text.size()) {
         std::fprintf(stderr, "config_example: did not fit, %u B needed\n", static_cast<unsigned>(len));

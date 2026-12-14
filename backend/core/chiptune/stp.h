@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-#include "core/chiptune/pt3.h"
+#include "core/chiptune/ay_tables.h"
 
 namespace soundsinth::chiptune {
 
@@ -22,22 +22,27 @@ public:
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Название из идентификатора; пустая строка - его нет.
-    void title(char* out, uint32_t cap) const;
+    void text(bool author, char* out, uint32_t cap) const;
+    uint16_t version() const { return bcd_version(1, 0); }
 
 private:
     struct Chan {
-        bool enabled = false, envelope = false;
-        int32_t volume  = 0;
-        int32_t note    = 0;
-        uint32_t sample = 0, pos_smp = 0;
-        uint32_t orn = 0, pos_orn = 0;
-        int32_t slide    = 0;
-        int32_t glissade = 0;
+        bool enabled        = false;
+        bool envelope       = false;
+        int32_t attenuation = 0;
+        int32_t note        = 0;
+        uint32_t sample     = 0;
+        uint32_t pos_smp    = 0;
+        uint32_t orn        = 0;
+        uint32_t pos_orn    = 0;
+        int32_t slide       = 0;
+        int32_t glissade    = 0;
     };
     // Сэмпл (строка 4 байта) или орнамент (1 байт): строки, длина, петля.
     struct Object {
         const uint8_t* lines = nullptr;
-        uint32_t size = 0, loop = 0;
+        uint32_t size        = 0;
+        uint32_t loop        = 0;
     };
     struct Rows {
         uint32_t size  = 0;
@@ -47,7 +52,7 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, uint32_t* used_samples, uint32_t* used_orns);
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use);
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) const;
     bool service(uint32_t at, uint32_t bytes);
     bool object(uint32_t table, uint32_t index, uint32_t line_bytes, Object& out);
@@ -64,7 +69,11 @@ private:
     Object samples_[15];
     Object orns_[16];
 
-    uint32_t pos_ = 0, line_ = 0, row_ = 0, quirk_ = 0, loops_ = 0;
+    uint32_t pos_   = 0;
+    uint32_t line_  = 0;
+    uint32_t row_   = 0;
+    uint32_t tick_  = 0;
+    uint32_t loops_ = 0;
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;

@@ -42,16 +42,14 @@ void first_fit_is_not_changed_by_word_skipping() {
     {
         memory::PsramAlloc a;
         memory::psram_alloc_reset(a, 256);
-        memory::PsramBlock a1 = memory::psram_alloc(a, 30);  // 0..29
-        memory::PsramBlock a2 = memory::psram_alloc(a, 4);   // 30..33
-        memory::PsramBlock a3 = memory::psram_alloc(a, 100); // 34..133
+        [[maybe_unused]] memory::PsramBlock a1 = memory::psram_alloc(a, 30);  // 0..29
+        memory::PsramBlock a2                  = memory::psram_alloc(a, 4);   // 30..33
+        [[maybe_unused]] memory::PsramBlock a3 = memory::psram_alloc(a, 100); // 34..133
         CHECK_EQ(static_cast<int>(a2.first), 30);
         memory::psram_alloc_free(a, a2);
         memory::PsramBlock fill = memory::psram_alloc(a, 4);
         CHECK_EQ(static_cast<int>(fill.first), 30);
         CHECK_EQ(static_cast<int>(fill.pages), 4);
-        (void)a1;
-        (void)a3;
     }
 
     // Дыра уже просьбы: прогон обязан быть отвергнут и взят дальше, за
@@ -59,14 +57,12 @@ void first_fit_is_not_changed_by_word_skipping() {
     {
         memory::PsramAlloc a;
         memory::psram_alloc_reset(a, 256);
-        memory::PsramBlock b1 = memory::psram_alloc(a, 32); // 0..31, слово целиком
-        memory::PsramBlock b2 = memory::psram_alloc(a, 3);  // 32..34
-        memory::PsramBlock b3 = memory::psram_alloc(a, 60); // 35..94
-        memory::psram_alloc_free(a, b2);                    // дыра 32..34
+        [[maybe_unused]] memory::PsramBlock b1 = memory::psram_alloc(a, 32); // 0..31, слово целиком
+        memory::PsramBlock b2                  = memory::psram_alloc(a, 3);  // 32..34
+        [[maybe_unused]] memory::PsramBlock b3 = memory::psram_alloc(a, 60); // 35..94
+        memory::psram_alloc_free(a, b2);                                     // дыра 32..34
         memory::PsramBlock big = memory::psram_alloc(a, 5);
         CHECK_EQ(static_cast<int>(big.first), 95);
-        (void)b1;
-        (void)b3;
     }
 
     // Все страницы заняты словами целиком - просьба отвергается, а не
@@ -98,7 +94,7 @@ void kept_block_follows_resize() {
         CHECK_EQ(static_cast<int>(b.pages), 16);
 
         memory::psram_alloc_release_track(a, 256);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 256 - 16);
+        CHECK_EQ(static_cast<int>(a.free_pages), 256 - 16);
         // Следующая просьба не должна лечь поверх отмеченного блока.
         memory::PsramBlock n = memory::psram_alloc(a, 4);
         CHECK(n.first >= b.first + b.pages);
@@ -114,7 +110,7 @@ void kept_block_follows_resize() {
         CHECK_EQ(static_cast<int>(b.pages), 5);
 
         memory::psram_alloc_release_track(a, 256);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 256 - 5);
+        CHECK_EQ(static_cast<int>(a.free_pages), 256 - 5);
         memory::PsramBlock n = memory::psram_alloc(a, 4);
         CHECK_EQ(static_cast<int>(n.first), 5);
     }
@@ -127,27 +123,27 @@ void run_psram_alloc_tests() {
     {
         memory::PsramAlloc a;
         memory::psram_alloc_reset(a, 64);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 64);
+        CHECK_EQ(static_cast<int>(a.free_pages), 64);
         CHECK_EQ(static_cast<int>(memory::psram_alloc_largest_run(a)), 64);
 
         memory::PsramBlock b1 = memory::psram_alloc(a, 10);
         CHECK(block_inside(b1, 64));
         CHECK_EQ(static_cast<int>(b1.pages), 10);
         CHECK_EQ(static_cast<int>(b1.bytes()), 10 * static_cast<int>(memory::kPsramPageBytes));
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 54);
+        CHECK_EQ(static_cast<int>(a.free_pages), 54);
 
         // Второй блок не налезает на первый.
         memory::PsramBlock b2 = memory::psram_alloc(a, 10);
         CHECK(block_inside(b2, 64));
         CHECK(b2.first >= b1.first + b1.pages || b1.first >= b2.first + b2.pages);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 44);
+        CHECK_EQ(static_cast<int>(a.free_pages), 44);
 
         memory::psram_alloc_free(a, b1);
         CHECK(!b1.valid());
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 54);
+        CHECK_EQ(static_cast<int>(a.free_pages), 54);
         // Повторное освобождение безвредно.
         memory::psram_alloc_free(a, b1);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 54);
+        CHECK_EQ(static_cast<int>(a.free_pages), 54);
     }
 
     std::printf("test_psram_alloc_extend_in_place\n");
@@ -160,16 +156,16 @@ void run_psram_alloc_tests() {
         CHECK(memory::psram_alloc_extend(a, b, 10));
         CHECK_EQ(static_cast<int>(b.first), static_cast<int>(first)); // на месте
         CHECK_EQ(static_cast<int>(b.pages), 20);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 44);
+        CHECK_EQ(static_cast<int>(a.free_pages), 44);
 
         // Следом занято - расширить нельзя, блок не тронут.
         memory::PsramBlock other = memory::psram_alloc(a, 5);
         CHECK(other.valid());
         const uint16_t pages_before = b.pages;
-        const uint16_t free_before  = memory::psram_alloc_free_pages(a);
+        const uint16_t free_before  = a.free_pages;
         CHECK(!memory::psram_alloc_extend(a, b, 1));
         CHECK_EQ(static_cast<int>(b.pages), static_cast<int>(pages_before));
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), static_cast<int>(free_before));
+        CHECK_EQ(static_cast<int>(a.free_pages), static_cast<int>(free_before));
     }
 
     std::printf("test_psram_alloc_loader_order\n");
@@ -189,7 +185,7 @@ void run_psram_alloc_tests() {
         CHECK_EQ(static_cast<int>(patterns.pages), 51);
         // Разбор кончился - временное отдано, дыра внизу достаётся сэмплам.
         memory::psram_alloc_free(a, temp);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 13);
+        CHECK_EQ(static_cast<int>(a.free_pages), 13);
         memory::PsramBlock sample = memory::psram_alloc(a, 1);
         CHECK_EQ(static_cast<int>(sample.first), 0);
     }
@@ -228,13 +224,13 @@ void run_psram_alloc_tests() {
         memory::psram_alloc_reset(a, 64);
         memory::PsramBlock track = memory::psram_alloc(a, memory::psram_alloc_largest_run(a));
         CHECK_EQ(static_cast<int>(track.pages), 64);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 0);
+        CHECK_EQ(static_cast<int>(a.free_pages), 0);
 
         const uint16_t first = track.first;
         memory::psram_alloc_shrink(a, track, 10);
         CHECK_EQ(static_cast<int>(track.first), static_cast<int>(first)); // начало на месте
         CHECK_EQ(static_cast<int>(track.pages), 10);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 54);
+        CHECK_EQ(static_cast<int>(a.free_pages), 54);
         // Отданное достаётся сэмплам одним прогоном.
         CHECK_EQ(static_cast<int>(memory::psram_alloc_largest_run(a)), 54);
         memory::PsramBlock samples = memory::psram_alloc(a, 54);
@@ -245,11 +241,11 @@ void run_psram_alloc_tests() {
         memory::psram_alloc_shrink(a, track, 10);
         memory::psram_alloc_shrink(a, track, 99);
         CHECK_EQ(static_cast<int>(track.pages), 10);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 0);
+        CHECK_EQ(static_cast<int>(a.free_pages), 0);
         // До нуля - тот же возврат, что и освобождение.
         memory::psram_alloc_shrink(a, track, 0);
         CHECK(!track.valid());
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 10);
+        CHECK_EQ(static_cast<int>(a.free_pages), 10);
         CHECK_EQ(static_cast<int>(a.double_free), 0);
     }
 
@@ -268,13 +264,13 @@ void run_psram_alloc_tests() {
 
         // Трек берёт остаток и возвращает его; кэш не трогается.
         memory::PsramBlock track = memory::psram_alloc(a, memory::psram_alloc_largest_run(a));
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 0);
+        CHECK_EQ(static_cast<int>(a.free_pages), 0);
         memory::psram_alloc_free(a, track);
 
         // Банк ужал хранилище: страниц стало 80, кэш остался занятым.
         memory::psram_alloc_release_track(a, 80);
         CHECK_EQ(static_cast<int>(a.kept_lost), 0);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 80 - 32);
+        CHECK_EQ(static_cast<int>(a.free_pages), 80 - 32);
         CHECK(memory::psram_alloc_page_busy(a, cache_first));
         CHECK(memory::psram_alloc_page_busy(a, static_cast<uint16_t>(cache_first + 31)));
         // Блок трека после ужатия не налезает на кэш.
@@ -297,7 +293,7 @@ void run_psram_alloc_tests() {
         memory::psram_alloc_reset(a, 16);
         memory::PsramBlock all = memory::psram_alloc(a, 16);
         CHECK(all.valid());
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 0);
+        CHECK_EQ(static_cast<int>(a.free_pages), 0);
         // Больше нет ничего, даже одной страницы.
         memory::PsramBlock none = memory::psram_alloc(a, 1);
         CHECK(!none.valid());
@@ -306,7 +302,7 @@ void run_psram_alloc_tests() {
         memory::psram_alloc_free(a, all);
         memory::PsramBlock too_big = memory::psram_alloc(a, 17);
         CHECK(!too_big.valid());
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 16);
+        CHECK_EQ(static_cast<int>(a.free_pages), 16);
     }
 
     std::printf("test_psram_alloc_fragmentation\n");
@@ -319,14 +315,14 @@ void run_psram_alloc_tests() {
         CHECK(b1.valid() && b2.valid() && b3.valid());
         // Дыра в середине: свободно десять, но подряд только десять.
         memory::psram_alloc_free(a, b2);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 10);
+        CHECK_EQ(static_cast<int>(a.free_pages), 10);
         CHECK_EQ(static_cast<int>(memory::psram_alloc_largest_run(a)), 10);
         // Одиннадцать подряд не найдётся, хотя свободных страниц столько нет.
         CHECK(!memory::psram_alloc(a, 11).valid());
         // Трек кончился - всё вернулось, дробление не копится.
         memory::psram_alloc_free(a, b1);
         memory::psram_alloc_free(a, b3);
-        CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 30);
+        CHECK_EQ(static_cast<int>(a.free_pages), 30);
         CHECK_EQ(static_cast<int>(memory::psram_alloc_largest_run(a)), 30);
     }
 
@@ -342,10 +338,10 @@ void run_psram_alloc_tests() {
             memory::PsramBlock caches[3];
             for (uint16_t i = 0; i < media; ++i)
                 caches[i] = memory::psram_alloc(a, kPagesPerMedium);
-            CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 100 - media * kPagesPerMedium);
+            CHECK_EQ(static_cast<int>(a.free_pages), 100 - media * kPagesPerMedium);
             for (uint16_t i = 0; i < media; ++i)
                 memory::psram_alloc_free(a, caches[i]);
-            CHECK_EQ(static_cast<int>(memory::psram_alloc_free_pages(a)), 100);
+            CHECK_EQ(static_cast<int>(a.free_pages), 100);
         }
     }
 }

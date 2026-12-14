@@ -44,9 +44,9 @@ inline constexpr uint32_t kPsramStoreBytes = kRomStageOffset;
 inline constexpr uint32_t kBankTableBytes  = SOUNDSINTH_BANK_SD_TABLE_BYTES;
 inline constexpr uint32_t kBankTableOffset = kPsramStoreBytes - kBankTableBytes;
 
-inline constexpr uint16_t kPageChainEnd = 0xffffu; // конец цепочки сэмпла
+inline constexpr uint16_t kPageChainEnd = kPsramNoPage; // конец цепочки сэмпла: то же число, что "нет страницы"
 static_assert(kMaxSamplePageCount < kPageChainEnd, "the page number does not match the end of the chain");
-inline constexpr uint32_t kPatternAllocFailed = 0xffffffffu;
+inline constexpr uint32_t kPsramAllocFailed = 0xffffffffu;
 
 struct PsramStore {
     uint8_t* base = nullptr; // весь чип
@@ -58,7 +58,7 @@ struct PsramStore {
     uint16_t page_next[kMaxSamplePageCount] = {};
 
     // Данные трека: байтовое смещение от начала блока, растёт монотонно.
-    uint32_t pattern_bump_offset = 0;
+    uint32_t track_data_end = 0;
     // Нижняя граница временного загрузчика, там же от начала блока. Равна
     // размеру блока, когда временного нет.
     uint32_t temp_floor = 0;
@@ -67,8 +67,8 @@ struct PsramStore {
     // под таблицы банка с карты.
     uint32_t track_bytes = kPsramStoreBytes;
 
-    // Страницу вернули дважды - учёт врёт, и дальше раздавались бы чужие.
-    bool free_list_broken = false;
+    // alloc.double_free на начало трека: прирост - страницу вернули дважды.
+    uint16_t double_free_base = 0;
 };
 
 // Получает PsramStore::base - разово при старте, не при каждой смене
@@ -93,10 +93,10 @@ void psram_set_track_bytes(PsramStore& store, uint32_t bytes);
 
 // Данные трека уложены: блок усекается до занятого, хвост достаётся
 // сэмплам, временное загрузчика освобождается вместе с ним. Звать один раз
-// на трек, после последнего psram_pattern_alloc() и последнего чтения
-// временного, до первого psram_alloc_page(). Возвращает число страниц,
+// на трек, после последнего psram_track_alloc() и последнего чтения
+// временного, до первого psram_take_page(). Возвращает число страниц,
 // доставшихся сэмплам.
-uint32_t psram_freeze_pattern_zone(PsramStore& store);
+uint32_t psram_freeze_track_data(PsramStore& store);
 
 // Блок, который переживает смену трека: буфер загрузчика, кэш носителей,
 // дисководы Beta Disk, кольцо Wi-Fi. Брать при старте - тогда он ложится с
@@ -111,11 +111,13 @@ PsramBlock psram_take_kept(PsramStore& store, uint32_t bytes);
 // Отмеченный блок из свободных страниц, блок трека не трогается: можно и под
 // играющим треком. Пустой - столько подряд свободного нет или список
 // отметок полон.
-PsramBlock psram_alloc_kept(PsramStore& store, uint32_t bytes);
+PsramBlock psram_take_kept_from_free(PsramStore& store, uint32_t bytes);
 // Оставить отмеченному блоку bytes с начала, хвост - распределителю.
 void psram_shrink_kept(PsramStore& store, PsramBlock& block, uint32_t bytes);
 // Вернуть отмеченный блок распределителю; блок становится пустым.
-void psram_drop_kept(PsramStore& store, PsramBlock& block);
+inline void psram_drop_kept(PsramStore& store, PsramBlock& block) {
+    psram_alloc_drop_kept(store.alloc, block);
+}
 inline uint8_t* psram_block_ptr(const PsramStore& store, const PsramBlock& block) {
     return store.base + static_cast<uint32_t>(block.first) * kPsramPageBytes;
 }
@@ -128,10 +130,16 @@ uint32_t psram_unkept_bytes(const PsramStore& store);
 // заморозки. Загрузчикам не нужно: у них порядок строгий.
 void psram_reserve_track_bytes(PsramStore& store, uint32_t bytes);
 
+// За этот трек страницу вернули дважды - любым путём возврата: учёт врёт, и
+// дальше раздавались бы чужие страницы.
+inline bool psram_free_list_broken(const PsramStore& store) {
+    return store.alloc.double_free != store.double_free_base;
+}
+
 // Свободные страницы, O(1). По нему выбирается Raw16 и порог упреждения
 // догрузки; в строке отказа отличает нехватку PSRAM от другой причины.
 inline uint32_t psram_free_page_count(const PsramStore& store) {
-    return psram_alloc_free_pages(store.alloc);
+    return store.alloc.free_pages;
 }
 
 // Та же величина проходом по битовой карте. Для сверки счётчика в тестах.
@@ -141,28 +149,29 @@ uint32_t psram_free_list_length(const PsramStore& store);
 // постоянные блоки. После заморозки постоянно; по нему судят, много ли
 // памяти осталось.
 inline uint32_t psram_sample_page_count(const PsramStore& store) {
-    uint32_t kept = 0;
-    for (const PsramBlock& b : store.alloc.keep) {
-        kept += b.pages;
-    }
-    return static_cast<uint32_t>(store.alloc.page_count) - store.track.pages - kept;
+    return static_cast<uint32_t>(store.alloc.page_count) - store.track.pages - psram_kept_pages(store.alloc);
 }
 
 // --- Данные трека: байтовый bump снизу блока вверх ---
 // Не выше границы временного: встреча двух указателей - отказ.
-uint32_t psram_pattern_alloc(PsramStore& store, uint32_t size); // kPatternAllocFailed при переполнении
+uint32_t psram_track_alloc(PsramStore& store, uint32_t size); // kPsramAllocFailed при переполнении
 
 // --- Временное загрузчика: сверху блока вниз ---
 // Нужное только внутри загрузки (копия файла, события, служебные карты)
 // лежит сверху блока, а не вместе с данными трека: заморозка отдаёт его
 // сэмплам целиком. Смещение - от начала блока, как у данных, выровнено на 8.
-uint32_t psram_temp_alloc(PsramStore& store, uint32_t size); // kPatternAllocFailed при встрече с данными
+uint32_t psram_temp_alloc(PsramStore& store, uint32_t size); // kPsramAllocFailed при встрече с данными
+// Временного в блоке трека нет: граница - на конце блока.
+inline bool psram_temp_empty(const PsramStore& store) {
+    return store.temp_floor == store.track.bytes();
+}
+static_assert(kPsramPageBytes % 8 == 0, "the temporary floor stays a multiple of 8");
 // Начало блока трека в байтах от base.
 inline uint32_t psram_track_byte_base(const PsramStore& store) {
     return static_cast<uint32_t>(store.track.first) * kPsramPageBytes;
 }
 // В заголовке: зовётся из тика секвенсора в SRAM, вызов во флеш отнимал бы QMI у сэмплов.
-inline uint8_t* psram_pattern_ptr(PsramStore& store, uint32_t offset) {
+inline uint8_t* psram_track_ptr(PsramStore& store, uint32_t offset) {
     return store.base + psram_track_byte_base(store) + offset;
 }
 
@@ -172,8 +181,8 @@ template <typename T>
 T* psram_temp_new(PsramStore& store, uint32_t count) {
     static_assert(alignof(T) <= 8, "the temporary is aligned to 8");
     const uint32_t off = psram_temp_alloc(store, count * static_cast<uint32_t>(sizeof(T)));
-    if (off == kPatternAllocFailed) return nullptr;
-    return reinterpret_cast<T*>(psram_pattern_ptr(store, off));
+    if (off == kPsramAllocFailed) return nullptr;
+    return reinterpret_cast<T*>(psram_track_ptr(store, off));
 }
 
 // count объектов T в данных трека, то есть на всё время трека: заморозка
@@ -184,13 +193,13 @@ T* psram_temp_new(PsramStore& store, uint32_t count) {
 template <typename T>
 T* psram_resident_new(PsramStore& store, uint32_t count) {
     static_assert(alignof(T) <= 8, "track data is aligned to 8");
-    const uint32_t off = psram_pattern_alloc(store, count * static_cast<uint32_t>(sizeof(T)));
-    if (off == kPatternAllocFailed) return nullptr;
-    return reinterpret_cast<T*>(psram_pattern_ptr(store, off));
+    const uint32_t off = psram_track_alloc(store, count * static_cast<uint32_t>(sizeof(T)));
+    if (off == kPsramAllocFailed) return nullptr;
+    return reinterpret_cast<T*>(psram_track_ptr(store, off));
 }
 
 // --- Сэмплы: страницы по kPsramPageBytes, связный список ---
-uint16_t psram_alloc_page(PsramStore& store); // kPageChainEnd - свободных страниц нет
+uint16_t psram_take_page(PsramStore& store); // kPageChainEnd - свободных страниц нет
 void psram_free_chain(PsramStore& store, uint16_t first_page);
 // Страница чипа по абсолютному номеру. Аксессоры ниже - в заголовке: их
 // зовёт цикл голоса из другой единицы трансляции (LTO нет), вызов не дал бы

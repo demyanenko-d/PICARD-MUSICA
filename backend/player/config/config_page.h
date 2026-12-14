@@ -30,6 +30,7 @@ inline constexpr uint8_t kNoField = 0xff;
 // Маска доступных полей: бит на поле, единица - поле правится. Недоступное
 // меню показывает, но не даёт выбрать.
 uint64_t settings_active_mask(const Settings& s);
+inline constexpr uint32_t kActiveMaskBits = 64; // разрядов в маске: полей с номером не больше
 
 struct PageFieldInfo {
     const char* name;
@@ -49,7 +50,7 @@ const char* config_field_text(const Settings& s, uint32_t i);
 // Номер поля по имени ключа, kNoField - нет такого.
 uint8_t config_field_by_name(const char* name);
 // Имя значения n вида kind; у ПЗУ вместо SLOT1 и SLOT2 - имя файла области.
-const char* config_choice_name(const Settings& s, Kind kind, uint32_t n);
+const char* config_choice_name(Kind kind, uint32_t n);
 // Значение можно выбрать: DISKSYS=DIVMMC - только с записанным или
 // выбранным к записи ПЗУ DivMMC.
 bool config_choice_allowed(Kind kind, uint8_t value);

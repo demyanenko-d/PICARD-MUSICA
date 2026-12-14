@@ -4,8 +4,9 @@
 #include <cstring>
 
 #include "platform/compiler.h"
+#include "util/saturate.h"
 
-#include "core/saturate.h"
+#include "core/sample_rate.h"
 
 namespace soundsinth::audio {
 
@@ -171,8 +172,8 @@ void MixBus::write_frames(int16_t* dst_interleaved, uint32_t n_frames) {
                 soft_clip_frame(l, r, out_l, out_r);
             }
         } else {
-            out_l = sat_s16(l);
-            out_r = sat_s16(r);
+            out_l = util::sat_s16(l);
+            out_r = util::sat_s16(r);
             over  = ((out_l ^ l) | (out_r ^ r)) != 0;
         }
         // Полка считается по кадру: важно, сколько подряд звук стоит на шкале
@@ -253,7 +254,7 @@ void MixBus::apply_level(uint32_t n_frames) {
     constexpr uint32_t kGateMs = 10737u;
     // Сглаживание среднего квадрата - доля 1/2^сдвиг на блок: при блоке 256
     // кадров первые 3 с около 0.2 с, дальше около 3 с.
-    constexpr uint32_t kFastFrames = 3u * 44100u, kFastShift = 5, kSlowShift = 9;
+    constexpr uint32_t kFastFrames = 3u * kSampleRateHz, kFastShift = 5, kSlowShift = 9;
     constexpr int32_t kMinLog = -2 * 65536, kMaxLog = 3 * 65536; // -12 и +18 дБ
     constexpr int32_t kUpPerFrame = 1, kDownPerFrame = 6;        // 4 и 24 дБ/с
 
@@ -303,7 +304,7 @@ void MixBus::apply_level(uint32_t n_frames) {
             gain            = (gain * ((f * f) >> 15)) >> 15;
         }
     }
-    gain = (gain * track_gain_) >> 12;
+    gain = (gain * track_gain_) >> kTrackGainShift;
     if (gain == kUnity) return;
     for (uint32_t i = 0; i < n_frames; ++i) {
         mix_l_[i] = static_cast<int32_t>((mix_l_[i] * gain) >> 12);
@@ -345,7 +346,7 @@ void MixBus::render(int16_t* dst_interleaved, uint32_t n_frames) {
         sources_[i]->render_add(sources_[i]->self, mix_l_, mix_r_, n_frames);
     }
     if (hp_a_q30_ != 0) apply_highpass(hp_, mix_l_, mix_r_, n_frames);
-    if (auto_volume_ || end_fade_ != 0 || track_gain_ != 4096u) apply_level(n_frames);
+    if (auto_volume_ || end_fade_ != 0 || track_gain_ != kTrackGainUnity) apply_level(n_frames);
 
     if (limiter_) {
         // Лимитер работает в целых единицах: округление - до него, отдельным
@@ -387,8 +388,8 @@ void MixBus::add_machine(int16_t* dst_interleaved, uint32_t n_frames) {
     if (any == 0) return;
     if (hp_a_q30_ != 0) apply_highpass(machine_hp_, mix_l_, mix_r_, n_frames);
     for (uint32_t i = 0; i < n_frames; ++i) {
-        dst_interleaved[i * 2 + 0] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 0] + round_q24_8(mix_l_[i])));
-        dst_interleaved[i * 2 + 1] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 1] + round_q24_8(mix_r_[i])));
+        dst_interleaved[i * 2 + 0] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 0] + round_q24_8(mix_l_[i])));
+        dst_interleaved[i * 2 + 1] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 1] + round_q24_8(mix_r_[i])));
     }
 }
 
@@ -426,8 +427,8 @@ void MixBus::mix_live(int16_t* dst_interleaved, uint32_t n_frames) {
                 r               = (r * g) >> 15;
                 fade_step(p, d);
             }
-            dst_interleaved[i * 2 + 0] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 0] + l));
-            dst_interleaved[i * 2 + 1] = static_cast<int16_t>(sat_s16(dst_interleaved[i * 2 + 1] + r));
+            dst_interleaved[i * 2 + 0] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 0] + l));
+            dst_interleaved[i * 2 + 1] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 1] + r));
         }
     }
     if (p == live_mute_pos_ && p != kFadeOff) {

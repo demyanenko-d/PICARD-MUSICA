@@ -99,7 +99,7 @@ bool note_less(const Note& a, const Note& b) {
 void collect_notes(const midi::LiveMidi& live, uint32_t at_ms, std::vector<Note>& out) {
     for (uint32_t c = 0; c < kChannels; ++c) {
         const soundsinth::model::PatternCell& cell = live.row()[c];
-        if (!soundsinth::model::is_real_note(cell.note) || cell.instrument == 0) continue;
+        if (!soundsinth::model::note_is_real(cell.note) || cell.instrument == 0) continue;
         out.push_back(Note{at_ms, cell.note, live.bank_instrument(static_cast<uint16_t>(cell.instrument - 1))});
     }
 }
@@ -135,7 +135,7 @@ uint32_t build_wires(const Trace& trace, uint32_t rows, double row_ms, double ti
         for (const TraceEvent& e : trace.events[r]) {
             const double at     = static_cast<double>(r) * row_ms + static_cast<double>(e.delay) * tick_ms;
             nominal             = at > nominal ? at : nominal; // порядок событий - как у конвертера
-            const uint8_t count = static_cast<uint8_t>(midi::midi_data_bytes(e.status) + 1u);
+            const uint8_t count = static_cast<uint8_t>(midi::channel_data_bytes(e.status) + 1u);
             const double start  = nominal > line_free ? nominal : line_free;
             const double done   = start + kSerialMsPerByte * static_cast<double>(count);
             line_free           = done;
@@ -214,7 +214,7 @@ void test_live_chain_matches_direct_events() {
     uint32_t checked = 0, skipped_effects = 0, skipped_caps = 0, bad_files = 0;
     uint32_t notes = 0, bad_groups = 0, missing = 0, extra = 0;
     uint32_t lost_events = 0, framing = 0, max_pending = 0, max_backlog = 0;
-    uint32_t min_shift = 0xFFFFFFFFu, max_shift = 0, early = 0, late = 0;
+    uint32_t min_shift = 0xffffffffu, max_shift = 0, early = 0, late = 0;
     for (const std::string& path : files) {
         const std::vector<uint8_t> file = read_file(path);
         Trace trace;
@@ -240,7 +240,7 @@ void test_live_chain_matches_direct_events() {
         const uint32_t rows  = std::min<uint32_t>(trace.rows, static_cast<uint32_t>(kSpanMs / row_ms) + 1);
 
         std::vector<Wire> wires;
-        std::vector<uint32_t> row_first(rows, 0xFFFFFFFFu), row_last(rows, 0);
+        std::vector<uint32_t> row_first(rows, 0xffffffffu), row_last(rows, 0);
         const uint32_t backlog = build_wires(trace, rows, row_ms, tick_ms, wires, &row_first, &row_last);
         if (wires.empty()) continue;
 
@@ -314,7 +314,7 @@ void test_live_chain_matches_direct_events() {
         size_t gi = 0;
         for (size_t k = 0; k < want.size();) {
             std::vector<Note> mine;
-            uint32_t first_ms = 0xFFFFFFFFu, last_ms = 0, at_ms = want[k].at_ms;
+            uint32_t first_ms = 0xffffffffu, last_ms = 0, at_ms = want[k].at_ms;
             size_t kk = k;
             for (;;) {
                 mine.insert(mine.end(), want[kk].notes.begin(), want[kk].notes.end());
@@ -369,7 +369,7 @@ void test_live_chain_matches_direct_events() {
                 late);
     std::printf("  stream: events lost %u, frames broken %u, queue peak %u of %u; the line fell behind by %u ms\n", lost_events, framing, max_pending,
                 midi::kLiveStreamCapacity, max_backlog);
-    if (min_shift != 0xFFFFFFFFu) {
+    if (min_shift != 0xffffffffu) {
         std::printf("  row shift: %u..%u ms with a lookahead of %u and a tick of %u\n", min_shift, max_shift, kLookaheadMs, kLiveTickMs);
     }
     CHECK(checked > 0);
@@ -400,7 +400,7 @@ void test_live_chain_sysex_drum_channel() {
     constexpr uint8_t kChannel = 2, kProgram = 0, kNote = 38, kVelocity = 100;
 
     // Один и тот же путь дважды: с объявлением канала ударным и без него.
-    uint16_t inst[2] = {0xFFFF, 0xFFFF};
+    uint16_t inst[2] = {0xffff, 0xffff};
     for (uint32_t pass = 0; pass < 2; ++pass) {
         auto mem = std::make_unique<memory::TrackMemory>();
         memory::track_memory_create(*mem);
@@ -418,7 +418,7 @@ void test_live_chain_sysex_drum_channel() {
 
         pc::tests::AyRomWriter rom;
         // Блок партии 3 - третий канал (партии 2..10 идут на первый..девятый).
-        if (pass == 0) rom.bytes({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x13, 0x15, 0x02, 0x18, 0xF7});
+        if (pass == 0) rom.bytes({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x13, 0x15, 0x02, 0x18, 0xf7});
         rom.bytes({static_cast<uint8_t>(0xc0 | kChannel), kProgram});
         rom.bytes({static_cast<uint8_t>(0x90 | kChannel), kNote, kVelocity});
         midi::MidiEvent ev{};
@@ -446,7 +446,7 @@ void test_live_chain_sysex_drum_channel() {
     }
 
     // Инструмент обязан совпасть с тем, что даёт банк: 128 - наборы ударных.
-    uint16_t want[2] = {0xFFFF, 0xFFFF};
+    uint16_t want[2] = {0xffff, 0xffff};
     for (uint32_t pass = 0; pass < 2; ++pass) {
         const midi::bank::BankPreset& preset = midi::bank::bank_preset(bnk, pass == 0 ? 128u : 0u, kProgram);
         midi::bank::NoteLayer layers[midi::bank::kMaxNoteLayers];
@@ -500,7 +500,7 @@ void test_live_chain_spreads_instrument_builds() {
         prev = now;
         for (uint32_t c = 0; c < kChannels; ++c) {
             const soundsinth::model::PatternCell& cell = live->row()[c];
-            if (soundsinth::model::is_real_note(cell.note) && cell.instrument != 0) ++notes;
+            if (soundsinth::model::note_is_real(cell.note) && cell.instrument != 0) ++notes;
         }
     }
     std::printf("  instruments %u, %u in the worst row (limit %u), preparation deferred %u times; notes produced %u\n", live->instruments_built(),

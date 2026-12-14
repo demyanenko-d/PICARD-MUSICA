@@ -213,7 +213,7 @@ Track* load_track(ByteSource src, memory::TrackMemory& mem, const char** error) 
     uint8_t* const ring = memory::psram_resident_new<uint8_t>(mem.psram, kRingBytes);
     if (t == nullptr || work == nullptr) return fail("no arena for the MP3 decoder");
     if (ring == nullptr) return fail("no PSRAM for the MP3 ring");
-    memory::psram_freeze_pattern_zone(mem.psram);
+    memory::psram_freeze_track_data(mem.psram);
     if (tag != 0) read_id3(src, head, tag, *t);
 
     t->audio_start = tag;

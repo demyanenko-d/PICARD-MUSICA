@@ -13,12 +13,12 @@
 
 #include <cstdint>
 
+#include "core/chips/pcm_util.h"
+
 namespace soundsinth::chips {
 
 class MultiPcm {
 public:
-    using ReadFn = uint8_t (*)(void* ctx, uint32_t addr);
-
     // read - байт ПЗУ по адресу как есть, masked - по маске степени двух.
     void init(uint32_t clock, ReadFn read, ReadFn masked, void* ctx);
     void write(uint8_t port, uint8_t data);
@@ -56,19 +56,27 @@ private:
     };
 
     Sample sample(uint32_t id) const;
+    // Номер сэмпла слота: регистр 1 и разряд 0 регистра 2.
+    static uint32_t sample_id(const Slot& s) { return s.regs[1] + ((s.regs[2] & 1u) << 8); }
+    // Октава слота, 4 разряда со знаком в разряде 3.
+    static uint32_t octave_bits(const Slot& s) { return ((s.regs[3] >> 4) - 1u) & 0x0fu; }
     void write_slot(Slot& s, uint32_t reg, uint8_t data);
     void eg_calc(Slot& s) const;
     int32_t eg_update(Slot& s) const;
     void lfo_step(Lfo& lfo, uint32_t freq) const;
 
     Slot slots_[28];
-    uint32_t cur_ = 0, address_ = 0;
-    uint32_t bank_ = 0, bank_l_ = 0, bank_r_ = 0;
-    float rate_           = 0;
-    ReadFn read_          = nullptr;
-    ReadFn masked_        = nullptr;
-    void* ctx_            = nullptr;
-    uint32_t ar_step_[64] = {}, dr_step_[64] = {};
+    uint32_t cur_            = 0;
+    uint32_t address_        = 0;
+    uint32_t bank_           = 0;
+    uint32_t bank_l_         = 0;
+    uint32_t bank_r_         = 0;
+    float rate_              = 0;
+    ReadFn read_             = nullptr;
+    ReadFn masked_           = nullptr;
+    void* ctx_               = nullptr;
+    uint32_t ar_step_[64]    = {};
+    uint32_t dr_step_[64]    = {};
     int32_t tl_steps_[2]     = {};
     uint16_t lin2exp_[0x400] = {};
     int8_t pscale_[8][256]   = {}; // множитель LFO высоты минус 256

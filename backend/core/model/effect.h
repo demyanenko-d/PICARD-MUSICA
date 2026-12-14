@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Колонки эффекта и громкости ячейки паттерна: коды и параметры.
+
 #include <cstdint>
 
 namespace soundsinth::model {
@@ -137,18 +139,18 @@ inline constexpr uint8_t kFxParamDefault = 64;
 static_assert(static_cast<uint32_t>(FxParam::Count) <= 4, "FxParam does not fit the two-bit rate field");
 
 // type и rate - один байт (6 + 2 бита): словарь паттерна в PSRAM - 6 байт на ячейку.
-inline constexpr uint32_t kEffectTypeBits = 6;
+inline constexpr uint32_t kEffectTypeWidth = 6;
 
 struct EffectCommand {
     // Инициализаторы по умолчанию у битовых полей только с C++20, проект на
     // C++17 - поэтому через конструктор.
-    Effect type : kEffectTypeBits;
+    Effect type : kEffectTypeWidth;
     SlideRate rate : 2; // значим для слайдов и портаменто, у остальных эффектов свободен
     uint8_t param;      // параметр без верхнего нибла тонкого/сверхтонкого слайда
 
     EffectCommand() : type(Effect::None), rate(SlideRate::PerTick), param(0) {}
 };
-static_assert(static_cast<uint32_t>(Effect::Count) <= (1u << kEffectTypeBits), "Effect does not fit the EffectCommand::type field");
+static_assert(static_cast<uint32_t>(Effect::Count) <= (1u << kEffectTypeWidth), "Effect does not fit the EffectCommand::type field");
 
 // Подкоманды колонки громкости. XM/IT - упакованный байт с несколькими
 // диапазонами; S3M - просто громкость; у MOD колонки нет, только

@@ -24,8 +24,10 @@ line_hi:        .ds 1
 line_tail_n:    .ds 1
 _ui6_ext::      .ds 1           ; ui_line6: 1 - ещё группа знаков 36..39
 _sb_bits::      .ds 1           ; sb_rows: биты x = 251..253 столбца 31
-_plate_want::   .ds 36          ; коды знаков плашки: слева 24, справа 12
-_plate_have::   .ds 36          ; что на экране; 0xFF - не рисовано
+PLATE_L_CHARS .equ 24           ; и в ui.c
+PLATE_R_CHARS .equ 12
+_plate_want::   .ds PLATE_L_CHARS + PLATE_R_CHARS   ; коды знаков плашки
+_plate_have::   .ds PLATE_L_CHARS + PLATE_R_CHARS   ; что на экране; 0xFF - не рисовано
 pd_any:         .ds 1           ; plate_dec: цифра уже была
 
         .area   _UIBANK
@@ -91,22 +93,26 @@ sb_next:
         djnz    sb_row
         ret
 
-;; void plate_put(u8 col, u8 idx) - A = знакоместо, L = 0 (слева, 24 знака)
-;; или 24 (справа, 12): знаки 3x5 plate_want[idx..] по два на байт, белым по
-;; чёрной полосе плашки y = 66..70 (байт - инверсия глифов). Пишутся только
-;; пары, сменившиеся против plate_have: около 80 тактов на пару, перерисовка
-;; пары - около 400.
-PLATE_HAVE .equ 36
-_plate_put::
+;; void plate_put_left(void), plate_put_right(void) - половина плашки:
+;; знаки 3x5 plate_want по два на байт, белым по чёрной полосе y = 66..70
+;; (байт - инверсия глифов). Слева 24 знака с знакоместа 1, справа 12 с
+;; 25. Пишутся только пары, сменившиеся против plate_have: около 80 тактов
+;; на пару, перерисовка пары - около 400.
+PLATE_HAVE    .equ _plate_have - _plate_want
+_plate_put_left::
+        ld      a, #1
+        ld      l, #0
+        ld      b, #PLATE_L_CHARS / 2
+        jr      pp_go
+_plate_put_right::
+        ld      a, #25
+        ld      l, #PLATE_L_CHARS
+        ld      b, #PLATE_R_CHARS / 2
+pp_go:
         push    ix
         ld      e, a
         ld      d, #0x4A                ; y = 66: треть 1, строка точек 2
         ld      a, l
-        ld      b, #12
-        or      a
-        jr      z, pp_go
-        ld      b, #6
-pp_go:
         ld      hl, #_plate_want
         add     a, l
         ld      l, a
@@ -246,7 +252,7 @@ puts_next:
         inc     hl
         ld      h, (hl)
         ld      l, a
-        ld      (puts_call + 1), hl
+        ld      (puts_fn), hl
 
         ; HL = адрес строки 1 знакоместа: 0x41 | row & 0x18, (row & 7) << 5 | x >> 3
         ld      a, (_ui6_row)
@@ -275,7 +281,7 @@ puts_line:
         or      a
         jr      z, puts_skip
         ld      c, #0
-puts_call:
+puts_fn = . + 1
         call    0
 puts_skip:
         inc     h

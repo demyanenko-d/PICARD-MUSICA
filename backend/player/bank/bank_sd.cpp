@@ -18,6 +18,7 @@
 #include "devices/storage/storage.h"
 #include "devices/storage/volumes.h"
 
+#include "player/base/config.h"
 #include "player/state/track.h"
 
 namespace player::bank {
@@ -25,12 +26,13 @@ namespace {
 
 FATFS s_fs;
 FIL s_file;
-bool s_open         = false;
-uint32_t s_pcm_base = 0; // смещение зоны PCM от начала файла
-void (*s_service)() = nullptr;
+bool s_open               = false;
+uint32_t s_pcm_base       = 0; // смещение зоны PCM от начала файла
+util::ServiceFn s_service = nullptr;
+void* s_service_user      = nullptr;
 
 void serve() {
-    if (s_service != nullptr) s_service();
+    if (s_service != nullptr) s_service(s_service_user);
 }
 
 // Чтение PCM по требованию распаковщика, смещение от начала зоны PCM
@@ -53,13 +55,14 @@ uint32_t pcm_read(void*, uint32_t offset, uint8_t* dst, uint32_t bytes) {
 
 } // namespace
 
-void bank_sd_set_service(void (*service)()) {
-    s_service = service;
+void bank_sd_set_service(util::ServiceFn service, void* user) {
+    s_service      = service;
+    s_service_user = user;
 }
 
 bool bank_sd_open(soundsinth::midi::bank::Bank& out) {
-    namespace bank   = soundsinth::midi::bank;
-    namespace memory = soundsinth::memory;
+    namespace midi_bank = soundsinth::midi::bank;
+    namespace memory    = soundsinth::memory;
 
     if (!devices::storage::storage_present()) return false;
 
@@ -86,18 +89,18 @@ bool bank_sd_open(soundsinth::midi::bank::Bank& out) {
     };
 
     // Заголовок первым: в нём длина таблиц, от неё зависит, влезут ли они.
-    bank::BankHeader head{};
+    midi_bank::BankHeader head{};
     UINT got = 0;
     if (f_read(&s_file, &head, sizeof(head), &got) != FR_OK || got != sizeof(head)) {
         return give_up("header is unreadable");
     }
-    if (head.magic != bank::kMagic) return give_up("not a bank: signature mismatch");
+    if (head.magic != midi_bank::kMagic) return give_up("not a bank: signature mismatch");
     // Версия проверяется здесь, с числами в логе: bank_open() скажет только
     // "wrong bank format version", а сигнатура SSB1 у всех версий одна, и
     // старый банк иначе не отличить от испорченного файла или сбоя чтения.
-    if (head.version != bank::kVersion) {
+    if (head.version != midi_bank::kVersion) {
         char m[128];
-        std::snprintf(m, sizeof(m), "bank version %u, need %u - rebuild the bank with sf2bake", head.version, bank::kVersion);
+        std::snprintf(m, sizeof(m), "bank version %u, need %u - rebuild the bank with sf2bake", head.version, midi_bank::kVersion);
         return give_up(m);
     }
     if (head.pcm_offset > memory::kBankTableBytes) {
@@ -110,7 +113,7 @@ bool bank_sd_open(soundsinth::midi::bank::Bank& out) {
     // Таблицы - в конце чипа (kBankTableOffset); хранилище трека на них
     // ужимается при старте (psram_set_track_bytes), буфер GS - блок
     // распределителя ниже границы, пересечения нет.
-    uint8_t* tables = player::state::g_track_memory.psram.base + memory::kBankTableOffset;
+    uint8_t* tables = state::g_track_memory.psram.base + memory::kBankTableOffset;
     if (f_lseek(&s_file, 0) != FR_OK) return give_up("seek to the start failed");
     uint32_t done = 0;
     while (done < head.pcm_offset) {
@@ -129,11 +132,11 @@ bool bank_sd_open(soundsinth::midi::bank::Bank& out) {
     // Таблицы легли в кэшируемое окно; bank_open и движок читают тем же
     // кэшем, сброс не нужен.
     const char* err = nullptr;
-    if (!bank::bank_open(tables, head.pcm_offset, out, &err, /*tables_only=*/true)) {
-        return give_up(err ? err : "reason not given");
+    if (!midi_bank::bank_open(tables, head.pcm_offset, out, &err, /*tables_only=*/true)) {
+        return give_up(err != nullptr ? err : "reason not given");
     }
     s_pcm_base     = head.pcm_offset;
-    out.pcm_source = bank::BankPcmSource{pcm_read, nullptr};
+    out.pcm_source = midi_bank::BankPcmSource{pcm_read, nullptr};
 
     // Десятые мегабайта целыми: без плавающей точки в объекте.
     const uint32_t tenths_mb = head.total_bytes / (1048576u / 10u);

@@ -7,7 +7,6 @@
 
 #include "core/codec/pattern_packer.h"
 #include "core/codec/pattern_reader.h"
-#include "core/memory/scratch_arena.h"
 #include "core/midi/midi.h"
 #include "core/sequencer/tracker_engine.h"
 #include "core/tracker/load_stats.h"
@@ -30,7 +29,7 @@ void report_unused_samples(soundsinth::memory::TrackMemory& mem, const soundsint
     for (uint16_t p = 0; p < song.pattern_count; ++p) {
         const auto& pat = song.patterns[p];
         if (pat.psram_offset == soundsinth::model::Pattern::kInvalidOffset || pat.channel_count == 0) continue;
-        soundsinth::codec::PatternReader reader(soundsinth::memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        soundsinth::codec::PatternReader reader(soundsinth::memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         for (uint16_t r = 0; r < pat.row_count; ++r) {
             reader.read_row(r, cells);
             for (uint8_t c = 0; c < pat.channel_count; ++c) {
@@ -38,7 +37,7 @@ void report_unused_samples(soundsinth::memory::TrackMemory& mem, const soundsint
                 const uint8_t ii = static_cast<uint8_t>(cells[c].instrument - 1);
                 if (ii >= song.instrument_count) continue;
                 const auto& ins = song.instruments[ii];
-                uint16_t si     = 0xFFFF;
+                uint16_t si     = 0xffff;
                 for (uint8_t q = 0; q < ins.note_to_sample_range_count; ++q) {
                     if (soundsinth::model::keymap_range_start(ins.note_to_sample_ranges[q]) > cells[c].note) break;
                     si = ins.note_to_sample_ranges[q].sample_index;
@@ -205,10 +204,9 @@ void report_track(const AppArgs& args, soundsinth::memory::TrackMemory& mem, con
                     (unsigned long)ls.effect_cells_dropped);
     }
     if (args.unused_samples) report_unused_samples(mem, song);
-    std::printf("packer: dictionary %u B (%u cells), rows %u B, buffer %u, comparisons %u | scratch %u of %u\n", (unsigned)soundsinth::codec::g_max_dict_bytes,
+    std::printf("packer: dictionary %u B (%u cells), rows %u B, buffer %u, comparisons %u\n", (unsigned)soundsinth::codec::g_max_dict_bytes,
                 (unsigned)soundsinth::codec::g_max_dict_cells, (unsigned)soundsinth::codec::g_max_rows_bytes,
-                (unsigned)soundsinth::memory::kPatternPackBufferBytes, (unsigned)soundsinth::codec::g_dict_compares,
-                (unsigned)soundsinth::memory::g_max_scratch_used, (unsigned)soundsinth::memory::kLoaderScratchBytes);
+                (unsigned)soundsinth::memory::kPatternPackBufferBytes, (unsigned)soundsinth::codec::g_dict_compares);
 }
 
 void report_render(soundsinth::audio::MixBus& bus, const soundsinth::engine::TrackerEngine* engine, uint32_t total_frames, double render_s) {

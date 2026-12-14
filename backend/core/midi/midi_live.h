@@ -67,9 +67,9 @@ public:
 
     // Канал ударный (GS/XG SysEx назначения); после begin - десятый.
     void set_drum_channel(uint8_t channel, bool drums) {
-        if (channel < 16) cv_->drum_channel[channel] = drums;
+        if (channel < kChannels) cv_->drum_channel[channel] = drums;
     }
-    bool drum_channel(uint8_t channel) const { return channel < 16 && cv_->drum_channel[channel]; }
+    bool drum_channel(uint8_t channel) const { return channel < kChannels && cv_->drum_channel[channel]; }
 
     // Поток прислал ненулевой посыл на ревербератор (CC91). Линии заведены
     // всегда, но шина молчит, пока этого не случилось.

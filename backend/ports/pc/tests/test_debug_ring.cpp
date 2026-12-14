@@ -39,20 +39,15 @@ void reset(Ring& r, uint32_t at) {
     r.dropped.store(0);
 }
 
-// Начатая строка между вызовами.
-struct Cursor {
-    uint32_t end = 0;
-    bool open    = false;
-};
+using Cursor = platform::debug_ring::LineCursor;
 
 // Всё, что есть в кольце, построчно.
 uint32_t drain_all(Ring& r, Cursor& left, Sink& k) {
     uint32_t total = 0;
     for (;;) {
-        bool full         = false;
-        const uint32_t n  = platform::debug_ring::drain_line(r, UINT32_MAX, left.end, left.open, k, full);
-        total            += n;
-        if (full || n == 0) return total;
+        const platform::debug_ring::Drained d  = platform::debug_ring::drain_line(r, UINT32_MAX, left, k);
+        total                                 += d.sent;
+        if (d.full || d.sent == 0) return total;
     }
 }
 
@@ -104,7 +99,7 @@ void test_lengths() {
 // head и tail заворачиваются через 2^32 посреди потока строк.
 void test_wrap() {
     static Ring r;
-    reset(r, 0xFFFFFF00u);
+    reset(r, 0xffffff00u);
     std::string expect, got;
     for (uint32_t i = 0; i < 100; ++i) {
         const std::string s = text(20 + i % 37, i);
@@ -124,7 +119,7 @@ void test_wrap() {
 void test_pair(uint32_t cap, uint32_t max) {
     static Ring rings[2];
     reset(rings[0], 0);
-    reset(rings[1], 0xFFFFFFF0u);
+    reset(rings[1], 0xfffffff0u);
     std::vector<std::string> sent[2];
     for (uint32_t i = 0; i < 10; ++i) {
         for (uint32_t c = 0; c < 2; ++c) {
@@ -168,7 +163,7 @@ void test_pair(uint32_t cap, uint32_t max) {
 // номеров растёт.
 void test_threads() {
     static Ring r;
-    reset(r, 0xFFFF0000u);
+    reset(r, 0xffff0000u);
     constexpr uint32_t kLines = 200000;
     std::atomic<bool> done{false};
     std::thread writer([&] {
@@ -228,9 +223,8 @@ void test_abandoned_pass() {
     CHECK(platform::debug_ring::push(r, b.data(), static_cast<uint32_t>(b.size())));
     Cursor c;
     Sink part;
-    part.cap  = 10;
-    bool full = false;
-    platform::debug_ring::drain_line(r, UINT32_MAX, c.end, c.open, part, full);
+    part.cap = 10;
+    (void)platform::debug_ring::drain_line(r, UINT32_MAX, c, part);
     // Брошен: зафиксированное - только заголовок.
     r.tail.store(platform::debug_ring::kHeaderBytes);
     Sink rest;

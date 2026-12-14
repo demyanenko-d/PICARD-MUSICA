@@ -729,36 +729,38 @@ void wc_scrlwow(wc_window_t *win, uint8_t y, uint8_t x, uint8_t h, uint8_t w, ui
  * Автоповтор: у Space, стрелок, Tab, Enter, Bspc, F1-F10, Pgup/Pgdn, Home, End.
  * Без автоповтора: Alt, Shift, Ctrl.
  *
- * WC отдаёт результат флагом Z (NZ - нажата), в A мусор: обёртки переводят
- * Z в 0/1.
+ * WC отдаёт результат флагом Z (NZ - нажата), в A мусор: wc_key переводит
+ * Z в 0/1; клавиши - макросами с номером функции WC.
  * -- */
 
-uint8_t wc_key_space(void);    /* Space / Пробел                       */
-uint8_t wc_key_up(void);       /* Стрелка вверх                        */
-uint8_t wc_key_down(void);     /* Стрелка вниз                         */
-uint8_t wc_key_left(void);     /* Стрелка влево                        */
-uint8_t wc_key_right(void);    /* Стрелка вправо                       */
-uint8_t wc_key_tab(void);      /* Tab                                  */
-uint8_t wc_key_enter(void);    /* Enter                                */
-uint8_t wc_key_esc(void);      /* Escape                               */
-uint8_t wc_key_bspc(void);     /* Backspace                            */
-uint8_t wc_key_pgup(void);     /* Page Up                              */
-uint8_t wc_key_pgdn(void);     /* Page Down                            */
-uint8_t wc_key_home(void);     /* Home                                 */
-uint8_t wc_key_end(void);      /* End                                  */
-uint8_t wc_key_f1(void);       /* F1                                   */
-uint8_t wc_key_f2(void);
-uint8_t wc_key_f3(void);
-uint8_t wc_key_f4(void);
-uint8_t wc_key_f5(void);
-uint8_t wc_key_f6(void);
-uint8_t wc_key_f7(void);
-uint8_t wc_key_f8(void);
-uint8_t wc_key_f9(void);
-uint8_t wc_key_f10(void);      /* F10                                  */
-uint8_t wc_key_alt(void);      /* Alt (без автоповтора)                */
-uint8_t wc_key_shift(void);    /* Shift (без автоповтора)              */
-uint8_t wc_key_ctrl(void);     /* Ctrl (без автоповтора)               */
+uint8_t wc_key(uint8_t fn);
+
+#define wc_key_space() wc_key(0x10)    /* Space / Пробел                       */
+#define wc_key_up() wc_key(0x11)       /* Стрелка вверх                        */
+#define wc_key_down() wc_key(0x12)     /* Стрелка вниз                         */
+#define wc_key_left() wc_key(0x13)     /* Стрелка влево                        */
+#define wc_key_right() wc_key(0x14)    /* Стрелка вправо                       */
+#define wc_key_tab() wc_key(0x15)      /* Tab                                  */
+#define wc_key_enter() wc_key(0x16)    /* Enter                                */
+#define wc_key_esc() wc_key(0x17)      /* Escape                               */
+#define wc_key_bspc() wc_key(0x18)     /* Backspace                            */
+#define wc_key_pgup() wc_key(0x19)     /* Page Up                              */
+#define wc_key_pgdn() wc_key(0x1a)     /* Page Down                            */
+#define wc_key_home() wc_key(0x1b)     /* Home                                 */
+#define wc_key_end() wc_key(0x1c)      /* End                                  */
+#define wc_key_f1() wc_key(0x1d)       /* F1                                   */
+#define wc_key_f2() wc_key(0x1e)
+#define wc_key_f3() wc_key(0x1f)
+#define wc_key_f4() wc_key(0x20)
+#define wc_key_f5() wc_key(0x21)
+#define wc_key_f6() wc_key(0x22)
+#define wc_key_f7() wc_key(0x23)
+#define wc_key_f8() wc_key(0x24)
+#define wc_key_f9() wc_key(0x25)
+#define wc_key_f10() wc_key(0x26)      /* F10                                  */
+#define wc_key_alt() wc_key(0x27)      /* Alt (без автоповтора)                */
+#define wc_key_shift() wc_key(0x28)    /* Shift (без автоповтора)              */
+#define wc_key_ctrl() wc_key(0x29)     /* Ctrl (без автоповтора)               */
 
 /**
  * Сканировать клавиатуру, вернуть код нажатой клавиши.
@@ -767,12 +769,12 @@ uint8_t wc_key_ctrl(void);     /* Ctrl (без автоповтора)          
  */
 uint8_t wc_kbscn(uint8_t mode);
 
-uint8_t wc_key_del(void);      /* Delete                               */
-uint8_t wc_key_caps(void);     /* Caps Lock                            */
-uint8_t wc_key_any(void);      /* Любая клавиша                        */
+#define wc_key_del() wc_key(0x2b)      /* Delete                               */
+#define wc_key_caps() wc_key(0x2c)     /* Caps Lock                            */
+#define wc_key_any() wc_key(0x2d)      /* Любая клавиша                        */
 void    wc_key_wait_release(void); /* Ждать отпускания всех клавиш     */
 uint8_t wc_key_wait_any(void); /* Ждать нажатия любой клавиши          */
-uint8_t wc_key_ins(void);      /* Insert                               */
+#define wc_key_ins() wc_key(0x55)      /* Insert                               */
 
 /* --
  * ФАЙЛОВЫЕ ОПЕРАЦИИ
@@ -795,7 +797,7 @@ uint8_t wc_key_ins(void);      /* Insert                               */
  *   rc = wc_load512(addr, n);
  *   if (rc && rc != WC_EOF) { }  // I/O error
  */
-uint8_t wc_load512(uint16_t dest, uint8_t blocks);
+uint8_t wc_load512(void *dest, uint8_t blocks);
 
 /**
  * Сохранить blocks блоков по 512 байт из src в текущий поток.
@@ -806,7 +808,7 @@ uint8_t wc_load512(uint16_t dest, uint8_t blocks);
  * @param src     адрес буфера источника
  * @param blocks  количество блоков
  */
-void wc_save512(uint16_t src, uint8_t blocks);
+void wc_save512(const void *src, uint8_t blocks);
 
 /**
  * Перейти к началу файла плагина (позиционировать поток на первый блок).
@@ -1242,7 +1244,7 @@ void wc_resident_call(uint8_t page, uint16_t addr);
  * Загрузить blocks блоков по 256 байт (используется видео плеером).
  * Параметры и возврат аналогичны wc_load512.
  */
-uint8_t wc_load256(uint16_t dest, uint8_t blocks);
+uint8_t wc_load256(void *dest, uint8_t blocks);
 
 /* --
  * MNG0VPL / MNG8VPL (видеостраницы в другие окна)
@@ -1266,7 +1268,8 @@ uint8_t wc_load256(uint16_t dest, uint8_t blocks);
 
 
 
-void wc_strset(char *dsr, uint16_t len, char c);
+/* Заполнить len байт значением c; len > 0: при 0 ldir затрёт 64 КБ. */
+void wc_strset(char *dst, uint16_t len, char c);
 
 
 #endif /* WC_API_H */

@@ -57,6 +57,7 @@ LogHistoryInfo log_history_info();
 // false из него - стоп. Битый блок - пометка вместо текста, порванная
 // цепочка - пометка и сырой блок. work - kLogDumpWorkBytes байт. false -
 // out отказал.
-bool log_history_dump(bool (*out)(void* user, const uint8_t* p, uint32_t n), void* user, uint8_t* work);
+using DumpFn = bool (*)(void* user, const uint8_t* p, uint32_t n);
+bool log_history_dump(DumpFn out, void* user, uint8_t* work);
 
 } // namespace util

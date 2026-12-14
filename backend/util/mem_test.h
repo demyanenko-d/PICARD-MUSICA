@@ -94,17 +94,35 @@ inline uint32_t addr_spot(uint32_t e) {
     return e == 0 ? 0u : 1u << (e - 1u);
 }
 
-// Нечётный множитель - перестановка номеров по модулю степени двойки.
+// Нечётный множитель (золотое сечение) - перестановка номеров по модулю
+// степени двойки.
+inline constexpr uint32_t kScatterMul = 0x9e3779b1u;
 inline uint32_t scatter(const MemTest& t, uint32_t i) {
-    return (i * 0x9e3779b1u) & (t.span - 1u);
+    return (i * kScatterMul) & (t.span - 1u);
+}
+
+// Слово со своим номером: номер в разрядах 2-24, его инверсия в старших 7 -
+// чужое слово при ошибке адреса видно и по номеру, и по инверсии.
+inline uint32_t own_value(uint32_t w) {
+    return (w << 2) | ((~w & 0x7fu) << 25);
+}
+
+// Метка значения шага AddrBus: старшая половина, номер разряда - в младшей.
+inline constexpr uint32_t kAddrMark = 0xa5c30000u;
+// Разведение значений случайных шагов: у каждого шага своя последовательность.
+inline constexpr uint32_t kStepSalt = 0x632be5abu;
+
+// Единиц записи в слове у шагов Bytes и Halves.
+inline uint32_t units_per_word(MemStep step) {
+    return step == MemStep::Bytes ? 4u : (step == MemStep::Halves ? 2u : 1u);
 }
 
 inline uint32_t value(const MemTest& t, uint32_t w) {
     switch (t.step) {
         case MemStep::Own:
-            return (w << 2) | ((~w & 0x7fu) << 25);
+            return own_value(w);
         case MemStep::OwnInv:
-            return ~((w << 2) | ((~w & 0x7fu) << 25));
+            return ~own_value(w);
         case MemStep::Checker:
             return (w & 1u) != 0 ? 0xaaaaaaaau : 0x55555555u;
         case MemStep::CheckerInv:
@@ -119,7 +137,7 @@ inline uint32_t value(const MemTest& t, uint32_t w) {
         case MemStep::Halves:
             return (mix32(w * 2u + t.seed) & 0xffffu) | (mix32(w * 2u + 1u + t.seed) << 16);
         default:
-            return mix32(w + t.seed + static_cast<uint32_t>(t.step) * 0x632be5abu);
+            return mix32(w + t.seed + static_cast<uint32_t>(t.step) * kStepSalt);
     }
 }
 
@@ -142,9 +160,8 @@ inline uint32_t items(const MemTest& t) {
         case MemStep::AddrBus:
             return log2_of(t.words) + 1u;
         case MemStep::Bytes:
-            return t.verify ? t.span : t.span * 4u;
         case MemStep::Halves:
-            return t.verify ? t.span : t.span * 2u;
+            return t.verify ? t.span : t.span * units_per_word(t.step);
         default:
             return t.span;
     }
@@ -164,7 +181,7 @@ void item(MemTest& t, M& m, uint32_t i) {
         }
         case MemStep::AddrBus: {
             const uint32_t w = addr_spot(i);
-            const uint32_t v = 0xa5c30000u | i;
+            const uint32_t v = kAddrMark | i;
             if (t.verify) {
                 check(t, w, v, m.rd(w));
             } else {
@@ -176,14 +193,14 @@ void item(MemTest& t, M& m, uint32_t i) {
             if (t.verify) {
                 check(t, i, value(t, i), m.rd(i));
             } else {
-                m.wr8(i, static_cast<uint8_t>(value(t, i / 4u) >> (8u * (i % 4u))));
+                m.wr8(i, static_cast<uint8_t>(value(t, i / 4u) >> (8u * (i % 4u)))); // i - номер байта
             }
             return;
         case MemStep::Halves:
             if (t.verify) {
                 check(t, i, value(t, i), m.rd(i));
             } else {
-                m.wr16(i, static_cast<uint16_t>(value(t, i / 2u) >> (16u * (i % 2u))));
+                m.wr16(i, static_cast<uint16_t>(value(t, i / 2u) >> (16u * (i % 2u)))); // i - номер полуслова
             }
             return;
         case MemStep::CachedWrite:

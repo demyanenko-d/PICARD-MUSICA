@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Приём UART1 в кольцо по прерыванию, команды AT и HTTP - в своей задаче на
-// Core0. Тело ответа идёт на Core1 кольцом, там его забирает net_pump.
+// Core0. Тело ответа идёт на Core1 кольцом, там его забирает net_deliver_responses.
 
 #include "wifi/esp_link.h"
 
@@ -23,6 +23,8 @@
 #include "net/hal/net.h"
 #include "net/zxart/zxart.h"
 
+#include "hw_config.h"
+#include "rtos/ticks.h"
 #include "wifi/esp_link_internal.h"
 
 namespace rp2350::wifi {
@@ -31,7 +33,7 @@ namespace {
 // Число в строке модуля: пробелы, знак, цифры основания 10 или 16 до первой
 // чужой. Вместо strtol: тот ставит errno и тянет в SRAM структуру newlib
 // (_impure_data, 516 Б .data).
-long parse_num(const char* s, unsigned base) {
+int32_t parse_num(const char* s, uint32_t base) {
     while (*s == ' ') {
         ++s;
     }
@@ -39,20 +41,17 @@ long parse_num(const char* s, unsigned base) {
     if (neg || *s == '+') {
         ++s;
     }
-    long v = 0;
+    int32_t v = 0;
     for (;; ++s) {
-        const unsigned c = static_cast<unsigned char>(*s);
-        unsigned d       = c - '0';
+        const uint32_t c = static_cast<uint8_t>(*s);
+        uint32_t d       = c - '0';
         if (base == 16 && d > 9u) d = (c | 0x20u) - 'a' + 10u;
         if (d >= base) break;
-        v = v * static_cast<long>(base) + static_cast<long>(d);
+        v = v * static_cast<int32_t>(base) + static_cast<int32_t>(d);
     }
     return neg ? -v : v;
 }
 
-constexpr uint32_t kTxPin    = 38;
-constexpr uint32_t kRxPin    = 39;
-constexpr uint32_t kBaudBoot = 115200;
 // На 2000000 закачка та же: держит окно TCP модуля, а не UART.
 constexpr uint32_t kBaudFast = 921600;
 // Скорости, на которых модуль мог остаться с прошлой загрузки.
@@ -63,7 +62,20 @@ constexpr uint32_t kLineMax     = 128;
 constexpr uint32_t kPathMax     = 512;
 constexpr uint32_t kQuietMs     = 20000;
 constexpr uint32_t kBodyWaitMs  = 10000; // место в кольце тела, активный приём
-constexpr const char* kHost     = "zxart.ee";
+// Сроки ответа модуля: опрос скорости, короткие команды и закрытие, обычные,
+// адрес, передача, соединение, вход в сеть; данные после +IPD и
+// CIPRECVDATA, приглашение ">"; смена скорости UART.
+constexpr uint32_t kProbeWaitMs   = 300;
+constexpr uint32_t kShortWaitMs   = 500;
+constexpr uint32_t kCmdWaitMs     = 1000;
+constexpr uint32_t kAddrWaitMs    = 2000;
+constexpr uint32_t kSendWaitMs    = 5000;
+constexpr uint32_t kConnectWaitMs = 10000;
+constexpr uint32_t kJoinWaitMs    = 25000;
+constexpr uint32_t kDataWaitMs    = 3000;
+constexpr uint32_t kBaudSetWaitMs = 100;
+constexpr uint32_t kRecvMinRoom   = 256; // меньше места в кольце тела - ждать поставщика
+constexpr const char* kHost       = "zxart.ee";
 
 // Разбор ответа по байтам: строка состояния, заголовки, тело - как есть,
 // по Content-Length или кусками (chunked).
@@ -144,7 +156,7 @@ bool expired(uint32_t deadline) {
 bool get_byte(uint8_t& b, uint32_t deadline) {
     while (!uart_byte(b)) {
         if (expired(deadline)) return false;
-        vTaskDelay(1);
+        vTaskDelay(ticks_for_us(500));
     }
     return true;
 }
@@ -153,22 +165,30 @@ bool get_byte(uint8_t& b, uint32_t deadline) {
 //
 // Запрос: Core1 кладёт путь и двигает req_seq. Ответ: Core0 ставит код и
 // status_seq, потом кладёт тело в кольцо, потом end_ok и end_seq. Отмена:
-// Core1 ставит cancel_seq, Core0 бросает соединение.
+// Core1 ставит cancel_seq, Core0 бросает соединение. Писатель - в
+// пометке у поля.
 
-constexpr uint32_t kGetPrefix  = 4;  // "GET "
-constexpr int kLogPath         = 90; // знаков пути в строке журнала, буфер журнала 192 Б
-uint32_t s_req_len             = 0;
-uint32_t s_path_len            = 0;
-bool s_req_stream              = false; // тело по месту у поставщика: пассивный приём
-bool s_passive_on              = false; // режим приёма модуля сейчас
-volatile uint32_t s_req_seq    = 0;
-volatile uint32_t s_cancel_seq = 0;
-volatile uint32_t s_status_seq = 0;
-volatile int s_status          = 0;
-volatile uint32_t s_year       = 0;
-volatile uint32_t s_end_seq    = 0;
-volatile bool s_end_ok         = false;
-volatile bool s_joined         = false;
+constexpr uint32_t kGetPrefix  = 4;     // "GET "
+constexpr int kLogPath         = 90;    // знаков пути в строке журнала, буфер журнала 192 Б
+uint32_t s_req_len             = 0;     // пишет Core1 до req_seq
+uint32_t s_path_len            = 0;     // пишет Core1 до req_seq
+bool s_req_stream              = false; // пишет Core1 до req_seq; тело по месту у поставщика: пассивный приём
+bool s_passive_on              = false; // режим приёма модуля сейчас, только Core0
+volatile uint32_t s_req_seq    = 0;     // пишет Core1
+volatile uint32_t s_cancel_seq = 0;     // пишет Core1
+volatile uint32_t s_status_seq = 0;     // пишет Core0
+volatile int s_status          = 0;     // пишет Core0 до status_seq
+volatile uint32_t s_year       = 0;     // пишет Core0 до status_seq
+volatile uint32_t s_end_seq    = 0;     // пишет Core0
+volatile bool s_end_ok         = false; // пишет Core0 до end_seq
+volatile bool s_joined         = false; // пишет Core0
+
+// Только Core1.
+uint32_t s_cur              = 0;
+bool s_busy                 = false;
+bool s_cancelled            = false;
+bool s_status_given         = false;
+constexpr uint32_t kPumpMax = 2048; // байт тела за вызов
 
 // Кольцо тела - блок esp_link_attach; без него модуль не поднимается.
 uint8_t* s_body               = nullptr;
@@ -232,7 +252,7 @@ void ipd_feed(const uint8_t* p, uint32_t n) {
 // не срок ожидающей строки, и отсчитывается заново после ожидания места в
 // кольце тела.
 void ipd_take(uint32_t count) {
-    uint32_t deadline = platform::mono_ms() + 3000u;
+    uint32_t deadline = platform::mono_ms() + kDataWaitMs;
     uint8_t piece[64];
     uint32_t k = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -243,7 +263,7 @@ void ipd_take(uint32_t count) {
         if (k == sizeof(piece)) {
             ipd_feed(piece, k);
             k        = 0;
-            deadline = platform::mono_ms() + 3000u;
+            deadline = platform::mono_ms() + kDataWaitMs;
         }
     }
     if (k != 0u) ipd_feed(piece, k);
@@ -417,7 +437,7 @@ bool body_wait(uint32_t n, uint32_t seq) {
     const uint32_t deadline = platform::mono_ms() + kBodyWaitMs;
     while (body_free() < n) {
         if (cancelled(seq) || expired(deadline)) return false;
-        vTaskDelay(1);
+        vTaskDelay(ticks_for_us(500));
     }
     return true;
 }
@@ -503,7 +523,7 @@ int recv_data(uint32_t max, uint32_t seq) {
     put_uint(cmd, sizeof(cmd), n, max);
     put_text(cmd, sizeof(cmd), n, "\r\n");
     send(cmd, n);
-    const uint32_t deadline = platform::mono_ms() + 3000u;
+    const uint32_t deadline = platform::mono_ms() + kDataWaitMs;
     // ESP-AT: "+CIPRECVDATA:<n>,"; AT ESP8266 NONOS: "+CIPRECVDATA,<n>:".
     static const char kTag[]   = "+CIPRECVDATA";
     constexpr uint32_t kTagLen = sizeof(kTag) - 1u;
@@ -550,12 +570,12 @@ int recv_data(uint32_t max, uint32_t seq) {
 
 // Сколько байт соединения ждёт в модуле.
 int recv_len() {
-    const Reply r = at("AT+CIPRECVLEN?", 1000);
+    const Reply r = at("AT+CIPRECVLEN?", kCmdWaitMs);
     if (std::strncmp(r.info, "+CIPRECVLEN:", 12) != 0) return -1;
     // Соединение закрыто: модуль отдаёт остаток длиной и ERROR вслед. Это
     // конец ответа, а не сбой - решает, весь ли ответ пришёл, разбор HTTP.
     if (!r.ok) s_closed = true;
-    const long n = parse_num(r.info + 12, 10);
+    const int32_t n = parse_num(r.info + 12, 10);
     return n < 0 ? 0 : static_cast<int>(n);
 }
 
@@ -576,7 +596,7 @@ const char* receive_active(uint32_t seq) {
         if (read_line(line, platform::mono_ms() + 20u)) (void)unsolicited(line);
     }
     s_feed_seq = 0;
-    at("AT+CIPCLOSE", 500);
+    at("AT+CIPCLOSE", kShortWaitMs);
     return nullptr;
 }
 
@@ -588,7 +608,8 @@ const char* receive_active(uint32_t seq) {
 // Ставится до соединения; модуль помнит его и после перезагрузки платы.
 bool recv_mode(bool passive) {
     if (passive == s_passive_on) return true;
-    const bool ok = at(passive ? "AT+CIPRECVTYPE=1" : "AT+CIPRECVTYPE=0", 1000).ok || at(passive ? "AT+CIPRECVMODE=1" : "AT+CIPRECVMODE=0", 1000).ok;
+    const bool ok =
+        at(passive ? "AT+CIPRECVTYPE=1" : "AT+CIPRECVTYPE=0", kCmdWaitMs).ok || at(passive ? "AT+CIPRECVMODE=1" : "AT+CIPRECVMODE=0", kCmdWaitMs).ok;
     if (ok) s_passive_on = passive;
     return ok;
 }
@@ -600,7 +621,7 @@ const char* http_get(uint32_t seq) {
     s_st->http         = Http{};
     s_st->last_line[0] = '\0';
     s_feed_seq         = 0;
-    at("AT+CIPCLOSE", 500);
+    at("AT+CIPCLOSE", kShortWaitMs);
     if (!recv_mode(s_req_stream)) return "recv mode";
     s_closed       = false;
     s_feed_cut     = false;
@@ -610,7 +631,7 @@ const char* http_get(uint32_t seq) {
     put_text(cmd, sizeof(cmd), n, "AT+CIPSTART=\"TCP\",\"");
     put_text(cmd, sizeof(cmd), n, kHost);
     put_text(cmd, sizeof(cmd), n, "\",80");
-    if (!at(cmd, 10000).ok) return "connect";
+    if (!at(cmd, kConnectWaitMs).ok) return "connect";
 
     const uint32_t req_len = s_req_len;
     n                      = 0;
@@ -621,7 +642,7 @@ const char* http_get(uint32_t seq) {
     // Приглашение ">" - в начале строки. Данные отменённого соединения
     // (+IPD) могут идти и после его CLOSED и OK и разбираются как данные:
     // ">" внутри них - не приглашение, иначе запрос ушёл бы раньше времени.
-    const uint32_t deadline = platform::mono_ms() + 3000u;
+    const uint32_t deadline = platform::mono_ms() + kDataWaitMs;
     for (;;) {
         char line[kLineMax];
         bool prompt = false;
@@ -633,7 +654,7 @@ const char* http_get(uint32_t seq) {
     s_feed_seq = seq;
     s_feed_ms  = platform::mono_ms();
     send(s_st->req, req_len);
-    if (!wait_reply(5000).ok) return "send";
+    if (!wait_reply(kSendWaitMs).ok) return "send";
     if (!s_passive_on) return receive_active(seq);
 
     uint32_t q0 = platform::mono_ms();
@@ -641,10 +662,10 @@ const char* http_get(uint32_t seq) {
         if (cancelled(seq)) return "cancelled";
         if (platform::mono_ms() - q0 >= kQuietMs) return "quiet";
         const uint32_t space = body_free();
-        if (space < 256u) {
+        if (space < kRecvMinRoom) {
             // Поставщик не забирает: ждём его, а не сеть.
             q0 = platform::mono_ms();
-            vTaskDelay(1);
+            vTaskDelay(ticks_for_us(500));
             continue;
         }
         const int waiting = recv_len();
@@ -653,7 +674,7 @@ const char* http_get(uint32_t seq) {
         if (waiting == 0) {
             // Соединение закрыто и всё забрано: тело без длины кончилось.
             if (s_closed) return s_st->http.st == Http::St::Body && !s_st->http.has_length ? nullptr : "closed early";
-            vTaskDelay(pdMS_TO_TICKS(5));
+            vTaskDelay(ticks_for_us(5000));
             continue;
         }
         uint32_t ask = static_cast<uint32_t>(waiting);
@@ -663,14 +684,8 @@ const char* http_get(uint32_t seq) {
         if (got < 0) return "recv data";
         if (got > 0) q0 = platform::mono_ms();
     }
-    at("AT+CIPCLOSE", 500);
+    at("AT+CIPCLOSE", kShortWaitMs);
     return nullptr;
-}
-
-void park() {
-    for (;;) {
-        vTaskDelay(portMAX_DELAY);
-    }
 }
 
 // Поднять скорость UART: модуль переходит после ответа OK.
@@ -680,15 +695,15 @@ void speed_up(uint32_t from) {
     put_text(cmd, sizeof(cmd), n, "AT+UART_CUR=");
     put_uint(cmd, sizeof(cmd), n, kBaudFast);
     put_text(cmd, sizeof(cmd), n, ",8,1,0,0");
-    if (!at(cmd, 1000).ok) {
+    if (!at(cmd, kCmdWaitMs).ok) {
         debug_logf("wifi: module refused a faster UART, staying at %" PRIu32 "\n", from);
         return;
     }
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(ticks_for_us(20000));
     uart_set_baudrate(uart1, kBaudFast);
     rx_flush();
-    vTaskDelay(pdMS_TO_TICKS(20));
-    if (at("AT", 500).ok || at("AT", 500).ok) {
+    vTaskDelay(ticks_for_us(20000));
+    if (at("AT", kShortWaitMs).ok || at("AT", kShortWaitMs).ok) {
         debug_logf("wifi: UART at %" PRIu32 "\n", kBaudFast);
         return;
     }
@@ -711,7 +726,7 @@ void fill_send(uint32_t baud) {
     for (uint32_t sent = 0; sent < 8192u; sent += sizeof(fill)) {
         uart_write_blocking(uart1, fill, sizeof(fill));
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(ticks_for_us(100000));
     rx_flush();
 }
 
@@ -728,26 +743,26 @@ SOUNDSINTH_NOINLINE uint32_t find_module() {
         uart_set_baudrate(uart1, baud);
         rx_flush();
         const uint32_t rx0 = s_uart_rx;
-        r                  = at("AT", 300);
+        r                  = at("AT", kProbeWaitMs);
         if (i < std::size(kBaudProbe)) heard[i] = s_uart_rx - rx0;
     }
     if (r.ok && baud != kBaudBoot) debug_logf("wifi: module answers at %" PRIu32 "\n", baud);
     for (uint32_t i = 0; i < std::size(kBaudProbe) && !r.ok; ++i) {
         baud = kBaudProbe[i];
         fill_send(baud);
-        r = at("AT", 300);
+        r = at("AT", kProbeWaitMs);
         if (r.ok) debug_logf("wifi: module was inside CIPSEND at %" PRIu32 "\n", baud);
     }
     // Ответ не читается, но команда может дойти: вслепую вернуть модуль на
     // 115200 с каждой скорости.
     for (uint32_t i = 0; i < std::size(kBaudProbe) && !r.ok; ++i) {
         uart_set_baudrate(uart1, kBaudProbe[i]);
-        at("AT+UART_CUR=115200,8,1,0,0", 100);
+        at("AT+UART_CUR=115200,8,1,0,0", kBaudSetWaitMs);
         uart_set_baudrate(uart1, kBaudBoot);
-        vTaskDelay(pdMS_TO_TICKS(20));
+        vTaskDelay(ticks_for_us(20000));
         rx_flush();
         baud = kBaudBoot;
-        r    = at("AT", 300);
+        r    = at("AT", kProbeWaitMs);
         if (r.ok) debug_logf("wifi: module brought back from %" PRIu32 " to 115200\n", kBaudProbe[i]);
     }
     if (!r.ok) {
@@ -765,7 +780,7 @@ SOUNDSINTH_NOINLINE uint32_t find_module() {
 // загрузчик ESP пишет на 74880, прошивка AT - на скорости из своей флеш,
 // затем "ready".
 SOUNDSINTH_NOINLINE uint32_t restart_module(uint32_t baud) {
-    if (!at("AT+RST", 1000).ok) {
+    if (!at("AT+RST", kCmdWaitMs).ok) {
         debug_log("wifi: AT+RST refused, module keeps its state\n");
         return baud;
     }
@@ -792,7 +807,7 @@ SOUNDSINTH_NOINLINE void join_network() {
     put_quoted(cmd, sizeof(cmd), n, s_st->pass);
     debug_logf("wifi: joining \"%s\"\n", s_st->ssid);
     const uint32_t t0   = platform::mono_ms();
-    const Reply r       = at(cmd, 25000);
+    const Reply r       = at(cmd, kJoinWaitMs);
     const uint32_t took = platform::mono_ms() - t0;
     if (!r.ok) {
         // +CWJAP:1 - время вышло, 2 - неверный пароль, 3 - нет такой сети,
@@ -801,17 +816,17 @@ SOUNDSINTH_NOINLINE void join_network() {
         park();
     }
     debug_logf("wifi: joined in %" PRIu32 " ms\n", took);
-    const Reply a = at("AT+CIPSTA?", 2000);
+    const Reply a = at("AT+CIPSTA?", kAddrWaitMs);
     debug_logf("wifi: %s\n", a.info[0] != '\0' ? a.info : "no address");
 }
 
 void link_task(void*) {
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(ticks_for_us(100000));
     const uint32_t baud = restart_module(find_module());
-    at("ATE0", 500);
+    at("ATE0", kShortWaitMs);
     log_version();
-    at("AT+SYSSTORE=0", 500);
-    at("AT+CWMODE=1", 1000);
+    at("AT+SYSSTORE=0", kShortWaitMs);
+    at("AT+CWMODE=1", kCmdWaitMs);
     if (s_st->ssid[0] == '\0') {
         debug_log("wifi: module answers, WIFI_SSID is empty - not connecting\n");
         park();
@@ -820,10 +835,10 @@ void link_task(void*) {
     // Сон радио выключается: во сне модуль получает пакеты только по маякам
     // точки доступа (ESP32-C3 ESP-AT 4.1.1 отвечает +SLEEP:1, modem sleep).
     // Номера режимов в AT ESP8266 и ESP-AT расходятся, 0 - выключен у всех.
-    const Reply sleep = at("AT+SLEEP?", 1000);
-    const bool awake  = at("AT+SLEEP=0", 1000).ok;
+    const Reply sleep = at("AT+SLEEP?", kCmdWaitMs);
+    const bool awake  = at("AT+SLEEP=0", kCmdWaitMs).ok;
     debug_logf("wifi: sleep mode was %s, off: %s\n", sleep.info[0] != '\0' ? sleep.info : sleep.ok ? "no value" : "command refused", awake ? "yes" : "REFUSED");
-    at("AT+CIPMUX=0", 1000);
+    at("AT+CIPMUX=0", kCmdWaitMs);
     // Модуль помнит режим прошлой загрузки: true заставляет recv_mode
     // поставить активный явно.
     s_passive_on = true;
@@ -844,7 +859,7 @@ void link_task(void*) {
     for (;;) {
         const uint32_t seq = s_req_seq;
         if (seq == done) {
-            vTaskDelay(2);
+            vTaskDelay(ticks_for_us(1000));
             continue;
         }
         __dmb();
@@ -856,7 +871,7 @@ void link_task(void*) {
         if (why == nullptr && s_uart_dropped + s_uart_overrun != lost0) why = "uart lost bytes";
         s_feed_seq    = 0;
         const bool ok = why == nullptr;
-        if (!ok) at("AT+CIPCLOSE", 500);
+        if (!ok) at("AT+CIPCLOSE", kShortWaitMs);
         // Обрыв по нашей воле (взято начало файла) - не сбой.
         const bool cut = !ok && std::strcmp(why, "cancelled") == 0;
         // Путь длиннее kLogPath - начало и конец: строка журнала не длиннее
@@ -884,25 +899,6 @@ void link_task(void*) {
     }
 }
 
-// --- Сторона Core1 ---
-
-uint32_t s_cur              = 0;
-bool s_busy                 = false;
-bool s_cancelled            = false;
-bool s_status_given         = false;
-constexpr uint32_t kPumpMax = 2048; // байт тела за вызов
-
-} // namespace
-
-void esp_link_attach(uint8_t* block, uint32_t ring_bytes) {
-    if (block == nullptr) return;
-    s_body      = block;
-    s_body_mask = ring_bytes - 1u;
-    s_st        = new (block + ring_bytes) State{};
-}
-
-namespace {
-
 TaskHandle_t s_task = nullptr;
 
 // UART и задача; задача одна на оба режима, стек у неё общий.
@@ -912,10 +908,11 @@ void start(TaskFunction_t task) {
         return;
     }
     uart_init(uart1, kBaudBoot);
-    gpio_set_function(kTxPin, GPIO_FUNC_UART_AUX);
-    gpio_set_function(kRxPin, GPIO_FUNC_UART_AUX);
-    gpio_pull_up(kRxPin);
-    irq_set_exclusive_handler(UART1_IRQ, &uart_rx_isr);
+    gpio_set_function(rp2350::hostlink::kPinEspTx, GPIO_FUNC_UART_AUX);
+    gpio_set_function(rp2350::hostlink::kPinEspRx, GPIO_FUNC_UART_AUX);
+    gpio_pull_up(rp2350::hostlink::kPinEspRx);
+    irq_set_exclusive_handler(UART1_IRQ, uart_rx_isr);
+    irq_set_priority(UART1_IRQ, rp2350::hostlink::kIrqPrioRelaxed);
     irq_set_enabled(UART1_IRQ, true);
     uart_set_irq_enables(uart1, true, false);
 
@@ -925,6 +922,13 @@ void start(TaskFunction_t task) {
 }
 
 } // namespace
+
+void esp_link_attach(uint8_t* block, uint32_t ring_bytes) {
+    if (block == nullptr) return;
+    s_body      = block;
+    s_body_mask = ring_bytes - 1u;
+    s_st        = new (block + ring_bytes) State{};
+}
 
 uint32_t esp_link_stack_free() {
     return s_task != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_task)) * sizeof(StackType_t) : 0u;
@@ -964,7 +968,7 @@ uint32_t link_at_probe() {
     for (const uint32_t baud : kBaudProbe) {
         uart_set_baudrate(uart1, baud);
         rx_flush();
-        if (at("AT", 300).ok) return baud;
+        if (at("AT", kProbeWaitMs).ok) return baud;
     }
     uart_set_baudrate(uart1, kBaudBoot);
     rx_flush();
@@ -974,6 +978,12 @@ uint32_t link_at_probe() {
 uint8_t* link_ring(uint32_t& bytes) {
     bytes = s_body_mask + 1u;
     return s_body;
+}
+
+void park() {
+    for (;;) {
+        vTaskDelay(portMAX_DELAY);
+    }
 }
 
 } // namespace rp2350::wifi
@@ -1014,7 +1024,7 @@ void net_http_cancel() {
     s_cancel_seq = s_cur;
 }
 
-void net_pump() {
+void net_deliver_responses() {
     if (!s_busy) return;
     const uint32_t end = s_end_seq;
     __dmb();

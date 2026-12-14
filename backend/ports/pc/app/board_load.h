@@ -20,13 +20,13 @@ namespace pc::app {
 // publish_tick_state у платы), бюджет байтов по скорости источника.
 struct BoardLoad {
     player::load::ProgressiveLoader pl;
-    uint16_t plan_mem[3 * player::load::kProgressiveMaxSamples]                  = {};
+    uint16_t plan_mem[3 * player::load::kProgressiveSamplesMax]                  = {};
     player::load::TrackFormat format                                             = player::load::TrackFormat::None;
     soundsinth::memory::TrackMemory* mem                                         = nullptr;
     soundsinth::model::Song* song                                                = nullptr;
     soundsinth::io::MemoryByteSource* src                                        = nullptr;
     uint16_t order_pos                                                           = 0;
-    std::atomic<uint32_t> in_use_bits[player::load::kProgressiveMaxSamples / 32] = {};
+    std::atomic<uint32_t> in_use_bits[player::load::kProgressiveSamplesMax / 32] = {};
     uint32_t total_frames                                                        = 0;
     bool position_goes_back                                                      = false;
     double bytes_per_frame                                                       = 0.0;

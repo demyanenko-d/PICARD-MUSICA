@@ -32,10 +32,10 @@ namespace {
 constexpr uint32_t kLines = kCacheSectors;
 
 struct CacheLine {
-    uint32_t lba               = 0;
-    hal::Medium medium         = hal::Medium::Card;
-    bool valid                 = false;
-    uint8_t data[kSectorBytes] = {};
+    uint32_t lba                    = 0;
+    hal::Medium medium              = hal::Medium::Card;
+    bool valid                      = false;
+    uint8_t data[hal::kSectorBytes] = {};
 };
 
 CacheLine s_cache[kLines];
@@ -63,12 +63,10 @@ void count(bool hit, uint8_t side) {
 // флешки всё равно нет.
 hal::Medium s_emulator_medium[kEmulatorCount] = {hal::Medium::Card, hal::Medium::Card, hal::Medium::Card};
 
-inline constexpr uint32_t kMediumCount = 2;
-static_assert(static_cast<uint32_t>(hal::Medium::Usb) < kMediumCount, "writer lock is indexed by medium");
-std::atomic<uint8_t> s_writer[kMediumCount] = {{static_cast<uint8_t>(SdOwner::None)}, {static_cast<uint8_t>(SdOwner::None)}};
+std::atomic<uint8_t> s_writer[hal::kMediumCount] = {{static_cast<uint8_t>(SdOwner::None)}, {static_cast<uint8_t>(SdOwner::None)}};
 std::atomic<uint32_t> s_writes_denied{0};
 // Записи, которые могли переложить файлы. Пишет только цикл Core1.
-uint32_t s_changes[kMediumCount] = {};
+uint32_t s_changes[hal::kMediumCount] = {};
 
 // Чужой номер (None) - носитель DivMMC, а не отказ: номер приходит от
 // автомата эмулятора, не с шины, и отдаётся только носитель.
@@ -84,9 +82,9 @@ constexpr hal::Medium kBoardMedium = hal::Medium::Card;
 SectorWrittenFn s_sector_written = nullptr;
 // Пропуск хоста вперёд. s_yielding - не входить повторно: обслуживание
 // шины из пропуска могло бы позвать фоновое чтение.
-hal::WaitServiceFn s_host_yield = nullptr;
-void* s_host_yield_user         = nullptr;
-bool s_yielding                 = false;
+util::ServiceFn s_host_yield = nullptr;
+void* s_host_yield_user      = nullptr;
+bool s_yielding              = false;
 
 // Единица арбитража - сектор: перед каждым обращением фонового клиента к
 // носителю. Раза на страницу распаковщика мало: между ними f_lseek читает
@@ -109,7 +107,7 @@ void cache_drop_all() {
 // вытесняется.
 void SOUNDSINTH_HOT_PATH(cache_put)(uint32_t lba, hal::Medium m, const uint8_t* data) {
     CacheLine& ln = line_for(lba);
-    std::memcpy(ln.data, data, kSectorBytes);
+    std::memcpy(ln.data, data, hal::kSectorBytes);
     ln.lba    = lba;
     ln.medium = m;
     ln.valid  = true;
@@ -142,7 +140,7 @@ struct Block {
 };
 
 // По носителю свой набор: стороны карты и флешка друг друга не вытесняют.
-Block s_blocks[kBlockMediumCount][kBlocksPerMedium];
+Block s_blocks[hal::kMediumCount][kBlocksPerMedium];
 uint32_t s_block_clock = 0;
 
 // Буфер снаружи; нет буфера - нет блочного кэша. Писать в него только
@@ -151,13 +149,13 @@ uint8_t* s_block_buf                       = nullptr;
 platform::WriteAliasFn s_block_write_alias = nullptr;
 
 // Заказ предвыборки по носителю: блок, который стоит подтянуть, пока хост
-// забирает нынешний. База ноль значит "заказа нет" - блок с базой ноль
-// заказывать незачем, его читают при подъёме.
-constexpr uint32_t kNoPrefetch              = 0;
-uint32_t s_prefetch_base[kBlockMediumCount] = {};
+// забирает нынешний. kNoPrefetch - заказа нет: база блока кратна его
+// размеру и такой не бывает.
+constexpr uint32_t kNoPrefetch              = 0xffffffffu;
+uint32_t s_prefetch_base[hal::kMediumCount] = {kNoPrefetch, kNoPrefetch};
 // Заказ сделан фоновым клиентом: перед наполнением блока хост пропускается
 // вперёд, как перед одиночным чтением.
-bool s_prefetch_background[kBlockMediumCount] = {};
+bool s_prefetch_background[hal::kMediumCount] = {};
 
 uint32_t s_block_hits     = 0;
 uint32_t s_block_fills    = 0;
@@ -165,11 +163,11 @@ uint32_t s_prefetch_fills = 0;
 
 inline uint32_t medium_index(hal::Medium m) {
     const uint32_t i = static_cast<uint32_t>(m);
-    return i < kBlockMediumCount ? i : 0u;
+    return i < hal::kMediumCount ? i : 0u;
 }
 
 inline uint8_t* block_data(uint32_t mi, uint32_t bi) {
-    return s_block_buf + (mi * kBlocksPerMedium + bi) * kBlockBytes;
+    return s_block_buf + (mi * kBlocksPerMedium + bi) * kCacheBlockBytes;
 }
 
 // Адрес для записи bytes байт буфера с p: через алиас записи, если он есть.
@@ -212,7 +210,7 @@ bool block_fill(uint32_t base, hal::Medium m, uint32_t run) {
     const uint32_t bi = block_victim(mi);
     Block& b          = s_blocks[mi][bi];
     b.valid           = false;
-    uint8_t* dst      = writable(block_data(mi, bi), run * kSectorBytes);
+    uint8_t* dst      = writable(block_data(mi, bi), run * hal::kSectorBytes);
     if (!hal::media_read_run(m, base, run, dst)) return false;
     b.base  = base;
     b.used  = ++s_block_clock;
@@ -258,7 +256,7 @@ Block* block_with(uint32_t lba, hal::Medium m, uint8_t** sector) {
     const uint32_t base = lba - lba % size;
     const uint32_t bi   = block_find(mi, base);
     if (bi == kBlocksPerMedium) return nullptr;
-    *sector = block_data(mi, bi) + (lba - base) * kSectorBytes;
+    *sector = block_data(mi, bi) + (lba - base) * hal::kSectorBytes;
     return &s_blocks[mi][bi];
 }
 
@@ -332,7 +330,7 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
         count(true, side);
         ++s_block_hits;
         s_blocks[mi][bi].used = ++s_block_clock;
-        std::memcpy(dst, block_data(mi, bi) + (lba - base) * kSectorBytes, kSectorBytes);
+        std::memcpy(dst, block_data(mi, bi) + (lba - base) * hal::kSectorBytes, hal::kSectorBytes);
         // Дошли до второй половины блока - заказать следующий. Читают
         // подряд, и пока машина забирает остаток этого, следующий успеет
         // приехать: 8 КБ через IN это около двадцати пяти миллисекунд, а
@@ -346,7 +344,7 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
 
     const CacheLine& ln = line_for(lba);
     if (ln.valid && ln.lba == lba && ln.medium == m) {
-        std::memcpy(dst, ln.data, kSectorBytes);
+        std::memcpy(dst, ln.data, hal::kSectorBytes);
         count(true, side);
         return true;
     }
@@ -408,7 +406,7 @@ void storage_prefetch_step() {
     follow_media_generation();
     // По одному заказу за проход и по кругу носителей: оба читают подряд, и
     // отдавать предпочтение одному не за что.
-    for (uint32_t mi = 0; mi < kBlockMediumCount; ++mi) {
+    for (uint32_t mi = 0; mi < hal::kMediumCount; ++mi) {
         if (prefetch_medium(mi)) return;
     }
 }
@@ -427,7 +425,7 @@ void storage_on_sector_written(SectorWrittenFn fn) {
     s_sector_written = fn;
 }
 
-void storage_set_host_yield(hal::WaitServiceFn fn, void* user) {
+void storage_set_host_yield(util::ServiceFn fn, void* user) {
     s_host_yield_user = user;
     s_host_yield      = fn;
 }
@@ -456,12 +454,13 @@ SOUNDSINTH_NOINLINE bool write_to(hal::Medium m, uint32_t lba, const uint8_t* sr
     // перечитывают - FatFs правит каталог и таблицу размещения по
     // прочитанному, хост перечитывает только что записанное.
     cache_put(lba, m, src);
-    if (b != nullptr) std::memcpy(writable(in_block, kSectorBytes), src, kSectorBytes);
+    if (b != nullptr) std::memcpy(writable(in_block, hal::kSectorBytes), src, hal::kSectorBytes);
     return true;
 }
 } // namespace
 
 bool storage_write_board(uint32_t lba, const uint8_t* src) {
+    ++s_changes[static_cast<uint8_t>(kBoardMedium)];
     return write_to(kBoardMedium, lba, src);
 }
 
@@ -483,7 +482,7 @@ uint32_t storage_changes(hal::Medium m) {
 }
 
 namespace {
-constexpr hal::Medium kToolMedium[kMediumCount] = {hal::Medium::Card, hal::Medium::Usb};
+constexpr hal::Medium kToolMedium[hal::kMediumCount] = {hal::Medium::Card, hal::Medium::Usb};
 bool tool_rd(void* user, uint32_t lba, uint8_t* dst) {
     return storage_tool_read(*static_cast<const hal::Medium*>(user), lba, dst);
 }
@@ -552,7 +551,7 @@ void storage_log_health() {
 
 namespace {
 
-constexpr uint32_t kSectorsPerMb = 1024u * 1024u / kSectorBytes;
+constexpr uint32_t kSectorsPerMb = 1024u * 1024u / hal::kSectorBytes;
 
 void log_partitions(const uint8_t* sector) {
     debug_log("\nboot: partitions:");

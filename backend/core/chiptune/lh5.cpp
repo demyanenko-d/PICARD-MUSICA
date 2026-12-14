@@ -5,12 +5,20 @@ namespace soundsinth::chiptune {
 
 namespace {
 
+// Разрядность числа длин (и одиночного символа) у трёх деревьев блока.
+constexpr uint32_t kTempBits   = 5;
+constexpr uint32_t kCodeBits   = 9;
+constexpr uint32_t kOffsetBits = 4;
+// Команда 256 - повтор kMinMatch байт, дальше на байт больше.
+constexpr uint32_t kMinMatch = 3;
+
 // Биты со старшего бита байта; нехватка входа - err.
 struct Bits {
     const uint8_t* p;
     const uint8_t* end;
-    uint32_t buf = 0, cnt = 0;
-    bool err = false;
+    uint32_t buf = 0;
+    uint32_t cnt = 0;
+    bool err     = false;
 
     uint32_t get(uint32_t n) {
         while (cnt < n) {
@@ -82,7 +90,8 @@ uint32_t length(Bits& b) {
     return l;
 }
 
-// Дерево из n длин по bits_n битам числа; n == 0 - один символ.
+// Дерево из n длин по bits_n битам числа; n == 0 - один символ. skip3 -
+// после третьей длины 2 бита числа нулевых длин.
 bool table(Bits& b, Tree& t, uint8_t* len, uint32_t bits_n, uint32_t max, bool skip3) {
     uint32_t n = b.get(bits_n);
     if (n == 0) {
@@ -105,9 +114,9 @@ bool table(Bits& b, Tree& t, uint8_t* len, uint32_t bits_n, uint32_t max, bool s
 
 // Дерево команд: длины кодами вспомогательного дерева, 0..2 - пропуски.
 bool code_table(Bits& b, Lh5Work& w) {
-    uint32_t n = b.get(9);
+    uint32_t n = b.get(kCodeBits);
     if (n == 0) {
-        w.code.single = static_cast<int16_t>(b.get(9));
+        w.code.single = static_cast<int16_t>(b.get(kCodeBits));
         return !b.err;
     }
     n = n < Lh5Work::kCodes ? n : Lh5Work::kCodes;
@@ -128,6 +137,14 @@ bool code_table(Bits& b, Lh5Work& w) {
     return !b.err && build(w.code, w.len, n);
 }
 
+// Вспомогательное дерево (длины деревьев команд) и дерево смещений.
+bool temp_table(Bits& b, Lh5Work& w) {
+    return table(b, w.aux, w.len, kTempBits, Lh5Work::kTemp, true);
+}
+bool offset_table(Bits& b, Lh5Work& w) {
+    return table(b, w.aux, w.len, kOffsetBits, Lh5Work::kOffsets, false);
+}
+
 } // namespace
 
 uint32_t lh5_unpack(const uint8_t* in, uint32_t size, uint8_t* out, uint32_t cap, Lh5Work& w) {
@@ -137,7 +154,7 @@ uint32_t lh5_unpack(const uint8_t* in, uint32_t size, uint8_t* out, uint32_t cap
         while (remaining == 0) {
             remaining = b.get(16);
             if (b.err) return at;
-            if (!table(b, w.aux, w.len, 5, Lh5Work::kTemp, true) || !code_table(b, w) || !table(b, w.aux, w.len, 4, Lh5Work::kOffsets, false)) {
+            if (!temp_table(b, w) || !code_table(b, w) || !offset_table(b, w)) {
                 return b.err ? at : 0u;
             }
         }
@@ -153,7 +170,7 @@ uint32_t lh5_unpack(const uint8_t* in, uint32_t size, uint8_t* out, uint32_t cap
         const uint32_t offset = s <= 1 ? static_cast<uint32_t>(s) : b.get(static_cast<uint32_t>(s) - 1u) + (1u << (s - 1));
         if (b.err) return at;
         const uint32_t dist = offset + 1u;
-        for (uint32_t n = static_cast<uint32_t>(c) - 253u; n != 0 && at < cap; --n, ++at) {
+        for (uint32_t n = static_cast<uint32_t>(c) - 256u + kMinMatch; n != 0 && at < cap; --n, ++at) {
             out[at] = at >= dist ? out[at - dist] : static_cast<uint8_t>(' ');
         }
     }

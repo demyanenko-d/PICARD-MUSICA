@@ -125,6 +125,7 @@ public:
         send(VoiceOp::Stop, slot);
     }
 
+    // Нота или Retrigger, как VoiceMixer::trigger: голос с отсчёта начала.
     void trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint8_t note,
                  soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
                  uint16_t checkpoint_first_page);
@@ -149,6 +150,7 @@ public:
         send_step(slot);
     }
 
+    // Нота без сэмпла (.mid), как VoiceMixer::fade_before_missing.
     void fade_before_missing(uint8_t slot);
 
     // Голос запущен на петле удержания и ждёт Note-Off (взводит trigger).
@@ -157,6 +159,7 @@ public:
     // незацикленного loop_end - конец данных. Повторный вызов пуст.
     void release_sustain(uint8_t slot, uint32_t loop_start, uint32_t loop_end, bool loop_enabled, uint16_t checkpoint_first_page);
 
+    // Увод в фон (NNA), как VoiceMixer::move.
     void move(uint8_t from, uint8_t to);
 
     // Снятый голос: гашение последнего значения, если оно слышно; усиления - в ноль.
@@ -201,6 +204,7 @@ public:
         filter_on_[slot] = false;
         send(VoiceOp::FilterOff, slot);
     }
+    // Коэффициенты фильтра голоса, как VoiceMixer::set_filter.
     void set_filter(uint8_t slot, const FilterCoeffs& c);
     // Маршрут держится в голосе между тиками: та же пара - команды нет. У
     // трекерных файлов посыла нет вовсе, и после первого тика маршрут молчит.
@@ -300,8 +304,8 @@ private:
             const uint8_t s = list_[k];
             if (!sounding_[s]) continue;
             const uint64_t total = static_cast<uint64_t>(sounding_frac_[s]) + static_cast<uint64_t>(frames) * static_cast<uint64_t>(step_[s]);
-            uint32_t whole       = static_cast<uint32_t>(total >> 16);
-            sounding_frac_[s]    = static_cast<uint32_t>(total) & 0xFFFFu;
+            uint32_t whole       = static_cast<uint32_t>(total >> kQ16Bits);
+            sounding_frac_[s]    = static_cast<uint32_t>(total) & (kQ16One - 1u);
             if (whole == 0) continue;
             if (!sounding_loop_[s]) {
                 // Голос в микшере кончается не когда счётчик дошёл до конца, а

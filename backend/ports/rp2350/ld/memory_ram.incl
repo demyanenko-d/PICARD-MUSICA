@@ -21,7 +21,10 @@ MEMORY
     BUSMEM(rw) : ORIGIN = RAM_ORIGIN + RAM_LENGTH - BUSMEM_LENGTH, LENGTH = BUSMEM_LENGTH
 }
 
-bus_divmmc_ram = ORIGIN(BUSMEM) + LENGTH(BUSMEM) - 0x20000;
+/* ОЗУ DivMMC в конце BUSMEM; со смещения BDI_BANKS_OFFSET - банки 8-15. */
+DIVMMC_RAM_BYTES = 0x20000;
+BDI_BANKS_OFFSET = 0x10000;
+bus_divmmc_ram = ORIGIN(BUSMEM) + LENGTH(BUSMEM) - DIVMMC_RAM_BYTES;
 
 /* Образ кончается ниже оглавления областей ПЗУ, 868 КБ флеша
    (SOUNDSINTH_ROM_INDEX_FLASH_OFFSET в firmware_config.h): иначе запись ПЗУ

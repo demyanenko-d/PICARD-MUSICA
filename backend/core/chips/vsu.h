@@ -15,31 +15,59 @@ namespace soundsinth::chips {
 class Vsu {
 public:
     void init(uint32_t clock);
-    void write(uint32_t addr, uint8_t v);
+    void write(uint32_t addr, uint8_t data);
     void next(int32_t& l, int32_t& r);
     uint32_t rate() const { return rate_; }
     uint32_t heard() const;
 
 private:
+    static constexpr uint32_t kChannels     = 6;
+    static constexpr uint32_t kSweepChannel = 4; // свип и модуляция частоты
+    static constexpr uint32_t kNoiseChannel = 5;
+    // Делители в тактах чипа: отсчёт выхода и защёлка шума, шаг эффектов,
+    // интервал и огибающая - в шагах эффектов.
+    static constexpr int32_t kLatchPeriod = 120;
+    static constexpr int32_t kFxPeriod    = 4800;
+    static constexpr int32_t kIntervalDiv = 4;
+    static constexpr int32_t kEnvDiv      = 4;
+    // Регистр интервала канала: разряд 7 - канал звучит, разряд 5 - стоп по
+    // счёту интервала.
+    static constexpr uint8_t kIntlOn       = 0x80u;
+    static constexpr uint8_t kIntlAutoStop = 0x20u;
+
+    void reset_dividers(uint32_t ch);
     void update(int32_t ts, int32_t& l, int32_t& r);
     void output(uint32_t ch, int32_t& l, int32_t& r) const;
 
-    uint8_t intl_[6] = {}, left_[6] = {}, right_[6] = {};
-    uint16_t freq_[6] = {}, env_ctl_[6] = {};
-    uint8_t ram_addr_[6] = {};
-    uint8_t sweep_ctl_   = 0;
-    uint8_t wave_[5][32] = {};
-    uint8_t mod_[32]     = {};
-    int32_t eff_freq_[6] = {}, env_[6] = {}, wave_pos_[6] = {};
-    int32_t mod_pos_      = 0;
-    int32_t latch_div_[6] = {}, freq_cnt_[6] = {}, intl_cnt_[6] = {}, env_cnt_[6] = {};
-    int32_t sweep_cnt_ = 0;
-    int32_t fx_div_[6] = {}, intl_div_[6] = {}, env_div_[6] = {};
-    int32_t sweep_div_    = 1;
-    int32_t noise_div_    = 120;
-    uint32_t noise_latch_ = 0, lfsr_ = 0;
-    int32_t last_ts_ = 0;
-    int32_t clock_ = 0, rate_ = 0, tm_smpl_ = 0, tm_clk_ = 0;
+    uint8_t intl_[kChannels]      = {};
+    uint8_t left_[kChannels]      = {};
+    uint8_t right_[kChannels]     = {};
+    uint16_t freq_[kChannels]     = {};
+    uint16_t env_ctl_[kChannels]  = {};
+    uint8_t ram_addr_[kChannels]  = {};
+    uint8_t sweep_ctl_            = 0;
+    uint8_t wave_[5][32]          = {};
+    uint8_t mod_[32]              = {};
+    int32_t eff_freq_[kChannels]  = {};
+    int32_t env_[kChannels]       = {};
+    int32_t wave_pos_[kChannels]  = {};
+    int32_t mod_pos_              = 0;
+    int32_t latch_div_[kChannels] = {};
+    int32_t freq_cnt_[kChannels]  = {};
+    int32_t intl_cnt_[kChannels]  = {};
+    int32_t env_cnt_[kChannels]   = {};
+    int32_t sweep_cnt_            = 0;
+    int32_t fx_div_[kChannels]    = {};
+    int32_t intl_div_[kChannels]  = {};
+    int32_t env_div_[kChannels]   = {};
+    int32_t sweep_div_            = 1;
+    int32_t noise_div_            = kLatchPeriod;
+    uint32_t noise_latch_         = 0;
+    uint32_t lfsr_                = 0;
+    int32_t last_ts_              = 0;
+    int32_t clock_                = 0;
+    int32_t rate_                 = 0;
+    int32_t tm_smpl_              = 0;
 };
 
 } // namespace soundsinth::chips

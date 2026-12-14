@@ -23,17 +23,17 @@ namespace player::load {
 //
 // 810 - сколько влезает в буфер загрузчика. По архиву из 45095 файлов IT и
 // XM (только они выходят за 512) больше всех у одного файла - 778 сэмплов.
-inline constexpr uint16_t kProgressiveMaxSamples = 810;
+inline constexpr uint16_t kProgressiveSamplesMax = 810;
 
 // Память трёх массивов плана.
-inline constexpr uint32_t kProgressivePlanBytes = 3u * kProgressiveMaxSamples * sizeof(uint16_t);
+inline constexpr uint32_t kProgressivePlanBytes = 3u * kProgressiveSamplesMax * sizeof(uint16_t);
 
 // Памяти вдоволь, пока свободно больше 1/kAmpleFreeDivisor зоны сэмплов:
 // тогда упреждения нет.
 inline constexpr uint32_t kAmpleFreeDivisor = 4;
 
 // Сколько раз на шаг вытеснить сэмпл и повторить загрузку.
-inline constexpr uint16_t kMaxEvictRetries = 32;
+inline constexpr uint16_t kEvictRetriesMax = 32;
 
 // Записей плана за шаг повторного прохода.
 inline constexpr uint16_t kRescanPerStep = 4;
@@ -48,7 +48,7 @@ struct PlanArrays {
 };
 
 struct ProgressiveLoader {
-    // Массивы плана по kProgressiveMaxSamples элементов даёт вызывающий: у
+    // Массивы плана по kProgressiveSamplesMax элементов даёт вызывающий: у
     // платы они в TrackMemory::loader_scratch_buffer на время сессии, у ПК
     // свои. Пока указателей нет, plan_count обязан быть 0.
     //
@@ -97,7 +97,7 @@ struct ProgressiveLoader {
 // Раскладка блока - только в plan_arrays_in.
 static_assert(kProgressivePlanBytes <= soundsinth::memory::kLoaderScratchBytes, "the plan arrays live in loader_scratch_buffer");
 inline PlanArrays plan_arrays_in(uint16_t* mem) {
-    return PlanArrays{mem, mem + kProgressiveMaxSamples, mem + 2u * kProgressiveMaxSamples, kProgressiveMaxSamples};
+    return PlanArrays{mem, mem + kProgressiveSamplesMax, mem + 2u * kProgressiveSamplesMax, kProgressiveSamplesMax};
 }
 
 inline void progressive_attach_plan(ProgressiveLoader& pl, uint16_t* mem) {
@@ -110,7 +110,7 @@ inline void progressive_attach_plan(ProgressiveLoader& pl, uint16_t* mem) {
 // Массивы, привязанные к загрузчику; не привязаны - пустые.
 inline PlanArrays plan_arrays_of(const ProgressiveLoader& pl) {
     if (pl.plan_indices == nullptr) return PlanArrays{};
-    return PlanArrays{pl.plan_indices, pl.plan_last_use, pl.plan_first_use, kProgressiveMaxSamples};
+    return PlanArrays{pl.plan_indices, pl.plan_last_use, pl.plan_first_use, kProgressiveSamplesMax};
 }
 
 // План построен заново: запомненное для Waiting относится к прежнему.
@@ -162,8 +162,8 @@ enum class ProgressiveStep : uint8_t {
     Done,    // план кончился
 };
 
-// Один шаг догрузки. loaded_index - какой сэмпл обработан (Loaded/Failed).
+// Один шаг догрузки. loaded_index_out - какой сэмпл обработан (Loaded/Failed).
 ProgressiveStep progressive_load_next(ProgressiveLoader& pl, soundsinth::memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use,
-                                      ProgressiveLoadFn load, void* user, uint16_t* loaded_index = nullptr, const char** reason_out = nullptr);
+                                      ProgressiveLoadFn load, void* user, uint16_t* loaded_index_out = nullptr, const char** reason_out = nullptr);
 
 } // namespace player::load

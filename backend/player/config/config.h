@@ -8,6 +8,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+
+#include "platform/config_flash.h"
 
 namespace player::config {
 
@@ -26,7 +29,7 @@ inline constexpr uint8_t kModPanningMax = 100;
 
 // Носитель устройства карты; None - устройство выключено. Числа хранятся в
 // блоке настроек: Sd и Usb - прежние, новые носители дописываются в конец.
-enum class Media : uint8_t { Sd = 0, Usb = 1, None = 2 };
+enum class Media : uint8_t { Sd = 0, Usb = 1, None = 2, Count };
 
 // Печатный знак ASCII: пробел..тильда.
 inline constexpr bool ascii_printable(uint8_t c) {
@@ -38,17 +41,17 @@ inline constexpr bool ascii_printable(uint8_t c) {
 // Числа хранятся в блоке настроек и не меняются.
 // TrDosExt - Beta Disk платы у машины со своим Beta Disk: DOS_N ведёт её
 // триггер, эмулятор платы включается из навигатора (со сбросом машины).
-enum class DiskSys : uint8_t { None = 0, DivMmc = 1, TrDos = 2, TrDosExt = 3 };
+enum class DiskSys : uint8_t { None = 0, DivMmc = 1, TrDos = 2, TrDosExt = 3, Count };
 
 // Частота SD-карты: номер в kSdSpeedHz. Делители SPI 12..4 от clk_peri 150 МГц.
 inline constexpr uint32_t kSdSpeedHz[]   = {12500000u, 15000000u, 18750000u, 25000000u, 37500000u};
 inline constexpr uint8_t kSdSpeedDefault = 3; // 25 МГц
-inline constexpr uint8_t kSdSpeedCount   = 5;
+inline constexpr uint8_t kSdSpeedCount   = static_cast<uint8_t>(std::size(kSdSpeedHz));
 
 // Частота PSRAM: номер в kPsramClockDiv, делитель SCK от sys 300 МГц - 150
 // и 100 МГц.
 inline constexpr uint8_t kPsramClockDiv[]   = {2, 3};
-inline constexpr uint8_t kPsramClockCount   = 2;
+inline constexpr uint8_t kPsramClockCount   = static_cast<uint8_t>(std::size(kPsramClockDiv));
 inline constexpr uint8_t kPsramClockDefault = 1; // 100 МГц: 150 выше паспорта чипа (109)
 // Сдвиг выборки данных PSRAM в полутактах sys (поле RXDELAY QMI). Ноль -
 // по частоте: делитель, +1 выше 100 МГц SCK, ещё +1 выше 133.
@@ -62,24 +65,24 @@ constexpr uint8_t psram_rx_auto(uint8_t clkdiv, uint32_t sys_hz) {
 }
 
 // Откуда машина берёт ПЗУ: своё или образ из области флеша платы.
-enum class RomSource : uint8_t { Board = 0, Slot1 = 1, Slot2 = 2 };
-inline constexpr uint32_t kRomSlots = 2;
+enum class RomSource : uint8_t { Board = 0, Slot1 = 1, Slot2 = 2, Count };
+inline constexpr uint32_t kRomSlots = platform::kRomSlots;
 
 // Живой AY: один чип, TurboSound (два YM2149) или TurboSound FM (два
 // YM2203); чип выбирается записью #FE/#FF в #FFFD.
-enum class AyEmulation : uint8_t { None = 0, Ay8910 = 1, Ym2149 = 2, TsYm2149 = 3, TsfmYm2203 = 4 };
+enum class AyEmulation : uint8_t { None = 0, Ay8910 = 1, Ym2149 = 2, TsYm2149 = 3, TsfmYm2203 = 4, Count };
 // Раскладка каналов живого AY. ACB - как у Пентагона.
-enum class AyStereo : uint8_t { Acb = 0, Abc = 1, Mono = 2 };
+enum class AyStereo : uint8_t { Acb = 0, Abc = 1, Mono = 2, Count };
 // Цифровой звук машины: разряд 0 - Covox, разряд 1 - Soundrive.
-enum class Dac : uint8_t { None = 0, Covox = 1, Soundrive = 2, Both = 3 };
+enum class Dac : uint8_t { None = 0, Covox = 1, Soundrive = 2, Both = 3, Count };
 
 // Раскладка клавиатуры. None выключает клавиатуру: отдельного признака
 // "включена" нет, раскладка и есть выбор.
-enum class Layout : uint8_t { None = 0, Picard = 1 };
+enum class Layout : uint8_t { None = 0, Picard = 1, Count };
 
 // Чем модификатор становится на матрице ZX. Числа совпадают с
 // devices::hid::ModRole, сверка стоит там, где настройки применяются.
-enum class ModRole : uint8_t { None = 0, CapsShift = 1, SymbolShift = 2 };
+enum class ModRole : uint8_t { None = 0, CapsShift = 1, SymbolShift = 2, Count };
 
 // Скорость мыши - множитель приращения в четвертях: 4 значит один к
 // одному, 2 - вдвое медленнее, 8 - вдвое быстрее.
@@ -90,6 +93,8 @@ inline constexpr uint8_t kMouseSpeedMax  = 32;
 // Действия джойстика Kempston, по разряду порта: вправо, влево, вниз,
 // вверх, огонь и три кнопки восьмиразрядного варианта.
 inline constexpr uint32_t kJoyActions = 8;
+// С этого действия - кнопки 2..4, только у восьмиразрядного варианта.
+inline constexpr uint32_t kJoyFirstWideAction = 5;
 // Клавиш на действие. Код ноль - клавиши нет.
 inline constexpr uint32_t kJoyKeysPerAction = 2;
 // Esc и забой не привязываются: в конфигураторе они отменяют действие, в
@@ -154,8 +159,8 @@ struct Settings {
     // железо, 0 - всё по центру. Прочие форматы задают панораму в файле.
     uint8_t mod_panning = kModPanningMax;
 
-    // Место снятого GS_FX_SEPARATE (ключ сборки SOUNDSINTH_GS_FX_SEPARATE)
-    // в неподвижной части блока.
+    // Место снятого GS_FX_SEPARATE в неподвижной части блока: эффекты GS
+    // всегда звучат своими голосами.
     uint8_t legacy_gs_fx_separate = 0;
 
     // Разрешение обмена кнопок мыши жестом: обе зажаты полсекунды - левая и
@@ -284,7 +289,7 @@ inline bool trdos_selected(const Settings& s) {
 // Готовые наборы: что из устройств платы включено. MusicaOnly - всё
 // выключено, как умолчание; DivMmc и TrDos - дисковая система с
 // клавиатурой, мышью и геймпадом.
-enum class Preset : uint8_t { MusicaOnly = 0, DivMmc = 1, TrDos = 2 };
+enum class Preset : uint8_t { MusicaOnly = 0, DivMmc = 1, TrDos = 2, Count };
 // Подстройка (PSRAM, частота карты, модификаторы, клавиши джойстика,
 // плеер, имя и пароль сети) остаётся как была.
 void settings_preset(Settings& s, Preset p);

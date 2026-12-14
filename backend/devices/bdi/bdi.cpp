@@ -20,6 +20,7 @@
 #include "platform/compiler.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
+#include "util/align.h"
 #include "util/fnv1a.h"
 
 #include "devices/hal/bus_worker.h"
@@ -357,7 +358,7 @@ namespace {
 // и дорожки без места в файле); блок на дисковод берётся при загрузке и
 // переиспользуется при каждой вставке.
 constexpr uint32_t kImageArena = MediaDisk::kArenaBytes;
-constexpr uint32_t kImageBytes = (sizeof(MediaDisk) + 7u) & ~size_t{7};
+constexpr uint32_t kImageBytes = util::align_up(sizeof(MediaDisk), 8u);
 
 // Сторож образа: где файл лежал при вставке. Машина или утилита писали на
 // носитель - участки сверяются заново по тому же пути; совпали - запись
@@ -374,7 +375,7 @@ struct Guard {
     uint32_t sum;             // свёртка участков и длины файла
     char path[260];
 };
-constexpr uint32_t kGuardBytes = (sizeof(Guard) + 7u) & ~size_t{7};
+constexpr uint32_t kGuardBytes = util::align_up(sizeof(Guard), 8u);
 
 // Карта кластеров и участки файла - в PSRAM, не на стеке.
 struct Work {
@@ -593,7 +594,7 @@ bool bdi_reserve(PsramTakeFn take) {
     for (uint8_t*& b : s_block) {
         b = take(kImageBytes + kGuardBytes + kImageArena);
     }
-    s_work = reinterpret_cast<Work*>(take((sizeof(Work) + 7u) & ~size_t{7}));
+    s_work = reinterpret_cast<Work*>(take(util::align_up(sizeof(Work), 8u)));
     return s_block[kDrives - 1] != nullptr && s_work != nullptr;
 }
 

@@ -18,11 +18,12 @@ namespace rp2350::wifi {
 //
 // В конфигураторе к сети модуль не ходит: в кольце только терминал AT, и
 // блок малый, из арены.
-constexpr uint32_t kLinkStateBytes  = 1152u;
-constexpr uint32_t kBodyRingBytes   = 64u * 1024u; // степень двойки
-constexpr uint32_t kLinkBlockBytes  = kBodyRingBytes + kLinkStateBytes;
-constexpr uint32_t kToolsRingBytes  = 1024u; // степень двойки
-constexpr uint32_t kToolsBlockBytes = kToolsRingBytes + kLinkStateBytes;
+inline constexpr uint32_t kLinkStateBytes  = 1152u;
+inline constexpr uint32_t kBodyRingBytes   = 64u * 1024u; // степень двойки
+inline constexpr uint32_t kLinkBlockBytes  = kBodyRingBytes + kLinkStateBytes;
+inline constexpr uint32_t kToolsRingBytes  = 1024u; // степень двойки
+inline constexpr uint32_t kToolsBlockBytes = kToolsRingBytes + kLinkStateBytes;
+static_assert(kToolsRingBytes <= kBodyRingBytes, "the tools ring is the smallest ring the module gets");
 void esp_link_attach(uint8_t* block, uint32_t ring_bytes);
 
 // Зовётся на Core0 до запуска планировщика: заводит приём и задачу.

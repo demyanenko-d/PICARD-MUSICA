@@ -44,12 +44,12 @@ std::vector<uint8_t> build_synthetic_it(bool with_signed_pan_pitch_env = false, 
     std::vector<uint8_t> f;
     auto put8  = [&](uint8_t v) { f.push_back(v); };
     auto put16 = [&](uint16_t v) {
-        f.push_back(static_cast<uint8_t>(v & 0xFF));
+        f.push_back(static_cast<uint8_t>(v & 0xff));
         f.push_back(static_cast<uint8_t>(v >> 8));
     };
     auto put32 = [&](uint32_t v) {
         for (int i = 0; i < 4; ++i)
-            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
     };
     auto put_str = [&](const char* s, size_t n) {
         size_t len = std::strlen(s);
@@ -274,10 +274,10 @@ std::vector<uint8_t> build_synthetic_it(bool with_signed_pan_pitch_env = false, 
 
     // --- Заполнить указатели ---
     auto patch32 = [&](size_t pos, uint32_t v) {
-        f[pos]     = static_cast<uint8_t>(v & 0xFF);
-        f[pos + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-        f[pos + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
-        f[pos + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+        f[pos]     = static_cast<uint8_t>(v & 0xff);
+        f[pos + 1] = static_cast<uint8_t>((v >> 8) & 0xff);
+        f[pos + 2] = static_cast<uint8_t>((v >> 16) & 0xff);
+        f[pos + 3] = static_cast<uint8_t>((v >> 24) & 0xff);
     };
     patch32(inst_ptr_pos, inst_offset);
     patch32(smp_ptr_pos, smp_offset);
@@ -339,8 +339,7 @@ void test_synthetic_exact() {
     // Паттерн всегда упакован с channel_count=kMaxChannels(64), см.
     // formats/it.cpp (упрощение: нет отдельного прохода ради точного числа
     // активных каналов на паттерн).
-    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count, song.patterns[0].channel_count);
     std::vector<soundsinth::model::PatternCell> cells(song.patterns[0].channel_count);
 
     reader.read_row(0, cells.data());
@@ -386,8 +385,8 @@ void test_pcm_variants() {
     };
     const Case cases[] = {
         {0x00, 0x00, {138, 118, 148, 108}, false},
-        {0x02, 0x01, {0xE8, 0x03, 0x18, 0xFC, 0xD0, 0x07, 0x30, 0xF8}, true}, // 1000, -1000, 2000, -2000
-        {0x02, 0x00, {0xE8, 0x83, 0x18, 0x7C, 0xD0, 0x87, 0x30, 0x78}, true}, // то же + 32768
+        {0x02, 0x01, {0xe8, 0x03, 0x18, 0xfc, 0xd0, 0x07, 0x30, 0xf8}, true}, // 1000, -1000, 2000, -2000
+        {0x02, 0x00, {0xe8, 0x83, 0x18, 0x7c, 0xd0, 0x87, 0x30, 0x78}, true}, // то же + 32768
         {0x04, 0x01, {10, 246, 20, 236, 9, 9, 9, 9}, false},                  // левый {10, -10, 20, -20}
     };
     for (const Case& c : cases) {
@@ -539,18 +538,18 @@ void test_modplug_signature() {
     };
     const Case cases[] = {
         {0x0217, 0x0200, 0, MixLevels::Original},
-        {0x0214, 0x0214, 0x54504D4Fu, MixLevels::Compatible}, // "OMPT" без cwtv 0x5xxx
-        {0x5117, 0x0214, 0x54504D4Fu, MixLevels::Original},   // OpenMPT, не режим совместимости
+        {0x0214, 0x0214, 0x54504d4fu, MixLevels::Compatible}, // "OMPT" без cwtv 0x5xxx
+        {0x5117, 0x0214, 0x54504d4fu, MixLevels::Original},   // OpenMPT, не режим совместимости
         {0x5117, 0x0214, 0, MixLevels::Compatible},           // OpenMPT в режиме совместимости
     };
     for (const Case& c : cases) {
         std::vector<uint8_t> file = build_synthetic_it();
         file[0x28]                = static_cast<uint8_t>(c.cwtv);
         file[0x29]                = static_cast<uint8_t>(c.cwtv >> 8);
-        file[0x2A]                = static_cast<uint8_t>(c.cmwt);
-        file[0x2B]                = static_cast<uint8_t>(c.cmwt >> 8);
+        file[0x2a]                = static_cast<uint8_t>(c.cmwt);
+        file[0x2b]                = static_cast<uint8_t>(c.cmwt >> 8);
         for (int i = 0; i < 4; ++i)
-            file[0x3C + i] = static_cast<uint8_t>(c.reserved >> (8 * i));
+            file[0x3c + i] = static_cast<uint8_t>(c.reserved >> (8 * i));
         io::MemoryByteSource mbs(file.data(), static_cast<uint32_t>(file.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
@@ -572,7 +571,7 @@ void test_uncompressed_delta_and_adpcm() {
         uint8_t cvt;
         bool published;
     };
-    const Case cases[] = {{0x05, true}, {0xFF, false}};
+    const Case cases[] = {{0x05, true}, {0xff, false}};
     for (const Case& c : cases) {
         std::vector<uint8_t> file = build_synthetic_it();
         const char kImps[4]       = {'I', 'M', 'P', 'S'};
@@ -671,9 +670,9 @@ void test_keymap_ranges() {
     };
     const Case cases[] = {{5, true, 17}, {61, true, 61}, {62, true, 61}, {99, true, 99}, {100, false, 0}, {101, true, 72}, {119, true, 72}};
     for (const Case& c : cases) {
-        uint16_t idx = 0xFFFF;
+        uint16_t idx = 0xffff;
         uint8_t note = 0;
-        CHECK_EQ(soundsinth::model::resolve_sample_index(song, 1, c.key, &idx, &note), c.ok);
+        CHECK_EQ(soundsinth::model::resolve_sample_index(song, 1, c.key, &idx, &note) == soundsinth::model::SampleLookup::Found, c.ok);
         if (c.ok) {
             CHECK_EQ(idx, static_cast<uint16_t>(0));
             CHECK_EQ(note, c.note);
@@ -706,14 +705,13 @@ void test_keymap_high_bytes() {
         if (!ok) std::printf("  load: %s\n", error ? error : "?");
         CHECK(ok);
         CHECK_EQ(song.sample_count, static_cast<uint16_t>(300));
-        uint16_t idx  = 0xFFFF;
-        uint8_t note  = 0;
-        bool unmapped = false;
-        CHECK(soundsinth::model::resolve_sample_index(song, 1, 5, &idx, &note));
+        uint16_t idx = 0xffff;
+        uint8_t note = 0;
+        using soundsinth::model::SampleLookup;
+        CHECK(soundsinth::model::resolve_sample_index(song, 1, 5, &idx, &note) == SampleLookup::Found);
         CHECK_EQ(idx, static_cast<uint16_t>(c.high ? 256 : 0));
-        CHECK_EQ(soundsinth::model::resolve_sample_index(song, 1, 6, &idx, &note, &unmapped), !c.high);
-        CHECK_EQ(unmapped, c.high);
-        CHECK(soundsinth::model::resolve_sample_index(song, 1, 7, &idx, &note));
+        CHECK(soundsinth::model::resolve_sample_index(song, 1, 6, &idx, &note) == (c.high ? SampleLookup::Unmapped : SampleLookup::Found));
+        CHECK(soundsinth::model::resolve_sample_index(song, 1, 7, &idx, &note) == SampleLookup::Found);
         CHECK_EQ(idx, static_cast<uint16_t>(0));
         memory::track_memory_destroy(mem);
     }
@@ -733,7 +731,7 @@ void test_header_table() {
     {
         std::vector<uint8_t> f = build_synthetic_it();
         patch(f);
-        const uint8_t pan[5] = {0x80 | 16, 0xFF, 70, 100, 20};
+        const uint8_t pan[5] = {0x80 | 16, 0xff, 70, 100, 20};
         const uint8_t vol[5] = {20, 5, 100, 0, 64};
         for (int ch = 0; ch < 5; ++ch) {
             f[0x40 + ch] = pan[ch];
@@ -761,8 +759,8 @@ void test_header_table() {
     }
     {
         std::vector<uint8_t> f = build_synthetic_it();
-        f[0x2C]                = 0x04 | 0x08 | 0x10 | 0x20;
-        f[0x2D]                = 0x10; // 0x1000
+        f[0x2c]                = 0x04 | 0x08 | 0x10 | 0x20;
+        f[0x2d]                = 0x10; // 0x1000
         io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
@@ -789,7 +787,7 @@ void test_header_table() {
     };
     for (const Flow& c : flows) {
         std::vector<uint8_t> f = build_synthetic_it();
-        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xFF);
+        f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xff);
         f[0x29]                = static_cast<uint8_t>(c.cwtv >> 8);
         io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         memory::TrackMemory mem;
@@ -838,9 +836,9 @@ void test_effect_letters() {
         {1, 6, Effect::SetSpeed, 6},
         {2, 3, Effect::PositionJump, 3},
         {3, 0x15, Effect::PatternBreak, 0x15},
-        {4, 0xF1, Effect::VolumeSlide, 0xF1},
+        {4, 0xf1, Effect::VolumeSlide, 0xf1},
         {5, 0x12, Effect::PortaDown, 0x12},
-        {6, 0xE2, Effect::PortaUp, 0xE2},
+        {6, 0xe2, Effect::PortaUp, 0xe2},
         {7, 0x20, Effect::TonePorta, 0x20},
         {8, 0x44, Effect::Vibrato, 0x44},
         {9, 0x21, Effect::Tremor, 0x21},
@@ -848,7 +846,7 @@ void test_effect_letters() {
         {11, 0x02, Effect::VibratoVolSlide, 0x02},
         {12, 0x20, Effect::TonePortaVolSlide, 0x20},
         {13, 0x30, Effect::SetChannelVolume, 0x30},
-        {14, 0xF1, Effect::ChannelVolumeSlide, 0xF1},
+        {14, 0xf1, Effect::ChannelVolumeSlide, 0xf1},
         {15, 0x10, Effect::SampleOffset, 0x10},
         {16, 0x02, Effect::PanningSlide, 0x02},
         {17, 0x13, Effect::Retrigger, 0x13},
@@ -872,14 +870,14 @@ void test_effect_letters() {
         {19, 0x42, Effect::SetTremoloWaveform, 2},
         {19, 0x53, Effect::SetPanbrelloWaveform, 3},
         {19, 0x62, Effect::FinePatternDelay, 2},
-        {19, 0x8C, Effect::SetPanning4Bit, 0xC},
+        {19, 0x8c, Effect::SetPanning4Bit, 0xc},
         {19, 0x91, Effect::SoundControl, 1},
-        {19, 0xA2, Effect::HighOffset, 2},
-        {19, 0xB3, Effect::PatternLoop, 3},
-        {19, 0xC4, Effect::NoteCut, 4},
-        {19, 0xD5, Effect::NoteDelay, 5},
-        {19, 0xE6, Effect::PatternDelay, 6},
-        {19, 0xF7, Effect::SetActiveMidiMacro, 7},
+        {19, 0xa2, Effect::HighOffset, 2},
+        {19, 0xb3, Effect::PatternLoop, 3},
+        {19, 0xc4, Effect::NoteCut, 4},
+        {19, 0xd5, Effect::NoteDelay, 5},
+        {19, 0xe6, Effect::PatternDelay, 6},
+        {19, 0xf7, Effect::SetActiveMidiMacro, 7},
         {19, 0x05, Effect::None, 0},
         {19, 0x75, Effect::None, 0},
         {0, 0x10, Effect::None, 0},
@@ -894,7 +892,7 @@ void test_effect_letters() {
     for (size_t row = 0; row < 256; ++row) {
         const bool fx = row < kRows;
         body.push_back(0x81);
-        body.push_back(fx ? 0x0C : 0x04);
+        body.push_back(fx ? 0x0c : 0x04);
         body.push_back(static_cast<uint8_t>(row));
         if (fx) {
             body.push_back(table[row].cmd);
@@ -913,7 +911,7 @@ void test_effect_letters() {
         CHECK_EQ(song.channel_count, static_cast<uint8_t>(1));
         const soundsinth::model::Pattern& pat = song.patterns[0];
         CHECK_EQ(pat.row_count, static_cast<uint16_t>(256));
-        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         uint32_t bad = 0;
         for (size_t row = 0; row < 256; ++row) {
             soundsinth::model::PatternCell cells[1];
@@ -966,7 +964,7 @@ void add_second_sample(std::vector<uint8_t>& f, uint8_t vol) {
 void test_sample_mode() {
     std::printf("test_it_sample_mode\n");
     std::vector<uint8_t> f = build_synthetic_it(false, 1);
-    f[0x2C]                = 0;
+    f[0x2c]                = 0;
     add_second_sample(f, 20);
     io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     memory::TrackMemory mem;
@@ -985,9 +983,9 @@ void test_sample_mode() {
             CHECK(ins.nna == soundsinth::model::NewNoteAction::Cut);
             CHECK(ins.volume_envelope == nullptr && ins.panning_envelope == nullptr && ins.pitch_envelope == nullptr);
         }
-        uint16_t idx = 0xFFFF;
+        uint16_t idx = 0xffff;
         uint8_t note = 0;
-        CHECK(soundsinth::model::resolve_sample_index(song, 2, 60, &idx, &note));
+        CHECK(soundsinth::model::resolve_sample_index(song, 2, 60, &idx, &note) == soundsinth::model::SampleLookup::Found);
         CHECK_EQ(idx, static_cast<uint16_t>(1));
         CHECK_EQ(note, static_cast<uint8_t>(60));
     }
@@ -1000,8 +998,8 @@ void test_sample_mode() {
 void test_old_instrument() {
     std::printf("test_it_old_instrument\n");
     std::vector<uint8_t> f = build_synthetic_it();
-    f[0x2A]                = 0x00; // cmwt 0x0100
-    f[0x2B]                = 0x01;
+    f[0x2a]                = 0x00; // cmwt 0x0100
+    f[0x2b]                = 0x01;
     const char kImpi[4]    = {'I', 'M', 'P', 'I'};
     auto it                = std::search(f.begin(), f.end(), kImpi, kImpi + 4);
     CHECK(it != f.end());
@@ -1016,7 +1014,7 @@ void test_old_instrument() {
     f[h + 25]              = 0;
     f[h + 26]              = 2; // NNA Off
     f[h + 27]              = 1; // DNC Note
-    const uint8_t nodes[8] = {0, 64, 10, 32, 20, 0, 0xFF, 0};
+    const uint8_t nodes[8] = {0, 64, 10, 32, 20, 0, 0xff, 0};
     for (int i = 0; i < 8; ++i)
         f[h + 504 + i] = nodes[i];
     io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
@@ -1127,7 +1125,7 @@ void test_load_stats() {
 void test_s8x_ignores_mod_panning() {
     std::printf("test_it_s8x_ignores_mod_panning\n");
     // Строка 0: нота, инструмент, S80 (панорама влево); три пустые.
-    const std::vector<uint8_t> pattern = {0x81, 0x0B, 48, 1, 19, 0x80, 0x00, 0x00, 0x00, 0x00};
+    const std::vector<uint8_t> pattern = {0x81, 0x0b, 48, 1, 19, 0x80, 0x00, 0x00, 0x00, 0x00};
     const std::vector<uint8_t> file    = build_synthetic_it(false, 0, nullptr, nullptr, &pattern, 4);
     std::vector<int32_t> out[2];
     const uint8_t percent[2] = {100, 20};

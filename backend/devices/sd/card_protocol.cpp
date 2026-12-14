@@ -84,8 +84,8 @@ bool s_plain = false;
 HandshakeReport s_hs;
 
 // --- Обслуживание хоста из ожиданий карты ---
-hal::WaitServiceFn s_wait_service = nullptr;
-void* s_wait_service_user         = nullptr;
+util::ServiceFn s_wait_service = nullptr;
+void* s_wait_service_user      = nullptr;
 // Драйвер внутри своей транзакции: вложенные чтение и запись сектора
 // отказывают, иначе новая команда ушла бы посреди чужой при опущенном CS.
 bool s_in_transaction = false;
@@ -849,7 +849,7 @@ void sd_card_log_handshake() {
     log_handshake_method(hs);
 }
 
-void sd_card_set_wait_service(hal::WaitServiceFn fn, void* user) {
+void sd_card_set_wait_service(util::ServiceFn fn, void* user) {
     s_wait_service      = fn;
     s_wait_service_user = user;
 }

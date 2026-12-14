@@ -7,9 +7,7 @@ namespace soundsinth::chips {
 
 namespace {
 
-constexpr int32_t kIndexShift[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
-constexpr uint32_t kDividers[4]  = {1024, 768, 512, 512};
-constexpr int32_t kMask          = 1 << 11; // выход 12 разрядов
+constexpr uint32_t kDividers[4] = {1024, 768, 512, 512};
 
 } // namespace
 
@@ -25,11 +23,10 @@ void Okim6258::init(uint32_t clock, uint8_t divider) {
 
 // Шаг ADPCM с утечкой 245/256.
 int32_t Okim6258::adpcm(uint32_t nibble) {
-    const int32_t d  = diff_[step_ * 16 + static_cast<int32_t>(nibble & 15u)];
-    signal_          = ((d << 8) + signal_ * 245) >> 8;
-    signal_          = signal_ > kMask - 1 ? kMask - 1 : signal_ < -kMask ? -kMask : signal_;
-    step_           += kIndexShift[nibble & 7u];
-    step_            = step_ > 48 ? 48 : step_ < 0 ? 0 : step_;
+    const int32_t d = diff_[step_ * 16 + static_cast<int32_t>(nibble & 15u)];
+    signal_         = ((d << 8) + signal_ * 245) >> 8;
+    signal_         = util::clamp_i32(signal_, -2048, 2047); // выход 12 разрядов
+    step_           = oki_step(step_, nibble);
     return signal_ << 4;
 }
 

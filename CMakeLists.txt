@@ -126,13 +126,8 @@ add_subdirectory(backend/setup)
 
 # Горячий путь синтезатора, читающий PSRAM, - в SRAM: код идёт из флеша, а
 # Flash-XIP и PSRAM-QMI делят одну шину. Только для прошивки, ПК-сборка
-# ключа не получает.
-target_compile_definitions(soundsinth_core_common PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
-target_compile_definitions(soundsinth_devices PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
-target_compile_definitions(soundsinth_media PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
-target_compile_definitions(soundsinth_player PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
-target_compile_definitions(soundsinth_machine PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
-target_compile_definitions(soundsinth_setup PUBLIC SOUNDSINTH_RP2350_HOT_PATH=1)
+# ключа не получает. Ключ - у platform: его берёт каждая библиотека backend.
+target_compile_definitions(platform INTERFACE SOUNDSINTH_RP2350_HOT_PATH=1)
 # Ради platform/mono_time.h: часы на плате встроены и читают регистр таймера.
 target_link_libraries(soundsinth_devices PUBLIC pico_platform hardware_timer)
 target_link_libraries(soundsinth_media PUBLIC pico_platform hardware_timer)
@@ -194,11 +189,9 @@ target_include_directories(platform_rp2350 PRIVATE
 
 # -Wformat из -Wall ловит спецификатор без аргумента в snprintf.
 target_compile_options(platform_rp2350 PRIVATE -Wall -Wextra)
-# Исключений и RTTI в коде платы нет. С -fexceptions каждый .cpp ссылается
-# на __aeabi_unwind_cpp_pr0 и тянет раскрутчик libgcc, а его скрипт
-# компоновки SDK кладёт в SRAM.
-target_compile_options(platform_rp2350 PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-unwind-tables;-fno-rtti>)
+# С -fexceptions каждый .cpp платы ссылается на __aeabi_unwind_cpp_pr0 и
+# тянет раскрутчик libgcc, а его скрипт компоновки SDK кладёт в SRAM.
+soundsinth_no_exceptions(platform_rp2350)
 target_compile_options(soundsinth_util PRIVATE -Wall -Wextra)
 foreach(t ${SOUNDSINTH_CORE_TARGETS})
     target_compile_options(${t} PRIVATE -Wall -Wextra)

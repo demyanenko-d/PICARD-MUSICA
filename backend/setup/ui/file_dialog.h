@@ -62,7 +62,8 @@ private:
     TakeFn take_         = nullptr;
     void* ctx_           = nullptr;
     const uint8_t* data_ = nullptr; // запись: что писать; nullptr - выбор
-    const char* ext_     = nullptr;
+    bool saving() const { return data_ != nullptr; }
+    const char* ext_ = nullptr;
     char name_[kNameMax + 1]{};
     uint8_t name_len_ = 0;
     bool naming_      = false;     // правится имя

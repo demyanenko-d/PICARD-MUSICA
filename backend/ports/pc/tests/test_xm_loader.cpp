@@ -30,12 +30,12 @@ std::vector<uint8_t> build_synthetic_xm() {
     std::vector<uint8_t> f;
     auto put8  = [&](uint8_t v) { f.push_back(v); };
     auto put16 = [&](uint16_t v) {
-        f.push_back(static_cast<uint8_t>(v & 0xFF));
+        f.push_back(static_cast<uint8_t>(v & 0xff));
         f.push_back(static_cast<uint8_t>(v >> 8));
     };
     auto put32 = [&](uint32_t v) {
         for (int i = 0; i < 4; ++i)
-            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFF));
+            f.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xff));
     };
     auto put_str = [&](const char* s, size_t n) {
         size_t len = std::strlen(s);
@@ -45,7 +45,7 @@ std::vector<uint8_t> build_synthetic_xm() {
 
     put_str("Extended Module: ", 17);
     put_str("XMTEST", 20);
-    put8(0x1A);
+    put8(0x1a);
     put_str("FastTracker v2.00", 20); // проверяем детекцию FT2-квирков по имени трекера
     put16(0x0104);
 
@@ -80,7 +80,7 @@ std::vector<uint8_t> build_synthetic_xm() {
     // Row2: ch0 E1x (fine porta up, sub_param=5); ch1 volume-колонка
     // VibratoSpeed (0xA5, p=5).
     pcell({0x98, 14, 0x15});
-    pcell({0x84, 0xA5});
+    pcell({0x84, 0xa5});
     // Row3: ch0 несжатая ("легаси") запись - note=97 (KeyOff), остальное 0;
     // ch1 пусто.
     pcell({97, 0, 0, 0, 0});
@@ -262,8 +262,7 @@ void test_synthetic_exact() {
     CHECK_EQ(song.samples[1].loop_start, 1u);
     CHECK_EQ(song.samples[1].loop_end, 3u);
 
-    codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count,
-                                song.patterns[0].channel_count);
+    codec::PatternReader reader(memory::psram_track_ptr(mem.psram, song.patterns[0].psram_offset), song.patterns[0].row_count, song.patterns[0].channel_count);
     soundsinth::model::PatternCell cells[2];
 
     reader.read_row(0, cells);
@@ -315,7 +314,7 @@ void test_pcm_delta_wraps() {
         CHECK_EQ(f[kSample0], static_cast<uint8_t>(6));
         if (wide) {
             f[kSample0 + 14]   = 0x10;
-            const uint8_t d[6] = {0x30, 0x75, 0x30, 0x75, 0xFF, 0xFF};
+            const uint8_t d[6] = {0x30, 0x75, 0x30, 0x75, 0xff, 0xff};
             for (int i = 0; i < 6; ++i)
                 f[kPcm0 + i] = d[i];
         } else {
@@ -540,7 +539,7 @@ void test_header_rules() {
     constexpr size_t kSample0 = 373, kPcm0 = 373 + 80;
     for (const bool wide : {false, true}) {
         std::vector<uint8_t> f = build_synthetic_xm();
-        f[kSample0 + 17]       = 0xAD;
+        f[kSample0 + 17]       = 0xad;
         if (wide) {
             f[kSample0 + 14] = 0x10;
         } else {
@@ -617,9 +616,9 @@ std::vector<uint8_t> xm_with_pattern(const std::vector<uint8_t>& packed, uint16_
     std::vector<uint8_t> f = build_synthetic_xm();
     constexpr size_t kRows = 86, kSize = 88, kData = 90;
     const size_t old = f[kSize] | (f[kSize + 1] << 8);
-    f[kRows]         = static_cast<uint8_t>(rows & 0xFF);
+    f[kRows]         = static_cast<uint8_t>(rows & 0xff);
     f[kRows + 1]     = static_cast<uint8_t>(rows >> 8);
-    f[kSize]         = static_cast<uint8_t>(packed.size() & 0xFF);
+    f[kSize]         = static_cast<uint8_t>(packed.size() & 0xff);
     f[kSize + 1]     = static_cast<uint8_t>(packed.size() >> 8);
     f.erase(f.begin() + kData, f.begin() + kData + old);
     f.insert(f.begin() + kData, packed.begin(), packed.end());
@@ -634,7 +633,7 @@ soundsinth::model::VolumeColumnCommand xm_volume_ref(uint8_t v) {
     static const T kTrans[10] = {T::SlideDown,    T::SlideUp,    T::FineSlideDown, T::FineSlideUp,   T::VibratoSpeed,
                                  T::VibratoDepth, T::SetPanning, T::PanSlideLeft,  T::PanSlideRight, T::TonePorta};
     const T t                 = kTrans[(v - 0x60) >> 4];
-    const uint8_t p           = v & 0x0F;
+    const uint8_t p           = v & 0x0f;
     return {t, static_cast<uint8_t>(t == T::SetPanning ? p * 4 : p)};
 }
 
@@ -664,12 +663,12 @@ void test_effect_letters() {
         {7, 0x44, Effect::Tremolo, 0x44, T},
         {8, 0x80, Effect::SetPanning, 0x80, T},
         {9, 0x10, Effect::SampleOffset, 0x10, T},
-        {10, 0x0F, Effect::VolumeSlide, 0x0F, T},
+        {10, 0x0f, Effect::VolumeSlide, 0x0f, T},
         {11, 0x03, Effect::PositionJump, 3, T},
         {12, 0x30, Effect::SetVolume, 0x30, T},
         {12, 0x50, Effect::SetVolume, 64, T},
         {13, 0x15, Effect::PatternBreak, 15, T},
-        {15, 0x1F, Effect::SetSpeed, 0x1F, T},
+        {15, 0x1f, Effect::SetSpeed, 0x1f, T},
         {15, 0x20, Effect::SetTempo, 0x20, T},
         {16, 0x20, Effect::SetGlobalVolume, 0x40, T},
         {16, 0x41, Effect::SetGlobalVolume, 128, T},
@@ -692,14 +691,14 @@ void test_effect_letters() {
         {14, 0x55, Effect::SetFinetune, 5, T},
         {14, 0x63, Effect::PatternLoop, 3, T},
         {14, 0x72, Effect::SetTremoloWaveform, 2, T},
-        {14, 0x8C, Effect::SetPanning4Bit, 0xC, T},
+        {14, 0x8c, Effect::SetPanning4Bit, 0xc, T},
         {14, 0x93, Effect::Retrigger, 3, T},
-        {14, 0xA4, Effect::VolumeSlide, 0x40, F},
-        {14, 0xB4, Effect::VolumeSlide, 0x04, F},
-        {14, 0xC5, Effect::NoteCut, 5, T},
-        {14, 0xD6, Effect::NoteDelay, 6, T},
-        {14, 0xE7, Effect::PatternDelay, 7, T},
-        {14, 0xF1, Effect::None, 0, T},
+        {14, 0xa4, Effect::VolumeSlide, 0x40, F},
+        {14, 0xb4, Effect::VolumeSlide, 0x04, F},
+        {14, 0xc5, Effect::NoteCut, 5, T},
+        {14, 0xd6, Effect::NoteDelay, 6, T},
+        {14, 0xe7, Effect::PatternDelay, 7, T},
+        {14, 0xf1, Effect::None, 0, T},
         {18, 0x10, Effect::None, 0, T},
         {19, 0x10, Effect::None, 0, T},
         {22, 0x10, Effect::None, 0, T},
@@ -713,7 +712,7 @@ void test_effect_letters() {
     std::vector<uint8_t> packed;
     for (size_t row = 0; row < 256; ++row) {
         if (row < kRows) {
-            packed.insert(packed.end(), {0x9C, static_cast<uint8_t>(row), table[row].cmd, table[row].param});
+            packed.insert(packed.end(), {0x9c, static_cast<uint8_t>(row), table[row].cmd, table[row].param});
         } else {
             packed.insert(packed.end(), {0x84, static_cast<uint8_t>(row)});
         }
@@ -729,7 +728,7 @@ void test_effect_letters() {
     if (ok) {
         const soundsinth::model::Pattern& pat = song.patterns[0];
         CHECK_EQ(pat.row_count, static_cast<uint16_t>(256));
-        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         uint32_t bad = 0;
         for (size_t row = 0; row < 256; ++row) {
             soundsinth::model::PatternCell cells[2];
@@ -777,7 +776,7 @@ void test_empty_pattern_and_order_skip() {
         CHECK_EQ(song.order[1], soundsinth::model::kOrderSkip);
         const soundsinth::model::Pattern& pat = song.patterns[0];
         CHECK_EQ(pat.row_count, static_cast<uint16_t>(16));
-        codec::PatternReader reader(memory::psram_pattern_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
+        codec::PatternReader reader(memory::psram_track_ptr(mem.psram, pat.psram_offset), pat.row_count, pat.channel_count);
         bool empty = true;
         for (uint16_t row = 0; row < 16; ++row) {
             soundsinth::model::PatternCell cells[2];

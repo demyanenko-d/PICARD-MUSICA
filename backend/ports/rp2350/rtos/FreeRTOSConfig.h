@@ -121,15 +121,15 @@ void soundsinth_assert_failed(int line);
     } while (0)
 
 #define INCLUDE_vTaskDelay                  1
-#define INCLUDE_vTaskDelayUntil             1
+#define INCLUDE_vTaskDelayUntil             0
 #define INCLUDE_xTaskGetCurrentTaskHandle   1
 #define INCLUDE_vTaskDelete                 1
 #define INCLUDE_xTaskGetHandle              0
 #define INCLUDE_xTaskGetIdleTaskHandle      1 // запас стека холостой задачи в строке stack free
 #define INCLUDE_uxTaskGetStackHighWaterMark 1 // запас стеков задач в строках лога
-#define INCLUDE_uxTaskPriorityGet           1
-#define INCLUDE_vTaskPrioritySet            1
-#define INCLUDE_vTaskSuspend                1
+#define INCLUDE_uxTaskPriorityGet           0
+#define INCLUDE_vTaskPrioritySet            0
+#define INCLUDE_vTaskSuspend                1 // и portMAX_DELAY без срока
 #define INCLUDE_xTaskAbortDelay             0
 
 // platform::os_*_from_isr: разбуженная задача выше приоритетом получает ядро

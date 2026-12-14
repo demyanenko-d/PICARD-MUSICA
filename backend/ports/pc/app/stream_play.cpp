@@ -92,8 +92,7 @@ void play_chiptune(const AppArgs* args, soundsinth::memory::TrackMemory& mem, so
     soundsinth::io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
     const char* error = nullptr;
     soundsinth::chiptune::Track t;
-    if (!soundsinth::chiptune::load_track(src.as_byte_source(), mem, static_cast<uint8_t>(player::config::AyStereo::Acb), false, t, &error, nullptr, nullptr,
-                                          search)) {
+    if (!soundsinth::chiptune::load_track(src.as_byte_source(), mem, args->ay_stereo, args->ay_ym, t, &error, nullptr, nullptr, search)) {
         std::fprintf(stderr, "%s: %s\n", args->play_file_path, error != nullptr ? error : "no chip module inside the file");
         std::exit(1);
     }
@@ -101,6 +100,13 @@ void play_chiptune(const AppArgs* args, soundsinth::memory::TrackMemory& mem, so
                 static_cast<unsigned>((t.version >> 4) & 0xfu), static_cast<unsigned>(t.at), static_cast<unsigned>(t.frames),
                 static_cast<unsigned>(t.log_bytes));
     if (t.packer != nullptr) std::printf("chiptune: unpacked %s\n", t.packer);
+    if (args->save_log != nullptr) {
+        FILE* f = std::fopen(args->save_log, "wb");
+        if (f != nullptr) {
+            std::fwrite(t.player->data(), 1, t.log_bytes, f);
+            std::fclose(f);
+        }
+    }
     g_tricks = t.tricks;
     play_vgm_player(args, bus, pool, *t.player, static_cast<uint32_t>(file.size()));
 }

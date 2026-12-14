@@ -63,13 +63,15 @@ private:
     uint32_t noise_period() const;
 
     Sound s1_, s2_, s3_, s4_;
-    bool on_        = false;
-    uint32_t vol_l_ = 0, vol_r_ = 0;
+    bool on_            = false;
+    uint32_t vol_l_     = 0;
+    uint32_t vol_r_     = 0;
     uint8_t route_      = 0; // NR51: разряды 0-3 правая, 4-7 левая
     uint32_t cycles_    = 0;
     uint8_t regs_[0x30] = {};
-    uint32_t cnt_inc_ = 0, cnt_val_ = 0;
-    bool cgb_ = false;
+    uint32_t cnt_inc_   = 0;
+    uint32_t cnt_val_   = 0;
+    bool cgb_           = false;
 };
 
 } // namespace soundsinth::chips

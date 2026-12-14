@@ -74,10 +74,12 @@ struct TrackMeta {
 // Поставщик для HostProtocol::set_track_meta, user - TrackMeta.
 bool track_meta_frame(void* user, uint8_t frame, uint8_t (&out)[HostProtocol::kTrackMetaBytes]);
 
-// Метаданные трека - хосту: строка формата, класс, версия, теги. Трек
-// движка - из g_song; у журнала VGM, MP3 и модуля чипа - свои источники.
-void publish_track_meta(HostProtocol& host, player::load::TrackFormat format, const soundsinth::vgm::Player* track,
-                        const soundsinth::mp3::Track* mp3_track = nullptr, const soundsinth::chiptune::Track* chip_track = nullptr);
+// Метаданные трека - хосту: строка формата, класс, версия, теги. Источник
+// один: song - трек движка, track - журнал VGM (у модуля чипа - его журнал
+// и chip_track), mp3_track - сжатый звук; остальные nullptr.
+void publish_track_meta(HostProtocol& host, player::load::TrackFormat format, const soundsinth::model::Song* song,
+                        const soundsinth::vgm::Player* track = nullptr, const soundsinth::mp3::Track* mp3_track = nullptr,
+                        const soundsinth::chiptune::Track* chip_track = nullptr);
 
 // Длительность (выходные отсчёты) и счётчики трека - хосту, file_info.
 // Звать после успешной загрузки, до готовности сеанса: хост показывает их

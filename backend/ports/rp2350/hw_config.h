@@ -61,29 +61,30 @@ extern "C" uint8_t bus_divmmc_ram[16][rp2350::hostlink::kZ80BankBytes];
 
 namespace rp2350::hostlink {
 
-// Автомат выдачи байта - в pio1: пины данных и OE_N привязаны к этому
-// блоку. Детектор и сборка адреса - в pio0, ведут только ROM_BLK_N.
-inline PIO const PIO_SERVE     = pio1;
-inline constexpr uint SM_SERVE = 2;
-// Детектор чтения и сборка адреса. Звука здесь нет.
-inline PIO const PIO_DETECT         = pio0;
-inline constexpr uint SM_ROM_DETECT = 0;
-inline constexpr uint SM_ROM_JOIN   = 1;
-// Наблюдатели (только читают пины, ничего не выставляют) - в pio1.
-inline PIO const PIO_WATCH         = pio1;
-inline PIO const PIO_AUDIO         = pio2;
-inline constexpr uint SM_BUS_WRITE = 1; // PIO1: захват записей в память и в порты
-inline constexpr uint SM_ROM_TRAP  = 2; // PIO0: трапы DivMMC по выборке команды
-// PIO0: TR-DOS с ПЗУ машины - отдача ПЗУ навигатора и отметка выборки. Ни с
-// DivMMC, ни со своим ПЗУ не бывает: блок у них один. Решатель DOS и вывод
-// DOS_N живут в pio2 и берутся по остатку.
-inline constexpr uint SM_TRDOS_NAV   = 0;
-inline constexpr uint SM_TRDOS_FETCH = 1;
-inline constexpr uint SM_PORT_DETECT = 0; // PIO1: детектор чтения порта
-// PIO0: своё ПЗУ Пентагона. Ни с DivMMC, ни с триггером
-// TR-DOS не бывает: блок у них один.
-inline constexpr uint SM_PENTAGON_ROM = 0;
-inline constexpr uint SM_DOS_ENTER    = 1;
+// --- Автоматы по блокам ---
+
+// pio0: детектор чтения и сборка адреса (ведут только ROM_BLK_N), трапы
+// DivMMC. TR-DOS с ПЗУ машины и своё ПЗУ Пентагона с DivMMC и друг с другом
+// не бывают: блок у них один, номера автоматов общие.
+inline PIO const kPioDetect          = pio0;
+inline constexpr uint kSmRomDetect   = 0;
+inline constexpr uint kSmRomJoin     = 1;
+inline constexpr uint kSmRomTrap     = 2; // трапы DivMMC по выборке команды
+inline constexpr uint kSmTrdosNav    = 0; // TR-DOS: отдача ПЗУ навигатора
+inline constexpr uint kSmTrdosFetch  = 1; // TR-DOS: отметка выборки
+inline constexpr uint kSmPentagonRom = 0; // своё ПЗУ: отдача
+inline constexpr uint kSmDosEnter    = 1; // своё ПЗУ: вход в DOS
+
+// pio1: выдача байта (пины данных и OE_N привязаны к этому блоку) и
+// наблюдатели - только читают пины, ничего не выставляют.
+inline PIO const kPioServe          = pio1;
+inline PIO const kPioWatch          = pio1;
+inline constexpr uint kSmPortDetect = 0; // детектор чтения порта
+inline constexpr uint kSmBusWrite   = 1; // захват записей в память и в порты
+inline constexpr uint kSmServe      = 2;
+
+// pio2: звук; решатель DOS, вывод DOS_N и прочие - по остатку.
+inline PIO const kPioAudio = pio2;
 
 // --- Приоритеты прерываний ---
 //
@@ -103,18 +104,47 @@ inline constexpr uint SM_DOS_ENTER    = 1;
 // меньше - никогда. Шинные обработчики стоят выше
 // порога намеренно и не маскируются ни одной критической секцией.
 
-inline constexpr uint8_t IRQ_PRIO_BUS_WR  = 0x40; // запись в порт
-inline constexpr uint8_t IRQ_PRIO_PORT_RD = 0x60; // чтение порта состоялось
-inline constexpr uint8_t IRQ_PRIO_RELAXED = 0x80; // звук, будильник сна Core1
-inline constexpr uint8_t IRQ_PRIO_BDI     = 0xa0; // поток Beta Disk: ядро ВГ93
-inline constexpr uint8_t IRQ_PRIO_USB     = 0xc0; // контроллер USB-хоста
-static_assert(IRQ_PRIO_BUS_WR < IRQ_PRIO_PORT_RD && IRQ_PRIO_PORT_RD < IRQ_PRIO_RELAXED && IRQ_PRIO_RELAXED < IRQ_PRIO_BDI && IRQ_PRIO_BDI < IRQ_PRIO_USB,
-              "the interrupt priority ladder is bus write, port read, audio, Beta Disk, USB");
+inline constexpr uint8_t kIrqPrioDoorbell = 0x00; // сохранение настроек с Core1 (PICO_HIGHEST_IRQ_PRIORITY)
+inline constexpr uint8_t kIrqPrioBusWr    = 0x40; // запись в порт
+inline constexpr uint8_t kIrqPrioPortRd   = 0x60; // чтение порта состоялось
+inline constexpr uint8_t kIrqPrioRelaxed  = 0x80; // звук, будильник сна Core1
+inline constexpr uint8_t kIrqPrioBdi      = 0xa0; // поток Beta Disk: ядро ВГ93
+inline constexpr uint8_t kIrqPrioUsb      = 0xc0; // контроллер USB-хоста
+static_assert(kIrqPrioDoorbell < kIrqPrioBusWr && kIrqPrioBusWr < kIrqPrioPortRd && kIrqPrioPortRd < kIrqPrioRelaxed && kIrqPrioRelaxed < kIrqPrioBdi &&
+                  kIrqPrioBdi < kIrqPrioUsb,
+              "the interrupt priority ladder is doorbell, bus write, port read, audio (and UART1 of Wi-Fi), Beta Disk, USB");
 
 // --- Линии DMA_IRQ ---
 //
 // Индексы для dma_irqn_* и DMA_IRQ_NUM. Линии 2 и 3 свободны.
-inline constexpr uint DMA_IRQ_INDEX_AUDIO   = 0; // завершения каналов I2S
-inline constexpr uint DMA_IRQ_INDEX_PORT_RD = 1; // чтение порта состоялось
+inline constexpr uint kDmaIrqIndexAudio  = 0; // завершения каналов I2S
+inline constexpr uint kDmaIrqIndexPortRd = 1; // чтение порта состоялось
+
+// --- Выводы вне шины ---
+//
+// Выводы шины - в hostlink/bus.h (0-15, 24-31, 34-37, 47); здесь
+// остальные, чтобы пересечение было видно в одном месте.
+inline constexpr uint kPinPsramCs = PICO_PSRAM_CS_PIN; // функция GPIO_FUNC_XIP_CS1
+inline constexpr uint kPinDebugTx = 32;                // UART0 отладки
+inline constexpr uint kPinDebugRx = 33;
+inline constexpr uint kPinEspTx   = 38; // UART1 модуля Wi-Fi
+inline constexpr uint kPinEspRx   = 39;
+// Карта на SPI1, по таблице функций pico-sdk (io_bank0.h):
+//   GPIO40 SPI1_RX   - вывод 7 карты, DAT0 (MISO)
+//   GPIO41 SPI1_SS_N - вывод 2, CD/DAT3 (CS), ведётся как обычный GPIO
+//   GPIO42 SPI1_SCLK - вывод 5, CLK
+//   GPIO43 SPI1_TX   - вывод 3, CMD (MOSI)
+inline constexpr uint kPinSdMiso = 40;
+inline constexpr uint kPinSdCs   = 41;
+inline constexpr uint kPinSdSck  = 42;
+inline constexpr uint kPinSdMosi = 43;
+// I2S: база side-set - BCK (бит 0), WS - бит 1, соседний вывод.
+inline constexpr uint kPinI2sData = 44;
+inline constexpr uint kPinI2sBck  = 45;
+inline constexpr uint kPinI2sWs   = 46;
+static_assert(kPinI2sWs == kPinI2sBck + 1, "side-set drives BCK and WS on adjacent pins");
+// Блок PIO видит 32 вывода от базы: у RP2350B выводы 44-46 - с базой 16.
+inline constexpr uint kI2sGpioBase = 16;
+static_assert(kPinI2sData >= kI2sGpioBase && kPinI2sBck >= kI2sGpioBase && kPinI2sWs < kI2sGpioBase + 32u, "the I2S pins are within the PIO block window");
 
 } // namespace rp2350::hostlink

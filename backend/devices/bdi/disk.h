@@ -33,6 +33,8 @@
 #include <cstdint>
 #include <cstring>
 
+#include "util/align.h"
+
 #include "devices/hal/media.h"
 
 namespace devices::bdi {
@@ -43,6 +45,17 @@ inline constexpr uint32_t kSetFiles    = 128;           // каталог: 8 с�
 inline constexpr uint32_t kFileSectors = 255;           // длина файла в записи каталога - байт
 inline constexpr uint32_t kSetSectors  = 256 * 16 - 16; // номер дорожки в записи - байт; дорожка 0 - каталог
 inline constexpr uint32_t kHobetaHead  = 17;            // заголовок Hobeta: запись каталога и сумма
+// Запись каталога: имя 8 знаков, тип; у TRD 16 байт, у SCL 14. Первый байт
+// имени 0 - конец каталога, 1 - файл удалён. SCL - "SINCLAIR", число
+// файлов и записи подряд.
+inline constexpr uint32_t kEntryNameBytes = 8;
+inline constexpr uint32_t kEntryType      = 8;
+inline constexpr uint32_t kTrdEntryBytes  = 16;
+inline constexpr uint32_t kSclEntryBytes  = 14;
+inline constexpr uint8_t kEntryEnd        = 0;
+inline constexpr uint8_t kEntryDeleted    = 1;
+inline constexpr char kSclSignature[]     = "SINCLAIR";
+inline constexpr uint32_t kSclFiles       = 8; // байт числа файлов, за ним записи
 
 // Hobeta - по расширению: первый знак '$'.
 inline bool hobeta(const char* name, uint32_t size) {
@@ -157,7 +170,7 @@ struct Arena {
     size_t size   = 0;
     size_t used   = 0;
     void* take(size_t n) {
-        const size_t at = (used + 3) & ~static_cast<size_t>(3);
+        const size_t at = util::align_up(used, 4u);
         if (base == nullptr || at + n > size) return nullptr;
         used = at + n;
         return base + at;
@@ -296,6 +309,7 @@ private:
     std::atomic<int> cyl_{-1};             // цилиндр дорожек, -1 - нет; пишет цикл
     std::atomic<uint32_t> writes_[2] = {}; // записи сторон; пишет поток
     uint32_t settled_[2]             = {}; // из них разобрано циклом
+    uint32_t stale_                  = 0;  // сектора stage, расходящиеся с носителем: бит side * 16 + r - 1
     std::atomic<int> want_{-1};            // заказ; пишет поток
     uint32_t write_errors_ = 0;
     uint32_t read_errors_  = 0; // секторы, не прочитанные с носителя

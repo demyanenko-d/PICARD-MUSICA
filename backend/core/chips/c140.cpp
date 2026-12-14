@@ -5,8 +5,12 @@ namespace soundsinth::chips {
 
 namespace {
 
-constexpr uint8_t kAsic219     = 2;
-constexpr int16_t kPcmTable[8] = {0, 16, 48, 112, 240, 496, 1008, 2032};
+// Разряды режима голоса: знак и модуль (ASIC219), сжатие, петля, инверсия.
+constexpr int32_t kModeSignMagBit    = 0x01;
+constexpr int32_t kModeCompressedBit = 0x08;
+constexpr int32_t kModeLoopBit       = 0x10;
+constexpr int32_t kModeInvertBit     = 0x40;
+constexpr int16_t kPcmTable[8]       = {0, 16, 48, 112, 240, 496, 1008, 2032};
 
 } // namespace
 
@@ -26,10 +30,10 @@ int8_t C140::sample(uint32_t voice, int32_t start, int32_t bank, int32_t pos) co
     const int32_t adrs                     = (bank << 16) + start;
     int32_t at                             = 0;
     switch (type_) {
-        case 0:
+        case kSystem2:
             at = ((adrs & 0x200000) >> 2) | (adrs & 0x7ffff);
             break;
-        case 1:
+        case kSystem21:
             at = ((adrs & 0x300000) >> 1) + (adrs & 0x7ffff);
             break;
         default:
@@ -56,14 +60,14 @@ void C140::next(int32_t& l, int32_t& r) {
         v.offset           &= 0xffff;
         v.pos              += cnt;
         if (v.pos >= size) {
-            if ((v.mode & 0x10) != 0) {
+            if ((v.mode & kModeLoopBit) != 0) {
                 v.pos = v.loop - v.start;
             } else {
                 v.key = false;
                 continue;
             }
         }
-        if ((v.mode & 8) != 0 && type_ != kAsic219) {
+        if ((v.mode & kModeCompressedBit) != 0 && type_ != kAsic219) {
             // Сжатый: 5 разрядов мантиссы, 3 - порядок, 13 разрядов.
             const int32_t dt = sample(i, v.start, v.bank, v.pos);
             int32_t sdt      = dt >> 3;
@@ -79,8 +83,8 @@ void C140::next(int32_t& l, int32_t& r) {
                 v.prev = v.last;
                 if (type_ == kAsic219) {
                     v.last = sample(i, v.start, v.bank, v.pos ^ 1);
-                    if ((v.mode & 1) != 0 && (v.last & 0x80) != 0) v.last = -(v.last & 0x7f);
-                    if ((v.mode & 0x40) != 0) v.last = -v.last;
+                    if ((v.mode & kModeSignMagBit) != 0 && (v.last & 0x80) != 0) v.last = -(v.last & 0x7f);
+                    if ((v.mode & kModeInvertBit) != 0) v.last = -v.last;
                 } else {
                     v.last = sample(i, v.start, v.bank, v.pos);
                 }
@@ -118,7 +122,7 @@ void C140::write(uint32_t reg, uint8_t data) {
 
 uint32_t C140::heard() const {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < 24; i++) {
+    for (uint32_t i = 0; i < kChannels; i++) {
         n += v_[i].key && (regs_[i * 16u] | regs_[i * 16u + 1u]) != 0 ? 1u : 0u;
     }
     return n;

@@ -94,7 +94,7 @@ struct Fixture {
 
     uint16_t add_constant_sample(int16_t value, uint32_t length) {
         std::vector<int16_t> native(length, value);
-        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, model::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
@@ -143,7 +143,7 @@ struct Fixture {
         }
         CHECK(packer.ok());
         const uint32_t offset = packer.finish(mem.psram);
-        CHECK(offset != memory::kPatternAllocFailed);
+        CHECK(offset != memory::kPsramAllocFailed);
 
         soundsinth::model::Pattern p;
         p.row_count     = row_count;
@@ -158,7 +158,7 @@ struct Fixture {
         std::vector<int16_t> native(length);
         for (uint32_t i = 0; i < length; ++i)
             native[i] = (i % period) < period / 2 ? 1000 : -1000;
-        codec::SamplePacker packer(mem.psram, codec::ResidentEncoding::Dpcm8);
+        codec::SamplePacker packer(mem.psram, model::ResidentEncoding::Dpcm8);
         CHECK(packer.add_samples(native.data(), length));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
@@ -785,7 +785,7 @@ void test_trigger_without_sample_is_counted() {
     CHECK(entry != nullptr);
     const uint16_t first_page            = entry->first_page;
     const uint16_t checkpoint_first_page = entry->checkpoint_first_page;
-    memory::sample_cache_free_slot(f.mem.sample_cache, entry); // сэмпл "не догружен"
+    memory::sample_cache_free_slot(entry); // сэмпл "не догружен"
     f.add_pattern({{note_cell(static_cast<uint8_t>(ins))}, {note_cell(static_cast<uint8_t>(ins))}, {empty_cell()}}, 1);
     engine::TrackerEngine& eng = f.finalize(1);
     const auto row0            = render_sum(eng, kSamplesPerRow);
@@ -854,7 +854,7 @@ void test_tail_over_full_list_fades_not_freezes() {
 // Raw16 - значения без потерь кодека.
 uint16_t add_raw16(Fixture& f, const std::vector<int16_t>& native) {
     const uint32_t length = static_cast<uint32_t>(native.size());
-    codec::SamplePacker packer(f.mem.psram, codec::ResidentEncoding::Raw16);
+    codec::SamplePacker packer(f.mem.psram, model::ResidentEncoding::Raw16);
     CHECK(packer.add_samples(native.data(), length));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -1087,7 +1087,7 @@ void evict_unmapped(void* user, uint16_t, const uint16_t* sample_indices, uint8_
         if (mapped || entry == nullptr) continue;
         memory::sample_cache_evict(e->f->mem.sample_cache, e->f->mem.psram, entry);
         std::vector<int16_t> loud(kCullTestSampleLength, 30000);
-        codec::SamplePacker packer(e->f->mem.psram, codec::ResidentEncoding::Raw16);
+        codec::SamplePacker packer(e->f->mem.psram, model::ResidentEncoding::Raw16);
         CHECK(packer.add_samples(loud.data(), static_cast<uint32_t>(loud.size())));
         CHECK(packer.finish().ok);
         ++e->evicted;

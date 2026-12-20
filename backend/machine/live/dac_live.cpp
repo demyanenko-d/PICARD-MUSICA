@@ -143,6 +143,8 @@ void render_add(void*, int32_t* mix_l, int32_t* mix_r, uint32_t n) {
 
 } // namespace
 
+static_assert(sizeof(Unit) <= kKeepDacBytes, "the DAC unit fits its share of the track arena");
+
 void dac_live_configure(bool covox, bool soundrive, uint8_t beeper, soundsinth::memory::Arena& arena) {
     g_dac_on = 0;
     if (!covox && !soundrive && beeper == 0u) return;

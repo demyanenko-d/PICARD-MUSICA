@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "core/memory/psram_store.h"
+#include "core/midi/bank_codec.h"
 #include "core/midi/midi_sysex.h"
 
 namespace soundsinth::midi {
@@ -67,17 +68,33 @@ const char* LiveMidi::begin(model::Song& song, memory::TrackMemory& mem, const b
 }
 
 const char* LiveMidi::alloc_resident(model::Song& song, memory::TrackMemory& mem, const bank::Bank& bank) {
-    song.instruments = memory::arena_new<Instrument>(mem.resident, kLiveMaxInstruments);
-    song.samples     = memory::arena_new<SampleDescriptor>(mem.resident, kLiveMaxSamples);
+    // Худший случай арены: живые чипы, постоянная часть живого входа при
+    // огибающих в потолок sf2bake и ревербератор; 64 Б - выравнивание блоков.
+    constexpr size_t kEnvelopeBytes =
+        model::envelope_stored_bytes(bank::kBakedEnvelopePoints) + sizeof(*envelope_bank_) + sizeof(*envelope_refs_) + sizeof(*envelope_freed_);
+    constexpr size_t kRecordBytes = sizeof(*record_bank_) + sizeof(*record_state_) + sizeof(*record_row_);
+    static_assert(memory::kLiveKeepBytes + sizeof(Converter) + kLiveEnvelopes * kEnvelopeBytes + kLiveMaxSamples * kRecordBytes +
+                          sizeof(bank::BankDecodeTable) + memory::kPlayScratchBytes + 64u <=
+                      memory::kResidentMetadataBytes,
+                  "the live input with the live chips and the reverb must fit the metadata pool");
+    song.instruments = memory::psram_resident_init<Instrument>(mem.psram, kLiveMaxInstruments);
+    song.samples     = memory::psram_resident_init<SampleDescriptor>(mem.psram, kLiveMaxSamples);
     cv_              = memory::arena_new<Converter>(mem.resident);
-    envelopes_       = memory::arena_new<Envelope>(mem.resident, kLiveEnvelopes);
+    // Место огибающей - по самой длинной огибающей банка, а не на 25 точек.
+    uint8_t points = 0;
+    for (uint16_t i = 0; i < bank.header->envelope_count; ++i) {
+        if (bank.envelopes[i].point_count > points) points = bank.envelopes[i].point_count;
+    }
+    if (points > bank::kBakedEnvelopePoints) return "bank envelopes are longer than the live input allows";
+    envelope_stride_ = static_cast<uint16_t>(model::envelope_stored_bytes(points));
+    envelope_pool_   = static_cast<uint8_t*>(memory::arena_alloc_array(mem.resident, kLiveEnvelopes, envelope_stride_, alignof(Envelope)));
     envelope_bank_   = memory::arena_new<uint16_t>(mem.resident, kLiveEnvelopes);
     envelope_refs_   = memory::arena_new<uint8_t>(mem.resident, kLiveEnvelopes);
     envelope_freed_  = memory::arena_new<uint32_t>(mem.resident, kLiveEnvelopes);
     record_bank_     = memory::arena_new<uint16_t>(mem.resident, kLiveMaxSamples);
     record_state_    = memory::arena_new<RecordState>(mem.resident, kLiveMaxSamples);
     record_row_      = memory::arena_new<uint32_t>(mem.resident, kLiveMaxSamples);
-    if (!song.instruments || !song.samples || !cv_ || !envelopes_ || !envelope_bank_ || !envelope_refs_ || !envelope_freed_ || !record_bank_ ||
+    if (!song.instruments || !song.samples || !cv_ || !envelope_pool_ || !envelope_bank_ || !envelope_refs_ || !envelope_freed_ || !record_bank_ ||
         !record_state_ || !record_row_) {
         return "resident memory overflowed (live song)";
     }
@@ -91,17 +108,8 @@ const char* LiveMidi::alloc_resident(model::Song& song, memory::TrackMemory& mem
     song.sample_count     = 0;
 
     if (const char* why = ensure_decode_table(bank, mem)) return why;
-    // Пул keymap - остаток арены за вычетом места ревербератора: линии
-    // садятся на вершину того же пула, но позже, при сборке движка. Забрать
-    // весь остаток - оставить движок без них. Ревербератор и хорус у живой
-    // песни включены всегда (выше).
-    const size_t reserve  = memory::kPlayScratchBytes;
-    const size_t free_now = memory::arena_free(mem.resident);
-    const size_t left     = free_now > reserve ? free_now - reserve : 0u;
-    keymap_capacity_      = static_cast<uint32_t>(left / sizeof(KeymapRange));
-    if (keymap_capacity_ > 0) keymap_capacity_ -= 1; // запас на выравнивание
-    keymap_pool_ = static_cast<KeymapRange*>(memory::arena_alloc_array(mem.resident, keymap_capacity_, sizeof(KeymapRange), alignof(KeymapRange)));
-    if (!keymap_pool_ || keymap_capacity_ == 0) return "resident memory overflowed (live song keymap)";
+    keymap_pool_ = memory::psram_resident_init<KeymapRange>(mem.psram, kLiveKeymapRanges);
+    if (!keymap_pool_) return "PSRAM track data overflowed (live song keymap)";
     return nullptr;
 }
 
@@ -381,29 +389,30 @@ const model::Envelope* LiveMidi::envelope_acquire(uint16_t bank_envelope) {
     for (uint16_t i = 0; i < kLiveEnvelopes; ++i) {
         if (envelope_bank_[i] == bank_envelope) {
             ++envelope_refs_[i];
-            return &envelopes_[i];
+            return envelope_at(i);
         }
         if (envelope_refs_[i] == 0 && better_free_place(i, pick)) pick = i;
     }
     if (pick == kNoEnvelope) return nullptr;
-    Envelope& env = envelopes_[pick];
-    env           = Envelope{};
+    Envelope env{};
     envelope_from_bank(cv_->bank.envelopes[bank_envelope], ticks_per_second_rounded_, env);
+    Envelope* const place = envelope_at(pick);
+    std::memcpy(static_cast<void*>(place), &env, envelope_stride_);
     envelope_bank_[pick] = bank_envelope;
     envelope_refs_[pick] = 1;
-    return &env;
+    return place;
 }
 
 void LiveMidi::envelope_release(const model::Envelope* env) {
     if (env == nullptr) return;
-    const uint32_t i = static_cast<uint32_t>(env - envelopes_);
+    const uint32_t i = static_cast<uint32_t>((reinterpret_cast<const uint8_t*>(env) - envelope_pool_) / envelope_stride_);
     if (i >= kLiveEnvelopes || envelope_refs_[i] == 0) return;
     if (--envelope_refs_[i] == 0) envelope_freed_[i] = ++envelope_clock_;
 }
 
 model::KeymapRange* LiveMidi::keymap_alloc(uint16_t count, uint16_t building) {
-    if (keymap_used_ + count > keymap_capacity_) keymap_compact(building);
-    if (keymap_used_ + count > keymap_capacity_) return nullptr;
+    if (keymap_used_ + count > kLiveKeymapRanges) keymap_compact(building);
+    if (keymap_used_ + count > kLiveKeymapRanges) return nullptr;
     KeymapRange* km  = keymap_pool_ + keymap_used_;
     keymap_used_    += count;
     return km;

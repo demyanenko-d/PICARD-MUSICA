@@ -461,7 +461,7 @@ struct PackedChannelMemory {
 // номеров сэмплов keyboard_hi (нули без расширения XTPM/MPTX). nullptr -
 // разобран, иначе причина отказа (арена переполнена).
 SOUNDSINTH_NOINLINE const char* parse_instrument(const uint8_t* hdr, const uint8_t* keyboard_hi, uint16_t sample_count, bool old_instrument_format,
-                                                 KeymapRange* keymap_scratch, memory::Arena& arena, Instrument& ins) {
+                                                 KeymapRange* keymap_scratch, memory::TrackMemory& mem, Instrument& ins) {
     // Keymap - пары (нота, сэмпл) на смещении 64 в обоих форматах; целевая нота может
     // отличаться от клавиши. В арену - диапазоны KeymapRange: сэмпл и смещение ноты или
     // фиксированная нота (kKeymapFixedNote); режим решают первые две клавиши диапазона.
@@ -516,8 +516,8 @@ SOUNDSINTH_NOINLINE const char* parse_instrument(const uint8_t* hdr, const uint8
     }
 
     if (!uniform) {
-        auto* ranges = memory::arena_new<KeymapRange>(arena, range_count);
-        if (!ranges) return ("resident memory overflowed (keymap)");
+        auto* ranges = memory::psram_resident_init<KeymapRange>(mem.psram, range_count);
+        if (!ranges) return ("PSRAM track data overflowed (keymap)");
         std::memcpy(ranges, keymap_scratch, range_count * sizeof(KeymapRange));
         ins.note_to_sample_ranges      = ranges;
         ins.note_to_sample_range_count = static_cast<uint8_t>(range_count);
@@ -539,31 +539,31 @@ SOUNDSINTH_NOINLINE const char* parse_instrument(const uint8_t* hdr, const uint8
 
         const uint8_t env_flags = hdr[kOldInsEnvFlagsOffset];
         if (env_flags & kItEnvOn) {
-            auto* env = memory::arena_new<Envelope>(arena);
-            if (!env) return ("resident memory overflowed (envelope)");
             {
-                env->enabled         = true;
-                env->loop_enabled    = (env_flags & kItEnvLoop) != 0;
-                env->sustain_enabled = (env_flags & kItEnvSustain) != 0;
-                env->carry           = false; // старый формат не знает carry (появился в IT2+)
-                env->loop_start      = hdr[kOldInsLoopBeginOffset];
-                env->loop_end        = hdr[kOldInsLoopEndOffset];
-                env->sustain_point   = hdr[kOldInsSusBeginOffset];
-                env->sustain_end     = hdr[kOldInsSusEndOffset];
+                Envelope env;
+                env.enabled          = true;
+                env.loop_enabled     = (env_flags & kItEnvLoop) != 0;
+                env.sustain_enabled  = (env_flags & kItEnvSustain) != 0;
+                env.carry            = false; // старый формат не знает carry (появился в IT2+)
+                env.loop_start       = hdr[kOldInsLoopBeginOffset];
+                env.loop_end         = hdr[kOldInsLoopEndOffset];
+                env.sustain_point    = hdr[kOldInsSusBeginOffset];
+                env.sustain_end      = hdr[kOldInsSusEndOffset];
                 const uint8_t* nodes = hdr + kOldEnvNodesOffset;
                 uint32_t point_count = 0;
                 for (uint32_t pt = 0; pt < model::kMaxEnvelopePoints; ++pt) {
                     const uint8_t tick = nodes[pt * 2];
                     if (tick == 0xff) break; // конец списка, как у OpenMPT
-                    env->points[point_count] = EnvelopePoint{tick, static_cast<int8_t>(nodes[pt * 2 + 1])};
+                    env.points[point_count] = EnvelopePoint{tick, static_cast<int8_t>(nodes[pt * 2 + 1])};
                     ++point_count;
                 }
-                env->point_count = static_cast<uint8_t>(point_count);
+                env.point_count = static_cast<uint8_t>(point_count);
                 // Старый формат: номер петли или удержания за точками выключает её.
-                if (std::max(env->loop_start, env->loop_end) >= point_count) env->loop_enabled = false;
-                if (std::max(env->sustain_point, env->sustain_end) >= point_count) env->sustain_enabled = false;
-                model::sanitize_tracker_envelope(*env);
-                ins.volume_envelope = env;
+                if (std::max(env.loop_start, env.loop_end) >= point_count) env.loop_enabled = false;
+                if (std::max(env.sustain_point, env.sustain_end) >= point_count) env.sustain_enabled = false;
+                model::sanitize_tracker_envelope(env);
+                ins.volume_envelope = model::envelope_store(mem.resident, env);
+                if (!ins.volume_envelope) return ("resident memory overflowed (envelope)");
             }
         }
         // В старом формате нет огибающих панорамы и питча - nullptr.
@@ -598,31 +598,30 @@ SOUNDSINTH_NOINLINE const char* parse_instrument(const uint8_t* hdr, const uint8
             const uint8_t env_flags = e[kItEnvFlagsOffset];
             if (!(env_flags & kItEnvOn)) return true;
             if (e[kItEnvCountOffset] == 0 && !keep_empty) return true;
-            auto* env = memory::arena_new<Envelope>(arena);
-            if (!env) return false;
-            env->enabled            = true;
-            env->loop_enabled       = (env_flags & kItEnvLoop) != 0;
-            env->sustain_enabled    = (env_flags & kItEnvSustain) != 0;
-            env->carry              = (env_flags & kItEnvCarry) != 0;
+            Envelope env;
+            env.enabled             = true;
+            env.loop_enabled        = (env_flags & kItEnvLoop) != 0;
+            env.sustain_enabled     = (env_flags & kItEnvSustain) != 0;
+            env.carry               = (env_flags & kItEnvCarry) != 0;
             const uint8_t num       = e[kItEnvCountOffset];
-            env->point_count        = (num > model::kMaxEnvelopePoints) ? model::kMaxEnvelopePoints : num;
+            env.point_count         = (num > model::kMaxEnvelopePoints) ? model::kMaxEnvelopePoints : num;
             const uint8_t max_nodes = model::kMaxEnvelopePoints;
-            env->loop_start         = std::min(e[kItEnvLoopBeginOffset], max_nodes);
-            env->loop_end           = std::clamp(e[kItEnvLoopEndOffset], env->loop_start, max_nodes);
-            env->sustain_point      = std::min(e[kItEnvSusBeginOffset], max_nodes);
-            env->sustain_end        = std::clamp(e[kItEnvSusEndOffset], env->sustain_point, max_nodes);
-            for (uint32_t pt = 0; pt < env->point_count; ++pt) {
+            env.loop_start          = std::min(e[kItEnvLoopBeginOffset], max_nodes);
+            env.loop_end            = std::clamp(e[kItEnvLoopEndOffset], env.loop_start, max_nodes);
+            env.sustain_point       = std::min(e[kItEnvSusBeginOffset], max_nodes);
+            env.sustain_end         = std::clamp(e[kItEnvSusEndOffset], env.sustain_point, max_nodes);
+            for (uint32_t pt = 0; pt < env.point_count; ++pt) {
                 // Узел: int8 значение, uint16le тик - значение первым, не как у XM.
                 const uint8_t* node = e + kItEnvNodesOffset + pt * kItEnvNodeBytes;
                 int32_t value       = static_cast<int32_t>(static_cast<int8_t>(node[0])) + value_offset;
                 if (value < 0) value = 0;
                 if (value > 64) value = 64;
                 const uint16_t tick = util::le16(node + 1);
-                env->points[pt]     = EnvelopePoint{tick, static_cast<int8_t>(value)};
+                env.points[pt]      = EnvelopePoint{tick, static_cast<int8_t>(value)};
             }
-            model::sanitize_tracker_envelope(*env);
-            out = env;
-            return true;
+            model::sanitize_tracker_envelope(env);
+            out = model::envelope_store(mem.resident, env);
+            return out != nullptr;
         };
         const char* const kEnvelopeArenaFull = "resident memory overflowed (envelope)";
         if (!read_envelope(kVolEnvOffset, 0, true, ins.volume_envelope)) return (kEnvelopeArenaFull);
@@ -1105,8 +1104,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     out.sample_count          = sample_count;
     SampleDescriptor* samples = nullptr;
     if (sample_count > 0) {
-        samples = memory::arena_new<SampleDescriptor>(mem.resident, sample_count);
-        if (!samples) return fail("resident memory overflowed (samples)");
+        samples = memory::psram_resident_init<SampleDescriptor>(mem.psram, sample_count);
+        if (!samples) return fail("PSRAM track data overflowed (samples)");
         out.samples = samples;
     }
 
@@ -1115,8 +1114,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     out.instrument_count                      = static_cast<uint16_t>(effective_instrument_count);
     Instrument* instruments                   = nullptr;
     if (effective_instrument_count > 0) {
-        instruments = memory::arena_new<Instrument>(mem.resident, effective_instrument_count);
-        if (!instruments) return fail("resident memory overflowed (instruments)");
+        instruments = memory::psram_resident_init<Instrument>(mem.psram, effective_instrument_count);
+        if (!instruments) return fail("PSRAM track data overflowed (instruments)");
         out.instruments = instruments;
     }
 
@@ -1203,7 +1202,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
                 }
             }
 
-            if (const char* e = parse_instrument(hdr, keyboard_hi, sample_count, old_instrument_format, keymap_scratch, mem.resident, instruments[i])) {
+            if (const char* e = parse_instrument(hdr, keyboard_hi, sample_count, old_instrument_format, keymap_scratch, mem, instruments[i])) {
                 return fail(e);
             }
         }

@@ -418,13 +418,13 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     }
 
     out.sample_count = static_cast<uint16_t>(sample_count);
-    auto* samples    = memory::arena_new<SampleDescriptor>(mem.resident, sample_count);
-    if (!samples) return fail("resident memory overflowed (samples)");
+    auto* samples    = memory::psram_resident_init<SampleDescriptor>(mem.psram, sample_count);
+    if (!samples) return fail("PSRAM track data overflowed (samples)");
     out.samples = samples;
 
     out.instrument_count = static_cast<uint16_t>(sample_count);
-    auto* instruments    = memory::arena_new<Instrument>(mem.resident, sample_count);
-    if (!instruments) return fail("resident memory overflowed (instruments)");
+    auto* instruments    = memory::psram_resident_init<Instrument>(mem.psram, sample_count);
+    if (!instruments) return fail("PSRAM track data overflowed (instruments)");
     out.instruments = instruments;
 
     // --- SampleDescriptor/Instrument из прочитанных заголовков ---

@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 #include "core/config.h"
 #include "core/memory/psram_alloc.h"
@@ -202,6 +203,18 @@ T* psram_resident_new(PsramStore& store, uint32_t count) {
     const uint32_t off = psram_track_alloc(store, count * static_cast<uint32_t>(sizeof(T)));
     if (off == kPsramAllocFailed) return nullptr;
     return reinterpret_cast<T*>(psram_track_ptr(store, off));
+}
+
+// То же с инициализацией по умолчанию, как arena_new: инструменты,
+// дескрипторы сэмплов и keymap трека живут в PSRAM и арену не занимают.
+template <typename T>
+T* psram_resident_init(PsramStore& store, uint32_t count) {
+    T* p = psram_resident_new<T>(store, count);
+    if (p == nullptr) return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        new (&p[i]) T();
+    }
+    return p;
 }
 
 // --- Сэмплы: страницы по kPsramPageBytes, связный список ---

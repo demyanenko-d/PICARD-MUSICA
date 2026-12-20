@@ -310,10 +310,10 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     SampleDescriptor* samples = nullptr;
     Instrument* instruments   = nullptr;
     if (sample_count > 0) {
-        samples = memory::arena_new<SampleDescriptor>(mem.resident, sample_count);
-        if (!samples) return fail("resident memory overflowed (samples)");
-        instruments = memory::arena_new<Instrument>(mem.resident, sample_count);
-        if (!instruments) return fail("resident memory overflowed (instruments)");
+        samples = memory::psram_resident_init<SampleDescriptor>(mem.psram, sample_count);
+        if (!samples) return fail("PSRAM track data overflowed (samples)");
+        instruments = memory::psram_resident_init<Instrument>(mem.psram, sample_count);
+        if (!instruments) return fail("PSRAM track data overflowed (instruments)");
     }
 
     if (!r.seek(kOrderTableOffset)) return fail("file truncated before the order table");

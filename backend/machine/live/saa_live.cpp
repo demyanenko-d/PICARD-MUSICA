@@ -154,6 +154,8 @@ void render_add(void*, int32_t* mix_l, int32_t* mix_r, uint32_t n) {
 
 volatile bool g_saa_live_on = false;
 
+static_assert(sizeof(Unit) <= kKeepSaaBytes, "the SAA unit fits its share of the track arena");
+
 void saa_live_configure(bool on, soundsinth::memory::Arena& arena) {
     g_saa_live_on = false;
     if (!on) return;

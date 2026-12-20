@@ -20,9 +20,9 @@ struct BankDecodeTable;
 
 namespace soundsinth::memory {
 
-// 96 КБ: самый тяжёлый .mid просит 71828 байт метаданных, и сверху обязан
-// встать ревербератор с хорусом (kPlayScratchBytes), иначе трек играет сухим.
-inline constexpr uint32_t kResidentMetadataBytes = 98304;
+// 64 КБ: живые чипы, самый тяжёлый .mid и ревербератор с хорусом вместе
+// (static_assert ниже); живой MIDI - около 28 КБ, тоже с ревербератором.
+inline constexpr uint32_t kResidentMetadataBytes = 65536;
 // Окно сменного кода в верхе пула: трек, которому нужен такой код, отдаёт
 // его до своего конца. Самый большой код - ядро 68000 (SNDH), 15.4 КБ.
 inline constexpr uint32_t kHotWindowBytes = 16u * 1024u;
@@ -64,11 +64,16 @@ static_assert(kDurationPassBytes <= kPlayScratchBytes, "the duration pass must n
 inline constexpr uint32_t kAyModuleScratchBytes = 10240;
 static_assert(kAyModuleScratchBytes <= kResidentMetadataBytes, "the module players fit the metadata pool");
 
-// Метаданные самого тяжёлого .mid библиотеки.
-inline constexpr uint32_t kHeaviestMetadataBytes = 71828;
-static_assert(kResidentMetadataBytes >= kHeaviestMetadataBytes + kPlayScratchBytes,
+// Метаданные самого тяжёлого .mid: music/src/midi_heavy 001, GeneralUser GS
+// (замер 2026-12-20; инструменты, сэмплы и keymap - в PSRAM).
+inline constexpr uint32_t kHeaviestMetadataBytes = 15552;
+// Живые чипы машины держат записи в начале арены (arena_keep) и при смене
+// трека не отдают. Потолок худшего набора; доли чипов сверяет
+// machine/live/live_keep.h, каждое место keep - свою.
+inline constexpr uint32_t kLiveKeepBytes = 18432;
+static_assert(kResidentMetadataBytes >= kLiveKeepBytes + kHeaviestMetadataBytes + kPlayScratchBytes,
               "the metadata pool must also hold the reverb scratch, or the heaviest track plays dry without saying so");
-static_assert(kResidentMetadataBytes >= kHeaviestMetadataBytes + kDurationPassBytes,
+static_assert(kResidentMetadataBytes >= kLiveKeepBytes + kHeaviestMetadataBytes + kDurationPassBytes,
               "the metadata pool must also hold the duration pass, or the heaviest track reports zero length");
 
 // Владелец временного буфера. Порядок объявления - порядок по времени.
@@ -79,7 +84,6 @@ enum class Scratch : uint8_t {
     Unpack,       // таблицы распаковки gzip журнала VGM, внутри загрузки
     AyModule,     // проигрыватели модуля AY, пока модуль переводится в журнал VGM
     PatternPack,  // упаковщик паттернов, внутри load()
-    XmSampleHdrs, // заголовки сэмплов XM: после паттернов, до первого PCM
     DurationPass, // длительность и упреждение: после разбора, до перепаковки
     SampleRepack, // перепаковка PCM в резидентный кодек
     Play,         // ревербератор, хорус и их шины: от сборки движка до сноса

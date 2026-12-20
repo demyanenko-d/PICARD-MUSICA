@@ -9,8 +9,16 @@
 #include "platform/log.h"
 
 #include "core/memory/arena.h"
+#include "core/memory/track_memory.h"
 
 namespace machine::live {
+
+// Доли живых чипов в soundsinth::memory::kLiveKeepBytes: AY и TurboSound
+// (с FM-частью), SAA, Covox и Soundrive. Каждое место keep сверяет свою.
+inline constexpr uint32_t kKeepAyBytes  = 9216;
+inline constexpr uint32_t kKeepSaaBytes = 6656;
+inline constexpr uint32_t kKeepDacBytes = 2304;
+static_assert(kKeepAyBytes + kKeepSaaBytes + kKeepDacBytes <= soundsinth::memory::kLiveKeepBytes, "the live chips fit their share of the track arena");
 
 // Место под n объектов T в начале арены; nullptr - места нет, чип what
 // выключен (строка журнала).

@@ -198,7 +198,7 @@ inline constexpr uint16_t kNoSample = 0xffffu;
 
 // Нота -> сэмпл для XM, IT и .mid (у MOD/S3M keymap нет); sample_index - в
 // Song::samples. Диапазоны [start_note, следующий start_note), а не массив
-// на 120 нот: на плотном файле это вчетверо меньше арены. В диапазоне
+// на 120 нот: на плотном файле это вчетверо меньше памяти. В диапазоне
 // постоянны сэмпл и либо note_offset (целевая нота = нота + note_offset),
 // либо сама целевая нота (бит kKeymapFixedNote, нота в note_offset) - у
 // ударных IT с разметкой всех клавиш на одну ноту. У XM note_offset 0.
@@ -245,7 +245,7 @@ enum class DuplicateCheckAction : uint8_t { Cut = 0, Off, Fade };              /
 struct Instrument {
     // MOD/S3M (инструмент == сэмпл): note_to_sample_ranges == nullptr, для
     // любой ноты default_sample_index. XM/IT/.mid: note_to_sample_ranges -
-    // note_to_sample_range_count диапазонов в арене (KeymapRange), покрывают
+    // note_to_sample_range_count диапазонов в PSRAM (KeymapRange), покрывают
     // весь [0,120) без пропусков.
     const KeymapRange* note_to_sample_ranges = nullptr;
 

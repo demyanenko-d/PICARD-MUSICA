@@ -2797,6 +2797,12 @@ int main(int argc, char** argv) {
 
     // --- Запись ---
     BankHeader h{};
+    for (const BankEnvelope& e : envelopes) {
+        if (e.point_count > kBakedEnvelopePoints) {
+            std::fprintf(stderr, "ERROR: an envelope has %u points, the live input allows %u\n", e.point_count, kBakedEnvelopePoints);
+            return 1;
+        }
+    }
     h.magic       = kMagic;
     h.version     = kVersion;
     h.rate_cap_hz = static_cast<uint16_t>(std::min<uint32_t>(rate_cap, 65535));

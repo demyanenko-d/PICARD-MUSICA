@@ -33,6 +33,11 @@ inline constexpr uint32_t kPresetSlots  = kBankCount * kProgramCount;
 
 // Максимум точек огибающей - как у движка, иначе перенос с потерей.
 inline constexpr uint8_t kMaxEnvelopePoints = 25;
+// Точек у огибающих, которые строит sf2bake: громкость до 9 (начало,
+// задержка, атака четырьмя, удержание, спад, конец), фильтр до 12 (у атаки,
+// спада и релиза по две точки упора). Проверяют sf2bake при сборке и живой
+// вход при старте: место его огибающих в арене рассчитано на этот потолок.
+inline constexpr uint8_t kBakedEnvelopePoints = 12;
 
 // "Нет такой записи" для индексных полей.
 inline constexpr uint16_t kNoIndex = 0xffffu;

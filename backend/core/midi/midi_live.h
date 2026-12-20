@@ -30,14 +30,17 @@
 
 namespace soundsinth::midi {
 
-// Потолки живой песни - в резидентной арене вместе с конвертером и таблицей
-// распаковки банка; пул keymap - весь остаток арены.
+// Потолки живой песни. Инструменты, записи сэмплов и пул keymap - в PSRAM,
+// огибающие и таблицы записей - в резидентной арене.
 inline constexpr uint16_t kLiveMaxInstruments = 128;
 inline constexpr uint16_t kLiveMaxSamples     = 384;
 inline constexpr uint16_t kLiveEnvelopes      = 112;
 // Столько записей держать свободными или уходящими: отдача идёт заранее,
 // нота не ждёт подтверждения с другого ядра.
 inline constexpr uint16_t kLiveRecordReserve = 32;
+// Диапазонов в пуле keymap: 128 самых длинных keymap банка Timbres of Heaven
+// - 12046 (замер 2026-12-20), у GeneralUser GS - 7471.
+inline constexpr uint32_t kLiveKeymapRanges = 12288;
 // Сколько строк запись считается свежей; строка - тик, 10 мс, фора ноты -
 // 10 строк. Отдать свежую запись - рискнуть нотой, которая на неё уже едет.
 inline constexpr uint32_t kRecentRows = 20;
@@ -156,6 +159,7 @@ private:
     void envelope_release(const model::Envelope* env);
     model::KeymapRange* keymap_alloc(uint16_t count, uint16_t building);
     void keymap_compact(uint16_t building);
+    model::Envelope* envelope_at(uint32_t i) const { return reinterpret_cast<model::Envelope*>(envelope_pool_ + i * envelope_stride_); }
 
     Converter* cv_            = nullptr;
     model::Song* song_        = nullptr;
@@ -201,14 +205,16 @@ private:
     // Пул огибающих: место, номер огибающей банка (kNoIndex - пусто), число
     // инструментов на месте и когда место освободилось (занимать давно
     // освобождённые: доигрывающий хвост ещё держит недавнее).
-    model::Envelope* envelopes_ = nullptr;
-    uint16_t* envelope_bank_    = nullptr;
-    uint8_t* envelope_refs_     = nullptr;
-    uint32_t* envelope_freed_   = nullptr;
-    uint32_t envelope_clock_    = 0;
+    // Места огибающих по envelope_stride_ байт: заголовок и столько точек,
+    // сколько у самой длинной огибающей банка.
+    uint8_t* envelope_pool_   = nullptr;
+    uint16_t envelope_stride_ = 0;
+    uint16_t* envelope_bank_  = nullptr;
+    uint8_t* envelope_refs_   = nullptr;
+    uint32_t* envelope_freed_ = nullptr;
+    uint32_t envelope_clock_  = 0;
 
     model::KeymapRange* keymap_pool_ = nullptr;
-    uint32_t keymap_capacity_        = 0;
     uint32_t keymap_used_            = 0;
 };
 

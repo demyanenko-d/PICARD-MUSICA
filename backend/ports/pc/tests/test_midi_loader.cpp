@@ -461,7 +461,7 @@ std::vector<uint8_t> programs_file(int first, int last, int& note_ons) {
 
 // Ноты без звука считаются. 128 программ по 6 клавиш просят больше 255
 // инструментов банка: номер в ячейке 9-битный, всем хватает, нот сверх
-// потолка нет; загрузку GeneralUser тут останавливает арена, а не номера.
+// потолка нет; с огибающими по числу точек такой файл и в арену входит.
 // На 16 программах строки со звучащей нотой вместе с нотами без зоны дают
 // все note-on.
 void test_silent_notes_counted() {
@@ -481,7 +481,7 @@ void test_silent_notes_counted() {
     {
         const std::vector<uint8_t> big = programs_file(0, 127, note_ons);
         soundsinth::model::Song song;
-        CHECK(!load_smf(big, bnk, mem, song));
+        CHECK(load_smf(big, bnk, mem, song));
         const auto& st = midi::last_load_stats();
         std::printf("  128 programs: note-on %d, beyond 511 instruments %u (instruments %u)\n", note_ons, unsigned(st.notes_over_cap),
                     unsigned(st.instruments));

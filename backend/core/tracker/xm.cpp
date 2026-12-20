@@ -395,11 +395,9 @@ TrackerRules tracker_rules(const char (&name)[kTrackerNameBytes]) {
 // режутся до 12, sustain - только на существующем номере, петля -
 // только если её конец не за таблицей и не раньше начала, пустая
 // огибающая не включается.
-SOUNDSINTH_NOINLINE Envelope* make_xm_envelope(memory::TrackMemory& mem, uint8_t env_flags, uint8_t points, uint8_t sustain, uint8_t loop_start,
-                                               uint8_t loop_end, const uint8_t* raw) {
-    auto* env = memory::arena_new<Envelope>(mem.resident);
-    if (!env) return nullptr;
-    Envelope& e       = *env;
+SOUNDSINTH_NOINLINE const Envelope* make_xm_envelope(memory::TrackMemory& mem, uint8_t env_flags, uint8_t points, uint8_t sustain, uint8_t loop_start,
+                                                     uint8_t loop_end, const uint8_t* raw) {
+    Envelope e;
     e.point_count     = (points > kEnvelopePoints) ? kEnvelopePoints : points;
     e.enabled         = e.point_count > 0;
     e.sustain_enabled = (env_flags & kEnvSustain) != 0 && sustain < kEnvelopePoints;
@@ -412,7 +410,7 @@ SOUNDSINTH_NOINLINE Envelope* make_xm_envelope(memory::TrackMemory& mem, uint8_t
         e.points[pt] = EnvelopePoint{le16(raw + pt * 4), static_cast<int16_t>(le16(raw + pt * 4 + 2))};
     }
     model::sanitize_tracker_envelope(e);
-    return env;
+    return model::envelope_store(mem.resident, e);
 }
 
 // Автовибрато инструмента XM: одно на все его сэмплы.
@@ -508,7 +506,7 @@ SOUNDSINTH_NOINLINE bool build_xm_keymap(memory::TrackMemory& mem, const uint8_t
     for (uint32_t n = 1; n < model::kNoteMapSize; ++n) {
         if (sample_for_note(n) != sample_for_note(n - 1)) ++range_count;
     }
-    auto* ranges = memory::arena_new<KeymapRange>(mem.resident, range_count);
+    auto* ranges = memory::psram_resident_init<KeymapRange>(mem.psram, range_count);
     if (!ranges) return false;
     uint32_t out_idx = 0;
     for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
@@ -735,8 +733,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     Instrument* instruments = nullptr;
     if (instrument_count > 0) {
-        instruments = memory::arena_new<Instrument>(mem.resident, instrument_count);
-        if (!instruments) return fail("resident memory overflowed (instruments)");
+        instruments = memory::psram_resident_init<Instrument>(mem.psram, instrument_count);
+        if (!instruments) return fail("PSRAM track data overflowed (instruments)");
         out.instruments = instruments;
     }
 
@@ -770,20 +768,13 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     }
     const uint32_t instruments_pos = pos;
 
-    // Паттерны упакованы: зона сэмплов сдвигается вплотную к ним. Паттерн
-    // после этого вызова лёг бы поверх сэмплов.
-    memory::psram_freeze_track_data(mem.psram);
-
     // --- Инструменты и сэмплы (после всех паттернов), один проход ---
-    // Общего числа сэмплов в файле нет: заголовки сэмплов собираются в
-    // буфер сценариев (паттерны упакованы, до первого PCM он свободен),
-    // дескрипторы - после цикла. PCM пропускается вперёд по длинам из
-    // заголовков, назад загрузчик не ходит.
-    uint8_t* hdr_buf = memory::scratch_take(mem.scratch, memory::Scratch::XmSampleHdrs, memory::kPatternPackBufferBytes);
-    if (!hdr_buf) return fail("resident memory overflowed (sample headers)");
-    auto* all_raw                     = reinterpret_cast<RawSampleHdr*>(hdr_buf);
+    // Общего числа сэмплов в файле нет: заголовки сэмплов собираются во
+    // временном PSRAM, дескрипторы - после цикла, в данных трека. PCM
+    // пропускается вперёд по длинам из заголовков, назад загрузчик не ходит.
     constexpr uint32_t kMaxRawSamples = memory::kPatternPackBufferBytes / sizeof(RawSampleHdr);
-    static_assert(alignof(RawSampleHdr) <= 8, "the scratch buffer is aligned to 8");
+    auto* all_raw                     = memory::psram_temp_new<RawSampleHdr>(mem.psram, kMaxRawSamples);
+    if (!all_raw) return fail("PSRAM track data overflowed (sample headers)");
     uint32_t total_samples = 0;
     uint32_t inst_start    = instruments_pos;
     for (uint32_t i = 0; i < instrument_count; ++i) {
@@ -839,7 +830,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         }
         if (!r.ok()) return fail("file truncated inside the sample headers");
 
-        if (!build_xm_keymap(mem, local_sample_map, num_samples, global_sample_base, ins)) return fail("resident memory overflowed (keymap)");
+        if (!build_xm_keymap(mem, local_sample_map, num_samples, global_sample_base, ins)) return fail("PSRAM track data overflowed (keymap)");
 
         total_samples += num_samples;
         inst_start     = pcm_pos;
@@ -865,16 +856,17 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     out.sample_count          = static_cast<uint16_t>(total_samples);
     SampleDescriptor* samples = nullptr;
     if (total_samples > 0) {
-        samples = memory::arena_new<SampleDescriptor>(mem.resident, total_samples);
-        if (!samples) return fail("resident memory overflowed (samples)");
+        samples = memory::psram_resident_init<SampleDescriptor>(mem.psram, total_samples);
+        if (!samples) return fail("PSRAM track data overflowed (samples)");
         out.samples = samples;
     }
     for (uint32_t i = 0; i < total_samples; ++i) {
         fill_sample_descriptor(all_raw[i], ft2_finetune_precision, samples[i]);
     }
-    // Сырые заголовки переписаны в дескрипторы: место возвращается арене
-    // до первого PCM, дальше тот же буфер берёт перепаковка.
-    memory::scratch_leave(mem.scratch, memory::Scratch::XmSampleHdrs);
+    // Данные трека уложены: сырые заголовки (временное) уходят, зона сэмплов
+    // сдвигается вплотную к данным. Данные трека после этого лягут поверх
+    // сэмплов.
+    memory::psram_freeze_track_data(mem.psram);
 
     // PCM - после всех заголовков: кодек по точной сумме страниц и разворот
     // ping-pong петель решаются по всем сэмплам сразу.

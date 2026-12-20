@@ -32,7 +32,7 @@ SECTIONS
        раньше. ARENA_POOL_BYTES - kResidentMetadataBytes, HOT_WINDOW_BYTES -
        kHotWindowBytes из track_memory.h;
        расхождение с константами ядра ловит resident_storage_acquire. */
-    ARENA_POOL_BYTES = 0x18000;
+    ARENA_POOL_BYTES = 0x10000;
     HOT_WINDOW_BYTES = 0x4000;
     .arena_pool (NOLOAD) : {
         . = ALIGN(16);

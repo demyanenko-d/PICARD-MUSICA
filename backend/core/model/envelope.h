@@ -3,7 +3,12 @@
 
 // Огибающая инструмента: точки, петля и удержание.
 
+#include <cstddef>
 #include <cstdint>
+
+namespace soundsinth::memory {
+struct Arena;
+}
 
 namespace soundsinth::model {
 
@@ -43,6 +48,16 @@ struct Envelope {
 // сборка для ПК обязана давать те же числа, иначе её замеры арены врут.
 static_assert(sizeof(EnvelopePoint) == 4, "EnvelopePoint: tick and value, two bytes each");
 static_assert(sizeof(void*) != 4 || sizeof(Envelope) == 106, "Envelope: 106 bytes with a 32-bit pointer");
+
+// В арене огибающая занимает заголовок и point_count точек, а не все
+// kMaxEnvelopePoints: у банков .mid в среднем 3 точки. Такую огибающую
+// только читают по указателю - движок за point_count не выходит; копия по
+// значению прочитала бы чужую память.
+inline constexpr size_t envelope_stored_bytes(uint8_t point_count) {
+    return offsetof(Envelope, points) + point_count * sizeof(EnvelopePoint);
+}
+// Собранную огибающую - в арену. nullptr - арена исчерпана.
+const Envelope* envelope_store(memory::Arena& arena, const Envelope& env);
 
 // Огибающая трекера (XM, IT) после разбора точек - к виду OpenMPT:
 // потерянный старший байт тика (так сохранял XI MPT 1.07) берётся у

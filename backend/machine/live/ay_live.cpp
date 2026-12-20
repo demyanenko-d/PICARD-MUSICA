@@ -290,6 +290,8 @@ bool take_units(uint32_t count, soundsinth::memory::Arena& arena) {
     return true;
 }
 
+static_assert(kChips * (sizeof(Unit) + sizeof(FmUnit)) <= kKeepAyBytes, "AY and FM units fit their share of the track arena");
+
 // FM-части обоих чипов в начале арены, один раз. false - памяти нет.
 bool take_fm(soundsinth::memory::Arena& arena) {
     if (s_fm_store != nullptr) return true;

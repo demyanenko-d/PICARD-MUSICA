@@ -247,11 +247,11 @@ const char* build_instrument(Song& out, memory::TrackMemory& mem, const bank::Ba
             if (bk.env_volume == bank_index && built.volume_envelope) return built.volume_envelope;
             if (k < i && bk.env_filter == bank_index && built.filter_envelope) return built.filter_envelope;
         }
-        Envelope* env = memory::arena_new<Envelope>(mem.resident);
-        if (!env) return nullptr;
-        ++env_copies;
-        envelope_from_bank(bank.envelopes[bank_index], ticks_per_second_rounded, *env);
-        return env;
+        Envelope env;
+        envelope_from_bank(bank.envelopes[bank_index], ticks_per_second_rounded, env);
+        const Envelope* stored = model::envelope_store(mem.resident, env);
+        if (stored) ++env_copies;
+        return stored;
     };
     if (bi.env_volume != bank::kNoIndex) {
         ins.volume_envelope = copy_envelope(bi.env_volume);
@@ -262,8 +262,8 @@ const char* build_instrument(Song& out, memory::TrackMemory& mem, const bank::Ba
         if (!ins.filter_envelope) return "resident memory overflowed (envelopes)";
     }
 
-    KeymapRange* km = memory::arena_new<KeymapRange>(mem.resident, bi.keymap_count);
-    if (!km) return "resident memory overflowed (keymap)";
+    KeymapRange* km = memory::psram_resident_init<KeymapRange>(mem.psram, bi.keymap_count);
+    if (!km) return "PSRAM track data overflowed (keymap)";
     attach_keymap(bank, bi, bank_to_song_sample, km, ins);
     return nullptr;
 }
@@ -300,9 +300,9 @@ const char* build_instruments(Song& out, memory::TrackMemory& mem, const bank::B
     out.channel_count    = kMaxChannels;
     out.instrument_count = used_instrument_count;
     out.sample_count     = used_sample_count;
-    out.instruments      = memory::arena_new<Instrument>(mem.resident, used_instrument_count);
-    out.samples          = memory::arena_new<SampleDescriptor>(mem.resident, used_sample_count);
-    if (!out.instruments || !out.samples) return "resident memory overflowed (instruments/samples)";
+    out.instruments      = memory::psram_resident_init<Instrument>(mem.psram, used_instrument_count);
+    out.samples          = memory::psram_resident_init<SampleDescriptor>(mem.psram, used_sample_count);
+    if (!out.instruments || !out.samples) return "PSRAM track data overflowed (instruments/samples)";
 
     for (uint32_t bs = 0; bs < bank.header->sample_count; ++bs) {
         const uint16_t si = bank_to_song_sample[bs];

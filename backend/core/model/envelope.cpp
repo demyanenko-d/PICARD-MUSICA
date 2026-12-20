@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "core/model/envelope.h"
 
+#include <cstring>
+
 #include "util/saturate.h"
+
+#include "core/memory/arena.h"
 
 namespace soundsinth::model {
 
@@ -27,6 +31,14 @@ void sanitize_tracker_envelope(Envelope& env) {
     if (env.loop_start > env.loop_end) env.loop_start = env.loop_end;
     if (env.sustain_end > last) env.sustain_end = last;
     if (env.sustain_point > env.sustain_end) env.sustain_point = env.sustain_end;
+}
+
+const Envelope* envelope_store(memory::Arena& arena, const Envelope& env) {
+    const size_t bytes = envelope_stored_bytes(env.point_count);
+    void* p            = memory::arena_alloc(arena, bytes, alignof(Envelope));
+    if (p == nullptr) return nullptr;
+    std::memcpy(p, &env, bytes);
+    return static_cast<const Envelope*>(p);
 }
 
 } // namespace soundsinth::model

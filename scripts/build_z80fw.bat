@@ -25,7 +25,13 @@ for %%F in (sd fat page file dir scr kbd irq font) do (
 )
 
 echo [2/4] Assembling tests...
-for %%F in (common test_sd test_fat test_dir test_dirtab test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
+REM test_dirbig and test_img run Ugly Player code: its sort, its image
+REM catalog and the glue it calls through.
+for %%F in (dirsort img fw_glue) do (
+    sdasz80 -plosgff obj\%%F.rel ..\trdos\%%F.s
+    if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
+)
+for %%F in (common test_sd test_fat test_dir test_dirtab test_dirbig test_img test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
     sdasz80 -plosgff obj\%%F.rel tests\%%F.s
     if errorlevel 1 ( echo FAIL tests\%%F.s && exit /b 1 )
 )
@@ -61,11 +67,17 @@ for %%P in (test_fat test_dir test_dirtab test_ext test_file test_load test_spee
     if errorlevel 1 ( echo FAIL link %%P && exit /b 1 )
 )
 
+%LINK% obj\test_dirbig.rel obj\dirsort.rel %LIB% -o obj\test_dirbig.ihx
+if errorlevel 1 ( echo FAIL link test_dirbig && exit /b 1 )
+
+%LINK% obj\test_img.rel obj\img.rel obj\fw_glue.rel %LIB% -o obj\test_img.ihx
+if errorlevel 1 ( echo FAIL link test_img && exit /b 1 )
+
 %LINK% %FONTLOC% obj\test_ui.rel %UILIB% -o obj\test_ui.ihx
 if errorlevel 1 ( echo FAIL link test_ui && exit /b 1 )
 
 echo [4/4] Flattening and checking the memory map...
-for %%P in (test_sd test_fat test_dir test_dirtab test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
+for %%P in (test_sd test_fat test_dir test_dirtab test_dirbig test_img test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
     call :flatten %%P
     if errorlevel 1 exit /b 1
     call :checkmap %%P

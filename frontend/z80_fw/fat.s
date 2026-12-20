@@ -25,10 +25,13 @@
         .globl  _fat_dir_open
         .globl  _fat_dir_open_root
         .globl  _fat_dir_next
+        .globl  _fat_dir_tell
+        .globl  _fat_dir_seek
         .globl  _fat_ent_name
         .globl  _fat_ent_attr
         .globl  _fat_ent_clus
         .globl  _fat_ent_size
+        .globl  _fat_ent_end
 
         .globl  _fat_lower
         .globl  _fat_build_extents
@@ -102,7 +105,7 @@ fat_part_left:   .ds  1
 ;; -- Состояние обхода каталога --
 fat_dir_clus:    .ds  4         ; кластер, чей сектор лежит в буфере
 fat_dir_sec:     .ds  1         ; номер сектора внутри кластера
-fat_dir_ptr:     .ds  2         ; текущая запись в _fat_sec_buf
+fat_dir_ptr:     .ds  2         ; следующая запись в _fat_sec_buf
 fat_dir_left:    .ds  1         ; сколько записей осталось в секторе
 fat_io_err:      .ds  1         ; 1 - оборвались из-за карты, а не по концу
 
@@ -123,9 +126,11 @@ _fat_ent_name::  .ds  261
         .error  1       ; поля записи разошлись с FAT_ENT_HDR (fw_ports.inc)
         .endif
 
+_fat_ent_end::   .ds  2         ; где ноль в конце имени
 fat_lfn_sum:     .ds  1         ; контрольная сумма из записей имени
 fat_lfn_seq:     .ds  1         ; какую по счёту запись ждём (считаем вниз)
 fat_lfn_ok:      .ds  1         ; имя пока собирается без ошибок
+fat_lfn_dst:     .ds  2         ; куда легли знаки прошлой части имени
 
 ;; -- Построение отрезков --
 fat_ext_ptr:     .ds  2         ; куда писать следующий отрезок
@@ -633,52 +638,133 @@ fda_next_clus:
         ld      (fat_dir_sec), a
         jp      fat_dir_read_sec
 
+;; -- Место обхода каталога --
+;;
+;; 8 байт: кластер сектора в буфере (4), сектор в кластере, сколько записей
+;; в нём осталось, подпись сектора (2). Снимается между записями: имя
+;; собирается заново с каждой _fat_dir_next. Сумма ловит каталог, который
+;; изменили, пока его место хранилось.
+
+;; Снять место обхода в DE (8 байт). Портит A, BC, DE, HL.
+_fat_dir_tell::
+        ld      hl, #fat_dir_clus
+        ld      bc, #5
+        ldir
+        ld      a, (fat_dir_left)
+        ld      (de), a
+        inc     de
+        push    de
+        call    fat_sec_sum
+        pop     de
+        ex      de, hl
+        ld      (hl), e
+        inc     hl
+        ld      (hl), d
+        ret
+
+;; Встать на место обхода из HL (8 байт): сектор читается заново.
+;; Выход: CY=0. CY=1 - A = 1 карта не ответила, 2 сектор уже не тот.
+;; Портит всё, кроме IX; _fat_clus, _fat_lba.
+_fat_dir_seek::
+        ld      de, #fat_dir_clus
+        ld      bc, #5
+        ldir
+        ld      a, (hl)
+        inc     hl
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        push    de              ; сумма
+        push    af              ; записей осталось
+        push    ix
+        call    fat_dir_read_sec
+        pop     ix
+        pop     bc
+        pop     de
+        ld      a, #1
+        ret     c
+        ld      a, b
+        ld      (fat_dir_left), a
+        ;; fat_dir_ptr = буфер + (записей в секторе - осталось) * 32
+        ld      a, #512 / DE_LEN
+        sub     b
+        ld      l, a
+        ld      h, #0
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl
+        push    de
+        ld      de, #_fat_sec_buf
+        add     hl, de
+        ld      (fat_dir_ptr), hl
+        call    fat_sec_sum
+        pop     de
+        or      a
+        sbc     hl, de
+        ld      a, #2
+        scf
+        ret     nz
+        xor     a
+        ret
+
+;; HL = подпись _fat_sec_buf: по байту на половину сектора, сложение с
+;; поворотом - перестановка байт её меняет. Портит A, BC, DE.
+fat_sec_sum:
+        ld      hl, #_fat_sec_buf
+        call    fss_half
+        ld      e, a
+        call    fss_half
+        ld      d, a
+        ex      de, hl
+        ret
+fss_half:
+        xor     a
+        ld      b, a            ; 256 байт
+fss_loop:
+        add     a, (hl)
+        rlca
+        inc     hl
+        djnz    fss_loop
+        ret
+
 ;; -- Следующая запись каталога --
 ;;
-;; Выход: A=1 - запись разобрана в _fat_ent_*;
+;; Выход: A=1 - запись разобрана в _fat_ent_*, _fat_ent_end стоит на нуле
+;;        в конце имени;
 ;;        A=0 - каталог кончился;
 ;;        CY=1 - карта не ответила.
 ;; Портит _fat_clus, _fat_lba.
 ;;
 ;; Записи "." и ".." возвращаются как есть: решать, показывать их или нет,
 ;; должен навигатор, а не библиотека.
+;;
+;; Запись в _fat_sec_buf на время разбора держит IX; в fat_dir_ptr она
+;; кладётся на выходе и перед сменой сектора.
 _fat_dir_next::
+        push    ix
         xor     a
         ld      (fat_io_err), a
         ld      (fat_lfn_ok), a
+        ld      ix, (fat_dir_ptr)
 
 fdn_entry:
-        ld      a, (fat_dir_left)
-        or      a
-        jr      nz, fdn_have
-        call    fat_dir_advance
-        jr      nc, fdn_entry
-        ld      a, (fat_io_err)
-        or      a
-        jr      nz, fdn_io_err
-        jr      fdn_end
-
-fdn_have:
-        dec     a
-        ld      (fat_dir_left), a
-        ld      hl, (fat_dir_ptr)
-
+        ld      hl, #fat_dir_left
         ld      a, (hl)
+        or      a
+        jr      z, fdn_sector
+        dec     (hl)
+
+        ld      a, (ix + 0)
         or      a
         jr      z, fdn_end      ; нулевой первый байт - дальше каталог пуст
         cp      #DE_DELETED
         jr      z, fdn_skip     ; стёртая запись
-
-        push    hl
-        ld      bc, #DE_ATTR
-        add     hl, bc
-        ld      a, (hl)
-        pop     hl
+        ld      c, a
+        ld      a, (ix + DE_ATTR)
         cp      #ATTR_LFN
-        jr      nz, fdn_not_lfn
-        call    fat_lfn_part
-        jr      fdn_next
-fdn_not_lfn:
+        jr      z, fdn_lfn
         and     #ATTR_VOLUME
         jp      z, fdn_short
 
@@ -688,35 +774,40 @@ fdn_skip:
         xor     a
         ld      (fat_lfn_ok), a
 fdn_next:
-        call    fdn_step
+        ld      bc, #DE_LEN
+        add     ix, bc
         jr      fdn_entry
 
-fdn_end:
-        xor     a
-        ret
-
-fdn_io_err:
+fdn_sector:
+        ld      (fat_dir_ptr), ix
+        call    fat_dir_advance
+        ld      ix, (fat_dir_ptr)
+        jr      nc, fdn_entry
+        ld      a, (fat_io_err)
+        or      a
+        jr      z, fdn_end
+        pop     ix
         scf
         ret
 
-;; Сдвинуть указатель на следующую 32-байтную запись.
-fdn_step:
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #DE_LEN
-        add     hl, bc
-        ld      (fat_dir_ptr), hl
+fdn_end:
+        ld      (fat_dir_ptr), ix
+        pop     ix
+        xor     a
         ret
 
 ;; -- Часть длинного имени --
 ;;
 ;; На диске такие записи лежат перед короткой и в обратном порядке: первой
-;; идёт последняя часть имени, помеченная битом 0x40. Номер части сразу
-;; говорит, куда её класть, и имя собирается одним проходом вперёд. Буфер
-;; имени отдельно от буфера сектора, поэтому имя на границе секторов цело.
+;; идёт последняя часть имени, помеченная битом 0x40. Её место даёт номер
+;; части, каждая следующая ложится на 13 знаков ниже, и имя собирается
+;; одним проходом. Буфер имени отдельно от буфера сектора, поэтому имя на
+;; границе секторов цело.
 ;;
-;; Вход: HL = fat_dir_ptr. Что вышло, говорят fat_lfn_ok и fat_lfn_seq.
-fat_lfn_part:
-        ld      a, (hl)
+;; Вход: C - первый байт записи. Что вышло, говорят fat_lfn_ok и
+;; fat_lfn_seq.
+fdn_lfn:
+        ld      a, c
         bit     6, a
         jr      z, fl_cont
 
@@ -731,11 +822,10 @@ fat_lfn_part:
         ;; терминатора у имени нет.
         call    fat_lfn_slot
         ld      (hl), #0
+        ld      (fat_lfn_dst), hl
+        ld      (_fat_ent_end), hl
 
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #LFN_CHKSUM
-        add     hl, bc
-        ld      a, (hl)
+        ld      a, (ix + LFN_CHKSUM)
         ld      (fat_lfn_sum), a
         ld      a, #1
         ld      (fat_lfn_ok), a
@@ -748,38 +838,35 @@ fl_cont:
         ld      b, a
         ld      a, (fat_lfn_ok)
         or      a
-        ret     z               ; имя уже порвано - ждём начала нового
+        jr      z, fdn_next     ; имя уже порвано - ждём начала нового
         ld      a, (fat_lfn_seq)
         cp      b
         jr      nz, fl_bad
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #LFN_CHKSUM
-        add     hl, bc
-        ld      a, (hl)
-        ld      hl, #fat_lfn_sum
-        cp      (hl)
+        ld      a, (fat_lfn_sum)
+        cp      (ix + LFN_CHKSUM)
         jr      nz, fl_bad
 
 fl_chars:
-        ;; Символы кладём по номеру части: (seq-1)*13.
-        ld      a, (fat_lfn_seq)
-        dec     a
-        call    fat_lfn_slot
+        ;; Знаки этой части - на 13 ниже прошлой.
+        ld      hl, (fat_lfn_dst)
+        ld      de, #-13
+        add     hl, de
+        ld      (fat_lfn_dst), hl
         ex      de, hl
-        ld      hl, (fat_dir_ptr)
+        push    ix
+        pop     hl
         call    fat_lfn_chars
         jr      nc, fl_chars_ok
         jr      nz, fl_bad      ; знак не переводится; Z - имя кончилось
 fl_chars_ok:
-        ld      a, (fat_lfn_seq)
-        dec     a
-        ld      (fat_lfn_seq), a
-        ret
+        ld      hl, #fat_lfn_seq
+        dec     (hl)
+        jr      fdn_next
 
 fl_bad:
         xor     a
         ld      (fat_lfn_ok), a
-        ret
+        jp      fdn_next
 
 ;; A = номер части. Выход: HL = _fat_ent_name + A*13.
 fat_lfn_slot:
@@ -798,40 +885,52 @@ fat_lfn_slot:
         add     hl, de
         ret
 
-;; Разложить 13 символов записи: HL -> запись, DE -> куда класть.
-;; Выход - как у fat_lfn_run.
-fat_lfn_chars:
-        push    hl
+;; Знак UTF-16 из (HL) в (DE). ASCII (младший байт 1..0x7F, старший ноль) -
+;; на месте: младший байт кладётся сразу. Всё прочее - в flr_slow.
+        .macro  LFNCH
+        ld      a, (hl)
+        ld      (de), a
         inc     hl
-        ld      b, #5
-        call    fat_lfn_run
-        pop     hl
-        ret     c
-        push    hl
-        ld      bc, #14
-        add     hl, bc
-        ld      b, #6
-        call    fat_lfn_run
-        pop     hl
-        ret     c
-        ld      bc, #28
-        add     hl, bc
-        ld      b, #2
-        jp      fat_lfn_run
+        ld      c, a
+        dec     a
+        or      c               ; разряд 7 - у нуля и у 0x80..0xFF
+        and     #0x80
+        or      (hl)
+        call    nz, flr_slow
+        inc     hl
+        inc     de
+        .endm
 
-;; B символов из (HL) в UTF-16 -> (DE) в CP866.
-;; CY=1 - дальше разбирать нечего: Z=1 - имя кончилось, Z=0 - знак не
-;; переводится.
+;; Разложить 13 символов записи: HL -> запись, DE -> куда класть.
+;; CY=0 - все разложены. CY=1 - дальше разбирать нечего: Z=1 - имя
+;; кончилось, _fat_ent_end стоит на его нуле; Z=0 - знак не переводится.
 ;;
 ;; ASCII как есть, А-я, Ё, ё - в CP866, прочее - отказ и имя 8.3.
-fat_lfn_run:
+fat_lfn_chars:
+        inc     hl              ; знаки 1-5 - с байта 1
+        .rept   5
+        LFNCH
+        .endm
+        inc     hl
+        inc     hl
+        inc     hl              ; знаки 6-11 - с байта 14
+        .rept   6
+        LFNCH
+        .endm
+        inc     hl
+        inc     hl              ; знаки 12-13 - с байта 28
+        LFNCH
+        LFNCH
+        or      a               ; CY=0
+        ret
+
+;; Знак не ASCII: C - младший байт, (HL) - старший, DE - куда класть.
+;; Возврат - только с переведённым знаком в (DE). Иначе - выход сразу из
+;; fat_lfn_chars с её CY=1.
+flr_slow:
         ld      a, (hl)
-        ld      c, a            ; младший байт
-        inc     hl
-        ld      a, (hl)         ; старший
-        inc     hl
         or      a
-        jr      z, flr_ascii
+        jr      z, flr_zero
         cp      #0x04
         jr      nz, flr_bad
         ld      a, c
@@ -845,14 +944,20 @@ fat_lfn_run:
         jr      c, flr_r_ya     ; U+0440..044F -> 0xE0..0xEF
         cp      #0x51
         jr      z, flr_yo_lo    ; U+0451 ё
-        jr      flr_bad
-flr_ascii:
-        ld      a, c
-        or      a
-        jr      z, flr_end      ; 0x0000 - имя кончилось
-        cp      #0x80
-        jr      nc, flr_bad
-        jr      flr_put
+flr_bad:
+        pop     af              ; возврат в цепочку знаков - долой
+        or      #0xFF           ; Z=0
+        scf
+        ret
+flr_zero:
+        ;; Старший байт ноль: годится только 0x0000 - конец имени. Его ноль
+        ;; уже в (DE).
+        or      c
+        jr      nz, flr_bad
+        pop     hl
+        ld      (_fat_ent_end), de
+        scf                     ; Z=1
+        ret
 flr_a_p:
         add     a, #0x70
         jr      flr_put
@@ -866,17 +971,6 @@ flr_yo_lo:
         ld      a, #0xF1
 flr_put:
         ld      (de), a
-        inc     de
-        djnz    fat_lfn_run
-        or      a
-        ret
-flr_end:
-        ld      (de), a         ; A=0 - терминатор, Z=1 от or a
-        scf
-        ret
-flr_bad:
-        or      #0xFF           ; Z=0
-        scf
         ret
 
 ;; -- Короткая запись: она и закрывает имя --
@@ -891,7 +985,8 @@ fdn_short:
         ld      a, (fat_lfn_seq)
         or      a
         jr      nz, fs_short_name
-        ld      hl, (fat_dir_ptr)
+        push    ix
+        pop     hl
         call    fat_short_sum
         ld      hl, #fat_lfn_sum
         cp      (hl)
@@ -901,39 +996,29 @@ fs_short_name:
         call    fat_short_name
 
 fs_fields:
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #DE_ATTR
-        add     hl, bc
-        ld      a, (hl)
+        ld      a, (ix + DE_ATTR)
         ld      (_fat_ent_attr), a
 
         ;; Номер кластера собран из двух половин, лежащих врозь: младшая на
         ;; +26, старшая на +20.
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #DE_CLUS_LO
-        add     hl, bc
-        ld      a, (hl)
-        ld      (_fat_ent_clus+0), a
-        inc     hl
-        ld      a, (hl)
-        ld      (_fat_ent_clus+1), a
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #DE_CLUS_HI
-        add     hl, bc
-        ld      a, (hl)
-        ld      (_fat_ent_clus+2), a
-        inc     hl
-        ld      a, (hl)
-        ld      (_fat_ent_clus+3), a
+        ld      l, (ix + DE_CLUS_LO)
+        ld      h, (ix + DE_CLUS_LO + 1)
+        ld      (_fat_ent_clus), hl
+        ld      l, (ix + DE_CLUS_HI)
+        ld      h, (ix + DE_CLUS_HI + 1)
+        ld      (_fat_ent_clus + 2), hl
 
-        ld      hl, (fat_dir_ptr)
-        ld      bc, #DE_SIZE
-        add     hl, bc
-        ex      de, hl
-        ld      hl, #_fat_ent_size
-        call    m32_copy
+        ld      l, (ix + DE_SIZE)
+        ld      h, (ix + DE_SIZE + 1)
+        ld      (_fat_ent_size), hl
+        ld      l, (ix + DE_SIZE + 2)
+        ld      h, (ix + DE_SIZE + 3)
+        ld      (_fat_ent_size + 2), hl
 
-        call    fdn_step
+        ld      bc, #DE_LEN
+        add     ix, bc
+        ld      (fat_dir_ptr), ix
+        pop     ix
         ld      a, #1
         or      a               ; CY=0
         ret
@@ -951,13 +1036,15 @@ fss_l:
         ret
 
 ;; Имя 8.3 -> строка в _fat_ent_name: хвостовые пробелы долой, точка
-;; только если расширение непустое.
+;; только если расширение непустое. Вход: IX -> запись.
 fat_short_name:
-        ld      hl, (fat_dir_ptr)
+        push    ix
+        pop     hl
         ld      de, #_fat_ent_name
         ld      b, #8
         call    fsn_copy
-        ld      hl, (fat_dir_ptr)
+        push    ix
+        pop     hl
         ld      bc, #8
         add     hl, bc
         ld      a, (hl)
@@ -971,6 +1058,7 @@ fat_short_name:
 fsn_done:
         xor     a
         ld      (de), a
+        ld      (_fat_ent_end), de
         ret
 
 ;; B символов из (HL) в (DE), хвостовые пробелы отбрасываются.

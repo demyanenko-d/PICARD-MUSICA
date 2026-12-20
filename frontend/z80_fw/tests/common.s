@@ -10,13 +10,16 @@
         .globl  _fat_page_check
         .globl  _fat_page_work
         .globl  _fat_page_dir
+        .globl  _fat_page_data
+        .globl  _fat_tab_reset
         .globl  _fat_port_shadow
 
         .area   _CODE
 
 ;; Тень 0x7FFD, страницы, карта, том и корневой каталог.
 ;;
-;; Вход: A - рабочая страница, B - страница каталога.
+;; Вход: A - рабочая страница, B - страница указателей каталога; записи
+;; каталога - в страницах 3 и 6.
 ;; Выход: CY=0. CY=1 - A = код ошибки: 3 страницы, 1 карта, 2 том,
 ;; 4 корень.
 tc_open_root::
@@ -29,6 +32,11 @@ tc_open_root::
         ld      (_fat_page_work), a
         ld      a, b
         ld      (_fat_page_dir), a
+        ld      a, #3
+        ld      (_fat_page_data), a
+        ld      a, #6
+        ld      (_fat_page_data + 1), a
+        call    _fat_tab_reset
         call    _fat_page_check
         ld      a, #3
         ret     c

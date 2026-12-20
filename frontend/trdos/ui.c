@@ -24,6 +24,7 @@
 #define ui_scrollbar ui_scrollbar_b
 #define ui_plate_counts ui_plate_counts_b
 #define ui_plate_pos ui_plate_pos_b
+#define ui_plate_read ui_plate_read_b
 #define plat_track_meta plat_track_meta_b
 
 #include <stddef.h>
@@ -337,19 +338,29 @@ void ui_plate_counts(u16 dirs, u16 files)
     plate_put_left();
 }
 
+/* k знаков n - в правую половину, вправо: пробелы впереди. */
+static void plate_right(const u8 *n, u8 k)
+{
+    memset(plate_want + PLATE_L_CHARS, F35_SPACE, (u8)(PLATE_R_CHARS - k));
+    memcpy(plate_want + PLATE_L_CHARS + PLATE_R_CHARS - k, n, k);
+    plate_put_right();
+}
+
 void ui_plate_pos(u16 pos, u16 total)
 {
-    u8 n[PLATE_R_CHARS], *d = n, k;
+    u8 n[PLATE_R_CHARS], *d = n;
     if (pos) {
         d = plate_dec(pos, d);
         *d++ = F35_SLASH;
         d = plate_dec(total, d);
     }
-    /* Вправо: пробелы впереди. */
-    k = (u8)(d - n);
-    memset(plate_want + PLATE_L_CHARS, F35_SPACE, (u8)(PLATE_R_CHARS - k));
-    memcpy(plate_want + PLATE_L_CHARS + PLATE_R_CHARS - k, n, k);
-    plate_put_right();
+    plate_right(n, (u8)(d - n));
+}
+
+void ui_plate_read(u16 count)
+{
+    u8 n[5];
+    plate_right(n, (u8)(plate_dec(count, n) - n));
 }
 
 /* мм:сс/мм:сс; неизвестная длительность - 00:00. Рисуются только
@@ -396,20 +407,35 @@ static void draw_bar(u8 solid, u8 dotted)
     }
 }
 
-/* a * BAR_W / b; a не больше b, при b = 0 ноль. Сложением: остаток копится
-   до b, сумма меньше 2b - точно до b < 0x8000, дальше оба делятся на 2. */
+/* a * span / b по битам span (span < 128): семь шагов удвоения с
+   вычитанием. a не больше b, b меньше 0x8000 - остаток меньше b и его
+   удвоение влезает в 16 бит. Остаток - в s_frac_rem. */
+static u16 s_frac_rem;
+
+static u8 frac7(u16 a, u16 b, u8 span)
+{
+    u8 bit, q = 0;
+    u16 rem = 0;
+    for (bit = 0x40; bit; bit >>= 1) {
+        q <<= 1;
+        rem <<= 1;
+        if (rem >= b) { rem -= b; ++q; }
+        if (span & bit) {
+            rem += a;
+            if (rem >= b) { rem -= b; ++q; }
+        }
+    }
+    s_frac_rem = rem;
+    return q;
+}
+
+/* a * BAR_W / b; a не больше b, при b = 0 ноль; от 0x8000 оба делятся на 2. */
 static u8 bar_frac(u16 a, u16 b)
 {
-    u16 acc = 0;
-    u8 q = 0, i;
     if (!b) return 0;
     if (a > b) a = b;
     while (b & 0x8000u) { a >>= 1; b >>= 1; }
-    for (i = 0; i < BAR_W; ++i) {
-        acc += a;
-        if (acc >= b) { acc -= b; ++q; }
-    }
-    return q;
+    return frac7(a, b, BAR_W);
 }
 
 static void btn(u8 col, u8 attr)
@@ -1119,17 +1145,8 @@ static void sb_fill(u8 from, u8 to, u8 bits)
    s_sb_rem: от него идут шаги на строку. */
 static u8 sb_pos_of(u16 top)
 {
-    u8 b, pos = 0;
-    s_sb_rem = 0;
-    for (b = 0x40; b; b >>= 1) {
-        pos <<= 1;
-        s_sb_rem <<= 1;
-        if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++pos; }
-        if (s_sb_span & b) {
-            s_sb_rem += top;
-            if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++pos; }
-        }
-    }
+    const u8 pos = frac7(top, s_sb_range, s_sb_span);
+    s_sb_rem = s_frac_rem;
     return pos;
 }
 

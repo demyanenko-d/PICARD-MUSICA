@@ -13,6 +13,7 @@
         .module dots
         .globl  _bus_spectrum
         .globl  _bus_level
+        .globl  _ui_load_frames
 
 DOTS_PAD  .equ  0xBB00          ; ноль перед буфером: "прошлый байт" строки 0
 DOTS_BUF  .equ  0xBB01          ; 70 байт, высокая память
@@ -345,11 +346,30 @@ HI_CLR_N  .equ  0xBB00 - HI_CLR
 ;; не шлёт. Прерывания запрещены, bus_client между полосами не пишет.
 ;; HL - на полосу, массивы различаются битами L; BC - на максимум; E -
 ;; высота, D - пик. Строки - снизу вверх, адрес нижней из spec_rows.
+;;
+;; Пока идёт чтение файла (_ui_load_frames не ноль, его взводит главный
+;; цикл после каждого окна), полосы рисуются через кадр: шаг спада высоты и
+;; удержания пика - 2, пик падает на каждом рисуемом кадре. Спектр тогда
+;; отнимает у чтения вдвое меньше; скорость спада на экране та же.
 _spec_tick::
         ld      hl, #ST_ODD
         ld      a, (hl)
         xor     #1
         ld      (hl), a
+        ld      c, a
+        ld      hl, #_ui_load_frames
+        ld      a, (hl)
+        or      a
+        ld      a, #1
+        jr      z, st_rate
+        dec     (hl)
+        ld      a, c
+        or      a
+        ret     z               ; кадр пропускается целиком
+        ld      a, #2
+st_rate:
+        ld      (st_step_imm), a
+        ld      (st_hold_imm), a
         ; Тишина: максимумы и пики нулевые - полос на экране нет и не будет
         ; (пик не ниже высоты). Так на загрузке трека: 16 полос впустую - около
         ; 2500 тактов. Удержание пика не трогается: в тишине оно и так 25.
@@ -377,11 +397,12 @@ st_band:
         ld      d, #SCALE23 >> 8
         ld      a, (de)
         ld      e, a
-        ; высота: прошлая минус пиксель, но не ниже v
+        ; высота: прошлая минус шаг, не ниже нуля и не ниже v
         ld      a, (hl)
-        or      a
-        jr      z, st_h0
-        dec     a
+st_step_imm = . + 1
+        sub     #1              ; шаг вписан выше
+        jr      nc, st_h0
+        xor     a
 st_h0:
         cp      e
         jr      nc, st_h1
@@ -405,7 +426,12 @@ st_below:
         ld      a, (hl)
         or      a
         jr      z, st_fall
-        dec     (hl)
+st_hold_imm = . + 1
+        sub     #1              ; шаг вписан выше
+        jr      nc, st_hold
+        xor     a
+st_hold:
+        ld      (hl), a
         jr      st_peak
 st_fall:
         ld      a, (ST_ODD)
@@ -721,6 +747,7 @@ vs_same:
 
         .area   _DATA
 draw_src: .ds   1               ; строка буфера для строки экрана
+_ui_load_frames:: .ds 1         ; кадров до конца "идёт чтение": спектр через кадр
 
         .area   _UIBANK
 

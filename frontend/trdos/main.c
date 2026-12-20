@@ -13,6 +13,7 @@
  * обслуживает две очереди событий: нажатия и запросы платы.
  */
 
+#include <string.h>
 #include "fw.h"
 #include "ui.h"
 #include "../common/bus_client.h"
@@ -191,6 +192,7 @@ static void plat_send_data(u32 offset, u16 len)
         left -= n;
         n = (u16)sizeof(s_chunk);
     }
+    ui_load_frames = UI_LOAD_FRAMES;
     bus_sent_external(len);
     bus_done();
 }
@@ -210,6 +212,7 @@ static void plat_send_data_fast(u32 offset)
 
     err = fw_read_sectors_to_bus((u16)(BUS_WINDOW_BYTES / 512u));
     if (err) { bus_nak(); return; }
+    ui_load_frames = UI_LOAD_FRAMES;
 
     bus_sent_external((u16)BUS_WINDOW_BYTES);
     bus_done();
@@ -252,10 +255,32 @@ void dir_sort_tick(void)
     fw_dir_page(fat_page_dir);
 }
 
-/* Вызов из цикла чтения каталога. */
+/* Чтение каталога: с какого кадра идёт и показан ли счёт записей. */
+#define LOAD_SHOW_AFTER 10      /* кадров: короткое чтение плашку не трогает */
+static u8 s_load_t0;
+static bool_t s_load_slow;
+
+static void load_begin(void)
+{
+    s_load_t0 = (u8)fw_ticks;
+    s_load_slow = FALSE;
+}
+
+/* Вызов из цикла чтения каталога. Читается дольше LOAD_SHOW_AFTER кадров -
+   в плашке бежит число записей, раз в четыре кадра. */
 static void dir_load_tick(void)
 {
+    static u8 shown;
+    const u8 now = (u8)fw_ticks;
     bus_service(CARD_BUSY);
+    if (!s_load_slow) {
+        if ((u8)(now - s_load_t0) < LOAD_SHOW_AFTER) return;
+        s_load_slow = TRUE;
+        ui_plate_counts(0, 0);
+    }
+    if ((now & 3) || now == shown) return;
+    shown = now;
+    ui_plate_read(fat_dir_count);
 }
 
 /* -- Список -- */
@@ -357,19 +382,22 @@ static void page_move(bool_t down)
 /* -- Сортировка списка --
  *
  * Каталоги вперёд, дальше по имени без учёта регистра.
- * Переставляется только таблица указателей: записи лежат в своей
- * странице, указатель два байта против десятков у записи. Сортируется один
- * раз при загрузке каталога, не при перерисовке.
+ * Переставляются только указатели в странице каталога (8 байт с ключом из
+ * знаков имени): записи лежат в страницах данных. Сортируется один раз
+ * при загрузке каталога, не при перерисовке. Ключи после сортировки -
+ * черновик: повторная (каталог дочитан) сначала строит их заново.
  */
 
 void dir_sort_ptrs(u16 n);
+void dir_sort_rekey(u16 n);
 
-static void dir_sort(void)
+static void dir_sort(bool_t again)
 {
     const u8 saved = (u8)(fat_port_shadow & P7FFD_PAGE_MASK);
     if (fat_dir_count < 2) return;
     fw_dir_page(fat_page_dir);
-    dir_sort_ptrs(fat_dir_count);
+    if (again) dir_sort_rekey(fat_dir_count);
+    else dir_sort_ptrs(fat_dir_count);
     fw_dir_page(saved);
 }
 
@@ -397,17 +425,201 @@ static void plate_counts(void)
     ui_plate_counts(dirs, s_count - lo);
 }
 
+/* -- Кэш каталогов: показанный и его родитель --
+ *
+ * Две области списка (z80_fw/dir.s) растут навстречу: показанный каталог в
+ * одной, его родитель в другой. Подкаталог ложится на место деда; не
+ * хватило места - забирает хвост родителя, последние прочитанные записи,
+ * по отметкам обхода. Вверх - родитель из памяти: сверяются суммы секторов
+ * в начале и в конце каталога (или на месте обрыва), вытесненное
+ * дочитывается с отметки. Не сошлось - каталог читается заново.
+ */
+typedef struct {
+    u32 clus;                   /* каталог (корень - 0) или файл образа */
+    u16 count, doff;
+    u8 dev, valid, img, trunc, full, ncp;
+    u16 cur, top;               /* курсор и верх окна при уходе в подкаталог */
+    u8 resume[FW_POS_SIZE];     /* место обрыва */
+    u8 endp[FW_POS_SIZE];       /* конец каталога */
+    u8 cp[FW_CP_MAX * FW_CP_SIZE];
+} region_t;
+static region_t s_rg[2];
+static u8 s_rg_cur;             /* область показанного каталога */
+static u32 s_play_clus;         /* кластер играющего: найти его после дочитывания */
+/* Вернулись наверх: курсор - на запись с кластером s_seek_clus, ещё до
+   отрисовки списка. */
+static bool_t s_seek;
+static u32 s_seek_clus;
+
+/* Состояние области из библиотеки - в s_rg. */
+static void rg_save(void)
+{
+    region_t *r = &s_rg[s_rg_cur];
+    r->count = fat_dir_count;
+    r->doff = fat_tab_doff;
+    r->full = fat_dir_full;
+    r->ncp = fat_cp_n;
+}
+
+/* Край чужой области - библиотеке. */
+static void rg_limits(void)
+{
+    const region_t *o = &s_rg[s_rg_cur ^ 1];
+    fat_tab_lim = o->doff;
+    fat_tab_slots = FW_TAB_MAX - o->count;
+}
+
+/* Область k - текущая. */
+static void rg_use(u8 k)
+{
+    region_t *r = &s_rg[k];
+    s_rg_cur = k;
+    fat_tab_dir = k;
+    fat_dir_count = r->count;
+    fat_tab_doff = r->doff;
+    fat_dir_full = r->full;
+    fat_cp_n = r->ncp;
+    fat_cp_tab = r->cp;
+    rg_limits();
+}
+
+static void rg_clear(u8 k)
+{
+    region_t *r = &s_rg[k];
+    r->valid = FALSE;
+    r->count = 0;
+    r->doff = k ? FW_TAB_DATA_END : 0;
+    r->trunc = r->full = r->ncp = 0;
+}
+
+/* Обе области пусты, текущая - 0: другое устройство или корень заново. */
+static void rg_reset(void)
+{
+    rg_clear(0);
+    rg_clear(1);
+    rg_use(0);
+}
+
+/* Указатели области k, чьи записи за pos (вверх - выше, вниз - ниже), -
+   прочь; порядок остальных тот же. */
+static void rg_cut(u8 k, u16 pos)
+{
+    const u8 saved = (u8)(fat_port_shadow & P7FFD_PAGE_MASK);
+    const int step = k ? -8 : 8;
+    u8 *p = (u8 *)(k ? 0xFFF0u : 0xC000u);
+    u8 *w = p;
+    u16 n = s_rg[k].count, v;
+    fw_dir_page(fat_page_dir);
+    while (n--) {
+        v = p[0] | (u16)p[1] << 8;
+        if (k ? v >= pos : v < pos) {
+            if (w != p) memcpy(w, p, 8);
+            w += step;
+        }
+        p += step;
+    }
+    fw_dir_page(saved);
+}
+
+/* fat_dir_room: отдать подкаталогу хвост родителя - записи с последней
+   отметки, за которой они есть. 1 - отдано. */
+static u8 rg_room(void)
+{
+    const u8 k = s_rg_cur ^ 1;
+    region_t *o = &s_rg[k];
+    const u8 *cp;
+    u16 pos;
+    while (o->ncp && (u16)(o->ncp - 1u) * FW_CP_STEP >= o->count) --o->ncp;
+    if (!o->ncp) return 0;
+    --o->ncp;
+    cp = o->cp + o->ncp * FW_CP_SIZE;
+    pos = cp[0] | (u16)cp[1] << 8;
+    rg_cut(k, pos);
+    o->count = (u16)o->ncp * FW_CP_STEP;
+    o->doff = pos;
+    o->trunc = TRUE;
+    o->full = FALSE;
+    memcpy(o->resume, cp + 2, FW_POS_SIZE);
+    rg_limits();
+    return 1;
+}
+
+static void play_forget(void);
+
+/* Номер записи области с кластером clus или FW_NOT_FOUND. */
+static u16 find_clus(u32 clus)
+{
+    fat_ent_clus = clus;
+    fw_find_chr = 0;
+    return fw_dir_find(0, fat_dir_count);
+}
+
+/* Играющее - в показанном каталоге, а список дочитан и пересортирован:
+   номер записи - заново по кластеру. Не нашлось - забыть. */
+static void play_refind(void)
+{
+    u16 k;
+    if (!(s_play_marked && s_play_dev == s_dev && s_play_dir == cur_dir_clus())) return;
+    s_hist_n = 0;
+    k = find_clus(s_play_clus);
+    if (k == FW_NOT_FOUND) play_forget();
+    else s_play_idx = (u16)(k + (s_depth == 0));
+}
+
+static void list_shown(void);
+
+/* Курсор и окно - на запись с кластером s_seek_clus. Сначала там, где она
+   стояла при уходе (область помнит); список с тех пор другой - поиском, и
+   окно тогда по курсору. */
+static void cursor_seek(void)
+{
+    const region_t *r = &s_rg[s_rg_cur];
+    u16 k = r->cur, top = r->top;
+    bool_t same = (bool_t)(k < s_count);
+    s_seek = FALSE;
+    if (same) {
+        ent_get(k);
+        same = (bool_t)(fat_ent_clus == s_seek_clus);
+    }
+    if (!same) {
+        k = find_clus(s_seek_clus);
+        if (k == FW_NOT_FOUND) return;
+        k += s_fake_updir;
+    }
+    if (!same || top < s_first_shown || top > k || k >= top + UI_LIST_ROWS)
+        top = k >= s_first_shown + UI_LIST_ROWS ? k - UI_LIST_ROWS + 1u : s_first_shown;
+    s_cursor = k;
+    s_top = top;
+}
+
 static void list_reload(void)
 {
-    s_lfsr_taps = 0;            /* круг шафла - по новому каталогу */
+    region_t *r = &s_rg[s_rg_cur];
+    r->valid = FALSE;
+    load_begin();
     if (s_img ? img_load() : fw_dir_load()) {
+        rg_save();
         ui_alarm("dir read error");
         s_count = 0;
         return;
     }
     /* До любого fw_dir_get: он читает уже упорядоченный список. У образа
        порядок каталога TR-DOS. */
-    if (!s_img) dir_sort();
+    if (!s_img) dir_sort(FALSE);
+    rg_save();
+    r->valid = TRUE;
+    r->dev = s_dev;
+    r->clus = cur_dir_clus();
+    r->img = s_img;
+    r->trunc = FALSE;
+    memcpy(r->endp, fat_dir_endpos, FW_POS_SIZE);
+    list_shown();
+}
+
+/* Список уже в области: показать. */
+static void list_shown(void)
+{
+    s_lfsr_taps = 0;            /* круг шафла - по новому каталогу */
     s_fake_updir = (u8)(s_depth == 0);
     s_count = fat_dir_count + s_fake_updir;
 
@@ -420,6 +632,7 @@ static void list_reload(void)
     }
     s_cursor = s_first_shown;
     s_top = s_first_shown;
+    if (s_seek) cursor_seek();
     plate_counts();
     /* Играющее подсвечивается и очередь идёт только в своём каталоге:
        номер записи в чужом означает чужой файл. Ушли - автопереход
@@ -428,15 +641,58 @@ static void list_reload(void)
     s_here = (bool_t)(s_play_marked && s_play_dev == s_dev && cur_dir_clus() == s_play_dir);
     s_play_active = s_here;
     list_draw();
+    if (fat_dir_full) ui_alarm("too many entries, list cut");
+}
+
+static void path_draw(void)
+{
+    const u8 len = s_path_end[s_depth];
+    s_path_str[len] = 0;
+    ui_draw_path(s_path_str, len);
 }
 
 /* Путь и список открытого каталога глубины s_depth. */
 static void show_dir(void)
 {
-    const u8 len = s_path_end[s_depth];
-    s_path_str[len] = 0;
-    ui_draw_path(s_path_str, len);
+    path_draw();
     list_reload();
+}
+
+/* Родитель - из своей области вместо чтения: тот же каталог, суммы
+   сошлись, вытесненное дочитано. FALSE - читать заново (область
+   показанного - уже его). */
+static bool_t rg_parent(void)
+{
+    region_t *r;
+    rg_clear(s_rg_cur);
+    rg_use(s_rg_cur ^ 1);
+    r = &s_rg[s_rg_cur];
+    if (!r->valid || r->img || r->dev != s_dev || r->clus != cur_dir_clus() || !r->ncp) return FALSE;
+    if (fw_dir_seek(r->cp + 2)) return FALSE;
+    if (r->trunc) {
+        load_begin();
+        if (fw_dir_seek(r->resume) || fw_dir_cont()) return FALSE;
+        rg_save();
+        r->trunc = FALSE;
+        memcpy(r->endp, fat_dir_endpos, FW_POS_SIZE);
+        dir_sort(TRUE);
+        play_refind();
+    } else if (!r->full && fw_dir_seek(r->endp)) {
+        return FALSE;
+    }
+    path_draw();
+    list_shown();
+    return TRUE;
+}
+
+/* Подкаталог - в область деда: родитель остаётся в памяти. */
+static void rg_child(void)
+{
+    rg_save();
+    s_rg[s_rg_cur].cur = s_cursor;
+    s_rg[s_rg_cur].top = s_top;
+    rg_clear(s_rg_cur ^ 1);
+    rg_use(s_rg_cur ^ 1);
 }
 
 /* Открыть каталог глубины s_depth заново от корня и показать. Хранить
@@ -469,6 +725,7 @@ static void go_root(void)
     end = copy_name(s_path_str + 1, s_dev_name[s_dev], NAME_KEEP);
     *end = '/';
     s_path_end[0] = (u8)(end + 1 - s_path_str);
+    rg_reset();
     (void)reopen();
 }
 
@@ -534,38 +791,32 @@ static void go_into(void)
         --s_depth;
         return;
     }
+    rg_child();
     show_dir();
 }
 
 /** Подняться на уровень выше. */
 static void go_up(void)
 {
-    u32 came_from;
-    u16 k;
-
     if (!s_in_dev) return;
     if (s_depth == 0) { show_devices(s_dev); return; }
     --s_depth;
     s_img = FALSE;
-    came_from = s_path[s_depth];
-    if (!reopen()) return;
-
     /* Курсор на тот каталог или образ, из которого вышли, а не в начало
        списка: по кластеру, а не по имени - имя в записи обрезано и в своём
-       регистре, а первый кластер у каталога и файла свой. */
-    for (k = s_first_shown; k < s_count; ++k) {
-        ent_get(k);
-        if (fat_ent_clus == came_from) {
-            cursor_to(k);
-            return;
-        }
-    }
+       регистре, а первый кластер у каталога и файла свой. Ставит его
+       list_shown, до отрисовки. */
+    s_seek_clus = s_path[s_depth];
+    s_seek = TRUE;
+    if (!rg_parent()) (void)reopen();
+    s_seek = FALSE;
 }
 
 /** Войти в образ TRD или SCL под курсором; не прочитался - назад. */
 static void go_into_image(void)
 {
     if (!path_push()) return;
+    rg_child();
     s_img = TRUE;
     show_dir();
     if (!s_count) go_up();
@@ -594,6 +845,7 @@ static void play_entry(u16 idx)
 
     ent_get(idx);
     size = fat_ent_size;
+    s_play_clus = fat_ent_clus;
 
     /* Подсветка X2 прежней пары гаснет; число чипов - заново от платы. */
     ui_chips = 0;
@@ -691,7 +943,9 @@ __sfr __at(0x1F) s_kempston;
 static const u8 s_pad_keys[8] = {FW_KEY_RIGHT, FW_KEY_LEFT, FW_KEY_DOWN, FW_KEY_UP, FW_KEY_ENTER, FW_KEY_SPACE, 'f', 'm'};
 #define PAD_NO_REP 0xFF
 static u8 s_pad_prev, s_pad_rep = PAD_NO_REP; /* повторяемое направление: номер разряда */
+static u8 s_pad_rep_mask;       /* и его разряд */
 static u16 s_pad_time;
+static u8 s_pad_frame;          /* кадр последнего опроса джойстика и QAOP */
 
 /* Нажатое сейчас в разрядах Kempston: джойстик и QAOP - стандартное
    управление Спектрума. Матрица - нулём нажатая. */
@@ -711,16 +965,18 @@ static u8 pad_bits(void)
 static u8 pad_key(void)
 {
     const u8 b = pad_bits(), fresh = (u8)(b & ~s_pad_prev);
-    u8 i;
+    u8 i, m;
     s_pad_prev = b;
-    for (i = 0; i < 8; ++i) {
-        if (fresh & (u8)(1u << i)) {
+    if (!b) return 0;           /* ничего не нажато: ни свежего, ни повтора */
+    for (i = 0, m = 1; fresh && i < 8; ++i, m <<= 1) {
+        if (fresh & m) {
             s_pad_rep = i < 4 ? i : PAD_NO_REP;
+            s_pad_rep_mask = m;
             s_pad_time = (u16)(fw_ticks + PAD_REP_DELAY);
             return s_pad_keys[i];
         }
     }
-    if (s_pad_rep == PAD_NO_REP || !(b & (u8)(1u << s_pad_rep)) || !TICKS_REACHED16(s_pad_time)) return 0; /* срок не наступил */
+    if (s_pad_rep == PAD_NO_REP || !(b & s_pad_rep_mask) || !TICKS_REACHED16(s_pad_time)) return 0; /* срок не наступил */
     s_pad_time = (u16)(fw_ticks + PAD_REP_EVERY);
     return s_pad_keys[s_pad_rep];
 }
@@ -812,14 +1068,19 @@ static const char s_letter_at[40] = {
     0,   0,   0,   0,   0,   'p', 'o', 'i', 'u', 'y', 0,   'l', 'k', 'j', 'h', 0,   0,   'm', 'n', 'b',
 };
 static u8 s_ss_prev[8];
+static u8 s_ss_gen;             /* fw_kbd_gen последнего разбора */
 
 /** SS + буква: свежее нажатие буквы при удержанном SYMBOL SHIFT; 0 - нет.
     Библиотека отдаёт такое нажатие знаком, а у SS+Q, W, E, I знака нет. */
 static char ss_letter(void)
 {
-    const bool_t ss = (bool_t)FW_KBD_DOWN(FW_KBD_SS);
+    bool_t ss;
     u8 r, b, now, fresh;
     char c = 0;
+    /* Опроса не было - матрица та же, свежих букв нет. */
+    if (fw_kbd_gen == s_ss_gen) return 0;
+    s_ss_gen = fw_kbd_gen;
+    ss = (bool_t)FW_KBD_DOWN(FW_KBD_SS);
     for (r = 0; r < 8; ++r) {
         now = (u8)(~fw_kbd_matrix[r] & 0x1F);
         fresh = (u8)(now & ~s_ss_prev[r]);
@@ -835,17 +1096,15 @@ static char ss_letter(void)
 /** Курсор - на следующую за ним запись с буквы c, по кругу; ".." мимо. */
 static void jump_letter(char c)
 {
-    u16 i = s_cursor, n;
-    char e;
-    if (!s_in_dev) return;
-    for (n = s_count; n; --n) {
-        if (++i >= s_count) i = 0;
-        if (i < s_fake_updir) continue;
-        ent_get(i);
-        e = fat_ent_name[0];
-        e = (char)ASCII_LOWER(e);
-        if (e == c) { cursor_to(i); return; }
-    }
+    /* Записи области: строка списка минус s_fake_updir. С записи за
+       курсором до конца, потом с начала по курсор. */
+    const u16 from = s_cursor + 1u - s_fake_updir;
+    u16 k;
+    if (!s_in_dev || !fat_dir_count) return;
+    fw_find_chr = (u8)(c >= 'a' && c <= 'z' ? c - 0x20 : c);
+    k = fw_dir_find(from, fat_dir_count - from);
+    if (k == FW_NOT_FOUND) k = fw_dir_find(0, from);
+    if (k != FW_NOT_FOUND) cursor_to(k + s_fake_updir);
 }
 
 const char *board_ver;
@@ -948,13 +1207,16 @@ static void fatal(const char *text)
 
 /** Клавиша с клавиатуры, иначе с джойстика и QAOP; 0 - нет. Буквы -
     строчными (коды FW_KEY_* ниже 'A'); QAOP буквами не нужны: стрелками их
-    отдаст pad_key. */
+    отдаст pad_key. Джойстик и матрицу прерывание обновляет раз в кадр -
+    и pad_key зовётся раз в кадр, а не на каждом круге главного цикла. */
 static u8 read_key(void)
 {
     u8 key = fw_kbd_get();
     key = (u8)ASCII_LOWER(key);
     if (key == 'q' || key == 'a' || key == 'o' || key == 'p') key = 0;
-    return key ? key : pad_key();
+    if (key || (u8)fw_ticks == s_pad_frame) return key;
+    s_pad_frame = (u8)fw_ticks;
+    return pad_key();
 }
 
 /** AUTO на значке - как плата говорит в позиции трека (не в режиме V). */
@@ -1034,8 +1296,16 @@ static void on_key(u8 key)
 /** Ответ платы, пара X1/X2, конец трека и отказ файла. */
 static void serve_board(void)
 {
-    const u8 ev = bus_poll();
+    const u8 frame = (u8)fw_ticks;
+    u8 ev = bus_poll(), next = ev;
     serve(ev);
+    /* За окном плата выставляет до двух кадров телеметрии и следующее окно:
+       разобрать их подряд, пока они есть и кадр экрана тот же, - без
+       круга главного цикла на каждый. Клавиши ждут не дольше кадра. */
+    while (next != BUS_EV_NONE && (u8)fw_ticks == frame) {
+        next = bus_poll_now(CARD_FREE);
+        serve(next);
+    }
     /* Пара X1 и X2 играет на двух чипах (строка чипов 0x1B) - X2
        подсвечена как играющая. */
     if ((bool_t)((s_play_attr & FW_ATTR_PAIR) && ui_chips >= 2) != s_pair_lit) {
@@ -1068,14 +1338,20 @@ static void serve_board(void)
 
 void main(void)
 {
+    static u8 s_ui_frame;
     u8 key;
     char letter;
 
-    /* Страницы под отрезки файла и таблицу каталога: банки 2 и 5 уже
-       видны в других окнах. */
+    /* Страницы под отрезки файла, указатели каталога и его записи: банки
+       2 и 5 уже видны в других окнах, 1 - интерфейс. */
     fat_port_shadow = P7FFD_ROM48; /* страница 0, экран 5, ПЗУ 48К */
     fat_page_work = 0;
     fat_page_dir = 6;
+    fat_page_data[0] = 3;
+    fat_page_data[1] = 4;
+    fw_tab_reset();
+    fat_dir_room = rg_room;
+    rg_reset();
 
     /* Большой каталог читается секундами: плату обслуживать изнутри. */
     fat_dir_hook = dir_load_tick;
@@ -1106,8 +1382,12 @@ void main(void)
            навигатору всё равно: список остаётся живым. */
         if (bus_board_found) serve_board();
         else fw_wait_frames(1);
-        /* Анимация экрана; рисует не чаще раза в кадр. */
-        ui_update();
+        /* Анимация экрана - раз в кадр; сам вызов идёт через страницу
+           интерфейса, поэтому кадр сверяется здесь. */
+        if ((u8)fw_ticks != s_ui_frame) {
+            s_ui_frame = (u8)fw_ticks;
+            ui_update();
+        }
     }
 
 done:

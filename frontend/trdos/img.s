@@ -16,18 +16,19 @@
         .globl  _img_odd
         .globl  _fw_clus_read
         .globl  _fw_seek
+        .globl  _fat_ent_attr
         .globl  _fat_ent_clus
-        .globl  _fw_dir_page
+        .globl  _fat_ent_name
         .globl  _fat_spc
-        .globl  _fat_page_dir
-        .globl  _fat_port_shadow
         .globl  _fat_dir_count
         .globl  _fat_sec_buf
+        .globl  _fat_tab_clear
+        .globl  _fat_tab_add
+        .globl  _fat_ent_end
+        .globl  _fat_tab_rec
+        .globl  fat_page_leave
 
         .include "../z80_fw/fw_ports.inc"
-
-DIR_FIRST .equ  0xC004
-DIR_INDEX .equ  0xFFFE
 
 ;; Запись каталога TR-DOS: имя 8, тип, параметр, длина в байтах (слово),
 ;; длина в секторах, первый сектор и дорожка. У SCL в заголовке за
@@ -38,8 +39,8 @@ TRD_SECS  .equ  13
 TRD_SEC   .equ  14
 TRD_TRACK .equ  15
 SCL_COUNT .equ  8
-;; Запись таблицы каталога (fw.h): размер - со смещения TAB_SIZE (после
-;; атрибута и кластера); разряд пары в атрибуте.
+;; Запись списка каталога (z80_fw/dir.s): размер - со смещения TAB_SIZE
+;; (после атрибута и кластера); разряд пары в атрибуте.
 TAB_SIZE  .equ  5
 ATTR_PAIR_BIT .equ 6
 
@@ -52,14 +53,13 @@ _img_base::     .ds     4       ; начало играющего в откры�
 _img_odd::      .ds     1       ; не 0 - _img_base не на границе сектора карты
 img_sec:        .ds     1       ; какой сектор кластера в _fat_sec_buf
 img_bad:        .ds     1       ; 1 - каталог не прочитался
-img_tab:        .ds     2       ; куда ляжет следующая запись таблицы
 img_at:         .ds     4       ; начало файла в образе
 img_ent:        .ds     16      ; запись каталога TR-DOS
 ;; Прошлая запись в таблице - для пары X1 и X2 (img_pair).
 prev_name:      .ds     9       ; имя и тип
 prev_secs:      .ds     1
 prev_end:       .ds     4       ; конец: начало + секторы * 256
-prev_rec:       .ds     2       ; она в таблице
+prev_rec:       .ds     2       ; её номер в списке
         ;; img_load копирует кластер и размер одним LDIR, img_play чистит
         ;; _img_base и _img_odd одним LDIR.
         .ifne   (img_size - img_clus - 4) | (_img_odd - _img_base - 4)
@@ -85,16 +85,9 @@ _img_load::
         ld      (prev_secs), a
         ld      h, a
         ld      l, a
-        ld      (_fat_dir_count), hl
         ld      (img_at), hl
         ld      (img_at + 2), hl
-        ld      hl, #DIR_FIRST
-        ld      (img_tab), hl
-        ld      a, (_fat_port_shadow)
-        and     #P7FFD_PAGE_MASK
-        push    af              ; прежняя страница окна
-        ld      a, (_fat_page_dir)
-        call    _fw_dir_page
+        call    _fat_tab_clear
 
         ld      a, #0x10        ; ".." - каталог
         ld      bc, #0
@@ -207,8 +200,6 @@ il_bad:
         ld      a, #1
         ld      (img_bad), a
 il_done:
-        pop     af
-        call    _fw_dir_page
         ld      a, (img_bad)
         ret
 
@@ -266,7 +257,7 @@ ir_next:
         ret
 
 ;; Сектор карты с байтом H:L образа - в _fat_sec_buf, чтение только при
-;; смене. Портит A, DE, HL и всё, что портит _fw_clus_read.
+;; смене. Портит A, BC, DE, HL и всё, что портит _fw_clus_read.
 ir_sector:
         ld      a, h
         srl     a
@@ -277,6 +268,12 @@ ir_sector:
         ld      hl, #_fat_spc
         cp      (hl)
         jr      nc, ir_bad
+        ;; Кластер образа - в _fat_ent_clus: оттуда читает _fw_clus_read, а
+        ;; запись списка собирается там же и его затирает.
+        ld      hl, #img_clus
+        ld      de, #_fat_ent_clus
+        ld      bc, #4
+        ldir
         ld      de, #_fat_sec_buf
         call    _fw_clus_read
         or      a
@@ -323,9 +320,10 @@ pr_same:
         call    at_is_prev_end
         jr      nz, pr_save
         ;; Длина X1: её секторы и длина X2.
+        ld      hl, (prev_rec)
+        call    _fat_tab_rec
         pop     bc
         push    bc
-        ld      hl, (prev_rec)
         set     ATTR_PAIR_BIT, (hl) ; FW_ATTR_PAIR
         ld      de, #TAB_SIZE
         add     hl, de
@@ -338,6 +336,7 @@ pr_same:
         ld      a, #0
         adc     a, a
         ld      (hl), a
+        call    fat_page_leave
 pr_save:
         ld      hl, #img_ent
         ld      de, #prev_name
@@ -349,7 +348,7 @@ pr_save:
         ld      hl, #img_at
         ld      c, #4
         ldir
-        ld      hl, (img_tab)
+        ld      hl, (_fat_dir_count)
         ld      (prev_rec), hl
         pop     bc
         ;; дальше - prev_end_add_a
@@ -410,9 +409,10 @@ ic_name:
         call    at_is_prev_end
         jr      nz, ic_no
         ;; Длина записи += BC; прошлым куском становится этот.
+        ld      hl, (prev_rec)
+        call    _fat_tab_rec
         pop     bc
         push    bc
-        ld      hl, (prev_rec)
         ld      de, #TAB_SIZE
         add     hl, de
         ld      a, (hl)
@@ -430,6 +430,7 @@ ic_name:
         ld      a, (hl)
         adc     a, #0
         ld      (hl), a
+        call    fat_page_leave
         ld      a, (img_ent + TRD_SECS)
         ld      (prev_secs), a
         call    prev_end_add_a
@@ -489,29 +490,14 @@ ie_put:
         xor     a
         ;; провал в tab_put
 
-;; Запись таблицы: A - атрибуты (0x10 - ".."), img_at - начало, BC - длина.
+;; Запись списка: A - атрибуты (0x10 - ".."), img_at - начало, BC - длина.
 ;; Имя файла - 8 знаков img_ent без хвостовых пробелов, точка, тип.
-;; Страница таблицы включена; больше 256 записей по 21 байту не бывает.
+;; Больше 256 записей не бывает - список не переполняется.
 tab_put:
-        push    bc
-        push    af
-        ld      hl, (_fat_dir_count)
-        inc     hl
-        ld      (_fat_dir_count), hl
-        dec     hl
-        add     hl, hl
-        ex      de, hl
-        ld      hl, #DIR_INDEX
-        or      a
-        sbc     hl, de
-        ld      de, (img_tab)
-        ld      (hl), e
-        inc     hl
-        ld      (hl), d
-        pop     af
-        ld      (de), a
-        inc     de
+        ld      (_fat_ent_attr), a
         ld      hl, #img_at
+        ld      de, #_fat_ent_clus
+        push    bc
         ld      bc, #4
         ldir
         pop     hl
@@ -520,11 +506,13 @@ tab_put:
         inc     hl
         ld      (hl), d
         inc     hl
-        ld      (hl), b         ; B = 0 после LDIR: старшие байты длины
+        xor     a
+        ld      (hl), a         ; старшие байты длины
         inc     hl
-        ld      (hl), b
+        ld      (hl), a
         inc     hl
-        ex      de, hl
+        ex      de, hl          ; DE - имя
+        ld      a, (_fat_ent_attr)
         or      a
         ld      a, #0x2E        ; '.'
         jr      z, tp_name
@@ -557,9 +545,8 @@ tp_dot:
 tp_end:
         xor     a
         ld      (de), a
-        inc     de
-        ld      (img_tab), de
-        ret
+        ld      (_fat_ent_end), de
+        jp      _fat_tab_add
 
 ;; void img_play(bool_t in_img) - запись в _fat_ent_* к открытию на игру.
 ;; Вход: A = 1 - запись из каталога образа: её начало уходит в _img_base, в

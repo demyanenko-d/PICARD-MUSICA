@@ -1,6 +1,6 @@
 ;; test_fat.s - проверка монтирования и пересчёта кластера в сектор.
 ;;
-;; Результат по 0x8F00:
+;; Результат по 0xA000:
 ;;   +0   0 успех, 1 карта не поднялась, 2 монтирование не удалось
 ;;   +1   fat_spc
 ;;   +2   fat_spc_shift
@@ -22,12 +22,12 @@
         .globl  _fat_lba
         .globl  start
 
-RESULT  .equ    0x8F00
+RESULT  .equ    0xA000
 
         .area   _CODE
 
 start::
-        ld      sp, #0x8F00
+        ld      sp, #0x9F00
 
         call    _sd_init
         jr      nc, tf_init_ok

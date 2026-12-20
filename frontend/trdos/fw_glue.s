@@ -14,6 +14,11 @@
         .globl  _fw_dir_open_ent
         .globl  _fw_dir_load
         .globl  _fw_dir_get
+        .globl  _fw_dir_find
+        .globl  _fw_find_chr
+        .globl  _fw_dir_cont
+        .globl  _fw_dir_seek
+        .globl  _fw_tab_reset
         .globl  _fw_dir_page
         .globl  _fw_open
         .globl  _fw_seek
@@ -27,6 +32,10 @@
         .globl  _fat_dir_open_root
         .globl  _fat_dir_load
         .globl  _fat_dir_get
+        .globl  _fat_tab_find
+        .globl  _fat_dir_cont
+        .globl  _fat_dir_seek
+        .globl  _fat_tab_reset
         .globl  _fat_open
         .globl  _fat_seek
         .globl  _fat_read_sectors_to_port
@@ -38,6 +47,9 @@
         .globl  _fat_lba
         .globl  _sd_read_sector
         .globl  m32_copy
+
+        .area   _DATA
+_fw_find_chr::  .ds     1       ; что ищет fw_dir_find
 
         .area   _CODE
 
@@ -93,12 +105,46 @@ _fw_dir_load::
         pop     ix
         jp      fw_cy
 
+;; u8 fw_dir_cont(void) - дочитать каталог в область с места fw_dir_seek.
+_fw_dir_cont::
+        push    ix
+        call    _fat_dir_cont
+        pop     ix
+        jp      fw_cy
+
+;; u8 fw_dir_seek(const u8 *pos) - встать на место обхода; 0 - встали,
+;; 1 - карта не ответила, 2 - сектор каталога уже не тот.
+_fw_dir_seek::
+        push    ix
+        call    _fat_dir_seek
+        pop     ix
+        ret     c
+        xor     a
+        ret
+
+;; void fw_tab_reset(void)
+_fw_tab_reset::
+        jp      _fat_tab_reset
+
 ;; u8 fw_dir_get(u16 i) - номер записи уже в HL, как и надо библиотеке.
 _fw_dir_get::
         push    ix
         call    _fat_dir_get
         pop     ix
         jp      fw_cy
+
+;; u16 fw_dir_find(u16 from, u16 n) - номер записи среди n подряд с номера
+;; from: с кластером fat_ent_clus, а при fw_find_chr не ноль - с именем на
+;; этот знак. 0xFFFF - такой нет.
+_fw_dir_find::
+        ld      b, d
+        ld      c, e
+        ld      a, (_fw_find_chr)
+        call    _fat_tab_find
+        ex      de, hl
+        ret     nc
+        ld      de, #0xFFFF
+        ret
 
 ;; void fw_dir_page(u8 page) - включить страницу в окно 0xC000.
 ;;

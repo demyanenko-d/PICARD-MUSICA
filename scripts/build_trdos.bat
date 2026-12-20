@@ -19,11 +19,13 @@ if not exist obj mkdir obj
 
 set FW=..\z80_fw
 set BUS=..\common
-set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size -I . -I %BUS% --disable-warning 85
+set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size --max-allocs-per-node 50000 -I . -I %BUS% --disable-warning 85
 REM Board trace over UART is off: the screen is right there.
 set CFLAGS=%CFLAGS% -DBUS_TRACE=0
 REM Level, spectrum and track metadata for the player screen.
 set CFLAGS=%CFLAGS% -DBUS_SCOPE=1
+REM Fast frame parsing in bus_client.c; the plugin builds without it.
+set CFLAGS=%CFLAGS% -DBUS_FAST=1
 set ASFLAGS=-plosgff
 
 echo [1/5] Assembling the framework...

@@ -17,7 +17,7 @@
         .globl  s__DATA
         .globl  _ui_init_b, _ui_update_b, _ui_draw_path_b, _ui_draw_entry_b
         .globl  _ui_entry_attr_b, _ui_scroll_list_b, _ui_set_file_b
-        .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _plat_track_meta_b
+        .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _ui_plate_read_b, _plat_track_meta_b
         .globl  _ui_frame
 
         .include "../z80_fw/fw_ports.inc"
@@ -60,6 +60,8 @@ _ui_scrollbar::     ld bc, #_ui_scrollbar_b
 _ui_plate_counts::  ld bc, #_ui_plate_counts_b
                     jr ui_far
 _ui_plate_pos::     ld bc, #_ui_plate_pos_b
+                    jr ui_far
+_ui_plate_read::    ld bc, #_ui_plate_read_b
                     jr ui_far
 _plat_track_meta::  ld bc, #_plat_track_meta_b
 

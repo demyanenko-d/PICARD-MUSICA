@@ -19,6 +19,7 @@
 
         .globl  _fw_kbd_scan
         .globl  _fw_irq_hook
+        .globl  _fw_kbd_gen
 
 IRQ_TABLE .equ  0xB600
 IRQ_FILL  .equ  0xB7
@@ -29,6 +30,8 @@ IRQ_TABLE_LEN .equ 257 ; вектор читается и с байта 0xFF
 
 _fw_ticks::     .ds     2       ; кадров с _fw_irq_init
 _fw_irq_hook::  .ds     2       ; 0 или подпрограмма приложения раз в кадр
+_fw_kbd_gen::   .ds     1       ; растёт с каждым опросом клавиатуры: не вырос - матрица та же
+isr_kbd_was:    .ds     1       ; в прошлом кадре что-то было нажато
 
         .area   _CODE
 
@@ -38,6 +41,9 @@ _fw_irq_init::
 
         ld      hl, #0
         ld      (_fw_ticks), hl
+        ;; Первый кадр опрашивает клавиатуру без условий: матрица ещё пуста.
+        ld      a, #1
+        ld      (isr_kbd_was), a
 
         ld      hl, #IRQ_TABLE
         ld      (hl), #IRQ_FILL
@@ -72,6 +78,10 @@ _fw_irq_stop::
 ;;
 ;; Кадры, клавиатура, затем _fw_irq_hook при запрещённых прерываниях.
 ;; Хук на Си: сохраняются и IX, IY.
+;;
+;; Клавиатура опрашивается, только пока что-то нажато, и ещё один кадр
+;; после: он записывает отпускание и снимает автоповтор. Пустая клавиатура
+;; - одно чтение всех полурядов разом вместо опроса.
 fw_isr:
         push    af
         push    bc
@@ -82,7 +92,23 @@ fw_isr:
         inc     hl
         ld      (_fw_ticks), hl
 
+        xor     a
+        in      a, (#0xFE)      ; старший байт адреса 0: все полуряды
+        cpl
+        and     #0x1F
+        ld      hl, #isr_kbd_was
+        jr      nz, fw_isr_down
+        or      (hl)
+        jr      z, fw_isr_kbd_done
+        ld      (hl), #0
+        jr      fw_isr_scan
+fw_isr_down:
+        ld      (hl), #1
+fw_isr_scan:
+        ld      hl, #_fw_kbd_gen
+        inc     (hl)
         call    _fw_kbd_scan
+fw_isr_kbd_done:
 
         ld      hl, (_fw_irq_hook)
         ld      a, h

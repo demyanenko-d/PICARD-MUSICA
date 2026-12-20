@@ -30,6 +30,7 @@
         .globl  _fat_page_check
         .globl  _fat_page_work
         .globl  _fat_page_dir
+        .globl  _fat_page_data
         .globl  _fat_port_shadow
         .globl  start
 
@@ -63,6 +64,11 @@ start::
         ld      (_fat_page_work), a
         ld      a, #6
         ld      (_fat_page_dir), a
+        ;; Записи каталога - 4 и 3: тесту скорости каталог не важен.
+        ld      a, #4
+        ld      (_fat_page_data), a
+        ld      a, #3
+        ld      (_fat_page_data + 1), a
         call    _fat_page_check
         jp      c, ts_bad_pages
 

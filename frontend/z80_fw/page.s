@@ -1,7 +1,8 @@
 ;; page.s - переключение страниц памяти Spectrum 128 (порт 0x7FFD).
 ;;
-;; Страниц библиотека себе не берёт: страницы под отрезки и таблицу
-;; каталога называет вызывающий до монтирования тома.
+;; Страниц библиотека себе не берёт: страницы под отрезки, указатели
+;; каталога и две страницы его записей называет вызывающий до монтирования
+;; тома.
 ;;
 ;; Порт 0x7FFD только для записи, поэтому библиотека ведёт теневую копию.
 ;; Вызывающий обязан положить в _fat_port_shadow то значение, с которым
@@ -17,6 +18,7 @@
         .globl  _fat_page_set
         .globl  _fat_page_work
         .globl  _fat_page_dir
+        .globl  _fat_page_data
         .globl  _fat_port_shadow
         .globl  _fat_page_check
         .globl  fat_page_enter
@@ -26,8 +28,10 @@
 
         .area   _DATA
 
+;; Четыре страницы подряд: проверка идёт по ним циклом.
 _fat_page_work::   .ds  1       ; отрезки файла
-_fat_page_dir::    .ds  1       ; таблица каталога
+_fat_page_dir::    .ds  1       ; указатели каталога
+_fat_page_data::   .ds  2       ; записи каталога
 _fat_port_shadow:: .ds  1       ; теневая копия 0x7FFD
 fat_page_saved:    .ds  1       ; что было в окне до fat_page_enter
 
@@ -63,19 +67,35 @@ fat_page_leave::
 ;;
 ;; Страницы 2 и 5 отвергаем: на 128K они уже видны в окнах 0x8000 и
 ;; 0x4000. Включённая в 0xC000, она дала бы ту же память дважды, и
-;; запись отрезков легла бы поверх кода или экрана.
+;; запись отрезков легла бы поверх кода или экрана. И все четыре обязаны
+;; различаться, иначе отрезки файла или записи каталога лягут друг на друга.
 _fat_page_check::
-        ld      a, (_fat_page_dir)
+        ld      hl, #_fat_page_work
+        ld      c, #4
+fpc_next:
+        ld      a, (hl)
         call    fat_page_bad
         ret     c
-
-        ;; И различаться они обязаны, иначе отрезки файла лягут поверх
-        ;; таблицы каталога.
-        ld      hl, #_fat_page_work
+        push    hl
+        ld      b, c
+        dec     b
+        jr      z, fpc_last
+fpc_cmp:
+        inc     hl
         cp      (hl)
-        jr      z, fat_page_fail
-        ld      a, (hl)
-        ;; переходим к fat_page_bad ниже
+        jr      z, fpc_dup
+        djnz    fpc_cmp
+fpc_last:
+        pop     hl
+        inc     hl
+        dec     c
+        jr      nz, fpc_next
+        or      a
+        ret
+fpc_dup:
+        pop     hl
+        scf
+        ret
 
 ;; A не портит.
 fat_page_bad:

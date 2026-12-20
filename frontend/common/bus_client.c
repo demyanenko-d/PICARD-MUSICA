@@ -1,5 +1,12 @@
 #include "bus_client.h"
 
+/* BUS_FAST=1 (Ugly Player): кадр платы читается с суммой по ходу, телеметрия
+   подтверждается готовой командой, уровни и спектр - одним циклом. Плагин
+   собирается без ключа - прежним кодом. */
+#ifndef BUS_FAST
+#define BUS_FAST 0
+#endif
+
 /* Порты статуса и данных. */
 
 /* Статус платы. 0x00 и 0xFF значат одно и то же: команды нет. */
@@ -314,6 +321,39 @@ static void cmd_send(u8 code, u8 nargs)
 
 /* Принять n байт аргументов в s_args и сверить контрольный байт
    (последний, входит в n). FALSE - не сошлось. */
+#if BUS_FAST
+/* Сумма - по ходу чтения; 50 тактов на байт: плате на подстановку
+   следующего байта нужно не меньше, чем у bus_read_n (38). */
+static bool_t args_get(u8 n) __naked
+{
+    n;
+    __asm
+    ld   hl, #_s_args
+    ld   c, #BUS_PORT_DAT
+    ld   e, #0
+    dec  a
+    jr   z, 00002$             ; кадр из одного контрольного байта
+    ld   b, a
+00001$:
+    in   d, (c)
+    ld   (hl), d
+    inc  hl
+    ld   a, e
+    add  a, d
+    ld   e, a
+    djnz 00001$
+00002$:
+    in   d, (c)
+    ld   (hl), d
+    ld   a, e
+    sub  d
+    sub  #1                    ; перенос - только при нуле: суммы сошлись
+    sbc  a, a
+    and  #1
+    ret
+    __endasm;
+}
+#else
 static bool_t args_get(u8 n)
 {
     u8 sum = 0;
@@ -322,6 +362,62 @@ static bool_t args_get(u8 n)
     for (i = 0; i + 1 < n; ++i) sum = (u8)(sum + s_args.raw[i]);
     return (bool_t)(sum == s_args.raw[n - 1]);
 }
+#endif
+
+#if BUS_FAST && BUS_SCOPE
+/* Уровни и спектр из кадра: последнее значение и подъём максимума. Максимумы
+   читает и сбрасывает прерывание кадра - на время цикла оно закрыто. */
+static void scope_put(void) __naked
+{
+    __asm
+    ; HL - кадр, DE - последние значения, BC - максимумы, A - сколько
+    di
+00001$:
+    push af                    ; счётчик
+    ld   a, (hl)
+    ld   (de), a
+    ld   a, (bc)
+    cp   (hl)
+    jr   nc, 00002$
+    ld   a, (hl)
+    ld   (bc), a
+00002$:
+    inc  hl
+    inc  de
+    inc  bc
+    pop  af
+    dec  a
+    jr   nz, 00001$
+    ei
+    ret
+    __endasm;
+}
+
+static void scope_vu(void) __naked
+{
+    __asm
+    ld   hl, #_s_args
+    ld   de, #_bus_level
+    ld   bc, #_bus_level_max
+    ld   a, #2
+    jp   _scope_put
+    __endasm;
+}
+
+static void scope_spectrum(void) __naked
+{
+    __asm
+    ld   hl, #_s_args
+    ld   de, #_bus_spectrum
+    ld   bc, #_bus_spec_max
+    ld   a, #16
+    jp   _scope_put
+    __endasm;
+}
+
+/* Подтверждение кадра без данных: аргументы плата не смотрит. */
+static const u8 s_done_cmd[8] = {HC_DONE, 0, 0, 0, 0, 0, 0, 0};
+#endif
 
 /* -- Действия -- */
 
@@ -466,7 +562,7 @@ static const u8 s_arg_len[] = {
 static u8 bus_handle(u8 status)
 {
     u8 ev = BUS_EV_TELEMETRY;
-#if BUS_SCOPE
+#if BUS_SCOPE && !BUS_FAST
     u8 i, v;
 #endif
 
@@ -537,6 +633,15 @@ static u8 bus_handle(u8 status)
         break;
 
 #if BUS_SCOPE
+#if BUS_FAST
+    case ST_VU:
+        scope_vu();
+        break;
+
+    case ST_SPECTRUM:
+        scope_spectrum();
+        break;
+#else
     case ST_VU:
         for (i = 0; i < 2; ++i) {
             v = s_args.vu.level[i];
@@ -552,6 +657,7 @@ static u8 bus_handle(u8 status)
             if (v > bus_spec_max[i]) bus_spec_max[i] = v;
         }
         break;
+#endif
 
     case ST_TRACK_META:
         plat_track_meta(s_args.raw);
@@ -564,7 +670,11 @@ static u8 bus_handle(u8 status)
         ev = BUS_EV_NONE;
         break;
     }
+#if BUS_FAST && BUS_SCOPE
+    bus_write_cmd_now(s_done_cmd);
+#else
     cmd_bare(HC_DONE);
+#endif
     return ev;
 }
 

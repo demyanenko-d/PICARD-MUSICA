@@ -14,7 +14,7 @@ namespace soundsinth::chips {
 
 class K053260 {
 public:
-    void init(uint32_t clock, ReadFn read, SizeFn size, void* ctx);
+    void init(uint32_t clock, RomRead rom, SizeFn size);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 32 (половина шкалы).
     void generate(int16_t* l, int16_t* r, uint32_t n);
@@ -32,9 +32,8 @@ private:
     uint8_t regs_[0x30] = {};
     uint32_t mode_      = 0;
     uint32_t clock_     = 0;
-    ReadFn read_        = nullptr;
-    SizeFn size_        = nullptr;
-    void* ctx_          = nullptr;
+    RomRead rom_;
+    SizeFn size_ = nullptr;
 };
 
 } // namespace soundsinth::chips

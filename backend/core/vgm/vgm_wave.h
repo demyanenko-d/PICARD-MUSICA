@@ -44,7 +44,8 @@ struct NesApuUnit : Unit {
 struct Huc6280Unit : Unit {
     Huc6280 chip;
 
-    Huc6280Unit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate, spec.ym); }
+    // Вариант - Honey in the Sky.
+    Huc6280Unit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate, spec.variant); }
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
@@ -56,7 +57,8 @@ struct DmgUnit : Unit {
     Box<2> box;
 
     DmgUnit(const Unit& u, const Blocks&) : Unit(u) {
-        chip.init(spec.clock, spec.ym);
+        const bool cgb = spec.variant;
+        chip.init(spec.clock, cgb);
         set_span(*this, 64);
     }
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
@@ -107,11 +109,11 @@ struct PokeyBaseUnit : Unit {
     static constexpr bool kHw = std::is_same_v<C, PokeyHw>;
     C chip;
     [[no_unique_address]] std::conditional_t<kHw, PokeyHwOut, NoPokeyHwOut> out;
-    uint32_t span_ticks = 0;     // длина текущего участка без событий, тактов
-    uint32_t left       = 0;     // его остаток, в 1/44100 такта
-    uint32_t hold       = 0;     // остаток такта, начатого до записи, в 1/44100 такта
-    int32_t held        = 0;     // его уровень - до записи
-    bool lead           = false; // остаток - начальная выдержка, уровень текущий
+    uint32_t span_ticks     = 0;     // длина текущего участка без событий, тактов
+    uint32_t span_rest      = 0;     // его остаток, в 1/44100 такта
+    uint32_t pre_write_rest = 0;     // остаток такта, начатого до записи, в 1/44100 такта
+    int32_t pre_write_level = 0;     // его уровень - до записи
+    bool rest_is_initial    = false; // остаток - начальная выдержка, уровень текущий
 
     PokeyBaseUnit(const Unit& u, const Blocks&);
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
@@ -120,6 +122,8 @@ struct PokeyBaseUnit : Unit {
 private:
     // Сумма уровня по времени за need долей (1/44100 такта).
     int64_t take(uint32_t need);
+    // Отсчёт выхода PokeyHw: четыре четверти через КИХ, без постоянной.
+    int32_t hw_sample();
 };
 using PokeyUnit   = PokeyBaseUnit<Pokey>;
 using PokeyHwUnit = PokeyBaseUnit<PokeyHw>;

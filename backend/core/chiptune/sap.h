@@ -71,6 +71,8 @@ private:
     uint64_t base_               = 0; // тактов машины до начала периода
     uint64_t periods_done_       = 0;
     uint32_t period_             = 0; // тактов в периоде
+    uint64_t s0_                 = 0; // отсчёт журнала начала периода
+    uint32_t lim_                = 0; // отсчётов журнала в периоде
     uint32_t fastplay_           = 312;
     uint32_t periods_            = 0;
     uint32_t song_               = 0;

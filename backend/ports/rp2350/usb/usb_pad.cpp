@@ -113,6 +113,7 @@ void pad_tick(uint32_t now) {
 const UsbModule kPadModule = {"pad", nullptr, pad_tick, nullptr, nullptr, nullptr, nullptr};
 
 uint8_t pad_take(uint8_t dev_addr, bool xbox) {
+    ++role_count(devices::hid::HidRole::Gamepad);
     devices::hid::joystick_attach();
     const uint8_t slot = devices::hid::pad_slot_take(dev_addr);
     if (slot == devices::hid::kPadNoSlot) {
@@ -132,9 +133,11 @@ void pad_drop(uint8_t slot) {
     if (slot < devices::hid::kPadSlots && devices::hid::pad_slot_dev(slot) == s_serial_addr) s_serial_addr = 0;
     devices::hid::pad_slot_give(slot);
     if (s_pad_diag != nullptr && slot < devices::hid::kPadSlots) s_pad_diag[slot] = PadDiag{};
+    if (--role_count(devices::hid::HidRole::Gamepad) == 0) devices::hid::joystick_detach();
 }
 
 void pad_report(uint8_t slot, const devices::hid::ReportMap& map, const uint8_t* report, uint16_t len) {
+    ++g_hid.pad_reports;
     devices::hid::pad_gamepad(slot, map, report, len);
     devices::hid::PadControls c = 0;
     if (s_pad_diag != nullptr && slot < devices::hid::kPadSlots && devices::hid::pad_controls(map, report, len, c)) s_pad_diag[slot].pressed = c;
@@ -146,7 +149,7 @@ void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap
     PadDiag& d = s_pad_diag[slot];
     d          = PadDiag{};
     tuh_vid_pid_get(dev_addr, &d.vid, &d.pid);
-    d.kind    = &map == &devices::hid::kPadMap ? devices::hid::PadKind::Xbox : devices::hid::pad_kind(d.vid, d.pid);
+    d.kind    = s_slot_kind[slot]; // вид поставил pad_take
     d.present = devices::hid::pad_present(map);
 }
 
@@ -163,22 +166,14 @@ bool xbox_pad_take(uint8_t dev_addr, uint8_t& slot) {
         debug_logf("usb: gamepad disabled by settings, Xbox pad on device %u not taken\n", dev_addr);
         return false;
     }
-    ++g_hid.gamepads;
     slot = pad_take(dev_addr, true);
     pad_diag_open(slot, dev_addr, devices::hid::kPadMap);
     return true;
 }
 
-void xbox_pad_drop(uint8_t slot) {
-    --g_hid.gamepads;
-    pad_drop(slot);
-    if (g_hid.gamepads == 0) devices::hid::joystick_detach();
-}
-
 void xbox_pad_report(uint8_t slot, const uint8_t* report, uint16_t len) {
     pad_report(slot, devices::hid::kPadMap, report, len);
     ++g_hid.reports;
-    ++g_hid.pad_reports;
 }
 
 } // namespace rp2350::usb

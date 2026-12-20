@@ -22,6 +22,7 @@ namespace devices::hid {
 // роль настраивается.
 enum class ModRole : uint8_t { None, CapsShift, SymbolShift };
 
+// Умолчание - роли нашей раскладки.
 struct ModifierRoles {
     ModRole right_shift = ModRole::CapsShift;
     ModRole left_ctrl   = ModRole::SymbolShift;
@@ -29,9 +30,6 @@ struct ModifierRoles {
     ModRole left_alt    = ModRole::None;
     ModRole right_alt   = ModRole::None;
 };
-
-// Умолчание нашей раскладки.
-ModifierRoles usb_map_default_modifiers();
 
 void usb_map_set_modifiers(const ModifierRoles& roles);
 ModifierRoles usb_map_modifiers();

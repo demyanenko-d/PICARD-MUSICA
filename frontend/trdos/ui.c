@@ -59,6 +59,7 @@ void dots_clear(void);
 void dots_draw(u8 off);
 void dots_hscroll(u8 column);
 void dots_lift(void);
+void dots_enter(u8 off);
 void dots_put(u8 col, u8 bits);
 void spec_tick(void);
 void vu_tick(void);
@@ -148,7 +149,6 @@ typedef struct {
     u8   vu[2];
     char text[64];              /* строка инфо, собранная из чисел */
     char chips[64];             /* строка чипов */
-    char fmt[4];                /* метка формата, хвост нулями */
     u8   ver[2];                /* версия формата BCD: младший байт, старший */
 } HiRam;
 extern HiRam ui_hi;            /* 0xB7C0, адрес задан в dots.s */
@@ -220,6 +220,9 @@ static void unpack_deck(void) __naked
     __endasm;
 }
 
+/* Под строку FILE (имя и размер), её пока нет; без вызова SDCC код всё
+   равно кладёт в образ, поэтому выключено. */
+#ifdef UI_FILE_LINE
 /* Число в строку без нулей впереди; возвращает конец. Цифры вычитанием:
    32-битное деление SDCC тянет из библиотеки 332 байта. */
 static const u32 s_pow10[] = {1000000000ul, 100000000ul, 10000000ul, 1000000ul, 100000ul, 10000ul, 1000ul, 100ul, 10ul};
@@ -236,6 +239,7 @@ static char *put_u32(char *d, u32 v)
     *d++ = (char)('0' + (u8)v);
     return d;
 }
+#endif
 
 /* BCD u32 младшими цифрами вперёд (метаданные) - в строку без нулей впереди. */
 static char *put_bcd(char *d, const u8 *p)
@@ -414,18 +418,24 @@ static void btn(u8 col, u8 attr)
     ATTR(BTN_ROW, col + 1) = attr;
 }
 
-/* Статус. */
-static const char s_stop[] = "STOP", s_pause[] = "PAUSE", s_blank[] = "";
-static const char *const s_states[] = {"LOAD", "PLAY", "END", "ERROR"};
+/* Статус деки: первые четыре - BUS_STATE_*, ST_BLANK - погасшая PAUSE. */
+enum { ST_LOAD, ST_PLAY, ST_END, ST_ERROR, ST_STOP, ST_PAUSE, ST_BLANK, ST_COUNT };
+_Static_assert(ST_LOAD == BUS_STATE_LOADING && ST_PLAY == BUS_STATE_PLAYING && ST_END == BUS_STATE_ENDED && ST_ERROR == BUS_STATE_FAILED,
+               "the first statuses are the bus states");
+static const char *const s_status_text[ST_COUNT] = {"LOAD", "PLAY", "END", "ERROR", "STOP", "PAUSE", ""};
+/* Кнопки STOP и PLAY: играть нечего - STOP красная; грузится и пауза - PLAY
+   жёлтая, играет - зелёная. */
+static const u8 s_status_btn[ST_COUNT][2] = {
+    {A_DECK, A_YELLOW}, {A_DECK, A_GREEN}, {A_RED, A_DECK}, {A_RED, A_DECK},
+    {A_RED, A_DECK},    {A_DECK, A_YELLOW}, {A_DECK, A_YELLOW},
+};
 
-/* Статус словом и кнопками: играть нечего - STOP красная; грузится и пауза -
-   PLAY жёлтая, играет - зелёная. */
-static void draw_status(const char *s)
+static void draw_status(u8 st)
 {
     clear6(0, 0, 4, 0x80);
-    text6(STATUS_X, 0, s, 5);
-    btn(BTN_STOP, s == s_stop || s == s_states[BUS_STATE_ENDED] || s == s_states[BUS_STATE_FAILED] ? A_RED : A_DECK);
-    btn(BTN_PLAY, s == s_states[BUS_STATE_PLAYING] ? A_GREEN : s == s_states[BUS_STATE_LOADING] || s == s_pause || s == s_blank ? A_YELLOW : A_DECK);
+    text6(STATUS_X, 0, s_status_text[st], 5);
+    btn(BTN_STOP, s_status_btn[st][0]);
+    btn(BTN_PLAY, s_status_btn[st][1]);
 }
 
 /* Строка типа: подпись слева, справа формат и размер файла. Размер -
@@ -437,7 +447,8 @@ static void draw_status(const char *s)
 #define SIZE_X      186
 #define FORMAT_END  (SIZE_X - 6)
 static char s_size_text[7];
-static char s_fmt[5];
+static char s_fmt[5];           /* метка формата: с платы или расширение файла */
+static bool_t s_fmt_board;      /* s_fmt прислала плата (кадр 0x1B) */
 
 static void draw_tail(void)
 {
@@ -455,12 +466,6 @@ static void set_format(const char *s, u8 n)
     u8 i;
     for (i = 0; i < n && s[i]; ++i) s_fmt[i] = s[i];
     s_fmt[i] = 0;
-}
-
-static void draw_format(const char *s, u8 n)
-{
-    set_format(s, n);
-    draw_tail();
 }
 
 static void type_line(const char *s)
@@ -519,8 +524,8 @@ static u16 s_timer;
 static u8 s_acc;                /* кадров с прошлого шага */
 
 static const char *s_alarm;
-static u8 s_vol = UI_VOL_MAX;   /* громкость 1..UI_VOL_MAX */
-static bool_t s_vol_auto;       /* AUTO VOLUME */
+u8 ui_vol = UI_VOL_MAX;
+bool_t ui_vol_auto;
 static bool_t s_vol_none;       /* плата громкость не умеет */
 static const char *s_file;     /* играющий файл; 0 - ещё не запускали */
 static u8 s_seq;                /* bus_track_seq, по которому собраны метаданные */
@@ -572,7 +577,8 @@ static u8 s_chip_line_len;
 static char *put_format(char *d)
 {
     u8 i;
-    for (i = 0; i < 4 && HI->fmt[i]; ++i) *d++ = HI->fmt[i];
+    if (s_fmt_board)
+        for (i = 0; s_fmt[i]; ++i) *d++ = s_fmt[i];
     if (HI->ver[1] || HI->ver[0]) {
         *d++ = ' ';
         if (HI->ver[1] >> 4) *d++ = (char)('0' + (HI->ver[1] >> 4));
@@ -606,10 +612,10 @@ static bool_t item_text(u8 it)
         d = put_str(d, s_alarm);
         break;
     case IT_VOLUME:
-        d = put_str(d, s_vol_none ? "NOT SUPPORTED" : s_vol_text[s_vol - 1u]);
+        d = put_str(d, s_vol_none ? "NOT SUPPORTED" : s_vol_text[ui_vol - 1u]);
         break;
     case IT_AUTO:
-        d = put_str(d, s_vol_auto ? "ON" : "OFF");
+        d = put_str(d, ui_vol_auto ? "ON" : "OFF");
         break;
     case IT_FORMAT: {
         /* Метка и версия формата у всей музыки; у трекера, .mid и MP3 за
@@ -649,7 +655,7 @@ static bool_t item_text(u8 it)
     s_text_len = (u8)(d - HI->text);
     /* BOARD и PLAYER - заглавными. */
     if (it == IT_BOARD) {
-        for (d = HI->text; *d; ++d) if (*d >= 'a' && *d <= 'z') *d = (char)(*d - 32);
+        for (d = HI->text; *d; ++d) *d = (char)ASCII_UPPER(*d);
     }
     return TRUE;
 }
@@ -732,7 +738,7 @@ static void info_frame(void)
     if (s_in) {
         if (s_acc < s_lift) return;
         s_acc = 0;
-        dots_draw((u8)(8 - s_in));
+        dots_enter((u8)(8 - s_in));
         --s_in;
         return;
     }
@@ -770,7 +776,7 @@ static void meta_clear(void)
     HI->params_len = 0;
     HI->klass = 0;
     HI->ver[0] = HI->ver[1] = 0;
-    for (i = 0; i < 4; ++i) HI->fmt[i] = 0;
+    s_fmt_board = FALSE;
     s_chip_line_len = 0;
     s_line_type = 0;
     s_chips_dirty = TRUE;
@@ -797,9 +803,10 @@ void plat_track_meta(const u8 *frame)
     else off = (u8)(s_line_next * META_BLOCK_BYTES);
 
     if (type == TRACK_META_FORMAT) {
-        draw_format((const char *)data, 4);
+        set_format((const char *)data, 4);
+        s_fmt_board = TRUE;
+        draw_tail();
         HI->klass = data[4];
-        for (i = 0; i < 4; ++i) HI->fmt[i] = (char)data[i];
         HI->ver[0] = data[5];
         HI->ver[1] = data[6];
     } else if (type == TRACK_META_PARAMS) {
@@ -915,7 +922,7 @@ void ui_frame(void)
 
 /* -- Состояние на экране: рисуем только изменившееся -- */
 
-static const char *s_status;
+static u8 s_status;
 static u8 s_flash_col, s_flash_end; /* горящая кнопка (0 - нет) и кадр гашения */
 static u8 s_clock[4];
 static u8 s_cpu = 0xFF, s_ch = 0xFF;
@@ -926,35 +933,44 @@ static bool_t s_lamp;
    x = 224..255, y = 50..54; номер платы - из её имени, нет платы - только
    плеер. Черта - три точки через одну: сплошная читается единицей. */
 
+static void put_dot(u8 row[][VERSION_BYTES], u8 x, u8 y)
+{
+    row[y][x >> 3] |= s_dot[x & 7u];
+}
+
 static void draw_version(void)
 {
     char t[12], *d = t;
-    const char *p = bus_board_name;
+    const char *p;
     u8 row[5][VERSION_BYTES], y, x, k, g, w = 0;
     const char *c;
     d = put_str(d, UI_VERSION);
-    if (bus_board_found) {
-        while (*p && *p != 'V') ++p;
-        if (*p) {
-            *d++ = '|';
-            for (++p; d < t + sizeof(t) - 1 && ((*p >= '0' && *p <= '9') || *p == '.'); ++p) *d++ = *p;
-        }
+    if (bus_board_found && board_ver) {
+        *d++ = '|';
+        for (p = board_ver; d < t + sizeof(t) - 1 && ((*p >= '0' && *p <= '9') || *p == '.'); ++p) *d++ = *p;
     }
     *d = 0;
     for (c = t; *c; ++c) w = (u8)(w + (*c == '.' ? 2u : 4u));
     memset(row, 0, sizeof(row));
     x = (u8)((VERSION_BYTES * 8u - (w - 1u)) / 2u + 1u);
     for (c = t; *c; ++c) {
-        if (*c == '.' || *c == '|') {
-            if (*c == '|') ++x;
-            for (y = *c == '.' ? 4u : 0u; y < 5; y = (u8)(y + (*c == '|' ? 2u : 1u))) row[y][x >> 3] |= s_dot[x & 7u];
-            x = (u8)(x + (*c == '|' ? 3u : 2u));
+        if (*c == '.') {
+            put_dot(row, x, 4);
+            x += 2;
+            continue;
+        }
+        if (*c == '|') {
+            ++x;
+            put_dot(row, x, 0);
+            put_dot(row, x, 2);
+            put_dot(row, x, 4);
+            x += 3;
             continue;
         }
         g = (u8)(*c - '0');
         for (y = 0; y < 5; ++y) {
             for (k = 0; k < 3; ++k) {
-                if (ui_font35[g * 5u + y] & s_dot[k]) row[y][(u8)(x + k) >> 3] |= s_dot[(u8)(x + k) & 7u];
+                if (ui_font35[g * 5u + y] & s_dot[k]) put_dot(row, (u8)(x + k), y);
             }
         }
         x += 4;
@@ -971,8 +987,8 @@ void ui_init(void)
     draw_version();
     draw_volume();
     memset(plate_have, 0xFF, sizeof(plate_have));   /* плашка не рисована */
-    draw_status(s_stop);
-    s_status = s_stop;
+    draw_status(ST_STOP);
+    s_status = ST_STOP;
     draw_clock(0, 0, 0, 0);
     s_clock[0] = 0xFF;          /* минут 0xFF не бывает: первый кадр рисует часы */
     ui_set_repeat(0);
@@ -1009,17 +1025,19 @@ void ui_draw_path(const char *path, u8 len)
    каталог. По строке экрана: цвет курсора меняется без имени. */
 static bool_t s_row_blue[UI_LIST_ROWS];
 
-/* Расширение - образ диска, открываемый как каталог. */
-static bool_t is_image(const char *e)
-{
-    u8 c0 = (u8)(e[0] | 0x20), c1 = (u8)(e[1] | 0x20), c2 = (u8)(e[2] | 0x20);
-    if (e[3]) return FALSE;
-    return (bool_t)((c0 == 't' && c1 == 'r' && c2 == 'd') || (c0 == 's' && c1 == 'c' && c2 == 'l'));
-}
+/* Имя - образ .TRD/.SCL, Enter открывает его как каталог. Код в _CODE
+   (img.s), окно 0xC000 не трогает: звать отсюда можно. */
+bool_t img_is_image(const char *name);
 
 /* Имя до NAME_COLS знаков, длиннее - на знак короче и ~; с NAME_COLS -
    колонка расширения. Каталог - в скобках, длинный - с ~ перед ]. */
 #define NAME_COLS 36
+/* Колонка расширения - EXT_CHARS знаков с NAME_COLS до конца строки. */
+#define EXT_COL   NAME_COLS
+#define EXT_CHARS 4
+/* Имя каталога в скобках: длиннее - DIR_NAME_MAX знаков и ~ перед ]. */
+#define DIR_NAME_MAX (UI_PATH_CHARS - 3)
+_Static_assert(EXT_COL + EXT_CHARS == UI_PATH_CHARS, "the extension column ends the row");
 
 /* Куски строки - блочными копиями (LDIR), не по знаку. */
 void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
@@ -1029,11 +1047,11 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
 
     for (p = name; *p; ++p) if (*p == '.') dot = p;
     if (is_dir) {
-        len = p - name > UI_PATH_CHARS - 2 ? UI_PATH_CHARS - 3 : (u8)(p - name);
+        len = p - name > DIR_NAME_MAX + 1 ? DIR_NAME_MAX : (u8)(p - name);
         ui6_buf[0] = '[';
         memcpy(ui6_buf + 1, name, len);
         n = (u8)(len + 1);
-        if (len == UI_PATH_CHARS - 3) ui6_buf[n++] = '~';
+        if (len == DIR_NAME_MAX) ui6_buf[n++] = '~';
         ui6_buf[n++] = ']';
         s_row_blue[i] = TRUE;
     } else {
@@ -1042,22 +1060,21 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
         memcpy(ui6_buf, name, len);
         n = len;
         if (dot - name > NAME_COLS) ui6_buf[n++] = '~';
-        s_row_blue[i] = FALSE;
+        s_row_blue[i] = img_is_image(name);
         if (*dot) {
-            /* Колонка - знаки 36..39: " mod", из четырёх знаков - без
-               пробела. Между именем и ней ui_line6 пишет нули. */
+            /* Колонка: " mod", из четырёх знаков - без пробела. Между
+               именем и ней ui_line6 пишет нули. */
             ++dot;
             len = (u8)(p - dot);
-            if (len > 4) len = 4;
-            memcpy(ui6_buf + NAME_COLS, "    ", 4);
+            if (len > EXT_CHARS) len = EXT_CHARS;
+            memcpy(ui6_buf + EXT_COL, "    ", EXT_CHARS);
             {
                 /* Заглавными: колонка ровнее. */
-                char *e = ui6_buf + UI_PATH_CHARS - 4 + (len < 4);
+                char *e = ui6_buf + EXT_COL + (len < EXT_CHARS);
                 u8 k;
-                for (k = 0; k < len; ++k) e[k] = dot[k] >= 'a' && dot[k] <= 'z' ? (char)(dot[k] - 32) : dot[k];
+                for (k = 0; k < len; ++k) e[k] = (char)ASCII_UPPER(dot[k]);
             }
             ui6_ext = 1;
-            s_row_blue[i] = len == 3 && is_image(dot);
         }
     }
     ui_line6((u8)(LIST_ROW + i), n);
@@ -1089,17 +1106,42 @@ static u8 s_sb_len, s_sb_span, s_sb_pos; /* ползунок: длина, ход
 /* Строки from..to-1 полосы - биты sb_bits. */
 extern u8 sb_bits;
 void sb_rows(u8 from, u8 to);
-#define SB_ROWS(from, to, bits) (sb_bits = (bits), sb_rows((from), (to)))
+
+/* Строки from..to-1 полосы - биты bits. */
+static void sb_fill(u8 from, u8 to, u8 bits)
+{
+    sb_bits = bits;
+    sb_rows(from, to);
+}
+
+/* Место ползунка для окна top: top * span / range в 16 битах; ход меньше
+   128 - семь шагов по его битам. Остаток деления (меньше range) - в
+   s_sb_rem: от него идут шаги на строку. */
+static u8 sb_pos_of(u16 top)
+{
+    u8 b, pos = 0;
+    s_sb_rem = 0;
+    for (b = 0x40; b; b >>= 1) {
+        pos <<= 1;
+        s_sb_rem <<= 1;
+        if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++pos; }
+        if (s_sb_span & b) {
+            s_sb_rem += top;
+            if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++pos; }
+        }
+    }
+    return pos;
+}
 
 void ui_scrollbar(u16 top, u16 total)
 {
     const u8 old = s_sb_pos;
     bool_t whole = FALSE;
-    u8 a, b, c, l;
+    u8 a, c, l;
     if (total != s_sb_total) {
         s_sb_total = total;
         if (total <= UI_LIST_ROWS) {
-            if (s_sb_len) SB_ROWS(0, SB_H, 0);
+            if (s_sb_len) sb_fill(0, SB_H, 0);
             s_sb_len = 0;
             return;
         }
@@ -1114,44 +1156,32 @@ void ui_scrollbar(u16 top, u16 total)
     if (!whole && top == s_sb_top) return; /* окно на месте */
     if (!whole && top == s_sb_top + 1u) {
         /* Строка вниз или вверх - шаг остатка, без деления. */
-        s_sb_top = top;
         s_sb_rem += s_sb_span;
         while (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
     } else if (!whole && top + 1u == s_sb_top) {
-        s_sb_top = top;
         while (s_sb_rem < s_sb_span) { s_sb_rem += s_sb_range; --s_sb_pos; }
         s_sb_rem -= s_sb_span;
     } else {
-        /* Новая длина или прыжок: top * span / range в 16 битах; ход
-           меньше 128 - семь шагов по его битам, остаток меньше range. */
-        s_sb_pos = 0;
-        s_sb_rem = 0;
-        for (b = 0x40; b; b >>= 1) {
-            s_sb_pos <<= 1;
-            s_sb_rem <<= 1;
-            if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
-            if (s_sb_span & b) {
-                s_sb_rem += top;
-                if (s_sb_rem >= s_sb_range) { s_sb_rem -= s_sb_range; ++s_sb_pos; }
-            }
-        }
-        s_sb_top = top;
+        s_sb_pos = sb_pos_of(top); /* новая длина или прыжок */
     }
+    s_sb_top = top;
     l = s_sb_len;
     c = (u8)(1 + s_sb_pos);
     if (whole) {
-        SB_ROWS(0, c, SB_TRACK);
-        SB_ROWS(c, (u8)(c + l), SB_THUMB);
-        SB_ROWS((u8)(c + l), SB_H, SB_TRACK);
+        sb_fill(0, c, SB_TRACK);
+        sb_fill(c, (u8)(c + l), SB_THUMB);
+        sb_fill((u8)(c + l), SB_H, SB_TRACK);
         return;
     }
+    /* Ползунок переехал со строки a на c: перекрасить только открывшуюся
+       дорожку и новую часть ползунка. */
     a = (u8)(1 + old);
     if (c > a) {
-        SB_ROWS(a, c < a + l ? c : (u8)(a + l), SB_TRACK);
-        SB_ROWS(c > a + l ? c : (u8)(a + l), (u8)(c + l), SB_THUMB);
+        sb_fill(a, c < a + l ? c : (u8)(a + l), SB_TRACK);
+        sb_fill(c > a + l ? c : (u8)(a + l), (u8)(c + l), SB_THUMB);
     } else if (c < a) {
-        SB_ROWS(a > c + l ? a : (u8)(c + l), (u8)(a + l), SB_TRACK);
-        SB_ROWS(c, a < c + l ? a : (u8)(c + l), SB_THUMB);
+        sb_fill(a > c + l ? a : (u8)(c + l), (u8)(a + l), SB_TRACK);
+        sb_fill(c, a < c + l ? a : (u8)(c + l), SB_THUMB);
     }
 }
 
@@ -1287,12 +1317,12 @@ static void draw_volume(void)
         row[0] = s_speaker[y];
         row[1] = row[2] = row[3] = row[4] = 0;
         for (i = 0; i < UI_VOL_MAX; ++i) {
-            if (i >= s_vol && y != 4u) continue;
+            if (i >= ui_vol && y != 4u) continue;
             x = (u8)(5u + i * 2u);
             row[x >> 3] |= s_dot[x & 7u];
         }
         /* AUTO - с x = 92: в байте столбиков четыре последние точки. */
-        if (s_vol_auto) {
+        if (ui_vol_auto) {
             row[2] |= (u8)(s_auto_glyph[y][0] >> 4);
             row[3] = (u8)(s_auto_glyph[y][0] << 4 | s_auto_glyph[y][1] >> 4);
             row[4] = (u8)(s_auto_glyph[y][1] << 4);
@@ -1302,13 +1332,74 @@ static void draw_volume(void)
     }
 }
 
-void ui_volume(u8 level, bool_t autov, u8 show)
+void ui_volume(u8 show)
 {
-    s_vol = level;
-    s_vol_auto = autov;
     s_vol_none = (bool_t)(show == UI_SHOW_NONE);
     draw_volume();
     if (show) start_item(show == UI_SHOW_AUTO ? IT_AUTO : IT_VOLUME);
+}
+
+/* Лампа платы и номер версии - при смене "плата найдена". */
+static void draw_lamp(void)
+{
+    if (bus_board_found == s_lamp) return;
+    s_lamp = bus_board_found;
+    ATTR(LAMP_ROW, LAMP_COL) = s_lamp ? A_LAMP_ON : A_LAMP_OFF;
+    draw_version();
+}
+
+/* Штриховка полосы: последние счётчики загрузки и их доля. */
+static u16 s_bar_ld = 0xFFFFu, s_bar_tt;
+static u8 s_bar_dotted;
+
+/* Часы и полоса: сплошная - доля позиции, штриховка - загружено сэмплов, у
+   MP3 - заполнение буфера потока (плата шлёт его тем же кадром); без
+   сэмплов и без буфера штриховка полная. */
+static void draw_progress(void)
+{
+    u8 dm = bus_dur_valid ? bus_dur_min : 0, ds = bus_dur_valid ? bus_dur_sec : 0;
+    u8 solid = s_solid, dotted;
+
+    if (!bus_file_info_valid) return;
+    /* Позиция, длительность и доля полосы (83 шага bar_frac) - только при
+       смене часов, раз в секунду. */
+    if (s_clock[0] != bus_pos_min || s_clock[1] != bus_pos_sec || s_clock[2] != dm || s_clock[3] != ds) {
+        s_clock[0] = bus_pos_min; s_clock[1] = bus_pos_sec; s_clock[2] = dm; s_clock[3] = ds;
+        draw_clock(bus_pos_min, bus_pos_sec, dm, ds);
+        solid = bar_frac((u16)bus_pos_min * 60u + bus_pos_sec, (u16)dm * 60u + ds);
+    }
+    if (bus_samples == 0 && !(bus_psram_valid && bus_psram_total)) {
+        dotted = BAR_W;
+    } else {
+        /* Деление - только при смене счётчика сэмплов. */
+        u16 ld = bus_psram_valid ? bus_psram_loaded : 0u, tt = bus_psram_valid ? bus_psram_total : 0u;
+        if (ld != s_bar_ld || tt != s_bar_tt) {
+            s_bar_ld = ld;
+            s_bar_tt = tt;
+            s_bar_dotted = bar_frac(ld, tt);
+        }
+        dotted = s_bar_dotted;
+    }
+    if (solid != s_solid || dotted != s_dotted) {
+        s_solid = solid;
+        s_dotted = dotted;
+        draw_bar(solid, dotted);
+    }
+}
+
+/* Загрузка ядра платы (красная метка CPU от 90%) и число голосов. */
+static void draw_load(void)
+{
+    if (!bus_load_valid) return;
+    if (bus_cpu != s_cpu) {
+        s_cpu = bus_cpu;
+        pair4(CPU_COL, bus_cpu);
+        memset(&ATTR(CPU_LABEL_ROW, CPU_LABEL_COL), bus_cpu >= 90 ? A_CPU_HOT : A_PANEL, 3);
+    }
+    if (bus_voices != s_ch) {
+        s_ch = bus_voices;
+        pair4(CH_COL, bus_voices);
+    }
 }
 
 void ui_update(void)
@@ -1317,18 +1408,13 @@ void ui_update(void)
     static u8 drawn_frame;
     u8 now = (u8)fw_ticks;
     u8 frames = (u8)(now - drawn_frame);
-    const char *st;
+    u8 st;
 
     if (!frames) return;
     drawn_frame = now;
     if (frames > 50) frames = 50;
 
-    if (bus_board_found != s_lamp) {
-        s_lamp = bus_board_found;
-        ATTR(LAMP_ROW, LAMP_COL) = s_lamp ? A_LAMP_ON : A_LAMP_OFF;
-        draw_version();
-    }
-
+    draw_lamp();
     if (s_need_next) next_item();
     chips_tick(frames);
 
@@ -1339,60 +1425,14 @@ void ui_update(void)
     }
 
     /* Данные файла не приходят - PAUSE мигает: звук ждёт носитель. */
-    st = !bus_session_started ? s_stop
-       : bus_state == BUS_STATE_PLAYING && bus_starved ? ((now & 0x10u) ? s_blank : s_pause)
-       : bus_state == BUS_STATE_PLAYING && bus_paused ? s_pause : s_states[bus_state];
+    st = !bus_session_started ? ST_STOP
+       : bus_state == BUS_STATE_PLAYING && bus_starved ? ((now & 0x10u) ? ST_BLANK : ST_PAUSE)
+       : bus_state == BUS_STATE_PLAYING && bus_paused ? ST_PAUSE : bus_state;
     if (st != s_status) {
-        s_status = st;
         draw_status(st);
+        s_status = st;
     }
 
-    if (bus_file_info_valid) {
-        u8 dm = bus_dur_valid ? bus_dur_min : 0, ds = bus_dur_valid ? bus_dur_sec : 0;
-        u8 solid = s_solid, dotted;
-
-        /* Позиция, длительность и доля полосы (83 шага bar_frac) - только при
-           смене часов, раз в секунду. */
-        if (s_clock[0] != bus_pos_min || s_clock[1] != bus_pos_sec || s_clock[2] != dm || s_clock[3] != ds) {
-            s_clock[0] = bus_pos_min; s_clock[1] = bus_pos_sec; s_clock[2] = dm; s_clock[3] = ds;
-            draw_clock(bus_pos_min, bus_pos_sec, dm, ds);
-            solid = bar_frac((u16)bus_pos_min * 60u + bus_pos_sec, (u16)dm * 60u + ds);
-        }
-        /* Штриховка - загружено сэмплов, у MP3 - заполнение буфера потока
-           (плата шлёт его тем же кадром); без сэмплов и без буфера полная. */
-        if (bus_samples == 0 && !(bus_psram_valid && bus_psram_total)) {
-            dotted = BAR_W;
-        } else {
-            /* Деление - только при смене счётчика сэмплов. */
-            static u16 s_bar_ld = 0xFFFFu, s_bar_tt;
-            static u8 s_bar_dotted;
-            u16 ld = bus_psram_valid ? bus_psram_loaded : 0u, tt = bus_psram_valid ? bus_psram_total : 0u;
-            if (ld != s_bar_ld || tt != s_bar_tt) {
-                s_bar_ld = ld;
-                s_bar_tt = tt;
-                s_bar_dotted = bar_frac(ld, tt);
-            }
-            dotted = s_bar_dotted;
-        }
-        if (solid != s_solid || dotted != s_dotted) {
-            s_solid = solid;
-            s_dotted = dotted;
-            draw_bar(solid, dotted);
-        }
-    }
-
-    if (bus_load_valid) {
-        if (bus_cpu != s_cpu) {
-            u8 a = bus_cpu >= 90 ? A_CPU_HOT : A_PANEL;
-            s_cpu = bus_cpu;
-            pair4(CPU_COL, bus_cpu);
-            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL) = a;
-            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL + 1) = a;
-            ATTR(CPU_LABEL_ROW, CPU_LABEL_COL + 2) = a;
-        }
-        if (bus_voices != s_ch) {
-            s_ch = bus_voices;
-            pair4(CH_COL, bus_voices);
-        }
-    }
+    draw_progress();
+    draw_load();
 }

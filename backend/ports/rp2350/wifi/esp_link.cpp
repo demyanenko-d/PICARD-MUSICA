@@ -149,7 +149,7 @@ bool uart_byte(uint8_t& b) {
 }
 
 bool expired(uint32_t deadline) {
-    return static_cast<int32_t>(platform::mono_ms() - deadline) >= 0;
+    return platform::due(platform::mono_ms(), deadline);
 }
 
 // Байт с ожиданием до срока.
@@ -184,11 +184,11 @@ volatile bool s_end_ok         = false; // пишет Core0 до end_seq
 volatile bool s_joined         = false; // пишет Core0
 
 // Только Core1.
-uint32_t s_cur              = 0;
-bool s_busy                 = false;
-bool s_cancelled            = false;
-bool s_status_given         = false;
-constexpr uint32_t kPumpMax = 2048; // байт тела за вызов
+uint32_t s_cur                  = 0;
+bool s_busy                     = false;
+bool s_cancelled                = false;
+bool s_status_given             = false;
+constexpr uint32_t kBodyTakeMax = 2048; // байт тела за вызов
 
 // Кольцо тела - блок esp_link_attach; без него модуль не поднимается.
 uint8_t* s_body               = nullptr;
@@ -222,8 +222,9 @@ void send(const char* text) {
     send(text, static_cast<uint32_t>(std::strlen(text)));
 }
 
-// Непрошеные строки модуля: закрытие соединения и извещения о данных.
-bool unsolicited(const char* line) {
+// Непрошеная строка модуля (закрытие соединения, извещение о данных) -
+// true; закрытие отмечается в s_closed.
+bool note_unsolicited(const char* line) {
     const uint32_t n = static_cast<uint32_t>(std::strlen(line));
     if (std::strcmp(line, "CLOSED") == 0 || (n > 7u && std::strcmp(line + n - 7u, ",CLOSED") == 0)) {
         s_closed = true;
@@ -281,7 +282,7 @@ void rx_flush() {
 // без данных - это строка.
 // prompt - ждётся ещё приглашение ">": оно приходит без перевода строки, в
 // начале строки; тогда true и *prompt = true.
-bool read_line(char* line, uint32_t deadline, bool* prompt = nullptr) {
+bool read_line_feeding_ipd(char* line, uint32_t deadline, bool* prompt = nullptr) {
     for (;;) {
         uint8_t b = 0;
         if (!get_byte(b, deadline)) return false;
@@ -320,11 +321,11 @@ Reply wait_reply(uint32_t timeout_ms) {
     const uint32_t deadline = platform::mono_ms() + timeout_ms;
     char line[kLineMax];
     for (;;) {
-        if (!read_line(line, deadline)) {
+        if (!read_line_feeding_ipd(line, deadline)) {
             r.timed_out = true;
             return r;
         }
-        if (unsolicited(line)) continue;
+        if (note_unsolicited(line)) continue;
         if (std::strcmp(line, "OK") != 0 && std::strcmp(line, "ERROR") != 0) {
             std::strncpy(s_st->last_line, line, sizeof(s_st->last_line) - 1u);
             s_st->last_line[sizeof(s_st->last_line) - 1u] = '\0';
@@ -338,7 +339,7 @@ Reply wait_reply(uint32_t timeout_ms) {
     }
 }
 
-Reply at(const char* cmd, uint32_t timeout_ms) {
+Reply at_command(const char* cmd, uint32_t timeout_ms) {
     send(cmd);
     send("\r\n");
     return wait_reply(timeout_ms);
@@ -349,7 +350,7 @@ void log_version() {
     send("AT+GMR\r\n");
     const uint32_t deadline = platform::mono_ms() + 1000u;
     char line[kLineMax];
-    while (read_line(line, deadline)) {
+    while (read_line_feeding_ipd(line, deadline)) {
         if (std::strcmp(line, "OK") == 0 || std::strcmp(line, "ERROR") == 0) return;
         if (std::strncmp(line, "AT version", 10) == 0 || std::strncmp(line, "SDK version", 11) == 0) debug_logf("wifi: %s\n", line);
     }
@@ -442,32 +443,73 @@ bool body_wait(uint32_t n, uint32_t seq) {
     return true;
 }
 
+// Кусок тела в кольцо: сколько взято. У куска с пределом (длина ответа или
+// chunked) - не больше остатка; кончился остаток - следующее состояние.
+// Кольцо не освободилось за срок - s_feed_stalled и 0.
+uint32_t feed_body(Http& h, const uint8_t* p, uint32_t n, uint32_t seq) {
+    const bool counted  = h.has_length || h.st == Http::St::ChunkData;
+    const uint32_t take = counted && n > h.left ? h.left : n;
+    if (!body_wait(take, seq)) {
+        s_feed_stalled = true;
+        return 0;
+    }
+    body_push(p, take);
+    h.body += take;
+    if (!counted) return take;
+    h.left -= take;
+    if (h.left == 0u) h.st = h.st == Http::St::ChunkData ? Http::St::ChunkEnd : Http::St::Done;
+    return take;
+}
+
+// Строка статуса, заголовка или размера куска - в h.line.
+void feed_line(Http& h, uint32_t seq) {
+    switch (h.st) {
+        case Http::St::Status: {
+            // "HTTP/1.1 200 OK"
+            const char* sp = std::strchr(h.line, ' ');
+            h.code         = sp != nullptr ? static_cast<int>(parse_num(sp + 1, 10)) : 0;
+            h.st           = Http::St::Header;
+            break;
+        }
+        case Http::St::Header:
+            if (h.line[0] != '\0') {
+                header_done();
+                break;
+            }
+            publish_status(seq);
+            if (h.chunked) {
+                h.st = Http::St::ChunkSize;
+            } else if (h.has_length && h.left == 0u) {
+                h.st = Http::St::Done;
+            } else {
+                h.st = Http::St::Body;
+            }
+            break;
+        case Http::St::ChunkSize:
+            h.left = static_cast<uint32_t>(parse_num(h.line, 16));
+            h.st   = h.left == 0u ? Http::St::Trailer : Http::St::ChunkData;
+            break;
+        case Http::St::ChunkEnd:
+            h.st = Http::St::ChunkSize;
+            break;
+        case Http::St::Trailer:
+            if (h.line[0] == '\0') h.st = Http::St::Done;
+            break;
+        default:
+            break;
+    }
+}
+
 void http_feed(const uint8_t* p, uint32_t n, uint32_t seq) {
     Http& h = s_st->http;
     if (s_feed_stalled) return;
     for (uint32_t i = 0; i < n && h.st != Http::St::Done;) {
-        const char c = static_cast<char>(p[i]);
-        switch (h.st) {
-            case Http::St::Body:
-            case Http::St::ChunkData: {
-                uint32_t take = n - i;
-                if ((h.has_length || h.st == Http::St::ChunkData) && take > h.left) take = h.left;
-                if (!body_wait(take, seq)) {
-                    s_feed_stalled = true;
-                    return;
-                }
-                body_push(p + i, take);
-                h.body += take;
-                i      += take;
-                if (h.st == Http::St::ChunkData || h.has_length) h.left -= take;
-                if (h.left == 0u && h.st == Http::St::ChunkData) h.st = Http::St::ChunkEnd;
-                if (h.left == 0u && h.st == Http::St::Body && h.has_length) h.st = Http::St::Done;
-                continue;
-            }
-            default:
-                break;
+        if (h.st == Http::St::Body || h.st == Http::St::ChunkData) {
+            i += feed_body(h, p + i, n - i, seq);
+            if (s_feed_stalled) return;
+            continue;
         }
-        ++i;
+        const char c = static_cast<char>(p[i++]);
         if (c == '\r') continue;
         if (c != '\n') {
             if (h.len + 1u < kLineMax) h.line[h.len++] = c;
@@ -475,41 +517,7 @@ void http_feed(const uint8_t* p, uint32_t n, uint32_t seq) {
         }
         h.line[h.len] = '\0';
         h.len         = 0;
-        switch (h.st) {
-            case Http::St::Status: {
-                // "HTTP/1.1 200 OK"
-                const char* sp = std::strchr(h.line, ' ');
-                h.code         = sp != nullptr ? static_cast<int>(parse_num(sp + 1, 10)) : 0;
-                h.st           = Http::St::Header;
-                break;
-            }
-            case Http::St::Header:
-                if (h.line[0] != '\0') {
-                    header_done();
-                    break;
-                }
-                publish_status(seq);
-                if (h.chunked) {
-                    h.st = Http::St::ChunkSize;
-                } else if (h.has_length && h.left == 0u) {
-                    h.st = Http::St::Done;
-                } else {
-                    h.st = Http::St::Body;
-                }
-                break;
-            case Http::St::ChunkSize:
-                h.left = static_cast<uint32_t>(parse_num(h.line, 16));
-                h.st   = h.left == 0u ? Http::St::Trailer : Http::St::ChunkData;
-                break;
-            case Http::St::ChunkEnd:
-                h.st = Http::St::ChunkSize;
-                break;
-            case Http::St::Trailer:
-                if (h.line[0] == '\0') h.st = Http::St::Done;
-                break;
-            default:
-                break;
-        }
+        feed_line(h, seq);
     }
 }
 
@@ -537,7 +545,7 @@ int recv_data(uint32_t max, uint32_t seq) {
         if (b == '\n') {
             line[len] = '\0';
             len       = 0;
-            if (line[0] == '\0' || unsolicited(line)) continue;
+            if (line[0] == '\0' || note_unsolicited(line)) continue;
             if (std::strcmp(line, "OK") == 0) return got;
             if (std::strcmp(line, "ERROR") == 0) return -1;
             continue;
@@ -568,9 +576,10 @@ int recv_data(uint32_t max, uint32_t seq) {
     }
 }
 
-// Сколько байт соединения ждёт в модуле.
-int recv_len() {
-    const Reply r = at("AT+CIPRECVLEN?", kCmdWaitMs);
+// Сколько байт соединения ждёт в модуле; закрытое соединение отмечается в
+// s_closed.
+int recv_len_or_close() {
+    const Reply r = at_command("AT+CIPRECVLEN?", kCmdWaitMs);
     if (std::strncmp(r.info, "+CIPRECVLEN:", 12) != 0) return -1;
     // Соединение закрыто: модуль отдаёт остаток длиной и ERROR вслед. Это
     // конец ответа, а не сбой - решает, весь ли ответ пришёл, разбор HTTP.
@@ -583,7 +592,13 @@ bool cancelled(uint32_t seq) {
     return s_cancel_seq == seq;
 }
 
-// Ответ в активном приёме: данные разбирает read_line. CLOSED идёт по UART
+// Модуль закрыл соединение: тело без длины на этом кончилось, иначе ответ
+// оборван.
+const char* end_on_close() {
+    return s_st->http.st == Http::St::Body && !s_st->http.has_length ? nullptr : "closed early";
+}
+
+// Ответ в активном приёме: данные разбирает read_line_feeding_ipd. CLOSED идёт по UART
 // после всех данных соединения.
 const char* receive_active(uint32_t seq) {
     char line[kLineMax];
@@ -591,12 +606,46 @@ const char* receive_active(uint32_t seq) {
         if (s_feed_cut) return "ipd cut";
         if (s_feed_stalled) return "body stalled";
         if (cancelled(seq)) return "cancelled";
-        if (s_closed) return s_st->http.st == Http::St::Body && !s_st->http.has_length ? nullptr : "closed early";
+        if (s_closed) return end_on_close();
         if (platform::mono_ms() - s_feed_ms >= kQuietMs) return "quiet";
-        if (read_line(line, platform::mono_ms() + 20u)) (void)unsolicited(line);
+        if (read_line_feeding_ipd(line, platform::mono_ms() + 20u)) (void)note_unsolicited(line);
     }
     s_feed_seq = 0;
-    at("AT+CIPCLOSE", kShortWaitMs);
+    at_command("AT+CIPCLOSE", kShortWaitMs);
+    return nullptr;
+}
+
+// Ответ в пассивном приёме: данные - по запросу, когда поставщику есть куда
+// класть.
+const char* receive_passive(uint32_t seq) {
+    uint32_t q0 = platform::mono_ms();
+    while (s_st->http.st != Http::St::Done) {
+        if (cancelled(seq)) return "cancelled";
+        if (platform::mono_ms() - q0 >= kQuietMs) return "quiet";
+        const uint32_t space = body_free();
+        if (space < kRecvMinRoom) {
+            // Поставщик не забирает: ждём его, а не сеть.
+            q0 = platform::mono_ms();
+            vTaskDelay(ticks_for_us(500));
+            continue;
+        }
+        const int waiting = recv_len_or_close();
+        // Модуль закрыл соединение и на вопрос о длине ответил ERROR.
+        if (waiting < 0) return s_closed ? "closed early" : "recv len";
+        if (waiting == 0) {
+            // Соединение закрыто и всё забрано: тело без длины кончилось.
+            if (s_closed) return end_on_close();
+            vTaskDelay(ticks_for_us(5000));
+            continue;
+        }
+        uint32_t ask = static_cast<uint32_t>(waiting);
+        if (ask > kRecvChunk) ask = kRecvChunk;
+        if (ask > space) ask = space;
+        const int got = recv_data(ask, seq);
+        if (got < 0) return "recv data";
+        if (got > 0) q0 = platform::mono_ms();
+    }
+    at_command("AT+CIPCLOSE", kShortWaitMs);
     return nullptr;
 }
 
@@ -608,8 +657,8 @@ const char* receive_active(uint32_t seq) {
 // Ставится до соединения; модуль помнит его и после перезагрузки платы.
 bool recv_mode(bool passive) {
     if (passive == s_passive_on) return true;
-    const bool ok =
-        at(passive ? "AT+CIPRECVTYPE=1" : "AT+CIPRECVTYPE=0", kCmdWaitMs).ok || at(passive ? "AT+CIPRECVMODE=1" : "AT+CIPRECVMODE=0", kCmdWaitMs).ok;
+    const bool ok = at_command(passive ? "AT+CIPRECVTYPE=1" : "AT+CIPRECVTYPE=0", kCmdWaitMs).ok ||
+                    at_command(passive ? "AT+CIPRECVMODE=1" : "AT+CIPRECVMODE=0", kCmdWaitMs).ok;
     if (ok) s_passive_on = passive;
     return ok;
 }
@@ -621,7 +670,7 @@ const char* http_get(uint32_t seq) {
     s_st->http         = Http{};
     s_st->last_line[0] = '\0';
     s_feed_seq         = 0;
-    at("AT+CIPCLOSE", kShortWaitMs);
+    at_command("AT+CIPCLOSE", kShortWaitMs);
     if (!recv_mode(s_req_stream)) return "recv mode";
     s_closed       = false;
     s_feed_cut     = false;
@@ -631,7 +680,7 @@ const char* http_get(uint32_t seq) {
     put_text(cmd, sizeof(cmd), n, "AT+CIPSTART=\"TCP\",\"");
     put_text(cmd, sizeof(cmd), n, kHost);
     put_text(cmd, sizeof(cmd), n, "\",80");
-    if (!at(cmd, kConnectWaitMs).ok) return "connect";
+    if (!at_command(cmd, kConnectWaitMs).ok) return "connect";
 
     const uint32_t req_len = s_req_len;
     n                      = 0;
@@ -646,46 +695,16 @@ const char* http_get(uint32_t seq) {
     for (;;) {
         char line[kLineMax];
         bool prompt = false;
-        if (!read_line(line, deadline, &prompt)) return "prompt";
+        if (!read_line_feeding_ipd(line, deadline, &prompt)) return "prompt";
         if (prompt) break;
         if (std::strcmp(line, "ERROR") == 0) return "prompt";
-        (void)unsolicited(line);
+        (void)note_unsolicited(line);
     }
     s_feed_seq = seq;
     s_feed_ms  = platform::mono_ms();
     send(s_st->req, req_len);
     if (!wait_reply(kSendWaitMs).ok) return "send";
-    if (!s_passive_on) return receive_active(seq);
-
-    uint32_t q0 = platform::mono_ms();
-    while (s_st->http.st != Http::St::Done) {
-        if (cancelled(seq)) return "cancelled";
-        if (platform::mono_ms() - q0 >= kQuietMs) return "quiet";
-        const uint32_t space = body_free();
-        if (space < kRecvMinRoom) {
-            // Поставщик не забирает: ждём его, а не сеть.
-            q0 = platform::mono_ms();
-            vTaskDelay(ticks_for_us(500));
-            continue;
-        }
-        const int waiting = recv_len();
-        // Модуль закрыл соединение и на вопрос о длине ответил ERROR.
-        if (waiting < 0) return s_closed ? "closed early" : "recv len";
-        if (waiting == 0) {
-            // Соединение закрыто и всё забрано: тело без длины кончилось.
-            if (s_closed) return s_st->http.st == Http::St::Body && !s_st->http.has_length ? nullptr : "closed early";
-            vTaskDelay(ticks_for_us(5000));
-            continue;
-        }
-        uint32_t ask = static_cast<uint32_t>(waiting);
-        if (ask > kRecvChunk) ask = kRecvChunk;
-        if (ask > space) ask = space;
-        const int got = recv_data(ask, seq);
-        if (got < 0) return "recv data";
-        if (got > 0) q0 = platform::mono_ms();
-    }
-    at("AT+CIPCLOSE", kShortWaitMs);
-    return nullptr;
+    return s_passive_on ? receive_passive(seq) : receive_active(seq);
 }
 
 // Поднять скорость UART: модуль переходит после ответа OK.
@@ -695,7 +714,7 @@ void speed_up(uint32_t from) {
     put_text(cmd, sizeof(cmd), n, "AT+UART_CUR=");
     put_uint(cmd, sizeof(cmd), n, kBaudFast);
     put_text(cmd, sizeof(cmd), n, ",8,1,0,0");
-    if (!at(cmd, kCmdWaitMs).ok) {
+    if (!at_command(cmd, kCmdWaitMs).ok) {
         debug_logf("wifi: module refused a faster UART, staying at %" PRIu32 "\n", from);
         return;
     }
@@ -703,7 +722,7 @@ void speed_up(uint32_t from) {
     uart_set_baudrate(uart1, kBaudFast);
     rx_flush();
     vTaskDelay(ticks_for_us(20000));
-    if (at("AT", kShortWaitMs).ok || at("AT", kShortWaitMs).ok) {
+    if (at_command("AT", kShortWaitMs).ok || at_command("AT", kShortWaitMs).ok) {
         debug_logf("wifi: UART at %" PRIu32 "\n", kBaudFast);
         return;
     }
@@ -743,26 +762,26 @@ SOUNDSINTH_NOINLINE uint32_t find_module() {
         uart_set_baudrate(uart1, baud);
         rx_flush();
         const uint32_t rx0 = s_uart_rx;
-        r                  = at("AT", kProbeWaitMs);
+        r                  = at_command("AT", kProbeWaitMs);
         if (i < std::size(kBaudProbe)) heard[i] = s_uart_rx - rx0;
     }
     if (r.ok && baud != kBaudBoot) debug_logf("wifi: module answers at %" PRIu32 "\n", baud);
     for (uint32_t i = 0; i < std::size(kBaudProbe) && !r.ok; ++i) {
         baud = kBaudProbe[i];
         fill_send(baud);
-        r = at("AT", kProbeWaitMs);
+        r = at_command("AT", kProbeWaitMs);
         if (r.ok) debug_logf("wifi: module was inside CIPSEND at %" PRIu32 "\n", baud);
     }
     // Ответ не читается, но команда может дойти: вслепую вернуть модуль на
     // 115200 с каждой скорости.
     for (uint32_t i = 0; i < std::size(kBaudProbe) && !r.ok; ++i) {
         uart_set_baudrate(uart1, kBaudProbe[i]);
-        at("AT+UART_CUR=115200,8,1,0,0", kBaudSetWaitMs);
+        at_command("AT+UART_CUR=115200,8,1,0,0", kBaudSetWaitMs);
         uart_set_baudrate(uart1, kBaudBoot);
         vTaskDelay(ticks_for_us(20000));
         rx_flush();
         baud = kBaudBoot;
-        r    = at("AT", kProbeWaitMs);
+        r    = at_command("AT", kProbeWaitMs);
         if (r.ok) debug_logf("wifi: module brought back from %" PRIu32 " to 115200\n", kBaudProbe[i]);
     }
     if (!r.ok) {
@@ -780,7 +799,7 @@ SOUNDSINTH_NOINLINE uint32_t find_module() {
 // загрузчик ESP пишет на 74880, прошивка AT - на скорости из своей флеш,
 // затем "ready".
 SOUNDSINTH_NOINLINE uint32_t restart_module(uint32_t baud) {
-    if (!at("AT+RST", kCmdWaitMs).ok) {
+    if (!at_command("AT+RST", kCmdWaitMs).ok) {
         debug_log("wifi: AT+RST refused, module keeps its state\n");
         return baud;
     }
@@ -790,7 +809,7 @@ SOUNDSINTH_NOINLINE uint32_t restart_module(uint32_t baud) {
     const uint32_t deadline = t0 + 5000u;
     char line[kLineMax];
     bool ready = false;
-    while (!ready && read_line(line, deadline)) {
+    while (!ready && read_line_feeding_ipd(line, deadline)) {
         ready = std::strcmp(line, "ready") == 0;
     }
     debug_logf("wifi: module restarted by AT+RST, %s in %" PRIu32 " ms\n", ready ? "ready" : "no ready line", platform::mono_ms() - t0);
@@ -807,7 +826,7 @@ SOUNDSINTH_NOINLINE void join_network() {
     put_quoted(cmd, sizeof(cmd), n, s_st->pass);
     debug_logf("wifi: joining \"%s\"\n", s_st->ssid);
     const uint32_t t0   = platform::mono_ms();
-    const Reply r       = at(cmd, kJoinWaitMs);
+    const Reply r       = at_command(cmd, kJoinWaitMs);
     const uint32_t took = platform::mono_ms() - t0;
     if (!r.ok) {
         // +CWJAP:1 - время вышло, 2 - неверный пароль, 3 - нет такой сети,
@@ -816,17 +835,17 @@ SOUNDSINTH_NOINLINE void join_network() {
         park();
     }
     debug_logf("wifi: joined in %" PRIu32 " ms\n", took);
-    const Reply a = at("AT+CIPSTA?", kAddrWaitMs);
+    const Reply a = at_command("AT+CIPSTA?", kAddrWaitMs);
     debug_logf("wifi: %s\n", a.info[0] != '\0' ? a.info : "no address");
 }
 
 void link_task(void*) {
     vTaskDelay(ticks_for_us(100000));
     const uint32_t baud = restart_module(find_module());
-    at("ATE0", kShortWaitMs);
+    at_command("ATE0", kShortWaitMs);
     log_version();
-    at("AT+SYSSTORE=0", kShortWaitMs);
-    at("AT+CWMODE=1", kCmdWaitMs);
+    at_command("AT+SYSSTORE=0", kShortWaitMs);
+    at_command("AT+CWMODE=1", kCmdWaitMs);
     if (s_st->ssid[0] == '\0') {
         debug_log("wifi: module answers, WIFI_SSID is empty - not connecting\n");
         park();
@@ -835,10 +854,10 @@ void link_task(void*) {
     // Сон радио выключается: во сне модуль получает пакеты только по маякам
     // точки доступа (ESP32-C3 ESP-AT 4.1.1 отвечает +SLEEP:1, modem sleep).
     // Номера режимов в AT ESP8266 и ESP-AT расходятся, 0 - выключен у всех.
-    const Reply sleep = at("AT+SLEEP?", kCmdWaitMs);
-    const bool awake  = at("AT+SLEEP=0", kCmdWaitMs).ok;
+    const Reply sleep = at_command("AT+SLEEP?", kCmdWaitMs);
+    const bool awake  = at_command("AT+SLEEP=0", kCmdWaitMs).ok;
     debug_logf("wifi: sleep mode was %s, off: %s\n", sleep.info[0] != '\0' ? sleep.info : sleep.ok ? "no value" : "command refused", awake ? "yes" : "REFUSED");
-    at("AT+CIPMUX=0", kCmdWaitMs);
+    at_command("AT+CIPMUX=0", kCmdWaitMs);
     // Модуль помнит режим прошлой загрузки: true заставляет recv_mode
     // поставить активный явно.
     s_passive_on = true;
@@ -871,7 +890,7 @@ void link_task(void*) {
         if (why == nullptr && s_uart_dropped + s_uart_overrun != lost0) why = "uart lost bytes";
         s_feed_seq    = 0;
         const bool ok = why == nullptr;
-        if (!ok) at("AT+CIPCLOSE", kShortWaitMs);
+        if (!ok) at_command("AT+CIPCLOSE", kShortWaitMs);
         // Обрыв по нашей воле (взято начало файла) - не сбой.
         const bool cut = !ok && std::strcmp(why, "cancelled") == 0;
         // Путь длиннее kLogPath - начало и конец: строка журнала не длиннее
@@ -968,7 +987,7 @@ uint32_t link_at_probe() {
     for (const uint32_t baud : kBaudProbe) {
         uart_set_baudrate(uart1, baud);
         rx_flush();
-        if (at("AT", kProbeWaitMs).ok) return baud;
+        if (at_command("AT", kProbeWaitMs).ok) return baud;
     }
     uart_set_baudrate(uart1, kBaudBoot);
     rx_flush();
@@ -1041,15 +1060,15 @@ void net_deliver_responses() {
     if (s_status_given) {
         // Не больше, чем поставщику есть куда положить: остальное ждёт в
         // кольце, а пассивный приём придерживает сеть.
-        uint32_t room  = s_cancelled ? kPumpMax : net::zxart::zxart_http_room();
+        uint32_t room  = s_cancelled ? kBodyTakeMax : net::zxart::zxart_http_room();
         uint32_t taken = 0;
-        while (taken < kPumpMax && room != 0u) {
+        while (taken < kBodyTakeMax && room != 0u) {
             const uint32_t head = s_body_head;
             __dmb();
             const uint32_t tail = s_body_tail;
             if (tail == head) break;
             const uint32_t run = head > tail ? head - tail : s_body_mask + 1u - tail;
-            uint32_t n         = run < kPumpMax - taken ? run : kPumpMax - taken;
+            uint32_t n         = run < kBodyTakeMax - taken ? run : kBodyTakeMax - taken;
             if (n > room) n = room;
             room -= n;
             if (!s_cancelled) net::zxart::zxart_http_body(s_body + tail, n);

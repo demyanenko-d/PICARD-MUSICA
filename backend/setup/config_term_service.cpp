@@ -17,6 +17,7 @@ struct TermMem {
     ConfigUi ui;
     TermGrid grid;
     uint32_t drawn;     // stamp() выложенного кадра
+    uint32_t rendered;  // stamp() кадра в grid
     uint8_t rom_starts; // счётчик стартов ПЗУ, при котором выложен кадр
 
     // Следующий кадр - целиком: отметка выложенного заведомо не совпадёт.
@@ -49,6 +50,7 @@ bool config_term_begin(uint8_t* page) {
     s_on  = true;
     s_mem->ui.start(player::config::settings(), kHost, reinterpret_cast<ToolArea*>(page + kToolOffset));
     s_mem->force_redraw();
+    s_mem->rendered   = s_mem->drawn; // grid ещё не построен
     s_mem->rom_starts = page[kTermStartsAt];
     return true;
 }
@@ -72,11 +74,14 @@ ConfigUiExit config_term_serve(uint8_t* page) {
         s_mem->force_redraw();
         term_resend(page);
     }
-    // Кадр рисуется, когда экран сменился; не выложен (ПЗУ ещё выводит
-    // прошлый) - повтор на следующем обороте.
+    // Кадр строится, когда экран сменился; не выложен (ПЗУ ещё выводит
+    // прошлый) - на следующем обороте выкладывается готовый.
     const uint32_t stamp = ui.stamp();
     if (stamp != s_mem->drawn) {
-        ui.render(s_mem->grid);
+        if (stamp != s_mem->rendered) {
+            ui.render(s_mem->grid);
+            s_mem->rendered = stamp;
+        }
         if (term_publish(page, s_mem->grid)) s_mem->drawn = stamp;
     }
     return ui.exit();

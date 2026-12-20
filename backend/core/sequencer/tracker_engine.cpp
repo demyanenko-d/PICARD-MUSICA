@@ -83,66 +83,80 @@ constexpr uint16_t kFineSlideQ14[128] = {
 // Период, сдвинутый на units тонких шагов (units > 0 - частота выше, период
 // меньше); |units| не больше 127: глубина автовибрато 0..127.
 int32_t period_fine_slide(int32_t period, int32_t units) {
-    if (units >= 0) return period * 16384 / kFineSlideQ14[units > 127 ? 127 : units];
+    const int64_t p = period;
+    if (units >= 0) return static_cast<int32_t>(p * 16384 / kFineSlideQ14[units > 127 ? 127 : units]);
     units = -units;
-    return period * kFineSlideQ14[units > 127 ? 127 : units] / 16384;
+    return static_cast<int32_t>(p * kFineSlideQ14[units > 127 ? 127 : units] / 16384);
 }
 
 // Автовибрато сэмпла: продвижение состояния канала и смещение высоты на этот
-// тик в тонких шагах (положительное - выше). IT (it_mode, как Schism/OpenMPT
-// по ITTECH): глубина копится развёрткой по 1/256 шага за тик, нулевой rate -
-// не исполняется. XM - развёртка FT2: глубина растёт на полную/sweep за тик,
-// Note-Off до конца развёртки прижимает её к одному шагу; формы и знаки
-// OpenMPT. Random - детерминированная свёртка фазы вместо ГСЧ OpenMPT: выход
-// обязан повторяться от прогона к прогону.
-int32_t SOUNDSINTH_HOT_PATH(auto_vibrato_units)(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd, bool it_mode) {
-    using VibType = soundsinth::model::SampleDescriptor::VibType;
-    int32_t depth; // 1/256 тонкого шага
-    if (it_mode) {
-        if (sd.vib_rate == 0) return 0;
-        depth = cs.auto_vib_depth + sd.vib_sweep;
-        if (depth > sd.vib_depth * 256) depth = sd.vib_depth * 256;
-        cs.auto_vib_depth = static_cast<uint16_t>(depth);
-    } else {
-        const int32_t full = sd.vib_depth * 256;
-        depth              = cs.auto_vib_depth;
-        if (sd.vib_sweep == 0) {
-            depth = full;
-        } else {
-            if (!cs.key_released && depth <= full) {
-                depth             += full / sd.vib_sweep;
-                cs.auto_vib_depth  = static_cast<uint16_t>(depth > 0xffff ? 0xffffu : static_cast<uint32_t>(depth));
-            }
-            if (depth > full) {
-                depth = full;
-            } else if (cs.key_released) {
-                depth = full / sd.vib_sweep;
-            }
-        }
-    }
+// тик в тонких шагах (положительное - выше). Правила IT и XM разные, выбор у
+// вызывающего по kQuirkItVibratoTable.
+
+// Фаза этого тика; следующая - на vib_rate дальше.
+SOUNDSINTH_ALWAYS_INLINE uint8_t auto_vib_step(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd) {
     const uint8_t pos = static_cast<uint8_t>(cs.auto_vib_pos);
     cs.auto_vib_pos   = static_cast<uint16_t>(cs.auto_vib_pos + sd.vib_rate);
+    return pos;
+}
+
+// Форма Random, -64..63: детерминированная свёртка фазы вместо ГСЧ OpenMPT,
+// выход обязан повторяться от прогона к прогону.
+SOUNDSINTH_ALWAYS_INLINE int32_t auto_vib_pseudo_random(uint8_t pos) {
+    return static_cast<int32_t>((static_cast<uint32_t>(pos) * 0x9e37u >> 8) & 0x7fu) - 0x40;
+}
+
+// IT (Schism/OpenMPT по ITTECH): глубина копится развёрткой по 1/256 шага за
+// тик, нулевой rate - не исполняется.
+int32_t SOUNDSINTH_HOT_PATH(auto_vibrato_it)(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd) {
+    using VibType = soundsinth::model::SampleDescriptor::VibType;
+    if (sd.vib_rate == 0) return 0;
+    int32_t depth = cs.auto_vib_depth + sd.vib_sweep; // 1/256 тонкого шага
+    if (depth > sd.vib_depth * 256) depth = sd.vib_depth * 256;
+    cs.auto_vib_depth = static_cast<uint16_t>(depth);
+    const uint8_t pos = auto_vib_step(cs, sd);
     int32_t vdelta;
-    if (it_mode) {
-        switch (sd.vib_type) {
-            case VibType::RampDown:
-                vdelta = 64 - (pos + 1) / 2;
-                break;
-            case VibType::RampUp:
-                vdelta = (pos + 1) / 2 - 64;
-                break;
-            case VibType::Square:
-                vdelta = pos < 128 ? 64 : 0;
-                break;
-            case VibType::Random:
-                vdelta = static_cast<int32_t>((static_cast<uint32_t>(pos) * 0x9e37u >> 8) & 0x7fu) - 0x40;
-                break;
-            default:
-                vdelta = it_sine(pos);
-                break;
-        }
-        return vdelta * (depth / 256) / 64;
+    switch (sd.vib_type) {
+        case VibType::RampDown:
+            vdelta = 64 - (pos + 1) / 2;
+            break;
+        case VibType::RampUp:
+            vdelta = (pos + 1) / 2 - 64;
+            break;
+        case VibType::Square:
+            vdelta = pos < 128 ? 64 : 0;
+            break;
+        case VibType::Random:
+            vdelta = auto_vib_pseudo_random(pos);
+            break;
+        default:
+            vdelta = kItSine[pos];
+            break;
     }
+    return vdelta * (depth / 256) / 64;
+}
+
+// XM - развёртка FT2: глубина растёт на полную/sweep за тик, Note-Off до
+// конца развёртки прижимает её к одному шагу; формы и знаки OpenMPT.
+int32_t SOUNDSINTH_HOT_PATH(auto_vibrato_xm)(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd) {
+    using VibType      = soundsinth::model::SampleDescriptor::VibType;
+    const int32_t full = sd.vib_depth * 256;
+    int32_t depth      = cs.auto_vib_depth; // 1/256 тонкого шага
+    if (sd.vib_sweep == 0) {
+        depth = full;
+    } else {
+        if (!cs.key_released && depth <= full) {
+            depth             += full / sd.vib_sweep;
+            cs.auto_vib_depth  = static_cast<uint16_t>(depth > 0xffff ? 0xffffu : static_cast<uint32_t>(depth));
+        }
+        if (depth > full) {
+            depth = full;
+        } else if (cs.key_released) {
+            depth = full / sd.vib_sweep;
+        }
+    }
+    const uint8_t pos = auto_vib_step(cs, sd);
+    int32_t vdelta;
     switch (sd.vib_type) {
         case VibType::Square:
             vdelta = (pos & 128u) ? 64 : -64;
@@ -154,10 +168,10 @@ int32_t SOUNDSINTH_HOT_PATH(auto_vibrato_units)(ChannelState& cs, const soundsin
             vdelta = static_cast<int32_t>((0x40u + pos / 2u) & 0x7fu) - 0x40;
             break;
         case VibType::Random:
-            vdelta = static_cast<int32_t>((static_cast<uint32_t>(pos) * 0x9e37u >> 8) & 0x7fu) - 0x40;
+            vdelta = auto_vib_pseudo_random(pos);
             break;
         default:
-            vdelta = -it_sine(pos);
+            vdelta = -kItSine[pos];
             break;
     }
     // period += n/64 у OpenMPT; наша высота растёт в обратную сторону.
@@ -313,8 +327,11 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
         }
     }
     mixer_.ramp_samples = ramp_samples_;
-    mixer_.reverb_bus   = reverb_bus_;
-    mixer_.chorus_bus   = chorus_bus_;
+    for (bool& r : mixer_.ramp_restart) {
+        r = true;
+    }
+    mixer_.reverb_bus = reverb_bus_;
+    mixer_.chorus_bus = chorus_bus_;
     link_.init(&mixer_, &mem_.psram);
     arbiter_.init(channels_, &link_, channel_count_, wave_tail_, envelope_db_);
     iface_.self       = this;
@@ -328,6 +345,7 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
     dispatch_ctx_.mod_pan_percent     = mod_pan;
     dispatch_ctx_.nna_user            = this;
     dispatch_ctx_.on_note_trigger_nna = &TrackerEngine::on_note_trigger_nna;
+    dispatch_ctx_.voice_playing       = &TrackerEngine::voice_playing;
 
     for (uint32_t& m : filter_memo_) {
         m = kFilterMemoNone;
@@ -414,23 +432,27 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::sync_voice_pitch() {
     const bool amiga_limits        = (song_.quirks & soundsinth::model::kQuirkAmigaLimits) != 0;
     const bool it_vibrato          = (song_.quirks & soundsinth::model::kQuirkItVibratoTable) != 0;
     if (song_.frequency_model == soundsinth::model::FrequencyModel::Amiga) {
+        const soundsinth::model::PeriodTable table = period_table(song_.quirks);
         for (uint8_t ch = 0; ch < pitch_sync_limit; ++ch) {
             ChannelState& cs = channels_[ch];
             if (cs.voice_active && link_.playing(ch)) {
                 const soundsinth::model::SampleDescriptor& sd = song_.samples[cs.sample_index];
-                uint16_t period                               = cs.period;
+                const int8_t finetune                         = channel_pitch_finetune(song_.quirks, cs, sd.finetune);
+                uint32_t period                               = cs.period;
                 if (glissando_snaps(cs, song_.quirks, ps_.tick_in_row)) {
-                    period = glissando_amiga_period(cs, sd.finetune, glissando_nearest);
+                    period = glissando_amiga_period(cs, table, finetune, channel_c5(song_.quirks, cs, sd.c5_speed), glissando_nearest);
                 }
                 int32_t p = static_cast<int32_t>(period) + cs.pitch_offset;
                 // Автовибрато: IT множит период тонким шагом, XM прибавляет
                 // к периоду (period += n/64 OpenMPT, units с обратным знаком).
                 if (sd.vib_depth != 0) {
-                    const int32_t av = auto_vibrato_units(cs, sd, it_vibrato);
-                    if (av != 0) p = it_vibrato ? period_fine_slide(p, -av) : p - av;
+                    const int32_t av = it_vibrato ? auto_vibrato_it(cs, sd) : auto_vibrato_xm(cs, sd);
+                    if (av != 0) p = it_vibrato ? period_fine_slide(p, -av) : p - av * static_cast<int32_t>(soundsinth::model::kPeriodOne);
                 }
-                const uint16_t effective_period = soundsinth::model::clamp_amiga_period(p, amiga_limits);
-                link_.set_pitch_amiga(ch, effective_period, sd.c5_speed);
+                const soundsinth::model::PeriodBounds bounds =
+                    amiga_limits ? soundsinth::model::amiga_limit_bounds(table, finetune) : soundsinth::model::kNoPeriodBounds;
+                // Шаг: у MOD - такт Paula через C5 сэмпла, у остальных C5 уже в периоде.
+                link_.set_pitch_amiga(ch, soundsinth::model::clamp_period(p, bounds), soundsinth::model::period_step_c5(table, sd.c5_speed));
             }
         }
     } else {
@@ -441,12 +463,12 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::sync_voice_pitch() {
                 // Смещения высоты складываются: эффект, огибающая IT, бенд .mid.
                 int32_t pitch = cs.linear_pitch;
                 if (glissando_snaps(cs, song_.quirks, ps_.tick_in_row)) {
-                    pitch = glissando_linear_pitch(cs, sd.finetune, glissando_nearest);
+                    pitch = glissando_linear_pitch(cs, channel_pitch_finetune(song_.quirks, cs, sd.finetune), glissando_nearest);
                 }
                 int32_t offset = cs.pitch_offset + cs.pitch_envelope_offset + cs.bend_offset;
                 // Автовибрато - в тонких шагах IT, они же единицы высоты.
-                if (sd.vib_depth != 0) offset += auto_vibrato_units(cs, sd, it_vibrato);
-                link_.set_pitch_linear(ch, pitch + offset, sd.c5_speed);
+                if (sd.vib_depth != 0) offset += it_vibrato ? auto_vibrato_it(cs, sd) : auto_vibrato_xm(cs, sd);
+                link_.set_pitch_linear(ch, pitch + offset, channel_c5(song_.quirks, cs, sd.c5_speed));
             }
         }
     }
@@ -473,15 +495,11 @@ bool TrackerEngine::seek_to_frame(uint32_t target_frames) {
     while (frames_rendered_ < target_frames && !ps_.song_ended) {
         if (samples_until_next_tick_ == 0) {
             run_tick();
-            samples_until_next_tick_ = ps_.last_tick_samples > 0 ? ps_.last_tick_samples : 1;
+            restart_tick_countdown();
         }
-        uint32_t batch = target_frames - frames_rendered_;
-        if (samples_until_next_tick_ < batch) batch = samples_until_next_tick_;
-        samples_until_next_tick_ -= batch;
-        frames_rendered_         += batch;
-        // Команды тика - в микшер, как это делает рендер: без них состояние
-        // голосов разъедется с тем, что насчитал арбитр.
-        link_.flush();
+        // Команды тика уходят в микшер и здесь: без них состояние голосов
+        // разъедется с тем, что насчитал арбитр.
+        frames_rendered_ += take_batch(target_frames - frames_rendered_);
     }
 
     for (uint16_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
@@ -497,7 +515,16 @@ void TrackerEngine::advance_tick() {
     // Модели голосов сдвигаются на кадры с прошлого тика: конец сэмпла и
     // доигранное гашение тик узнаёт здесь.
     link_.begin_tick(ps_.last_tick_samples);
-    voice_triggers_this_tick_ = 0; // считает все voice_trigger() ниже, включая row_callback и NoteDelay
+    // Сглаживание громкости на весь тик - пока есть запас времени рендера:
+    // включается ниже 60%, выключается выше 80% (замер на плате 2026-12-16:
+    // +2.5..11% ns/voice, худший тик ace-light +13%).
+    if (load_ewma_q8_ > kSmoothRampOffQ8) {
+        smooth_ramp_on_ = false;
+    } else if (load_ewma_q8_ < kSmoothRampOnQ8) {
+        smooth_ramp_on_ = true;
+    }
+    mixer_.smooth_ramp_samples = smooth_ramp_on_ ? ps_.last_tick_samples : 0;
+    voice_triggers_this_tick_  = 0; // считает все voice_trigger() ниже, включая row_callback и NoteDelay
     if (live_row_ != nullptr) {
         // Живая песня: строку на этот тик даёт источник, порядка и паттернов нет.
         first_tick_pending_ = false;
@@ -526,8 +553,7 @@ void TrackerEngine::advance_tick() {
     // У живой песни строка равна тику: тика 1 не бывает, и слайды без этого
     // не шли бы вовсе - скольжение высоты оставляло бы ноту на высоте
     // предыдущей.
-    apply_continuous_effects(ps_, channels_, channel_count_, song_.quirks, song_.frequency_model, envelope_time_step_q8,
-                             live_row_ != nullptr || ps_.tick_in_row != 0);
+    apply_continuous_effects(ps_, channels_, channel_count_, song_, envelope_time_step_q8, live_row_ != nullptr || ps_.tick_in_row != 0);
     advance_nna_slot_envelopes(envelope_time_step_q8);
     apply_retrigger_and_note_cut();
     sync_voice_pitch();
@@ -550,30 +576,34 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::voice_gains(uint8_t idx, uint32_t g
     gain_l = 0;
     gain_r = 0;
     compute_mix_gains(channels_[idx], global_vol_q24, song_.pan_law, envelope_db_, &gain_l, &gain_r);
-    if (channel_muted(idx)) {
+    if (mask_muted(idx)) {
         gain_l = 0;
         gain_r = 0;
     }
 }
 
-SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint32_t global_vol_q24) {
-    int32_t gain_l = 0;
-    int32_t gain_r = 0;
-    voice_gains(idx, global_vol_q24, gain_l, gain_r);
-    link_.set_gains_ramp(idx, gain_l, gain_r);
+namespace {
 
-    // Коэффициенты фильтра - раз в тик, рядом с громкостями: входы (срез,
-    // резонанс, модификатор огибающей) меняются не чаще, на отсчёт остаётся
-    // арифметика. У голосов без фильтра active = false, и посэмпловый цикл для
-    // них не запускается.
+// Входы фильтра одним словом: срез, резонанс, модификатор огибающей.
+SOUNDSINTH_ALWAYS_INLINE uint32_t filter_memo_key(const ChannelState& cs) {
+    return static_cast<uint32_t>(cs.filter_cutoff) | (static_cast<uint32_t>(cs.filter_resonance) << 8) |
+           (static_cast<uint32_t>(static_cast<uint16_t>(cs.filter_env_modifier)) << 16);
+}
+
+} // namespace
+
+// Коэффициенты фильтра - раз в тик, рядом с громкостями: входы (срез,
+// резонанс, модификатор огибающей) меняются не чаще, на отсчёт остаётся
+// арифметика. У голосов без фильтра active = false, и посэмпловый цикл для
+// них не запускается.
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_filter(uint8_t idx) {
     const ChannelState& fcs = channels_[idx];
     uint32_t& memo          = filter_memo_[idx];
     // IT: фильтр с открытым срезом (резонанса нет, срез с огибающей до верха
     // шкалы) снимается только на ноте, посреди ноты работает прежними
     // коэффициентами, как у OpenMPT. У .mid (filter_sf2_response) - сразу.
     const bool keep_open = memo != kFilterMemoNoteTrigger && !song_.filter_sf2_response && link_.filter_on(idx);
-    const uint32_t key   = static_cast<uint32_t>(fcs.filter_cutoff) | (static_cast<uint32_t>(fcs.filter_resonance) << 8) |
-                         (static_cast<uint32_t>(static_cast<uint16_t>(fcs.filter_env_modifier)) << 16);
+    const uint32_t key   = filter_memo_key(fcs);
     if (fcs.filter_cutoff >= kFilterCutoffOpen && fcs.filter_resonance == 0 && fcs.filter_envelope == nullptr) {
         if (!keep_open) link_.filter_off(idx); // самый частый случай - не считаем
         memo = kFilterMemoNone;                // мимо filter_compute - запомненному верить нельзя
@@ -583,6 +613,14 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint3
         if (computed.active || !keep_open) link_.set_filter(idx, computed);
         memo = key;
     } // иначе входы те же - коэффициенты уже посчитаны
+}
+
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint32_t global_vol_q24) {
+    int32_t gain_l = 0;
+    int32_t gain_r = 0;
+    voice_gains(idx, global_vol_q24, gain_l, gain_r);
+    link_.set_gains_ramp(idx, gain_l, gain_r);
+    update_voice_filter(idx);
 }
 
 SOUNDSINTH_HOT_PATH_ATTR("te_rebuild_active_indices")
@@ -692,12 +730,25 @@ void TrackerEngine::trigger_voice(uint8_t ch, uint32_t start_offset, bool note) 
     const uint16_t checkpoint_first_page = entry ? entry->checkpoint_first_page : memory::kPageChainEnd;
     // Шаг здесь не считается: высоту голоса выставит sync_voice_pitch этого же
     // тика, до рендера, и с учётом смещений (эффект, огибающая, бенд).
-    link_.trigger(ch, song_.samples[cs.sample_index], first_page, cs.last_note, song_.frequency_model, start_offset, voice_quirks_, checkpoint_first_page);
+    link_.trigger(ch, song_.samples[cs.sample_index], first_page, start_offset, voice_quirks_, checkpoint_first_page);
     ++voice_triggers_this_tick_;
     if (note) {
         // Коэффициенты фильтра считаются заново, даже если входы те же.
         filter_memo_[ch] = kFilterMemoNoteTrigger;
     }
+}
+
+// Подмена сэмпла голоса канала ch (kQuirkLoneInstrumentSwap), новый сэмпл -
+// cs.sample_index. У S3M позиция за концом нового сэмпла его глушит, у IT -
+// заворачивается в петлю, как у OpenMPT.
+void TrackerEngine::swap_voice(uint8_t ch) {
+    if (soundsinth::model::channel_is_muted(song_, ch)) return;
+    const ChannelState& cs                = channels_[ch];
+    const memory::SampleCacheEntry* entry = memory::sample_cache_find(mem_.sample_cache, cs.sample_index);
+    const uint16_t first_page             = entry ? entry->first_page : memory::kPageChainEnd;
+    const uint16_t checkpoint_first_page  = entry ? entry->checkpoint_first_page : memory::kPageChainEnd;
+    link_.swap_sample(ch, cs.swap_from_decimated, song_.samples[cs.sample_index], first_page, voice_quirks_, checkpoint_first_page,
+                      soundsinth::model::is_it_rules(song_.quirks));
 }
 
 void TrackerEngine::sync_voices_after_dispatch() {
@@ -709,13 +760,21 @@ void TrackerEngine::sync_voices_after_dispatch() {
             // Note-Trigger этой строки.
             cs.triggered_this_row = false;
             trigger_voice(ch, cs.trigger_sample_offset, /*note=*/true);
+        } else if (cs.sample_swap_pending) {
+            swap_voice(ch);
+            if (cs.stop_voice_pending) link_.stop(ch);
         } else if (cs.stop_voice_pending) {
             // KeyOff без огибающей - только если строка не ретриггернула голос той же
             // строкой (KeyOff и нота на одной строке: новый триггер важнее).
             link_.stop(ch);
         }
-        cs.stop_voice_pending = false;
+        cs.stop_voice_pending  = false;
+        cs.sample_swap_pending = false;
     }
+}
+
+bool TrackerEngine::voice_playing(void* user, uint8_t channel) {
+    return static_cast<TrackerEngine*>(user)->link_.playing(channel);
 }
 
 void TrackerEngine::on_note_trigger_nna(void* user, uint8_t channel, uint16_t new_instrument_1based, uint16_t new_sample_index, uint8_t new_resolved_note) {
@@ -771,6 +830,7 @@ void TrackerEngine::handle_note_trigger_nna(uint8_t channel, uint16_t new_instru
         };
 
         if (channels_[channel].voice_active && matches(channels_[channel])) apply_dca(channel);
+        // Все хвосты канала: у трекеров их может быть несколько.
         for (uint8_t i = 0; i < kNnaPool; ++i) {
             if (!arbiter_.is_tail_of(i, channel)) continue;
             const uint8_t idx = static_cast<uint8_t>(channel_count_ + i);
@@ -814,114 +874,126 @@ void TrackerEngine::handle_note_trigger_nna(uint8_t channel, uint16_t new_instru
     if (nna == NewNoteAction::Fade) fade_note(channels_[bg], it_rules);
 }
 
+// last_tick_samples == 0 - вырожденный темп или пустая песня; продвинуться
+// надо хотя бы на отсчёт, иначе следующий кадр снова упрётся в advance_tick().
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::restart_tick_countdown() {
+    samples_until_next_tick_ = ps_.last_tick_samples > 0 ? ps_.last_tick_samples : 1;
+}
+
+SOUNDSINTH_ALWAYS_INLINE uint32_t TrackerEngine::take_batch(uint32_t left) {
+    const uint32_t batch      = samples_until_next_tick_ < left ? samples_until_next_tick_ : left;
+    samples_until_next_tick_ -= batch;
+    link_.flush();
+    return batch;
+}
+
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::apply_fx_params(bool want_reverb, bool want_chorus) {
+    using soundsinth::model::FxParam;
+    const uint8_t* p           = fx_params_;
+    uint8_t* a                 = fx_applied_;
+    constexpr uint32_t kLevel  = static_cast<uint32_t>(FxParam::ReverbLevel);
+    constexpr uint32_t kTime   = static_cast<uint32_t>(FxParam::ReverbTime);
+    constexpr uint32_t kChorus = static_cast<uint32_t>(FxParam::ChorusLevel);
+    if (want_reverb && (p[kLevel] != a[kLevel] || p[kTime] != a[kTime])) {
+        reverb_->wet_q15      = reverb_wet_for_level(p[kLevel]);
+        reverb_->feedback_q15 = reverb_feedback_for_time(p[kTime]);
+        a[kLevel]             = p[kLevel];
+        a[kTime]              = p[kTime];
+    }
+    if (want_chorus && p[kChorus] != a[kChorus]) {
+        chorus_->wet_q15 = chorus_wet_for_level(p[kChorus]);
+        a[kChorus]       = p[kChorus];
+    }
+}
+
+SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::measure_render_load(uint32_t render_t0_us, uint32_t n_frames) {
+    // Без часов (ПК) загрузку задаёт тест через set_overload_hint_pct, пересчёт
+    // её бы затёр.
+    if constexpr (platform::kHasClock) {
+        if (n_frames > 0) update_render_load(load_ewma_q8_, render_t0_us, n_frames);
+    } else if (model_load_enabled_) {
+        // Цена звучащих голосов на отсчёт против длительности отсчёта (1e9/44100 нс).
+        // По самим голосам, а не по модели тика: за батч голоса могли кончиться.
+        const uint64_t cost_ns = mixer_.list_cost_ns();
+        smooth_load(load_ewma_q8_, static_cast<uint32_t>((cost_ns * kQ8One * kSampleRateHz) / 1000000000u));
+    }
+}
+
+// Solo: голоса чужих каналов сводятся в discard, а он не длиннее
+// solo_discard_frames_ - буфер режется на такие блоки.
 SOUNDSINTH_HOT_PATH_ATTR("te_render_add")
-// Рекурсия ровно на один уровень: внешний вызов режет буфер на куски не
-// длиннее solo_discard_frames_, и внутренний в эту ветку уже не заходит.
-// NOLINTNEXTLINE(misc-no-recursion)
 void TrackerEngine::render_add(void* self_ptr, int32_t* mix_l, int32_t* mix_r, uint32_t n_frames) {
     auto* self = static_cast<TrackerEngine*>(self_ptr);
-    // Solo: голоса чужих каналов сводятся в discard, а он не длиннее
-    // solo_discard_frames_.
-    if (self->solo_channel_ >= 0 && n_frames > self->solo_discard_frames_) {
-        for (uint32_t off = 0; off < n_frames;) {
-            const uint32_t left = n_frames - off;
-            const uint32_t n    = left < self->solo_discard_frames_ ? left : self->solo_discard_frames_;
-            render_add(self_ptr, mix_l + off, mix_r + off, n);
-            off += n;
-        }
+    if (self->solo_channel_ < 0 || n_frames <= self->solo_discard_frames_) {
+        self->render_block(mix_l, mix_r, n_frames);
         return;
     }
-    self->frames_rendered_ += n_frames;
+    for (uint32_t off = 0; off < n_frames;) {
+        const uint32_t left = n_frames - off;
+        const uint32_t n    = left < self->solo_discard_frames_ ? left : self->solo_discard_frames_;
+        self->render_block(mix_l + off, mix_r + off, n);
+        off += n;
+    }
+}
+
+SOUNDSINTH_HOT_PATH_ATTR("te_render_block")
+void TrackerEngine::render_block(int32_t* mix_l, int32_t* mix_r, uint32_t n_frames) {
+    frames_rendered_ += n_frames;
 
     // Шина реверберации обнуляется на блок. Только когда она вообще
     // нужна: у трекерных форматов ни memset, ни обработки не будет.
     // Признак - заведённые линии, а не запрос формата: места под них могло
     // не хватить, и трек тогда играет сухим.
-    const bool want_reverb = self->reverb_bus_ != nullptr;
-    const bool want_chorus = self->chorus_bus_ != nullptr;
+    const bool want_reverb = reverb_bus_ != nullptr;
+    const bool want_chorus = chorus_bus_ != nullptr;
     // Шина рассчитана на один блок; тесты зовут render_add напрямую с
     // произвольным n_frames, выходить за буфер нельзя.
     const uint32_t bus_frames = n_frames < SOUNDSINTH_AUDIO_BUFFER_FRAMES ? n_frames : SOUNDSINTH_AUDIO_BUFFER_FRAMES;
-    if (want_reverb) std::memset(self->reverb_bus_, 0, bus_frames * sizeof(int32_t));
-    if (want_chorus) std::memset(self->chorus_bus_, 0, bus_frames * sizeof(int32_t));
+    if (want_reverb) std::memset(reverb_bus_, 0, bus_frames * sizeof(int32_t));
+    if (want_chorus) std::memset(chorus_bus_, 0, bus_frames * sizeof(int32_t));
     const uint32_t render_t0_us = platform::time_us();
     // Неполная группа прореживания ревербератора бывает только в последнем
     // блоке: иначе выход зависит от разбиения на блоки.
     static_assert(SOUNDSINTH_AUDIO_BUFFER_FRAMES % kReverbRateDiv == 0, "the block is a multiple of kReverbRateDiv");
     uint32_t i = 0;
     while (i < n_frames) {
-        if (self->samples_until_next_tick_ == 0) {
+        if (samples_until_next_tick_ == 0) {
             // Тик делает рендер или отдельная задача; рендер ждёт её здесь.
-            if (self->tick_runner_ != nullptr) {
-                self->tick_runner_(self->tick_runner_user_);
+            if (tick_runner_ != nullptr) {
+                tick_runner_(tick_runner_user_);
             } else {
-                self->run_tick();
+                run_tick();
             }
-            // last_tick_samples == 0 - вырожденный темп или пустая песня; продвинуться
-            // надо хотя бы на отсчёт, иначе следующий кадр снова упрётся в
-            // advance_tick().
-            self->samples_until_next_tick_ = self->ps_.last_tick_samples > 0 ? self->ps_.last_tick_samples : 1;
+            restart_tick_countdown();
         }
-        // Батч - до конца тика или буфера: внутри батча граница тика не проверяется.
-        uint32_t batch = n_frames - i;
-        if (self->samples_until_next_tick_ < batch) batch = self->samples_until_next_tick_;
-        self->samples_until_next_tick_ -= batch;
-
-        // Команды тика - в голоса: звуковая сторона разбирает кольцо перед
-        // сведением батча.
-        self->link_.flush();
+        // Внутри батча граница тика не проверяется. Звуковая сторона
+        // разбирает команды тика перед сведением батча.
+        const uint32_t batch = take_batch(n_frames - i);
 
         const uint32_t voice_loop_t0_us = platform::time_us();
-        self->mixer_.mix(self->mem_.psram, mix_l, mix_r, i, batch, bus_frames);
+        mixer_.mix(mem_.psram, mix_l, mix_r, i, batch, bus_frames);
         // Раз на батч, а не на голос-отсчёт: иначе таймер искажал бы то, что
         // измеряет.
-        self->voice_loop_total_us_ += platform::time_us() - voice_loop_t0_us;
-        self->voice_sample_count_  += static_cast<uint64_t>(batch) * self->voice_count_;
-        i                          += batch;
+        voice_loop_total_us_ += platform::time_us() - voice_loop_t0_us;
+        voice_sample_count_  += static_cast<uint64_t>(batch) * voice_count_;
+        i                    += batch;
     }
 
     // Параметры эффектов из SysEx - до обработки блока; без SysEx они
     // остаются умолчаниями, и расчёт не идёт.
-    {
-        using soundsinth::model::FxParam;
-        const uint8_t* p           = self->fx_params_;
-        uint8_t* a                 = self->fx_applied_;
-        constexpr uint32_t kLevel  = static_cast<uint32_t>(FxParam::ReverbLevel);
-        constexpr uint32_t kTime   = static_cast<uint32_t>(FxParam::ReverbTime);
-        constexpr uint32_t kChorus = static_cast<uint32_t>(FxParam::ChorusLevel);
-        if (want_reverb && (p[kLevel] != a[kLevel] || p[kTime] != a[kTime])) {
-            self->reverb_->wet_q15      = reverb_wet_for_level(p[kLevel]);
-            self->reverb_->feedback_q15 = reverb_feedback_for_time(p[kTime]);
-            a[kLevel]                   = p[kLevel];
-            a[kTime]                    = p[kTime];
-        }
-        if (want_chorus && p[kChorus] != a[kChorus]) {
-            self->chorus_->wet_q15 = chorus_wet_for_level(p[kChorus]);
-            a[kChorus]             = p[kChorus];
-        }
-    }
+    apply_fx_params(want_reverb, want_chorus);
 
     // Реверберация - после всех голосов, одним проходом на блок: ревербератор
     // один на движок.
     if (want_reverb) {
-        reverb_process(*self->reverb_, self->reverb_bus_, mix_l, mix_r, bus_frames);
+        reverb_process(*reverb_, reverb_bus_, mix_l, mix_r, bus_frames);
     }
     if (want_chorus) {
-        chorus_process(*self->chorus_, self->chorus_bus_, mix_l, mix_r, bus_frames);
+        chorus_process(*chorus_, chorus_bus_, mix_l, mix_r, bus_frames);
     }
 
-    self->render_total_us_ += platform::time_us() - render_t0_us;
-
-    // Без часов (ПК) загрузку задаёт тест через set_overload_hint_pct, пересчёт
-    // её бы затёр.
-    if constexpr (platform::kHasClock) {
-        if (n_frames > 0) update_render_load(self->load_ewma_q8_, render_t0_us, n_frames);
-    } else if (self->model_load_enabled_) {
-        // Цена звучащих голосов на отсчёт против длительности отсчёта (1e9/44100 нс).
-        // По самим голосам, а не по модели тика: за батч голоса могли кончиться.
-        const uint64_t cost_ns = self->mixer_.list_cost_ns();
-        smooth_load(self->load_ewma_q8_, static_cast<uint32_t>((cost_ns * kQ8One * kSampleRateHz) / 1000000000u));
-    }
+    render_total_us_ += platform::time_us() - render_t0_us;
+    measure_render_load(render_t0_us, n_frames);
 }
 
 } // namespace soundsinth::engine

@@ -11,11 +11,15 @@
 
 namespace machine::live {
 
-inline constexpr uint64_t kLiveBusHz = 2000000; // штамп шины - в полумикросекундах
+inline constexpr uint64_t kLiveBusHz       = 2000000; // штамп шины - в полумикросекундах
+inline constexpr uint64_t kLiveHalvesPerUs = kLiveBusHz / 1000000u;
 // Сдвиг привязки: источник в миг now считает такт времени шины now минус
 // сдвиг. Сдвиг больше буфера (256 отсчётов, 5.8 мс), иначе конец буфера ложится
 // на записи, которых ещё нет; от записи до звука около 21 мс.
-inline constexpr uint64_t kLiveDelayHalves = kLiveBusHz * 9u / 1000u; // 9 мс
+inline constexpr uint32_t kLiveDelayMs     = 9;
+inline constexpr uint64_t kLiveDelayHalves = kLiveBusHz * kLiveDelayMs / 1000u;
+// Один рендер с запасом, 8 мс.
+inline constexpr uint64_t kRenderSlackHalves = kLiveBusHz * 8u / 1000u;
 // Рендер стоял дольше - отсчёт времени заново: записи паузы ложатся разом.
 inline constexpr uint64_t kLiveGapHalves = kLiveBusHz / 10u;
 // Задержка с запасом меньше полуоборота штампа: разность штампов со знаком.
@@ -25,13 +29,14 @@ static_assert(kLiveDelayHalves < (kTapStampMask >> 1), "the delay fits the signe
 // обработчик шины делает штамп.
 uint64_t live_clock_now();
 // Свои часы вместо таймера платы - для тестов; nullptr - вернуть таймер.
-void live_clock_set(uint64_t (*clock)());
+using LiveClockFn = uint64_t (*)();
+void live_clock_set(LiveClockFn clock);
 
 // Фактическая частота вывода (мГц) против номинальной (Гц): делитель PIO
 // вывода не делит частоту ядра ровно, и рендер, привязанный к выводу, уходит
 // от часов шины - на десятки миллионных. Без поправки запас задержки в 3 мс
 // кончается за пару минут непрерывного звука. Звать после старта вывода.
-void live_clock_set_out_rate(uint64_t actual_mhz, uint32_t nominal_hz);
+void live_clock_set_out_rate(uint64_t actual_millihz, uint32_t nominal_hz);
 // Поправка: отношение частот минус единица, Q32.
 extern int32_t g_live_out_skew_q32;
 
@@ -51,7 +56,7 @@ struct LiveClock {
         const bool gap = !anchored || now - last > kLiveGapHalves;
         // Запись в кольце старше простоя на задержку и один рендер; с
         // простоя kStaleHalves её возраст переходит полуоборот штампа.
-        constexpr uint64_t kStaleHalves = ((kTapStampMask + 1u) >> 1) - kLiveDelayHalves - 16000u;
+        constexpr uint64_t kStaleHalves = ((kTapStampMask + 1u) >> 1) - kLiveDelayHalves - kRenderSlackHalves;
         const bool stale                = anchored && static_cast<int64_t>(now - last) > static_cast<int64_t>(kStaleHalves);
         if (gap) {
             origin_tick = chip_now;

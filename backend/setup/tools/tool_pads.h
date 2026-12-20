@@ -68,32 +68,39 @@ private:
         uint8_t field;
     };
 
-    devices::hid::PadStore* store_          = nullptr;
-    uint8_t* file_                          = nullptr;
-    ui::ToolFile file_op_                   = ui::ToolFile::None; // просьба или ждущий диалог
-    bool file_asked_                        = false;              // просьба уже взята
-    uint8_t file_kind_                      = 0;                  // вид геймпада и номер профиля просьбы
-    const char* note_                       = nullptr;            // итог файла или пресета профиля
-    const uint8_t* saved_                   = nullptr;
-    uint32_t saved_bytes_                   = 0;
-    View view_                              = View::Menu;
-    Wait wait_                              = Wait::None;
-    uint8_t pad_                            = 0; // номер в списке живых
-    uint8_t menu_                           = 1; // строка меню, 0 - BACK
-    bool close_                             = false;
-    uint8_t profile_                        = 0;
-    uint8_t row_                            = 0; // строка профиля или сочетание
-    uint8_t col_                            = 0; // колонка профиля: 1 - с модификатором
-    uint8_t top_                            = 0; // первая показанная строка
-    Dialog dlg_                             = {};
-    devices::hid::PadControls last_pressed_ = 0;  // нажатые не в покое
-    devices::hid::PadControls resting_      = 0;  // нажатые при появлении геймпада
-    int8_t held_                            = -1; // орган-кандидат, -1 - нет
-    uint8_t flash_                          = 0;  // опросов подсветки назначенной строки
-    uint8_t flash_row_                      = 0;
-    uint16_t last_vid_                      = 0;
-    uint16_t last_pid_                      = 0;
-    uint32_t last_crc_                      = 0;
+    devices::hid::PadStore* store_ = nullptr;
+    uint8_t* file_                 = nullptr;
+    ui::ToolFile file_op_          = ui::ToolFile::None; // просьба или ждущий диалог
+    bool file_asked_               = false;              // просьба уже взята
+    uint8_t file_kind_             = 0;                  // вид геймпада и номер профиля просьбы
+    const char* note_              = nullptr;            // итог файла или пресета профиля
+    const uint8_t* saved_          = nullptr;
+    uint32_t saved_bytes_          = 0;
+    View view_                     = View::Menu;
+    Wait wait_                     = Wait::None;
+    uint8_t pad_                   = 0; // номер в списке живых
+    uint8_t menu_                  = 1; // строка меню, 0 - BACK
+    bool close_                    = false;
+    uint8_t profile_               = 0;
+    uint8_t row_                   = 0; // строка профиля или сочетание
+    uint8_t col_                   = 0; // колонка профиля: 1 - с модификатором
+    uint8_t top_                   = 0; // первая показанная строка
+    Dialog dlg_                    = {};
+    // Строки профиля зависят только от present и kind: строятся при их смене
+    // (rows), не на каждое нажатие и кадр.
+    static constexpr uint32_t kRowsCap = 7u + 8u + devices::hid::kPadControls;
+    mutable uint8_t rows_[kRowsCap];
+    mutable uint8_t rows_n_                         = 0;
+    mutable devices::hid::PadControls rows_present_ = 0;
+    mutable devices::hid::PadKind rows_kind_        = {};
+    devices::hid::PadControls last_pressed_         = 0;  // нажатые не в покое
+    devices::hid::PadControls resting_              = 0;  // нажатые при появлении геймпада
+    int8_t held_                                    = -1; // орган-кандидат, -1 - нет
+    uint8_t flash_                                  = 0;  // опросов подсветки назначенной строки
+    uint8_t flash_row_                              = 0;
+    uint16_t last_vid_                              = 0;
+    uint16_t last_pid_                              = 0;
+    uint32_t last_crc_                              = 0;
 
     int entry_shown(const PadLive& p) const;
     // Откуда показывается настройка геймпада: своя запись, иначе пресет
@@ -112,6 +119,7 @@ private:
     void one_apply(const PadLive& p, const devices::hid::PadOne& o);
     bool profile_action(const PadLive& p, uint8_t code);
     uint32_t rows(const PadLive& p, uint8_t* out) const;
+    uint32_t build_rows(const PadLive& p, uint8_t* out) const;
     const uint8_t* targets(const PadLive& p, uint8_t code) const;
     uint8_t* targets_mut(const PadLive& p, uint8_t code);
     bool locked(const PadLive& p, uint8_t code) const;

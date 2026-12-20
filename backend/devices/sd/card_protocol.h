@@ -81,6 +81,7 @@ bool sd_card_init(bool plain = false);
 // sd_card_init. Из цикла Core1, вне обмена с картой.
 void sd_card_detect_step();
 
+// Сведения о карте с последнего удачного опознания; карты не было - present == false.
 const SdInfo& sd_card_info();
 
 // Карты нет, но она отвечает на CMD0 и не вышла из покоя: встаёт.
@@ -139,7 +140,10 @@ bool sd_card_probe(uint8_t cmd, uint32_t lba, uint32_t count, uint8_t* dst, SdPr
 void sd_card_log_health();
 // То же с приростами от отметки from (тест карты - от своего начала).
 struct SdHealthMark {
-    uint32_t reinit, r1, token, crc_retry;
+    uint32_t reinit;
+    uint32_t r1;
+    uint32_t token;
+    uint32_t crc_retry;
 };
 SdHealthMark sd_card_health_mark();
 void sd_card_log_health_since(const SdHealthMark& from);

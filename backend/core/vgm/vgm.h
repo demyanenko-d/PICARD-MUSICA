@@ -75,7 +75,7 @@ enum class Chip : uint8_t {
 struct RomBlock {
     uint32_t start;
     uint32_t size;
-    uint32_t at;
+    uint32_t file_offset;
     uint32_t total; // объявленная длина всего образа (у записей в память - 0)
     bool second;    // образ второго чипа пары
     uint8_t type;   // вид блока данных: чей это образ
@@ -92,12 +92,19 @@ struct Blocks {
     static constexpr uint32_t kPcm = 160;
     static constexpr uint32_t kRom = 96;
     struct Pcm {
-        uint32_t at;
+        uint32_t file_offset;
         uint32_t size_type; // длина - младшие 24 разряда, вид - старшие 8
         uint32_t size() const { return size_type & 0xffffffu; }
         uint8_t type() const { return static_cast<uint8_t>(size_type >> 24); }
     };
     // Место чтения банка: последний блок и его начало в банке.
+    // Недавние куски образа одного чипа: попадание - любой из kWays, новый
+    // найденный встаёт на место самого старого.
+    struct RomCursor {
+        static constexpr uint32_t kWays = 4;
+        uint32_t at[kWays]              = {};
+        uint32_t next                   = 0;
+    };
     struct PcmCursor {
         uint32_t index = 0;
         uint32_t base  = 0;
@@ -107,7 +114,7 @@ struct Blocks {
     Pcm pcm[kPcm]{};
     uint32_t rom_count = 0;
     RomBlock rom[kRom]{};
-    void pcm_add(uint8_t type, uint32_t at, uint32_t size);
+    void pcm_add(uint8_t type, uint32_t file_offset, uint32_t size);
     // Длина банка вида type.
     uint32_t pcm_bytes(uint8_t type) const;
     // Блок id банка вида type: начало в банке и длина. false - нет такого.
@@ -122,6 +129,10 @@ struct Blocks {
     uint32_t rom_extent(uint8_t type, bool second) const;
     // Кусок образа с адресом addr; nullptr - нет такого.
     const RomBlock* rom_find(uint8_t type, bool second, uint32_t addr, uint32_t& last) const;
+    // То же с несколькими недавними кусками (RomCursor): голоса одного чипа
+    // читают из разных кусков вперемешку. Виды от 0xC0 - как с одним.
+    const RomBlock* rom_find(uint8_t type, bool second, uint32_t addr, RomCursor& cur) const;
+    uint8_t rom_byte(uint8_t type, bool second, uint32_t addr, RomCursor& cur) const;
     // Отсчёт банка вида type; за концом банка - середина шкалы.
     uint8_t pcm_byte(uint8_t type, uint32_t pos, PcmCursor& cur) const;
 };
@@ -136,7 +147,7 @@ struct ChipSpec {
     Chip kind;
     bool second;    // второй чип пары
     uint8_t cmd;    // команда записи в первый порт чипа
-    bool ym;        // вариант чипа: разряд 31 частоты или тип AY (уровни YM2149)
+    bool variant;   // вариант чипа по виду: разряд 31 частоты (список - parse_chips), YM2149 у AY, всегда у YM2203
     uint32_t clock; // вход чипа, Гц
     chips::SnVariant sn;
     uint8_t id = 0; // номер чипа в формате VGM

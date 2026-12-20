@@ -402,9 +402,9 @@ void HostProtocol::start_session() {
     store_position(to_bcd8(0), to_bcd8(0), static_cast<uint8_t>(PlaybackState::Loading));
     rotate_session_counters();
     // Порядок загрузки - в старших битах: по нему видно, какой хост говорит
-    // (плагин шлёт 0, Ugly Player 1). Сектор не больше 1024 - 11 бит.
-    push_debug_event(DebugEventKind::SessionStart, telemetry_flags_, static_cast<uint16_t>(sector_size_bytes_ | ((cmd_[kStartLoadOrder] & 0x0fu) << 12)),
-                     file_length_);
+    // (плагин шлёт 0, Ugly Player 1).
+    push_debug_event(DebugEventKind::SessionStart, telemetry_flags_,
+                     static_cast<uint16_t>(sector_size_bytes_ | ((cmd_[kStartLoadOrder] & 0x0fu) << kSessionOrderShift)), file_length_);
     // Готова сессия только по mark_session_ready.
     if (callbacks_.on_session_start) {
         callbacks_.on_session_start(callbacks_.user, sector_size_bytes_, file_length_, telemetry_flags_, cmd_[kStartLoadOrder]);

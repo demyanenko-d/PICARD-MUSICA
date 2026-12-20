@@ -88,7 +88,7 @@ constexpr uint8_t kRowStandby = 8; // разряд 31 частоты - чип, �
 // (ChipSpec::flags, 0 - нет).
 struct Slot {
     Chip kind;
-    uint8_t id, at, cmd, cmd2, alt, alt2, route, traits, hdr;
+    uint8_t id, clock_field, cmd, cmd2, alt, alt2, route, traits, hdr;
 };
 // clang-format off
 constexpr Slot kSlots[] = {
@@ -142,7 +142,7 @@ static_assert(slot_index(Chip::Ay8910) < slot_index(Chip::SteDma), "the YM of th
 
 // Чипы заголовка, которых плеер не играет: смещение поля частоты и имя.
 struct Other {
-    uint8_t at;
+    uint8_t clock_field;
     const char* name;
 };
 // clang-format off
@@ -222,7 +222,7 @@ void parse_chips(const uint8_t* data, uint32_t size, const Header& h, Info& out)
         const bool ay      = s.kind == Chip::Ay8910;
         const bool opn2    = s.kind == Chip::Ym2612;
         const bool shared  = out.version < 0x110 && (opn2 || s.kind == Chip::Ym2413 || s.kind == Chip::Ym2151);
-        const uint32_t raw = shared ? (fm == s.cmd ? h.field(kHdrOpllClock) : 0u) : h.field(s.at);
+        const uint32_t raw = shared ? (fm == s.cmd ? h.field(kHdrOpllClock) : 0u) : h.field(s.clock_field);
         if (psg && (raw & kClockBit31) != 0) {
             out.unsupported = "T6W28";
             continue;
@@ -236,11 +236,11 @@ void parse_chips(const uint8_t* data, uint32_t size, const Header& h, Info& out)
         // NES APU - с FDS, HuC6280 - Honey in the Sky, DMG - CGB, OKIM6295 -
         // вывод 7, RF5C164 - нулевой отсчёт, C352 - без заднего выхода,
         // POKEY - пара по сторонам (SAP).
-        const bool flag = (s.traits & kRowBit31) != 0;
-        const bool ym   = s.kind == Chip::Ym2203 || (ay && (h.byte(kHdrAyType) & kAyTypeYm2149) != 0) || (flag && (raw & kClockBit31) != 0);
+        const bool flag    = (s.traits & kRowBit31) != 0;
+        const bool variant = s.kind == Chip::Ym2203 || (ay && (h.byte(kHdrAyType) & kAyTypeYm2149) != 0) || (flag && (raw & kClockBit31) != 0);
         for (uint32_t i = 0; clock != 0 && i < n && out.count < kMaxChips; i++) {
             ChipSpec& c       = out.chips[out.count++];
-            c                 = ChipSpec{s.kind, i != 0, i != 0 ? s.cmd2 : s.cmd, ym, clock, psg ? sn : none};
+            c                 = ChipSpec{s.kind, i != 0, i != 0 ? s.cmd2 : s.cmd, variant, clock, psg ? sn : none};
             c.id              = s.id;
             c.flags           = s.hdr == 0 ? 0u : (s.traits & kRowHdrWord) != 0 ? h.field(s.hdr) : h.byte(s.hdr);
             const uint8_t alt = i != 0 ? s.alt2 : s.alt;
@@ -249,14 +249,14 @@ void parse_chips(const uint8_t* data, uint32_t size, const Header& h, Info& out)
             c.standby         = (s.traits & kRowStandby) != 0 && (raw & kClockBit31) != 0;
             // Пара POKEY по сторонам (SAP, разряд 31): у каждого своя сторона -
             // громкость не делится.
-            const bool sides = ym && (s.kind == Chip::Pokey || s.kind == Chip::PokeyHw);
+            const bool sides = variant && (s.kind == Chip::Pokey || s.kind == Chip::PokeyHw);
             c.volume         = static_cast<uint16_t>(kind_info(s.kind).volume / (sides ? 1u : n));
             const bool ssg   = (s.traits & kRowSsg) != 0;
             c.ssg_volume     = ssg ? static_cast<uint16_t>(kSsgVolume / n) : uint16_t{0};
         }
     }
     for (const Other& o : kOthers) {
-        if (out.unsupported == nullptr && (h.field(o.at) & kClockMask) != 0) out.unsupported = o.name;
+        if (out.unsupported == nullptr && (h.field(o.clock_field) & kClockMask) != 0) out.unsupported = o.name;
     }
 }
 
@@ -291,7 +291,7 @@ void normalize(uint8_t gain, Info& out) {
         const ChipSpec& c = out.chips[k];
         // Второй POKEY пары по сторонам (SAP) звучит на своей стороне: сторона
         // громка как моно, в сумму идёт один.
-        if (c.second && c.ym && (c.kind == Chip::Pokey || c.kind == Chip::PokeyHw)) continue;
+        if (c.second && c.variant && (c.kind == Chip::Pokey || c.kind == Chip::PokeyHw)) continue;
         // YMZ280B у VGMPlay весит громкость * 32 / 19.
         sum += (c.kind == Chip::Ymz280b ? c.volume * 64u / 19u : c.volume * kind_info(c.kind).weight2) + c.ssg_volume * 2u;
     }
@@ -340,7 +340,7 @@ const char* chip_name(Chip kind) {
 const char* part_name(const ChipSpec& chip) {
     switch (chip.kind) {
         case Chip::Ay8910:
-            return chip.ym ? "YM2149" : "AY8910";
+            return chip.variant ? "YM2149" : "AY8910";
         case Chip::Opl2:
             return chip.id == kYm3526 ? "YM3526" : "YM3812";
         case Chip::Opl3:
@@ -348,11 +348,11 @@ const char* part_name(const ChipSpec& chip) {
         case Chip::Scc:
             return "K051649";
         case Chip::Ym2612:
-            return chip.ym ? "YM3438" : "YM2612";
+            return chip.variant ? "YM3438" : "YM2612";
         case Chip::Ym2413:
-            return chip.ym ? "VRC7" : "YM2413";
+            return chip.variant ? "VRC7" : "YM2413";
         case Chip::Ym2610:
-            return chip.ym ? "YM2610B" : "YM2610";
+            return chip.variant ? "YM2610B" : "YM2610";
         default:
             return chip_name(chip.kind);
     }

@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "core/config.h"
+#include "core/engine_tick.h"
 #include "core/midi/midi_codes.h"
 #include "core/midi/midi_live.h"
 
@@ -35,7 +36,7 @@ struct StampedEvent {
 // секунду. При running status смена программы и давление канала - один
 // байт, то есть до 3.2 события на миллисекунду.
 inline constexpr uint32_t kLiveStreamPerMs    = 4; // 3.2 вверх до целого
-inline constexpr uint32_t kLiveStreamNeeded   = (SOUNDSINTH_LIVE_MIDI_LOOKAHEAD_MS + 2500u / SOUNDSINTH_LIVE_MIDI_TEMPO) * kLiveStreamPerMs;
+inline constexpr uint32_t kLiveStreamNeeded   = (SOUNDSINTH_LIVE_MIDI_LOOKAHEAD_MS + engine_tick_ms(SOUNDSINTH_LIVE_MIDI_TEMPO)) * kLiveStreamPerMs;
 inline constexpr uint32_t kLiveStreamCapacity = 512;
 // Построек инструмента за строку. Девять построек с вытеснением за строку на
 // плате - 4.2 мс при тике 10 мс и три провала буфера; такие пачки шлёт смена
@@ -96,7 +97,7 @@ public:
 
     // Строка этого тика: события, чья фора истекла. Перед этим - упреждающий
     // проход по ещё не сыгранным: их инструменты и сэмплы заказываются сейчас.
-    const soundsinth::model::PatternCell* tick(uint32_t now_ms) {
+    const model::PatternCell* tick(uint32_t now_ms) {
         now_ms_ = now_ms;
         prefetch_ahead();
         live_->begin_row();

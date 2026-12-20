@@ -45,17 +45,17 @@ public:
     // кладут в слот у вывода: до звука два буфера, а не весь пул. Слот берёт
     // буферы из того же пула. fn(user, buf, n): buf == nullptr - буфер ушёл
     // на вывод без неё, источникам только шаг на n кадров.
-    using Finish = void (*)(void* user, int16_t* buf, uint32_t n);
-    void start_finish(Finish fn, void* user);
+    using LiveMixFn = void (*)(void* user, int16_t* buf_or_null_to_skip, uint32_t n);
+    void start_live_mix(LiveMixFn fn, void* user);
     // Буферов ушло на вывод без задачи живых источников.
-    uint32_t finish_missed() const { return missed_.load(std::memory_order_relaxed); }
+    uint32_t live_mix_missed() const { return missed_.load(std::memory_order_relaxed); }
 
     // Из задачи, когда производитель остановлен: готовые, но не сыгранные
     // буферы - в свободные. Иначе новый трек начнётся с конца старого.
     void drain_rendered();
 
 private:
-    static void finish_task(void* arg);
+    static void live_mix_task(void* arg);
 
     // alignas(4): стерео-кадр можно писать одним словом.
     //
@@ -63,12 +63,21 @@ private:
     // перезапущенный chain_to, играет память за последним буфером - без
     // хвоста это шум на полной шкале.
     alignas(4) int16_t storage_[(kBufferCount + 1) * kFramesPerBuffer * 2];
+    // Место очередей и семафора - здесь же, места элементов - точной ёмкости;
+    // объявлены раньше очередей: конструктор заводит их в порядке объявления.
+    platform::OsObjectPlace free_place_;
+    platform::OsObjectPlace rendered_place_;
+    platform::OsObjectPlace live_slot_place_;
+    platform::OsObjectPlace slot_free_place_;
+    void* free_items_[kBufferCount];
+    void* rendered_items_[SOUNDSINTH_RENDERED_QUEUE_DEPTH];
+    void* live_slot_items_[1];
     platform::Queue* free_queue_;
     platform::Queue* rendered_queue_;
-    platform::Queue* final_queue_;   // слот у вывода, один буфер
-    platform::Semaphore* slot_free_; // вывод забрал из слота
-    Finish finish_     = nullptr;
-    void* finish_user_ = nullptr;
+    platform::Queue* live_slot_queue_; // слот у вывода, один буфер
+    platform::Semaphore* slot_free_;   // вывод забрал из слота
+    LiveMixFn live_mix_  = nullptr;
+    void* live_mix_user_ = nullptr;
     // Задача живых источников взяла буфер очереди готовых: брать мимо неё
     // нельзя - буферы ушли бы на вывод не по порядку.
     std::atomic<bool> holding_{false};

@@ -37,6 +37,9 @@ private:
 
     void reset_dividers(uint32_t ch);
     void update(int32_t ts, int32_t& l, int32_t& r);
+    void clock_wave(uint32_t ch, int32_t chunk);
+    void clock_envelope(uint32_t ch);
+    void clock_sweep_mod();
     void output(uint32_t ch, int32_t& l, int32_t& r) const;
 
     uint8_t intl_[kChannels]      = {};
@@ -67,7 +70,12 @@ private:
     int32_t last_ts_              = 0;
     int32_t clock_                = 0;
     int32_t rate_                 = 0;
-    int32_t tm_smpl_              = 0;
+    // Такт чипа текущего отсчёта: floor(отсчёт * clock_ / rate_) по шагам -
+    // целая часть ts_step_ и остаток ts_rem_ в ts_frac_.
+    int32_t ts_      = 0;
+    int32_t ts_frac_ = 0;
+    int32_t ts_step_ = 0;
+    int32_t ts_rem_  = 0;
 };
 
 } // namespace soundsinth::chips

@@ -24,7 +24,10 @@ constexpr uint8_t kInitial[0x49] = {0xff, 0x07, 0xff, 0x07, 0xff, 0x07, 0xff, 0x
                                     0x4f, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xdb, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
                                     0x00, 0x01, 0x00, 0x42, 0x00, 0x83, 0x00, 0x2f, 0x3f, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xd1};
 constexpr uint32_t kNoiseMask[8] = {0x03, 0x33, 0x1b, 0x53, 0x05, 0x09, 0x11, 0x1d};
-constexpr uint32_t kNoiseBit[8]  = {1u << 15, 1u << 14, 1u << 13, 1u << 12, 1u << 11, 1u << 10, 1u << 9, 1u << 8};
+static_assert(kNoiseMask[0] < 0x80 && kNoiseMask[1] < 0x80 && kNoiseMask[2] < 0x80 && kNoiseMask[3] < 0x80 && kNoiseMask[4] < 0x80 && kNoiseMask[5] < 0x80 &&
+                  kNoiseMask[6] < 0x80 && kNoiseMask[7] < 0x80,
+              "parity fold covers 7 bits");
+constexpr uint32_t kNoiseBit[8] = {1u << 15, 1u << 14, 1u << 13, 1u << 12, 1u << 11, 1u << 10, 1u << 9, 1u << 8};
 
 } // namespace
 
@@ -100,7 +103,7 @@ void WsAudio::sweep() {
     if (sweep_step_ == 0 || (io_[kPortMode] & kModeSweep) == 0) return;
     if (sweep_count_ < 0) {
         sweep_count_ = sweep_time_;
-        sweep_freq_  = (sweep_freq_ + sweep_step_) & 0x7ff;
+        sweep_freq_  = (sweep_freq_ + sweep_step_) & 0x7ffu;
         ch_[2].delta = delta_of(static_cast<uint32_t>(sweep_freq_));
     }
     sweep_count_--;
@@ -130,19 +133,19 @@ void WsAudio::generate(int32_t* l, int32_t* r, uint32_t n) {
                     for (; cnt > 0; cnt--) {
                         noise_rng_ &= static_cast<int32_t>(kNoiseBit[noise_type_] - 1u);
                         if (noise_rng_ == 0) noise_rng_ = static_cast<int32_t>(kNoiseBit[noise_type_] - 1u);
-                        uint32_t masked = static_cast<uint32_t>(noise_rng_) & kNoiseMask[noise_type_];
-                        uint32_t x      = 0;
-                        for (; masked != 0; masked >>= 1) {
-                            x ^= masked & 1u;
-                        }
-                        if (x != 0) noise_rng_ |= static_cast<int32_t>(kNoiseBit[noise_type_]);
+                        // Чётность маски свёрткой: маски kNoiseMask не шире 7 разрядов.
+                        uint32_t m  = static_cast<uint32_t>(noise_rng_) & kNoiseMask[noise_type_];
+                        m          ^= m >> 4;
+                        m          ^= m >> 2;
+                        m          ^= m >> 1;
+                        if ((m & 1u) != 0) noise_rng_ |= static_cast<int32_t>(kNoiseBit[noise_type_]);
                         noise_rng_ >>= 1;
                     }
-                    io_[kPortNoiseLo] = static_cast<uint8_t>(noise_rng_ & 0xff);
-                    io_[kPortNoiseHi] = static_cast<uint8_t>((noise_rng_ >> 8) & 0x7f);
+                    io_[kPortNoiseLo] = static_cast<uint8_t>(noise_rng_ & 0xffu);
+                    io_[kPortNoiseHi] = static_cast<uint8_t>((noise_rng_ >> 8) & 0x7fu);
                     w                 = (noise_rng_ & 1) != 0 ? 0x7f : -0x80;
                 } else {
-                    ch.pos           = (ch.pos + cnt) & 0x1f;
+                    ch.pos           = (ch.pos + cnt) & 0x1fu;
                     const uint32_t a = (ch.wave & 0xfff0u) + static_cast<uint32_t>(ch.pos >> 1);
                     const uint8_t b  = a < kRam ? ram_[a] : 0;
                     w                = ((ch.pos & 1) == 0 ? (b << 4) & 0xf0 : b & 0xf0) - 0x80;

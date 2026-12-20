@@ -313,7 +313,7 @@ void test_defaults_are_tsconfig() {
     CHECK_EQ(s.usb_mouse, 0);
     CHECK_EQ(s.usb_gamepad, 0);
     CHECK_EQ(s.reset_signal, 0);
-    CHECK(!keyboard_enabled(s));
+    CHECK(keyboard_enabled(s)); // клавиатура USB по умолчанию включена (2026-12-16)
     CHECK_EQ(s.gs, 0);
     CHECK_EQ(s.log, 1);
     CHECK_EQ(s.wifi, 0);
@@ -407,9 +407,12 @@ void test_usb_host_used_by_every_consumer() {
     settings_clamp(none);
     CHECK_EQ(none.divmmc_card1, static_cast<uint8_t>(Media::None));
 
-    // Умолчания: раскладка не выбрана, мышь, джойстик и устройства карты
-    // выключены. Машине без файла настроек USB не нужен никому.
-    CHECK(!usb_host_used(Settings{}));
+    // Умолчания: раскладка PICARD - USB поднимается ради клавиатуры; без неё
+    // (мышь, джойстик и устройства карты выключены) USB не нужен никому.
+    CHECK(usb_host_used(Settings{}));
+    Settings no_keyboard;
+    no_keyboard.keyboard_layout = static_cast<uint8_t>(Layout::None);
+    CHECK(!usb_host_used(no_keyboard));
 }
 
 // --- Поля конфигуратора ---
@@ -717,8 +720,8 @@ void test_wifi_texts() {
     const PageFieldInfo pass = config_field_info(first + 1u);
     CHECK(ssid.page_kind == PageKind::Text);
     CHECK_EQ(ssid.max, 32u);
-    CHECK_EQ(ssid.min, 0u);
-    CHECK_EQ(pass.min, 1u);
+    CHECK(!ssid.secret);
+    CHECK(pass.secret);
     CHECK_EQ(std::string(config_field_text(s, first)), std::string("My Home Net"));
     CHECK_EQ(config_field_value(s, first), 11u);
     CHECK((settings_active_mask(s) & (uint64_t{1} << first)) != 0);
@@ -857,8 +860,8 @@ void test_rom_areas() {
     CHECK_EQ(std::strcmp(rom_name(RomArea::Slot2), "QUORUM.ROM"), 0);
     CHECK_EQ(rom_name(RomArea::Slot1)[0], 0);
     Settings s;
-    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 1), "SLOT1"), 0);
-    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 2), "QUORUM.ROM"), 0);
+    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 1, true), "SLOT1"), 0);
+    CHECK_EQ(std::strcmp(config_choice_name(Kind::Rom, 2, true), "QUORUM.ROM"), 0);
     // Подпись снята: повторная загрузка ничего не пишет.
     rom_stage_apply(sector);
     // Образ испорчен - область негодна, имя остаётся.

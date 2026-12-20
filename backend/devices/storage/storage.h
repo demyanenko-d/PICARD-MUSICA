@@ -14,7 +14,6 @@
 // поток один, поэтому блокировок нет; атомарен только замок писателя - его
 // берёт и обработчик шины.
 
-#include <cstddef>
 #include <cstdint>
 
 #include "platform/memory.h"
@@ -66,10 +65,6 @@ bool storage_init();
 bool storage_present();
 uint32_t storage_sector_count();
 
-// Записать сектор на носитель платы: все записи FatFs на томе карты
-// (настройки, файлы конфигуратора).
-bool storage_write_board(uint32_t lba, const uint8_t* src);
-
 // --- Носитель эмулятора карты ---
 //
 // Хозяев несколько, и смотреть они могут в разное: DivMMC на карту, а
@@ -79,9 +74,9 @@ bool storage_write_board(uint32_t lba, const uint8_t* src);
 //
 // Носителя нет физически - эмулятор отвечает "карты нет", а не подставляет
 // другой: подмена выглядела бы как чужая файловая система.
-// Хозяин - SdOwner, его значение - индекс носителя. Своей
-// нумерации здесь нет намеренно: она разошлась бы с SdOwner молча.
-inline constexpr uint8_t kEmulatorCount = kSdOwnerCount;
+// Хозяин - SdOwner, его значение - индекс носителя (kSdOwnerCount
+// хозяев). Своей нумерации здесь нет намеренно: она разошлась бы с SdOwner
+// молча.
 
 void storage_set_emulator_medium(SdOwner owner, hal::Medium m);
 hal::Medium storage_emulator_medium(SdOwner owner);
@@ -100,21 +95,23 @@ void storage_prefetch_step();
 void storage_prefetch_step_board();
 bool storage_emulator_read(SdOwner owner, uint32_t lba, uint8_t* dst);
 
-// То же для фоновых клиентов (банк .mid): перед обращением к носителю
-// ждущие заказы хоста уходят первыми, хост ждёт не дольше одного сектора.
-bool storage_read_background(uint32_t lba, uint8_t* dst);
-
-// Инструменты конфигуратора: любой носитель целиком, мимо эмуляторов.
-// Чтение фоновое - хост идёт первым; запись обновляет кэш.
+// Сама плата - любой носитель целиком, мимо эмуляторов: FatFs (банк
+// .mid, настройки, файлы конфигуратора), утилиты, сторож образа BDI.
+// Чтение фоновое: перед обращением к носителю ждущие заказы хоста уходят
+// первыми, хост ждёт не дольше одного сектора. Запись обновляет кэш и
+// сдвигает storage_changes.
 bool storage_tool_read(hal::Medium m, uint32_t lba, uint8_t* dst);
 bool storage_tool_write(hal::Medium m, uint32_t lba, const uint8_t* src);
+// count секторов подряд одной командой носителю, мимо кэша (утилиты
+// конфигуратора: заказов хоста там нет).
+bool storage_tool_read_run(hal::Medium m, uint32_t lba, uint32_t count, uint8_t* dst);
 // Те же чтение и запись парой для того, кто ведёт носитель через SectorIo:
 // проверка тома и сведения о носителе в утилитах.
 hal::SectorIo storage_tool_io(hal::Medium m);
 
 // Записи, которые могли переложить файлы на носителе: эмуляторов карты
-// (storage_write), FatFs платы (storage_write_board) и утилит
-// (storage_tool_write). Образ диска запоминает
+// (storage_write), FatFs платы и утилит (storage_tool_write). Образ диска
+// запоминает
 // число при вставке; сдвинулось - участки образа надо сверить заново.
 uint32_t storage_changes(hal::Medium m);
 // Запись в участки вставленного образа: файлов не перекладывает и

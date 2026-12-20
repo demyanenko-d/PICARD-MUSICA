@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/vgm/vgm.h"
 
+#include <cassert>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -118,7 +119,7 @@ bool Player::shown(uint32_t i) const {
 // а делает последним: запись в память чипа на петле снова самая свежая.
 void Blocks::rom_add(const RomBlock& block) {
     for (uint32_t i = 0; i < rom_count; i++) {
-        if (rom[i].at != block.at) continue;
+        if (rom[i].file_offset != block.file_offset) continue;
         if (i + 1u == rom_count) return;
         std::memmove(&rom[i], &rom[i + 1u], (rom_count - 1u - i) * sizeof(RomBlock));
         rom[rom_count - 1u] = block;
@@ -129,12 +130,12 @@ void Blocks::rom_add(const RomBlock& block) {
 
 // Блок отсчётов ЦАП - в банк; блок, который журнал проходит повторно (петля,
 // обход батча каждым чипом), уже там.
-void Blocks::pcm_add(uint8_t type, uint32_t at, uint32_t size) {
+void Blocks::pcm_add(uint8_t type, uint32_t file_offset, uint32_t size) {
     for (uint32_t i = 0; i < pcm_count; i++) {
-        if (pcm[i].at == at) return;
+        if (pcm[i].file_offset == file_offset) return;
     }
     if (pcm_count == kPcm) return;
-    pcm[pcm_count++] = Pcm{at, (size & 0xffffffu) | (static_cast<uint32_t>(type) << 24)};
+    pcm[pcm_count++] = Pcm{file_offset, (size & 0xffffffu) | (static_cast<uint32_t>(type) << 24)};
 }
 
 uint32_t Blocks::pcm_bytes(uint8_t type) const {
@@ -177,6 +178,27 @@ const RomBlock* Blocks::rom_find(uint8_t type, bool second, uint32_t addr, uint3
     return &rom[last];
 }
 
+const RomBlock* Blocks::rom_find(uint8_t type, bool second, uint32_t addr, RomCursor& cur) const {
+    if (type >= 0xc0) return rom_find(type, second, addr, cur.at[0]);
+    auto in = [&](const RomBlock& b) { return b.type == type && b.second == second && addr - b.start < b.size; };
+    for (const uint32_t i : cur.at) {
+        if (i < rom_count && in(rom[i])) return &rom[i];
+    }
+    uint32_t i = rom_count;
+    while (i != 0 && !in(rom[i - 1u])) {
+        i--;
+    }
+    if (i == 0) return nullptr;
+    cur.at[cur.next] = i - 1u;
+    cur.next         = (cur.next + 1u) % RomCursor::kWays;
+    return &rom[i - 1u];
+}
+
+uint8_t Blocks::rom_byte(uint8_t type, bool second, uint32_t addr, RomCursor& cur) const {
+    const RomBlock* b = rom_find(type, second, addr, cur);
+    return b != nullptr ? data[b->file_offset + (addr - b->start)] : uint8_t{0};
+}
+
 uint32_t Blocks::rom_extent(uint8_t type, bool second) const {
     uint32_t end = 0;
     for (uint32_t i = 0; i < rom_count; i++) {
@@ -189,19 +211,19 @@ uint32_t Blocks::rom_extent(uint8_t type, bool second) const {
 
 uint8_t Blocks::rom_byte(uint8_t type, bool second, uint32_t addr, uint32_t& last) const {
     const RomBlock* b = rom_find(type, second, addr, last);
-    return b != nullptr ? data[b->at + (addr - b->start)] : uint8_t{0};
+    return b != nullptr ? data[b->file_offset + (addr - b->start)] : uint8_t{0};
 }
 
 uint8_t Blocks::pcm_byte(uint8_t type, uint32_t pos, PcmCursor& cur) const {
     if (cur.index < pcm_count && pcm[cur.index].type() == type && pos >= cur.base && pos - cur.base < pcm[cur.index].size()) {
-        return data[pcm[cur.index].at + (pos - cur.base)];
+        return data[pcm[cur.index].file_offset + (pos - cur.base)];
     }
     uint32_t base = 0;
     for (uint32_t i = 0; i < pcm_count; i++) {
         if (pcm[i].type() != type) continue;
         if (pos - base < pcm[i].size()) {
             cur = PcmCursor{i, base};
-            return data[pcm[i].at + (pos - base)];
+            return data[pcm[i].file_offset + (pos - base)];
         }
         base += pcm[i].size();
     }
@@ -213,6 +235,9 @@ uint8_t Blocks::pcm_byte(uint8_t type, uint32_t pos, PcmCursor& cur) const {
 // Команды чужих чипов и их блоки данных пропускаются по длине. skip -
 // перемотка: все записи ложатся в отсчёт 0, времени чипам она не даёт.
 void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
+    // Блоки данных учитывает проход первого чипа: остальные идут по тем же
+    // командам батча позже, таблицы к ним уже готовы.
+    const bool first         = &u == units_[0];
     uint32_t at              = 0;
     bool looped_without_wait = false; // петля пройдена без единой паузы
     while (at < n) {
@@ -265,23 +290,29 @@ void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
         } else if (cmd >= fmt::kCmdWaitShort && cmd <= fmt::kCmdWaitShortLast) {
             c.wait = (cmd & 0x0fu) + 1u;
         } else if (cmd >= fmt::kCmdOpn2Dac && cmd <= fmt::kCmdOpn2DacLast) {
-            unit_write(u, to, fmt::kCmdOpn2, fmt::kOpn2DacReg, blocks_.pcm_byte(0, c.pcm++, pcm_cursor_));
+            // Байт PCM - только YM2612 этой команды (маршрута у него нет -
+            // адресат по коду): PSG рядом и второй YM2612 лишь сдвигают позицию.
+            if (u.spec.cmd == fmt::kCmdOpn2 || u.spec.alt == fmt::kCmdOpn2) {
+                unit_write(u, to, fmt::kCmdOpn2, fmt::kOpn2DacReg, blocks_.pcm_byte(0, c.pcm, pcm_cursor_));
+            }
+            ++c.pcm;
             c.wait = cmd & 0x0fu;
         } else if (cmd == fmt::kCmdPcmSeek) {
             c.pcm = le32(p + 1);
         } else if (cmd == fmt::kCmdDataBlock) {
-            if (p[2] < 0x40) blocks_.pcm_add(p[2], c.pos + fmt::kDataBlockHeadBytes, len - fmt::kDataBlockHeadBytes);
+            if (first && p[2] < 0x40) blocks_.pcm_add(p[2], c.pos + fmt::kDataBlockHeadBytes, len - fmt::kDataBlockHeadBytes);
             // Образ памяти: полный размер, адрес начала куска, данные;
             // разряд 31 длины блока - образ второго чипа.
             // Запись в память чипа: адрес начала (16 разрядов у видов до 0xE0)
             // и данные.
             const bool two = (le32(p + 3) & fmt::kDataBlockSecondChip) != 0;
+            // RomBlock{start, size, file_offset, total, second, type}.
             if (p[2] >= 0x80 && p[2] < 0xc0 && len >= 15u) {
-                blocks_.rom_add(RomBlock{le32(p + 11), len - 15u, c.pos + 15u, le32(p + 7), two, p[2]});
+                if (first) blocks_.rom_add(RomBlock{le32(p + 11), len - 15u, c.pos + 15u, le32(p + 7), two, p[2]});
             } else if (p[2] >= 0xc0 && p[2] < 0xe0 && len >= 9u) {
-                blocks_.rom_add(RomBlock{le16(p + 7), len - 9u, c.pos + 9u, 0, two, p[2]});
+                if (first) blocks_.rom_add(RomBlock{le16(p + 7), len - 9u, c.pos + 9u, 0, two, p[2]});
                 visit(u, [&](auto* chip) { chip->data_cmd(to, p, len); });
-            } else if (p[2] >= 0xe0 && len >= 11u) {
+            } else if (first && p[2] >= 0xe0 && len >= 11u) {
                 blocks_.rom_add(RomBlock{le32(p + 7), len - 11u, c.pos + 11u, 0, two, p[2]});
             }
         } else if (cmd == fmt::kCmdRamCopy) {
@@ -306,7 +337,12 @@ void Player::scan(Cursor& c, uint32_t n, Unit& u, bool skip) {
 // чип считает, его код не вытесняется из кэша XIP кодом остальных. Перемотка
 // (skip) кладёт записи в отсчёт 0 и считает один отсчёт.
 void Player::batch(int32_t* mix_l, int32_t* mix_r, uint32_t n, bool skip) {
+    // Каждый чип проходит журнал батча от cursor_ и встаёт на той же команде:
+    // курсор после батча - любой из них.
     Cursor next = cursor_;
+#if !PICO_ON_DEVICE
+    uint32_t end_pos = 0;
+#endif
     // Граница готового - одна на батч: все чипы встают на одной команде.
     limit_   = ready_ != nullptr ? ready_->load(std::memory_order_acquire) : size_;
     stalled_ = false;
@@ -319,9 +355,7 @@ void Player::batch(int32_t* mix_l, int32_t* mix_r, uint32_t n, bool skip) {
         for (uint32_t at = 0; at < n;) {
             const uint32_t k   = skip || n - at < kBatch ? n - at : kBatch;
             const uint32_t out = skip ? 1u : k;
-            u.mix_l            = mix_l + at;
-            u.mix_r            = mix_r + at;
-            u.done             = 0;
+            bind_piece(u, mix_l + at, mix_r + at);
             visit(u, [&](auto* c) { c->begin(out); });
             scan(next, k, u, skip);
             visit(u, [&](auto* c) { unit_end(*c, out); });
@@ -330,6 +364,9 @@ void Player::batch(int32_t* mix_l, int32_t* mix_r, uint32_t n, bool skip) {
 #if PICO_ON_DEVICE
         // Замер на плате: время чипа в рендере.
         if (!skip) unit_us_[i] += platform::mono_us() - t0;
+#else
+        assert(i == 0 || next.pos == end_pos);
+        end_pos = next.pos;
 #endif
     }
     cursor_ = next;

@@ -29,6 +29,7 @@
 
 #include "hw_config.h" // kIrqPrioUsb
 #include "hal/host_signals.h"
+#include "remote.h"
 #include "usb/usb_internal.h"
 #include "usb/usb_msc.h"
 #include "usb/xbox_host.h"
@@ -224,15 +225,18 @@ struct EnumStuck {
 };
 EnumStuck s_enum_stuck;
 
+// Раз в kWatchPeriodUs - снимок перечисления, застрявшего дольше kEnumStuckMs.
+constexpr uint32_t kWatchPeriodUs = 1000000;
+constexpr uint32_t kEnumStuckMs   = 2000;
+
 void enum_watch(uint32_t now) {
     static uint32_t s_last_us = 0;
-    if (now - s_last_us < 1000000u) return;
-    s_last_us     = now;
+    if (!platform::period_elapsed(s_last_us, now, kWatchPeriodUs)) return;
     uint8_t daddr = 0;
     uint8_t stage = 0;
     uint32_t ms   = 0;
     soundsinth_enum_state(&daddr, &stage, &ms);
-    if (daddr == 0xffu || ms <= 2000u) return;
+    if (daddr == 0xffu || ms <= kEnumStuckMs) return;
     EnumStuck& e = s_enum_stuck;
     e.daddr      = daddr;
     e.stage      = stage;
@@ -296,8 +300,23 @@ SOUNDSINTH_NOINLINE void retry_host_check() {
     host_init();
 }
 
-SOUNDSINTH_ALWAYS_INLINE void retry_host_if_short() {
+SOUNDSINTH_ALWAYS_INLINE void retry_host_if_armed() {
     if (s_retry_armed) retry_host_check();
+}
+
+// Флешка не ожила после Reset Recovery: после застрявшего перечисления
+// соседнего устройства управляющие обмены хоста больше не идут, и сам стек
+// из этого не выходит. Перезапуск отключает и исправные устройства, поэтому
+// не больше kDiskRestartLimit раз за работу.
+constexpr uint8_t kDiskRestartLimit = 2;
+SOUNDSINTH_NOINLINE void restart_host_for_disk() {
+    g_msc_restart_wanted           = false;
+    static uint8_t s_disk_restarts = 0;
+    if (s_disk_restarts >= kDiskRestartLimit) return;
+    ++s_disk_restarts;
+    debug_logf("usb: disk does not answer after reset recovery, restarting the host stack, attempt %u\n", s_disk_restarts);
+    tuh_deinit(0);
+    host_init();
 }
 
 bool s_in_task = false; // виток идёт: ожидания внутри стека могут позвать ожидание загрузки
@@ -308,20 +327,23 @@ SOUNDSINTH_ALWAYS_INLINE void host_task_body() {
         // перезапуск по F12 и Win+F12. Идёт витком USB и только им; долгие
         // ожидания загрузки крутят его через usb_host_task_in_wait.
         rp2350::hal::host_signals_tick();
+        rp2350::remote_poll();
         return;
     }
     const uint32_t start = platform::mono_us();
     tuh_task();
     // Время после стека: отчёт, принятый внутри tuh_task, моложе start.
-    if (const uint32_t now = platform::mono_us(); now - s_tick_us >= kTickPeriodUs) {
-        s_tick_us = now;
+    if (const uint32_t now = platform::mono_us(); platform::period_elapsed(s_tick_us, now, kTickPeriodUs)) {
         modules_tick(now);
     }
     // После витка, а не до: внутри стека обмен может идти, а повтор
     // разбирает контроллер целиком.
-    retry_host_if_short();
+    retry_host_if_armed();
+    if (g_msc_restart_wanted) restart_host_for_disk();
     // После стека: сброс и NMI подаёт клавиатура этим же витком.
     rp2350::hal::host_signals_tick();
+    // Команды порта журнала (авторежим): клавиши - тот же слой, что у USB.
+    rp2350::remote_poll();
     // Виток крутит ядро шины: сколько он занял, столько шина не получала
     // кооперативного обслуживания. Прерывания при этом идут - стек собран без
     // операционной системы и ничего не маскирует.
@@ -340,7 +362,7 @@ SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(host_task)() {
 }
 
 // Отдать время шине. tuh_task отсюда не зовётся: его крутит сам ожидающий.
-void yield_to_bus() {
+void host_yield_to_bus() {
     if (s_wait_service != nullptr) s_wait_service(s_wait_user);
 }
 
@@ -418,7 +440,7 @@ extern "C" void tusb_time_delay_ms_api(uint32_t ms) {
     const uint32_t start = platform::mono_us();
     const uint32_t need  = ms * 1000u;
     while (platform::mono_us() - start < need) {
-        rp2350::usb::yield_to_bus();
+        rp2350::usb::host_yield_to_bus();
     }
 }
 
@@ -442,9 +464,7 @@ void platform::usb_host_task() {
 
 void platform::usb_host_task_in_wait() {
     static uint32_t s_last_us = 0;
-    const uint32_t now        = platform::mono_us();
-    if (now - s_last_us < 1000u) return;
-    s_last_us = now;
+    if (!platform::period_elapsed(s_last_us, platform::mono_us(), 1000u)) return; // виток не чаще раза в мс
     rp2350::usb::host_task();
 }
 

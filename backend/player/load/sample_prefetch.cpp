@@ -61,13 +61,22 @@ void mark_never_used(uint16_t* use, uint16_t n) {
     }
 }
 
-// Сэмпл звучит на позиции pos: last_use - максимум, first_use (если есть) -
-// минимум по всем вхождениям. true - встречен впервые.
-bool note_use(uint16_t* last_use, uint16_t* first_use, uint16_t sample, uint16_t pos) {
-    const bool first_time = last_use[sample] == kSampleNeverUsed;
-    if (first_time || pos > last_use[sample]) last_use[sample] = pos;
-    if (first_use != nullptr && (first_time || pos < first_use[sample])) first_use[sample] = pos;
-    return first_time;
+// Массивы плана одного прохода; last_use и first_use - по номеру сэмпла,
+// границу их длины проверяет вызывающий.
+struct PlanOut {
+    uint16_t* indices;
+    uint16_t capacity;
+    uint16_t* last_use;
+    uint16_t* first_use; // nullptr - не нужен
+};
+
+// Сэмпл звучит на позиции pos: last_use - максимум, first_use - минимум по
+// всем вхождениям; встречен впервые - в конец очереди, пока есть место.
+void plan_note(const PlanOut& out, uint16_t& count, uint16_t sample, uint16_t pos) {
+    const bool first_time = out.last_use[sample] == kSampleNeverUsed;
+    if (first_time || pos > out.last_use[sample]) out.last_use[sample] = pos;
+    if (out.first_use != nullptr && (first_time || pos < out.first_use[sample])) out.first_use[sample] = pos;
+    if (first_time && count < out.capacity) out.indices[count++] = sample;
 }
 
 // Позиция order звучит: маркеры, битые номера, паттерн без строк и без
@@ -92,6 +101,7 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
 
     // Инструмент канала переносится и через границы паттернов.
     uint16_t last_instrument[kMaxPatternChannels] = {};
+    const PlanOut out{indices_out, capacity, last_use_order_pos_out, first_use_order_pos_out};
 
     uint16_t count              = 0;
     uint16_t playable_positions = 0;
@@ -122,8 +132,7 @@ PlaybackPlan plan_playback_order(const Song& song, soundsinth::memory::PsramStor
 
                 // Паттерн может стоять в order несколько раз: last_use - по
                 // последнему вхождению.
-                const bool first_time = note_use(last_use_order_pos_out, first_use_order_pos_out, sample_idx, pos);
-                if (first_time && count < capacity) indices_out[count++] = sample_idx;
+                plan_note(out, count, sample_idx, pos);
             }
         }
     }
@@ -164,8 +173,7 @@ void plan_collect_row(void* user, const PatternCell* cells, uint8_t channel_coun
         if (sample_idx >= pc.capacity) continue; // за массивами плана
 
         // Позиция в проходе может убывать (переход назад).
-        const bool first_time = note_use(pc.last_use, pc.first_use, sample_idx, order_pos);
-        if (first_time && pc.count < pc.capacity) pc.indices[pc.count++] = sample_idx;
+        plan_note(PlanOut{pc.indices, pc.capacity, pc.last_use, pc.first_use}, pc.count, sample_idx, order_pos);
         if (pc.use_map != nullptr) use_map_mark(*pc.use_map, sample_idx, order_pos);
     }
 }

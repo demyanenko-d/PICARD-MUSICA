@@ -21,7 +21,6 @@ _ui6_buf::      .ds 40          ; ui_line6: коды символов
 line_groups:    .ds 1
 line_tail:      .ds 1
 line_hi:        .ds 1
-line_tail_n:    .ds 1
 _ui6_ext::      .ds 1           ; ui_line6: 1 - ещё группа знаков 36..39
 _sb_bits::      .ds 1           ; sb_rows: биты x = 251..253 столбца 31
 PLATE_L_CHARS .equ 24           ; и в ui.c
@@ -389,9 +388,41 @@ line_padded:
         ld      e, a
 
         ld      ix, #_ui6_buf
+        call    line_groups_draw
+
+        ; хвост нулями до конца строки или до колонки
+        ld      a, (line_tail)
+        or      a
+        jr      z, line_ext
+        ld      c, a
+        ld      a, (line_hi)
+        ld      d, a
+        call    zero_rows
+line_ext:
+        ld      a, (_ui6_ext)
+        or      a
+        jr      z, line_done
+        ; Колонка: E за нулями, группа знаков 36..39.
+        xor     a
+        ld      (_ui6_ext), a
+        ld      a, (line_tail)
+        add     a, e
+        ld      e, a
+        ld      ix, #_ui6_buf + 36
+        ld      a, #1
+        ld      (line_groups), a
+        call    line_groups_draw
+line_done:
+        pop     iy
+        pop     ix
+        ret
+
+;; (line_groups) групп по 4 знака из IX в строку точек 1..7 с E (строка 1 -
+;; line_hi); E на выходе - за последней группой. Портит A, B, C, D, HL, IX.
+line_groups_draw:
         ld      a, (line_groups)
         or      a
-        jp      z, line_tail_start
+        ret     z
 line_group:
         ld      a, (line_hi)
         ld      d, a
@@ -448,34 +479,6 @@ line_glyph:
         ld      hl, #line_groups
         dec     (hl)
         jp      nz, line_group
-
-line_tail_start:
-        ld      a, (line_tail)
-        ld      (line_tail_n), a
-        or      a
-        jr      z, line_ext
-        ld      c, a
-        ld      a, (line_hi)
-        ld      d, a
-        call    zero_rows
-line_ext:
-        ld      a, (_ui6_ext)
-        or      a
-        jr      z, line_done
-        ; Колонка: E за нулями, группа знаков 36..39, хвоста нет.
-        xor     a
-        ld      (_ui6_ext), a
-        ld      (line_tail), a
-        ld      a, (line_tail_n)
-        add     a, e
-        ld      e, a
-        ld      ix, #_ui6_buf + 36
-        ld      a, #1
-        ld      (line_groups), a
-        jp      line_group
-line_done:
-        pop     iy
-        pop     ix
         ret
 
 ;; Строки точек 1..7 знакоместа: C байт нулями с DE (D - строка 1). E на

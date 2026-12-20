@@ -12,10 +12,10 @@
 namespace devices::divmmc_card {
 namespace {
 
-using sd::SdOwner;
+using storage::SdOwner;
 
-constexpr uint8_t kCard1Bit = 0x01;
-constexpr uint8_t kCard2Bit = 0x02;
+constexpr uint8_t kCard1Bit = 0x01u;
+constexpr uint8_t kCard2Bit = 0x02u;
 
 bool s_on1 = false;
 bool s_on2 = false;
@@ -62,9 +62,9 @@ void divmmc_card_init(bool card1, bool card2) {
     s_on1 = card1;
     s_on2 = card2;
     s_cur = SdOwner::DivMmc;
-    hal::z80_port_on_write(kPortCtrl, &port_write_ctrl);
-    hal::z80_port_on_write(kPortData, &port_write_data);
-    hal::z80_port_on_read_done(kPortData, &port_read_data_done);
+    hal::z80_port_on_write(kPortCtrl, port_write_ctrl);
+    hal::z80_port_on_write(kPortData, port_write_data);
+    hal::z80_port_on_read_done(kPortData, port_read_data_done);
     // До первого обмена - пустая шина.
     hal::z80_port_set_read(kPortData, sd::kIdleByte);
 }

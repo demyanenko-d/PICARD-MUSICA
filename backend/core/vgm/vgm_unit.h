@@ -113,7 +113,10 @@ struct Lerp {
             }
             gen(next);
         }
-        const int64_t f = static_cast<int64_t>(rem) * kLerpOne / kRate;
+        // rem < kRate: произведение в 32 разрядах, деление на константу -
+        // умножением (64-битное звало __aeabi_ldivmod на каждый отсчёт).
+        static_assert(static_cast<uint64_t>(kRate) * kLerpOne < (uint64_t{1} << 32), "rem * kLerpOne fits 32 bits");
+        const int64_t f = rem * static_cast<uint32_t>(kLerpOne) / kRate;
         for (uint32_t c = 0; c < N; c++) {
             out[c] = rem == 0 ? next[c] : static_cast<int32_t>((prev[c] * (kLerpOne - f) + next[c] * f) / kLerpOne);
         }
@@ -127,6 +130,11 @@ struct Lerp {
 // Отсчётов выхода, на которые хватит kBatch - 1 новых отсчётов чипа.
 inline uint32_t box_room(uint32_t span) {
     return ((kBatch - 1u) << 16) / span;
+}
+// Кусок счёта: left отсчётов выхода, но не больше box_room(span).
+inline uint32_t box_piece(uint32_t span, uint32_t left) {
+    const uint32_t room = box_room(span);
+    return left < room ? left : room;
 }
 // Среднее из суммы Box с kMeanFracBits разрядами после запятой; recip -
 // 2^(kRecipShift + kMeanFracBits) / span. Постоянный сигнал выходит точно.
@@ -220,7 +228,7 @@ struct Rom : ymfm::ymfm_interface {
     const uint8_t* rhythm = nullptr; // ADPCM-A читает ПЗУ внутри чипа, а не блоки
     const bool second;
     const uint8_t type[2];
-    uint32_t last[2] = {};
+    Blocks::RomCursor last[2]{};
     uint8_t ymfm_external_read(ymfm::access_class access, uint32_t address) override {
         if (access != ymfm::ACCESS_ADPCM_A && access != ymfm::ACCESS_ADPCM_B) return 0;
         const uint32_t k = access == ymfm::ACCESS_ADPCM_B ? 1u : 0u;
@@ -329,7 +337,7 @@ template <bool kClamp = true, class Make>
 void mono_run(Make&& make, Box<1>& box, int16_t* const* rows, uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l, int32_t* r,
               uint32_t n) {
     for (uint32_t i = 0; i < n;) {
-        const uint32_t m     = n - i < box_room(span) ? n - i : box_room(span);
+        const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
         const uint32_t live  = fresh != 0 ? make(fresh) : 0u;
         // Сводятся только каналы со звуком.
@@ -367,7 +375,7 @@ template <class Make, class Side>
 void stereo_run(Make&& make, Side&& side, Box<2>& box, int16_t* const* rows, uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l,
                 int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n;) {
-        const uint32_t m     = n - i < box_room(span) ? n - i : box_room(span);
+        const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
         const uint32_t live  = fresh != 0 ? make(fresh) : 0u;
         const int16_t* left[32];
@@ -433,11 +441,13 @@ struct Scratch {
 // конца батча (run_to) и отвечает chip.heard() (unit_end, unit_heard).
 struct Unit {
     ChipSpec spec;
-    int32_t gain;             // вес чипа в сумме шины
-    Scratch* sc;              // буферы батча
-    uint32_t* pieces;         // счётчик кусков плеера
-    uint32_t span  = 0;       // счёт на частоте чипа: отсчётов чипа на отсчёт выхода, Q16
-    uint64_t recip = 0;       // 2^43 / span
+    int32_t gain;       // вес чипа в сумме шины
+    Scratch* sc;        // буферы батча
+    uint32_t* pieces;   // счётчик кусков плеера
+    uint32_t span  = 0; // счёт на частоте чипа: отсчётов чипа на отсчёт выхода, Q16
+    uint64_t recip = 0; // 2^43 / span
+    // Выход куска (bind_piece): begin, write, end и run_to сводят в mix_l/mix_r
+    // с отсчёта done.
     uint32_t done  = 0;       // отсчётов батча посчитано кусками и сведено
     int32_t* mix_l = nullptr; // сумма шины на время батча
     int32_t* mix_r = nullptr;
@@ -452,6 +462,13 @@ struct Unit {
     uint8_t* ram = nullptr; // память чипа в PSRAM (Player::ram_need), nullptr - нет
     bool live    = false;   // чип, заведённый заранее, зазвучал (ChipSpec::standby)
 };
+
+// Кусок батча чипу u: выход с l и r, счёт с нуля.
+inline void bind_piece(Unit& u, int32_t* l, int32_t* r) {
+    u.mix_l = l;
+    u.mix_r = r;
+    u.done  = 0;
+}
 
 // Канал FM тише этого не слышен: ослабление огибающей плюс общий уровень
 // ymfm, 0x200 - 48 дБ.

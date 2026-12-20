@@ -17,13 +17,7 @@
 namespace soundsinth::tracker::xm {
 
 // false - out непригоден, mem сбросить перед следующей попыткой; reason_out -
-// причина. metadata_only - без PCM: сэмплы тянет load_sample_pcm() по одному.
+// причина. metadata_only - без PCM: сэмплы тянет tracker::load_sample_pcm() по одному.
 bool load(io::ByteSource src, memory::TrackMemory& mem, model::Song& out, const char** reason_out = nullptr, bool metadata_only = false);
-
-// Распаковать PCM одного сэмпла в PSRAM и опубликовать в каталоге. Повторный
-// вызов займёт вторую цепочку страниц. false - сэмпл нерезидентен
-// (ModPlug-ADPCM, файл обрезан, нет места), трек играет дальше; reason_out -
-// причина.
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out = nullptr);
 
 } // namespace soundsinth::tracker::xm

@@ -27,7 +27,7 @@ uint32_t page_up(uint32_t v) {
 
 void RxLayout::decide(const uint8_t* p, bool mod) {
     decided_ = true;
-    on_      = false;
+    paged_   = false;
     if (!mod) return;
     const uint8_t* const tag = p + kTagAt;
     if (std::memcmp(tag, "M.K.", 4) != 0 && std::memcmp(tag, "M!K!", 4) != 0 && std::memcmp(tag, "4CHN", 4) != 0) return;
@@ -41,10 +41,10 @@ void RxLayout::decide(const uint8_t* p, bool mod) {
     if (!any) return;
     for (uint32_t i = 0; i < kSamples; ++i) {
         const uint8_t* const w = p + kTitleBytes + kSampleInfoBytes * i + kSampleWordsAt;
-        words_[i]              = static_cast<uint16_t>((w[0] << 8) | w[1]);
+        sample_words_[i]       = static_cast<uint16_t>((w[0] << 8) | w[1]);
     }
-    head_ = kHeaderBytes + (top + 1u) * devices::gs::kPatternBytes;
-    on_   = true;
+    head_bytes_ = kHeaderBytes + (top + 1u) * devices::gs::kPatternBytes;
+    paged_      = true;
 }
 
 uint32_t RxLayout::place(uint32_t at, uint32_t* room, uint32_t* sample) const {
@@ -54,23 +54,24 @@ uint32_t RxLayout::place(uint32_t at, uint32_t* room, uint32_t* sample) const {
         return at;
     }
     *room = UINT32_MAX;
-    if (!on_ || at < head_) {
-        if (on_) *room = head_ - at;
+    if (!paged_ || at < head_bytes_) {
+        if (paged_) *room = head_bytes_ - at;
         return at;
     }
-    uint32_t f = head_, b = head_;
+    uint32_t file_at = head_bytes_;
+    uint32_t buf_at  = head_bytes_;
     for (uint32_t i = 0; i < kSamples; ++i) {
         const uint32_t len = sample_bytes(i);
-        if (words_[i] > 1u) b = page_up(b); // одно слово ProTracker - пустой сэмпл
-        if (at < f + len) {
-            *room = f + len - at;
+        if (sample_words_[i] > kEmptySampleWords) buf_at = page_up(buf_at);
+        if (at < file_at + len) {
+            *room = file_at + len - at;
             if (sample) *sample = i;
-            return b + (at - f);
+            return buf_at + (at - file_at);
         }
-        f += len;
-        b += len;
+        file_at += len;
+        buf_at  += len;
     }
-    return b + (at - f);
+    return buf_at + (at - file_at);
 }
 
 } // namespace machine::gs

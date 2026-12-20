@@ -15,6 +15,7 @@ uint32_t g_max_dict_bytes    = 0;
 uint32_t g_max_rows_bytes    = 0;
 uint32_t g_max_dict_cells    = 0;
 uint32_t g_max_pattern_bytes = 0;
+uint32_t g_max_pack_bytes    = 0;
 uint32_t g_dict_compares     = 0;
 #endif
 
@@ -25,16 +26,14 @@ PatternPacker::PatternPacker(uint8_t* buffer, uint32_t buffer_size, uint16_t row
     , channel_count_(channel_count) {
     const uint32_t header_size = row_offset_pos(row_count_);
     write_cursor_              = header_size;
-    dict_cursor_               = buffer_size_;
-    ok_                        = header_size <= buffer_size_;
+    ok_                        = header_size + kHeadsBytes <= buffer_size_;
+    if (!ok_) return;
+    dict_cursor_ = buffer_size_ - kHeadsBytes;
+    std::memset(heads(), 0xff, kHeadsBytes); // все цепочки пусты (kDictFull)
 }
 
 bool PatternPacker::cell_is_active(const model::PatternCell& c) {
     return c.note != model::kNoteNone || c.instrument != 0 || c.volume.type != model::VolumeColumnType::None || c.effect.type != model::Effect::None;
-}
-
-uint8_t* PatternPacker::dict_entry(uint32_t k) {
-    return buffer_ + buffer_size_ - (k + 1u) * kEncodedCellBytes;
 }
 
 uint16_t PatternPacker::dict_lookup_or_insert(const model::PatternCell& cell) {
@@ -44,58 +43,37 @@ uint16_t PatternPacker::dict_lookup_or_insert(const model::PatternCell& cell) {
     uint8_t encoded[kEncodedCellBytes];
     encode_cell(cell, encoded);
 
-    // Линейный поиск от новых записей к старым, запись сравнивается словом
-    // и полусловом, а не memcmp: вызов memcmp через винир с проверкой
-    // выравнивания стоит около 40 тактов на запись. По две записи за
-    // проход: несовпадение младшего слова - прямой путь без перехода.
-    // Записи уникальны, поэтому найденный индекс тот же, что при побайтовом
+    // Запись сравнивается словом и полусловом, а не memcmp: вызов memcmp
+    // через винир с проверкой выравнивания стоит около 40 тактов. Записи
+    // уникальны, поэтому найденный индекс тот же, что при побайтовом
     // сравнении. Запись выровнена на 2, а не на 4: читается memcpy.
     static_assert(kEncodedCellBytes == 6, "the comparison below is a word and a half-word");
     uint32_t key_lo;
     uint16_t key_hi;
     std::memcpy(&key_lo, encoded, 4);
     std::memcpy(&key_hi, encoded + 4, 2);
-    const uint8_t* const first = buffer_ + dict_cursor_;
-    const uint8_t* const end   = first + dict_count_ * kEncodedCellBytes;
-    const uint8_t* entry       = first;
-    auto hi_matches            = [key_hi](const uint8_t* e) {
+    uint8_t* const head = heads() + hash_of(key_lo, key_hi) * 2u;
+    uint16_t k;
+    std::memcpy(&k, head, 2);
+    while (k != kDictFull) {
+        const uint8_t* const e = dict_entry(k);
+        uint32_t lo;
         uint16_t hi;
+        std::memcpy(&lo, e, 4);
         std::memcpy(&hi, e + 4, 2);
-        return hi == key_hi;
-    };
-    const uint8_t* found = nullptr;
-    for (; end - entry >= static_cast<ptrdiff_t>(2 * kEncodedCellBytes); entry += 2 * kEncodedCellBytes) {
-        uint32_t a, b;
-        std::memcpy(&a, entry, 4);
-        std::memcpy(&b, entry + kEncodedCellBytes, 4);
-        if (SOUNDSINTH_UNLIKELY(a == key_lo) && hi_matches(entry)) {
-            found = entry;
-            break;
-        }
-        if (SOUNDSINTH_UNLIKELY(b == key_lo) && hi_matches(entry + kEncodedCellBytes)) {
-            found = entry + kEncodedCellBytes;
-            break;
-        }
-    }
-    if (found == nullptr && entry != end) {
-        uint32_t a;
-        std::memcpy(&a, entry, 4);
-        if (a == key_lo && hi_matches(entry)) found = entry;
-    }
-    if (found != nullptr) {
-        const uint32_t m = static_cast<uint32_t>(found - first) / kEncodedCellBytes;
 #if SOUNDSINTH_TEST_COUNTERS
-        g_dict_compares += m + 1;
+        ++g_dict_compares;
 #endif
-        return static_cast<uint16_t>(dict_count_ - 1 - m);
+        if (lo == key_lo && hi == key_hi) return k;
+        std::memcpy(&k, e + kEncodedCellBytes, 2);
     }
-#if SOUNDSINTH_TEST_COUNTERS
-    g_dict_compares += dict_count_;
-#endif
 
-    if (dict_cursor_ < write_cursor_ + kEncodedCellBytes) return kDictFull;
-    dict_cursor_ -= kEncodedCellBytes;
-    std::memcpy(buffer_ + dict_cursor_, encoded, kEncodedCellBytes);
+    if (dict_cursor_ < write_cursor_ + kPackEntryBytes) return kDictFull;
+    dict_cursor_     -= kPackEntryBytes;
+    uint8_t* const e  = buffer_ + dict_cursor_;
+    std::memcpy(e, encoded, kEncodedCellBytes);
+    std::memcpy(e + kEncodedCellBytes, head, 2); // прежняя голова - следующая в цепочке
+    std::memcpy(head, &dict_count_, 2);
     return dict_count_++;
 }
 
@@ -165,13 +143,25 @@ uint32_t PatternPacker::finish(memory::PsramStore& psram) {
         return memory::kPsramAllocFailed;
     }
 
-    const uint32_t dict_bytes = buffer_size_ - dict_cursor_;
+    const uint32_t dict_bytes = dict_count_ * kEncodedCellBytes;
+#if SOUNDSINTH_TEST_COUNTERS
+    const uint32_t pack_bytes = write_cursor_ + (buffer_size_ - dict_cursor_);
+    if (pack_bytes > g_max_pack_bytes) g_max_pack_bytes = pack_bytes;
+#endif
 
-    // Записи лежат от новых к старым, индексы в строках - в порядке
-    // вставки: после разворота index*6 от начала словаря - нужная запись.
+    // Записи лежат от новых к старым по kPackEntryBytes, индексы в строках -
+    // в порядке вставки. Сначала записи сжимаются до kEncodedCellBytes к
+    // головам: запись k встаёт не ниже своего места, ещё не прочитанные
+    // лежат ниже. Затем разворот (index * 6 от начала словаря - нужная
+    // запись) и сдвиг к строкам.
+    uint8_t* const top = heads();
+    for (uint32_t k = 0; k < dict_count_; ++k) {
+        std::memmove(top - (k + 1u) * kEncodedCellBytes, dict_entry(k), kEncodedCellBytes);
+    }
+    uint8_t* const first = top - dict_bytes;
     for (uint32_t k = 0; k < dict_count_ / 2u; ++k) {
-        uint8_t* a = dict_entry(k);
-        uint8_t* b = dict_entry(dict_count_ - 1u - k);
+        uint8_t* a = first + k * kEncodedCellBytes;
+        uint8_t* b = first + (dict_count_ - 1u - k) * kEncodedCellBytes;
         uint8_t tmp[kEncodedCellBytes];
         std::memcpy(tmp, a, kEncodedCellBytes);
         std::memcpy(a, b, kEncodedCellBytes);
@@ -179,7 +169,7 @@ uint32_t PatternPacker::finish(memory::PsramStore& psram) {
     }
 
     const uint32_t dict_offset = write_cursor_; // от начала паттерна
-    std::memmove(buffer_ + write_cursor_, buffer_ + dict_cursor_, dict_bytes);
+    std::memmove(buffer_ + write_cursor_, first, dict_bytes);
 
     util::put_le16(buffer_ + kDictOffsetPos, dict_offset);
 

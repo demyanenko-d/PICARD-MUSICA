@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Логика шины Z80.
 //
 // Автоматы PIO разделены по сигналу: циклы IORQ отдельно от циклов MREQ и
 // трапов.
 
-#pragma once
-
 #include <cstdint>
 
 #include "hardware/gpio.h"
 #include "hardware/structs/sio.h"
-#include "pico/time.h"
 
 #include "hw_config.h"
 
@@ -22,22 +21,24 @@ namespace rp2350::hostlink {
 
 // --- Пины и режим ---
 
-constexpr uint kPinBuffOeN = 2; // 0 - данные МК на шину, 1 - с шины на МК
-constexpr uint kPinM1N     = 3; // используется эмуляцией ПЗУ
-constexpr uint kPinWrN     = 4;
-constexpr uint kPinRdN     = 5;
-constexpr uint kPinIorqN   = 6;
-constexpr uint kPinMreqN   = 7;  // используется эмуляцией ПЗУ
-constexpr uint kPinA0      = 8;  // A0..A7 = GPIO 8..15
-constexpr uint kPinD0      = 24; // D0..D7 = GPIO 24..31
-constexpr uint kAddrLines  = 16; // A0..A15
-constexpr uint kDataLines  = 8;  // D0..D7
+inline constexpr uint kPinBuffOeN = 2; // 0 - данные МК на шину, 1 - с шины на МК
+inline constexpr uint kPinM1N     = 3; // используется эмуляцией ПЗУ
+inline constexpr uint kPinWrN     = 4;
+inline constexpr uint kPinRdN     = 5;
+inline constexpr uint kPinIorqN   = 6;
+inline constexpr uint kPinMreqN   = 7;  // используется эмуляцией ПЗУ
+inline constexpr uint kPinA0      = 8;  // A0..A7 = GPIO 8..15
+inline constexpr uint kPinD0      = 24; // D0..D7 = GPIO 24..31
+inline constexpr uint kAddrLines  = 16; // A0..A15
+inline constexpr uint kDataLines  = 8;  // D0..D7
 
-// Резерв: разведены, ни к чему не привязаны, с загрузки - входы. Не входят
+// Резерв: с загрузки - входы без буфера, до stdio_uart_init_full - он
+// отдаёт их UART0 журнала (GPIO32 - вывод, GPIO33 - приём команд
+// авторежима, rp2350/remote.h) и сам включает входной буфер. Не входят
 // GPIO0 (PSRAM CS, XIP_CS1: gpio_init отнимет его у контроллера памяти,
 // HardFault), GPIO35 (NMI) и GPIO40-43 (карта: MISO читается, входной
 // буфер нужен).
-constexpr uint RESERVED_PINS[] = {32, 33};
+inline constexpr uint kReservedPins[] = {32, 33};
 // Блокировка ПЗУ машины: низкий уровень гасит её ПЗУ и отдаёт окно нам.
 //
 // Проверено на железе: при нуле машина не грузится и процессор
@@ -50,31 +51,31 @@ constexpr uint RESERVED_PINS[] = {32, 33};
 // В режиме DivMMC пином владеет детектор чтения памяти (rom_detect): уровень
 // - по чётности варианта таблицы, и склейщик rom_join - по странице (окно
 // 3Dxx без подстановки).
-constexpr uint kPinRomBlkN = 1;
+inline constexpr uint kPinRomBlkN = 1;
 
 // До передачи пина автомату: уровень через SIO.
 inline void release_host_rom() {
     gpio_put(kPinRomBlkN, 1);
 }
 
-constexpr uint kPinNmiN   = 35;
-constexpr uint kPinResetN = 47;
+inline constexpr uint kPinNmiN   = 35;
+inline constexpr uint kPinResetN = 47;
 
 // Признак ПЗУ TR-DOS для машины с интерфейсом Beta: ноль - страничено ПЗУ
 // TR-DOS. С загрузки - вход с подтяжкой; выходом его делает только dos_drive
 // в pio2 (TR-DOS без EXT BDI, своё ПЗУ с DOS_N).
-constexpr uint kPinDosN = 34;
+inline constexpr uint kPinDosN = 34;
 
 // Перемычка режима загрузки: замкнута на землю - плата поднимает
 // конфигуратор. Вывод уже несёт перемычку на плате и прошивкой больше
 // нигде не читается; подтяжка вверх своя, внешней на нём нет.
-constexpr uint kPinBootJumper = 37;
+inline constexpr uint kPinBootJumper = 37;
 
 // /WAIT шины Z80 - открытый сток: в выходном регистре всегда ноль, линию
 // тянет вниз включение выхода, отпускает выключение. Единицу плата не
 // выдаёт никогда: к ней линию тянет машина. Вывод берут Wi-Fi (через SIO;
 // CTS модуля на нём не используется) и TR-DOS (автомат port_join_hold).
-constexpr uint kPinWaitN = 36;
+inline constexpr uint kPinWaitN = 36;
 
 inline void wait_line_init() {
     gpio_init(kPinWaitN);
@@ -96,24 +97,25 @@ inline void release_host_trdos() {
     gpio_put(kPinDosN, 1);
 }
 
-// Включить или выключить эмуляцию ПЗУ: DivMMC или конфигуратор настроек.
-// Ставится один раз при загрузке, из настроек, до всех, кто спрашивает
-// режим: менять раскладку PIO и таблицу страниц у работающей машины
-// незачем и опасно.
-void rom_emu_set_enabled(bool on);
+// Режим шины на эту загрузку: что из устройств машины ведёт плата. Дисковая
+// система одна: эмуляция ПЗУ, своё ПЗУ и TR-DOS друг друга исключают.
+struct BusMode {
+    bool rom_emu;   // эмуляция ПЗУ: DivMMC с прошитым ПЗУ или конфигуратор
+    bool pentagon;  // своё ПЗУ Пентагона из слота флеша
+    bool drive_dos; // своему ПЗУ - вести DOS_N на машину (DISKSYS=TRDOS)
+    bool trdos;     // плата ведёт триггер TR-DOS с ПЗУ машины
+    // EXT BDI: рядом Beta Disk машины, DOS_N плата не ведёт, вывод - вход с
+    // подтяжкой; флаг DOS повторяет линию, без провода DOS не включается.
+    bool ext;
+    bool bdi; // Beta Disk платы: навигатор образов по NMI
+};
+// Ставится один раз при загрузке, из настроек, до подъёма шины и до всех,
+// кто спрашивает режим: менять раскладку PIO и таблицу страниц у работающей
+// машины незачем и опасно.
+void bus_mode_set(const BusMode& m);
 // true - эмуляция ПЗУ поднята: подставляет память и держит ПЗУ машины.
 bool rom_emu_enabled();
-
-// Включить или выключить триггер TR-DOS. Ставится там же и тогда же, что
-// и DivMMC: дисковая система одна, и автоматы у них общие. ext - рядом
-// Beta Disk машины (TRDOS EXT BDI): DOS_N плата не ведёт, вывод - вход с
-// подтяжкой; флаг DOS повторяет линию, без провода DOS не включается.
-void trdos_set_enabled(bool on, bool ext);
 bool trdos_enabled();
-
-// Навигатор образов по NMI в режиме TR-DOS: включает загрузка, если поднят
-// Beta Disk платы. Ставится там же и тогда же, что режим шины.
-void nav_set_enabled(bool on);
 // Страница обмена навигатора - начало банка N0, у Z80 0x2000; nullptr -
 // навигатора на шине нет.
 uint8_t* nav_page();
@@ -124,23 +126,18 @@ bool nav_open();
 // Последняя запись машины в 7FFD целиком, после сброса ноль.
 uint8_t port_7ffd();
 
-// Слежение за сбросом машины автоматом в pio0 (нет M1 - машина в сбросе):
-// только без дисковой системы и своего ПЗУ. При TR-DOS и своём ПЗУ сброс
-// ловит счётчик M1 на PWM, в режиме DivMMC слежения нет.
-void reset_watch_set_enabled(bool on);
-bool reset_watch_enabled();
 // Сколько сбросов машины замечено с загрузки.
 uint32_t machine_resets_seen();
 
 // Состояние после сброса машины: TR-DOS - флаги DOS, ПЗУ 48, закрытия 7FFD
 // и навигатора сняты; своё ПЗУ - DOS включён, страница 0. Без них - только
 // выходной регистр DOS_N.
-void trdos_release();
+void dos_state_after_reset();
 
-// Режим конфигуратора настроек. Ставится до rom_emu_set_enabled и вместе с
-// ним: механизм подстановки тот же, меняются образ ПЗУ и начальное
-// состояние - CONMEM держится с первой выборки, чтобы машина стартовала
-// прямо в наше ПЗУ.
+// Режим конфигуратора настроек. Ставится раньше режима шины: по нему
+// настройки берут геймпад и мышь. С ним BusMode::rom_emu: механизм
+// подстановки тот же, меняются образ ПЗУ и начальное состояние - CONMEM
+// держится с первой выборки, чтобы машина стартовала прямо в наше ПЗУ.
 void config_rom_set_enabled(bool on);
 bool config_rom_enabled();
 
@@ -151,13 +148,11 @@ uint32_t config_rom_page_bytes();
 
 // Своё ПЗУ Пентагона: 64 КБ, страницы 0 - сервис, 1 - TR-DOS, 2 - 128,
 // 3 - 48; страница = (DOS ? 0 : 2) + бит 4 порта 7FFD. Отдаётся из ОЗУ
-// DivMMC, поэтому только без DivMMC. Ставится до подъёма шины, как режим
-// эмуляции ПЗУ. drive_dos - вести DOS_N на машину (DISKSYS=TRDOS: порты
-// дисковода машины отвечают только при нём).
+// DivMMC, поэтому только без DivMMC. BusMode::drive_dos - вести DOS_N на
+// машину (DISKSYS=TRDOS: порты дисковода машины отвечают только при нём).
 inline constexpr uint32_t kPentagonRomBytes = 65536;
 // Разложить образ в памяти отдачи. false - образ стёрт (одни 0xFF).
 bool pentagon_rom_load(const uint8_t* image);
-void pentagon_rom_set_enabled(bool on, bool drive_dos);
 bool pentagon_rom_enabled();
 // Блок 64 КБ на границе 64 КБ внутри ОЗУ DivMMC.
 uint8_t* pentagon_rom_block();
@@ -220,8 +215,6 @@ struct PioStats {
     // выбрасывает слово при полной RX FIFO. Должен быть 0. Ненулевое - разбор
     // записи не успевает за процессором.
     uint32_t wr_fifo_overruns = 0;
-    // Наибольшее число слов, разобранных bus_wr_isr за вызов.
-    uint8_t wr_fifo_max_level = 0;
 };
 
 // Копия счётчиков, накопительных с загрузки.
@@ -247,22 +240,27 @@ uint32_t host_status_read_us();
 // log_task (Core0), счёт печатает print_bus_health.
 void bus_queues_poll();
 
-// Порты протокола: что сейчас отвечается по портам команд и данных и
-// сколько байтов rom_serve не выставил.
-struct GenericPortsState {
-    uint32_t tab_cmd    = 0; // запись s_porttab: адрес ячейки ответа, 0 - порт не наш
-    uint32_t tab_dat    = 0;
-    uint8_t val_cmd     = 0;
-    uint8_t val_dat     = 0;
-    uint32_t serve_late = 0;
+// Линии хоста, фронты которых считает bus_queues_poll; индекс
+// BusMeasurements::sig_edges.
+enum class HostLine : uint8_t { Dos, Nmi, RomBlk, Reset, Count };
+inline constexpr size_t kHostLines = static_cast<size_t>(HostLine::Count);
+struct Edges {
+    uint32_t fall;
+    uint32_t rise;
 };
-GenericPortsState generic_ports_state();
 
 // Замеры шины, которые снимает Core0 (bus_queues_poll). serve_late_full -
 // опрос застал очередь отметок опоздания полной, число опозданий занижено.
 // *_lost - несработавший вход или выход DivMMC; числа - опросов, заставших
 // липкий флаг, а не слов.
 struct BusMeasurements {
+    // Порты протокола: что сейчас отвечается по портам команд и данных и
+    // сколько байтов rom_serve не выставил.
+    uint32_t port_tab_cmd; // запись s_porttab: адрес ячейки ответа, 0 - порт не наш
+    uint32_t port_tab_dat;
+    uint8_t port_val_cmd;
+    uint8_t port_val_dat;
+    uint32_t serve_late;
     uint32_t serve_late_full;
     uint32_t trap_lost;   // rom_trap: push noblock в полную RX
     uint32_t join_lost;   // TXOVER склейщика: DMA писал в полную TX
@@ -273,10 +271,10 @@ struct BusMeasurements {
     bool trdos;          // триггер TR-DOS заведён
     uint8_t trdos_level; // вывод DOS_N
     bool trdos_asserted; // флаг DOS
-    // Фронты линий хоста (опросов с защёлкнутым фронтом): пары спад/подъём
-    // для DOS_N, NMI_N, ROM_BLK_N, RESET_N. В простое приращения нулевые;
-    // ненулевое без видимой причины - ложный переход или помеха на линии.
-    uint32_t sig_edges[8];
+    // Фронты линий хоста (опросов с защёлкнутым фронтом). В простое
+    // приращения нулевые; ненулевое без видимой причины - ложный переход или
+    // помеха на линии.
+    Edges sig_edges[kHostLines];
     // Очередь вариантов детектора: ожидания места ядром и чистки по сроку
     // (машина не читала память дольше kVariantWaitUs).
     uint32_t variant_waits;
@@ -298,6 +296,7 @@ void port_answer(uint8_t port, uint8_t value);
 // перезаписывать её можно в любой момент - следующее чтение возьмёт новое.
 void port_answer_page(uint8_t port, const uint8_t* page);
 
+// Снять ответ порта: дальше на чтение отвечает машина.
 void port_release(uint8_t port);
 
 // Порты Beta Disk: только при DOS (режимы без DivMMC). Порт отвечает байтом
@@ -321,6 +320,7 @@ void port_hold_answer(uint8_t v);
 // склейщика с удержанием нет.
 bool wait_late_ready();
 void wait_late(bool on);
+// Машина сейчас стоит на /WAIT: поздний /WAIT или удержание склейщика.
 bool port_hold_active();
 // Что порт отвечает сейчас, для журнала: байт ячейки 0..255, или снят
 // (kPortReleased - отвечает машина), или страница (kPortPaged).

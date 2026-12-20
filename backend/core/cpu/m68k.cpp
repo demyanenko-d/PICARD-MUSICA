@@ -4,6 +4,7 @@
 #include <iterator>
 #include <utility>
 
+#include "platform/compiler.h"
 #include "platform/hot_path.h"
 
 namespace soundsinth::cpu {
@@ -83,7 +84,7 @@ void M68k::w16(uint32_t addr, uint16_t v) {
         ram[addr + 1u] = static_cast<uint8_t>(v);
         return;
     }
-    if (addr >= ram_bytes && bus.write16 != nullptr) {
+    if (addr >= ram_bytes) {
         bus.write16(bus.self, addr, v);
         return;
     }
@@ -149,7 +150,7 @@ void M68k::interrupt() {
     const uint32_t level = ipl;
     const uint32_t mask  = (sr & kIplMask) >> kIplShift;
     if (level == 0 || (level <= mask && level != 7)) return;
-    uint32_t vec = bus.ack != nullptr ? bus.ack(bus.self, level) : 0u;
+    uint32_t vec = bus.ack(bus.self, level);
     if (vec == 0) vec = kVecAuto + level;
     stopped = false;
     exception(vec);
@@ -167,7 +168,7 @@ void M68k::run(uint32_t until) {
             t         = until;
             return;
         }
-        if (hook != nullptr && pc >= hook_from && pc < hook_to) {
+        if (pc >= hook_from && pc < hook_to) {
             hook(bus.self, pc);
         } else {
             step();
@@ -564,225 +565,137 @@ void M68k::move(uint16_t op) {
     flags_logic(v, size);
 }
 
-SOUNDSINTH_HOT_SWAP("m68k")
-void M68k::line4(uint16_t op) {
-    const uint32_t mode = (op >> 3) & 7u, reg = op & 7u, rx = (op >> 9) & 7u;
-    if ((op & 0xf1c0u) == 0x41c0u) { // LEA
-        a[rx] = ea(mode, reg, 4).addr;
-        return;
+// Вынесены из line4 ради чтения; встраиваются - окно сменного кода тесное.
+SOUNDSINTH_ALWAYS_INLINE void M68k::chk(uint32_t mode, uint32_t reg, uint32_t rx) {
+    const auto bound = static_cast<int16_t>(get(ea(mode, reg, 2), 2));
+    const auto v     = static_cast<int16_t>(d[rx]);
+    if (v < 0 || v > bound) {
+        sr = static_cast<uint16_t>((sr & ~kN) | (v < 0 ? kN : 0));
+        exception(kVecChk);
     }
-    if ((op & 0xf1c0u) == 0x4180u) { // CHK.W
-        const auto bound = static_cast<int16_t>(get(ea(mode, reg, 2), 2));
-        const auto v     = static_cast<int16_t>(d[rx]);
-        if (v < 0 || v > bound) {
-            sr = static_cast<uint16_t>((sr & ~kN) | (v < 0 ? kN : 0));
-            exception(kVecChk);
-        }
-        t += 6;
-        return;
-    }
-    switch (op) {
-        case 0x4afc:
-            pc -= 2;
-            exception(kVecIllegal);
-            return; // ILLEGAL
-        case 0x4e70:
-            t += 128;
-            return; // RESET
-        case 0x4e71:
-            return;  // NOP
-        case 0x4e72: // STOP
-            set_sr(fetch16());
-            stopped = true;
-            return;
-        case 0x4e73: { // RTE
-            const uint16_t v   = r16(a[7]);
-            a[7]              += 2;
-            const uint32_t to  = pop32();
-            set_sr(v);
-            pc  = to;
-            t  += 16;
-            return;
-        }
-        case 0x4e75:
-            pc  = pop32();
-            t  += 12;
-            return;  // RTS
-        case 0x4e76: // TRAPV
-            if ((sr & kV) != 0) exception(kVecTrapv);
-            return;
-        case 0x4e77: { // RTR
-            const uint16_t v  = r16(a[7]);
-            a[7]             += 2;
-            sr                = static_cast<uint16_t>((sr & 0xff00u) | (v & kCcrMask));
-            pc                = pop32();
-            t                += 16;
-            return;
-        }
-        default:
-            break;
-    }
-    if ((op & 0xfff0u) == 0x4e40u) {
-        exception(kVecTrap + (op & 15u));
-        return;
-    } // TRAP
-    if ((op & 0xfff8u) == 0x4e50u) { // LINK
-        push32(a[reg]);
-        a[reg]  = a[7];
-        a[7]   += static_cast<uint32_t>(static_cast<int16_t>(fetch16()));
-        t      += 12;
-        return;
-    }
-    if ((op & 0xfff8u) == 0x4e58u) { // UNLK
-        a[7]    = a[reg];
-        a[reg]  = pop32();
-        t      += 8;
-        return;
-    }
-    if ((op & 0xfff0u) == 0x4e60u) { // MOVE USP
-        if ((op & 8u) != 0) {
-            a[reg] = osp;
-        } else {
-            osp = a[reg];
-        }
-        return;
-    }
-    if ((op & 0xffc0u) == 0x4e80u) { // JSR
-        const uint32_t to = ea(mode, reg, 4).addr;
-        push32(pc);
-        pc  = to;
-        t  += 12;
-        return;
-    }
-    if ((op & 0xffc0u) == 0x4ec0u) { // JMP
-        pc  = ea(mode, reg, 4).addr;
-        t  += 4;
-        return;
-    }
-    if ((op & 0xfff8u) == 0x4840u) { // SWAP
-        d[reg] = d[reg] << 16 | d[reg] >> 16;
-        flags_logic(d[reg], 4);
-        return;
-    }
-    if ((op & 0xffc0u) == 0x4840u) { // PEA
-        const uint32_t at = ea(mode, reg, 4).addr;
-        push32(at);
-        t += 8;
-        return;
-    }
-    if ((op & 0xfff8u) == 0x4880u) { // EXT.W
+    t += 6;
+}
+
+SOUNDSINTH_ALWAYS_INLINE void M68k::rte() {
+    const uint16_t v   = r16(a[7]);
+    a[7]              += 2;
+    const uint32_t to  = pop32();
+    set_sr(v);
+    pc  = to;
+    t  += 16;
+}
+
+SOUNDSINTH_ALWAYS_INLINE void M68k::rtr() {
+    const uint16_t v  = r16(a[7]);
+    a[7]             += 2;
+    sr                = static_cast<uint16_t>((sr & 0xff00u) | (v & kCcrMask));
+    pc                = pop32();
+    t                += 16;
+}
+
+// EXT.W (size 2) - байт со знаком в слово, EXT.L (4) - слово в длинное.
+SOUNDSINTH_ALWAYS_INLINE void M68k::ext(uint32_t reg, uint32_t size) {
+    if (size == 2) {
         d[reg] = (d[reg] & 0xffff0000u) | static_cast<uint16_t>(static_cast<int8_t>(d[reg]));
-        flags_logic(d[reg], 2);
-        return;
-    }
-    if ((op & 0xfff8u) == 0x48c0u) { // EXT.L
+    } else {
         d[reg] = static_cast<uint32_t>(static_cast<int16_t>(d[reg]));
-        flags_logic(d[reg], 4);
-        return;
     }
-    if ((op & 0xfb80u) == 0x4880u) { // MOVEM
-        const uint32_t size = (op & 0x40u) != 0 ? 4u : 2u;
-        const uint16_t list = fetch16();
-        uint32_t n          = 0;
-        if ((op & 0x0400u) == 0) { // регистры в память
-            if (mode == 4) {
-                // -(An): от A7 к D0; An из списка пишется исходным.
-                uint32_t at = a[reg];
-                for (uint32_t i = 0; i < 16; ++i) {
-                    if ((list >> i & 1u) == 0) continue;
-                    const uint32_t r  = 15u - i;
-                    at               -= size;
-                    wr(at, size, r < 8 ? d[r] : a[r - 8u]);
-                    ++n;
-                }
-                a[reg] = at;
-            } else {
-                uint32_t at = ea(mode, reg, size).addr;
-                for (uint32_t i = 0; i < 16; ++i) {
-                    if ((list >> i & 1u) == 0) continue;
-                    wr(at, size, i < 8 ? d[i] : a[i - 8u]);
-                    at += size;
-                    ++n;
-                }
-            }
-        } else { // память в регистры; слова - со знаком
-            uint32_t at = mode == 3 ? a[reg] : ea(mode, reg, size).addr;
+    flags_logic(d[reg], size);
+}
+
+SOUNDSINTH_ALWAYS_INLINE void M68k::movem(uint16_t op, uint32_t mode, uint32_t reg) {
+    const uint32_t size = (op & 0x40u) != 0 ? 4u : 2u;
+    const uint16_t list = fetch16();
+    uint32_t n          = 0;
+    if ((op & 0x0400u) == 0) { // регистры в память
+        if (mode == 4) {
+            // -(An): от A7 к D0; An из списка пишется исходным.
+            uint32_t at = a[reg];
             for (uint32_t i = 0; i < 16; ++i) {
                 if ((list >> i & 1u) == 0) continue;
-                uint32_t v = rd(at, size);
-                if (size == 2) v = static_cast<uint32_t>(static_cast<int16_t>(v));
-                if (i < 8) {
-                    d[i] = v;
-                } else {
-                    a[i - 8u] = v;
-                }
+                const uint32_t r  = 15u - i;
+                at               -= size;
+                wr(at, size, r < 8 ? d[r] : a[r - 8u]);
+                ++n;
+            }
+            a[reg] = at;
+        } else {
+            uint32_t at = ea(mode, reg, size).addr;
+            for (uint32_t i = 0; i < 16; ++i) {
+                if ((list >> i & 1u) == 0) continue;
+                wr(at, size, i < 8 ? d[i] : a[i - 8u]);
                 at += size;
                 ++n;
             }
-            if (mode == 3) a[reg] = at;
         }
-        t += 4u + n * (size == 4 ? 8u : 4u);
-        return;
+    } else { // память в регистры; слова - со знаком
+        uint32_t at = mode == 3 ? a[reg] : ea(mode, reg, size).addr;
+        for (uint32_t i = 0; i < 16; ++i) {
+            if ((list >> i & 1u) == 0) continue;
+            uint32_t v = rd(at, size);
+            if (size == 2) v = static_cast<uint32_t>(static_cast<int16_t>(v));
+            if (i < 8) {
+                d[i] = v;
+            } else {
+                a[i - 8u] = v;
+            }
+            at += size;
+            ++n;
+        }
+        if (mode == 3) a[reg] = at;
     }
-    if ((op & 0xffc0u) == 0x40c0u) {
-        put(ea(mode, reg, 2), 2, sr);
-        return;
-    } // MOVE from SR
-    if ((op & 0xffc0u) == 0x44c0u) { // MOVE to CCR
-        sr  = static_cast<uint16_t>((sr & 0xff00u) | (get(ea(mode, reg, 2), 2) & kCcrMask));
-        t  += 8;
-        return;
+    t += 4u + n * (size == 4 ? 8u : 4u);
+}
+
+// Линия 4 - разнородные команды, разбор по маскам в порядке проверок. По
+// строке на команду, мнемоника - в колонке справа.
+SOUNDSINTH_HOT_SWAP("m68k")
+void M68k::line4(uint16_t op) {
+    const uint32_t mode = (op >> 3) & 7u, reg = op & 7u, rx = (op >> 9) & 7u;
+    // clang-format off
+    if ((op & 0xf1c0u) == 0x41c0u) { a[rx] = ea(mode, reg, 4).addr; return; }                                           // LEA
+    if ((op & 0xf1c0u) == 0x4180u) { chk(mode, reg, rx); return; }                                                      // CHK.W
+    switch (op) {
+        case 0x4afc: pc -= 2; exception(kVecIllegal); return;                                                           // ILLEGAL
+        case 0x4e70: t += 128; return;                                                                                  // RESET
+        case 0x4e71: return;                                                                                            // NOP
+        case 0x4e72: set_sr(fetch16()); stopped = true; return;                                                         // STOP
+        case 0x4e73: rte(); return;                                                                                     // RTE
+        case 0x4e75: pc = pop32(); t += 12; return;                                                                     // RTS
+        case 0x4e76: if ((sr & kV) != 0) exception(kVecTrapv); return;                                                  // TRAPV
+        case 0x4e77: rtr(); return;                                                                                     // RTR
+        default: break;
     }
-    if ((op & 0xffc0u) == 0x46c0u) { // MOVE to SR
-        set_sr(static_cast<uint16_t>(get(ea(mode, reg, 2), 2)));
-        t += 8;
-        return;
-    }
-    if ((op & 0xffc0u) == 0x4800u) { // NBCD
-        const Ea e = ea(mode, reg, 1);
-        put(e, 1, bcd_sub(0, static_cast<uint8_t>(get(e, 1))));
-        return;
-    }
-    if ((op & 0xffc0u) == 0x4ac0u) { // TAS
-        const Ea e       = ea(mode, reg, 1);
-        const uint32_t v = get(e, 1);
-        flags_logic(v, 1);
-        put(e, 1, v | 0x80u);
-        return;
-    }
+    if ((op & 0xfff0u) == 0x4e40u) { exception(kVecTrap + (op & 15u)); return; }                                       // TRAP
+    if ((op & 0xfff8u) == 0x4e50u) { push32(a[reg]); a[reg] = a[7]; a[7] += static_cast<uint32_t>(static_cast<int16_t>(fetch16())); t += 12; return; } // LINK
+    if ((op & 0xfff8u) == 0x4e58u) { a[7] = a[reg]; a[reg] = pop32(); t += 8; return; }                                 // UNLK
+    if ((op & 0xfff0u) == 0x4e60u) { if ((op & 8u) != 0) { a[reg] = osp; } else { osp = a[reg]; } return; }             // MOVE USP
+    if ((op & 0xffc0u) == 0x4e80u) { const uint32_t to = ea(mode, reg, 4).addr; push32(pc); pc = to; t += 12; return; } // JSR
+    if ((op & 0xffc0u) == 0x4ec0u) { pc = ea(mode, reg, 4).addr; t += 4; return; }                                      // JMP
+    if ((op & 0xfff8u) == 0x4840u) { d[reg] = d[reg] << 16 | d[reg] >> 16; flags_logic(d[reg], 4); return; }            // SWAP
+    if ((op & 0xffc0u) == 0x4840u) { const uint32_t at = ea(mode, reg, 4).addr; push32(at); t += 8; return; }           // PEA
+    if ((op & 0xfff8u) == 0x4880u) { ext(reg, 2); return; }                                                             // EXT.W
+    if ((op & 0xfff8u) == 0x48c0u) { ext(reg, 4); return; }                                                             // EXT.L
+    if ((op & 0xfb80u) == 0x4880u) { movem(op, mode, reg); return; }                                                    // MOVEM
+    if ((op & 0xffc0u) == 0x40c0u) { put(ea(mode, reg, 2), 2, sr); return; }                                            // MOVE from SR
+    if ((op & 0xffc0u) == 0x44c0u) { sr = static_cast<uint16_t>((sr & 0xff00u) | (get(ea(mode, reg, 2), 2) & kCcrMask)); t += 8; return; } // MOVE to CCR
+    if ((op & 0xffc0u) == 0x46c0u) { set_sr(static_cast<uint16_t>(get(ea(mode, reg, 2), 2))); t += 8; return; }         // MOVE to SR
+    if ((op & 0xffc0u) == 0x4800u) { const Ea e = ea(mode, reg, 1); put(e, 1, bcd_sub(0, static_cast<uint8_t>(get(e, 1)))); return; } // NBCD
+    if ((op & 0xffc0u) == 0x4ac0u) { const Ea e = ea(mode, reg, 1); const uint32_t v = get(e, 1); flags_logic(v, 1); put(e, 1, v | 0x80u); return; } // TAS
+    // NEGX, CLR, NEG, NOT, TST: размер в разрядах 7-6, 3 - недопустим.
     const uint32_t sizef = (op >> 6) & 3u;
-    if (sizef == 3) {
-        pc -= 2;
-        exception(kVecIllegal);
-        return;
-    }
+    if (sizef == 3) { pc -= 2; exception(kVecIllegal); return; }
     const uint32_t size = 1u << sizef;
     const Ea e          = ea(mode, reg, size);
     switch (op & 0xff00u) {
-        case 0x4000:
-            put(e, size, subx_op(0, get(e, size), size));
-            break;   // NEGX
-        case 0x4200: // CLR
-            put(e, size, 0);
-            flags_logic(0, size);
-            break;
-        case 0x4400:
-            put(e, size, sub_op(0, get(e, size), size));
-            break;     // NEG
-        case 0x4600: { // NOT
-            const uint32_t v = ~get(e, size);
-            put(e, size, v);
-            flags_logic(v, size);
-            break;
-        }
-        case 0x4a00:
-            flags_logic(get(e, size), size);
-            break; // TST
-        default:
-            pc -= 2;
-            exception(kVecIllegal);
-            return;
+        case 0x4000: put(e, size, subx_op(0, get(e, size), size)); break;                                               // NEGX
+        case 0x4200: put(e, size, 0); flags_logic(0, size); break;                                                      // CLR
+        case 0x4400: put(e, size, sub_op(0, get(e, size), size)); break;                                                // NEG
+        case 0x4600: { const uint32_t v = ~get(e, size); put(e, size, v); flags_logic(v, size); break; }                // NOT
+        case 0x4a00: flags_logic(get(e, size), size); break;                                                            // TST
+        default: pc -= 2; exception(kVecIllegal); return;
     }
+    // clang-format on
     if (size == 4) t += 2;
 }
 

@@ -6,7 +6,9 @@
 
 #include "core/model/amiga_period.h"
 #include "core/tracker/load_stats.h"
+#include "core/tracker/effect_decode.h"
 #include "core/tracker/pack_file_pcm.h"
+#include "core/tracker/pattern_pack.h"
 #include "core/tracker/binary_reader.h"
 #include "core/codec/pattern_packer.h"
 
@@ -23,7 +25,6 @@ using model::Pattern;
 using model::PatternCell;
 using model::SampleDescriptor;
 using model::SampleEncoding;
-using model::SlideRate;
 using model::Song;
 
 // Частота ноты C-5 (период 428) на такте Paula PAL, 3546895 / 428: высота
@@ -207,7 +208,7 @@ model::QuirkFlags mode_quirks(const ModPatternStats& stats, bool protracker_sign
         if (stats.max_panning < kPanningThreshold) quirks |= model::kQuirkModIgnorePanning;
     }
     if (stats.left_panning && !stats.extended_panning && stats.max_panning >= kPanningThreshold) {
-        quirks |= model::kQuirkMod7BitPanning;
+        quirks |= model::kQuirk7BitPanning;
     }
     return quirks;
 }
@@ -224,65 +225,9 @@ bool looks_like_ascii_signature(const char sig[4]) {
     return true;
 }
 
-// Эффект-нибл MOD -> EffectCommand.
+// Эффект-нибл MOD -> EffectCommand: общий разбор ProTracker, кроме Dxx и Fxx.
 void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, EffectCommand& out) {
     switch (effect_nibble) {
-        case 0x0:
-            // 000 - эффекта нет (как у OpenMPT): иначе каждая пустая
-            // ячейка MOD активна - полная маска строки и поиск в словаре.
-            if (param != 0) {
-                out.type  = Effect::Arpeggio;
-                out.param = param;
-            }
-            break;
-        case 0x1:
-            out.type  = Effect::PortaUp;
-            out.param = param;
-            break;
-        case 0x2:
-            out.type  = Effect::PortaDown;
-            out.param = param;
-            break;
-        case 0x3:
-            out.type  = Effect::TonePorta;
-            out.param = param;
-            break;
-        case 0x4:
-            out.type  = Effect::Vibrato;
-            out.param = param;
-            break;
-        case 0x5:
-            out.type  = Effect::TonePortaVolSlide;
-            out.param = param;
-            break;
-        case 0x6:
-            out.type  = Effect::VibratoVolSlide;
-            out.param = param;
-            break;
-        case 0x7:
-            out.type  = Effect::Tremolo;
-            out.param = param;
-            break;
-        case 0x8:
-            out.type  = Effect::SetPanning;
-            out.param = param;
-            break;
-        case 0x9:
-            out.type  = Effect::SampleOffset;
-            out.param = param;
-            break;
-        case 0xa:
-            out.type  = Effect::VolumeSlide;
-            out.param = param;
-            break;
-        case 0xb:
-            out.type  = Effect::PositionJump;
-            out.param = param;
-            break;
-        case 0xc:
-            out.type  = Effect::SetVolume;
-            out.param = (param > kVolumeMax) ? kVolumeMax : param;
-            break;
         case 0xd: {
             // Pattern Break: параметр в BCD (десятки в старшем нибле, единицы
             // в младшем). Приводится к номеру строки здесь, движок работает с
@@ -290,80 +235,6 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
             const uint8_t row = static_cast<uint8_t>((param >> 4) * 10 + (param & 0x0fu));
             out.type          = Effect::PatternBreak;
             out.param         = (row > 63) ? 0 : row;
-            break;
-        }
-        case 0xe: {
-            const uint8_t sub       = param >> 4;
-            const uint8_t sub_param = param & 0x0fu;
-            switch (sub) {
-                case 0x0:
-                    out.type  = Effect::SetFilter;
-                    out.param = sub_param;
-                    break;
-                case 0x1:
-                    out.type  = Effect::PortaUp;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0x2:
-                    out.type  = Effect::PortaDown;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0x3:
-                    out.type  = Effect::GlissandoControl;
-                    out.param = sub_param;
-                    break;
-                case 0x4:
-                    out.type  = Effect::SetVibratoWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x5:
-                    out.type  = Effect::SetFinetune;
-                    out.param = sub_param;
-                    break;
-                case 0x6:
-                    out.type  = Effect::PatternLoop;
-                    out.param = sub_param;
-                    break;
-                case 0x7:
-                    out.type  = Effect::SetTremoloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x8:
-                    out.type  = Effect::SetPanning4Bit;
-                    out.param = sub_param;
-                    break; // как S8x, у OpenMPT общий путь
-                case 0x9:
-                    out.type  = Effect::Retrigger;
-                    out.param = sub_param;
-                    break;
-                case 0xa:
-                    out.type  = Effect::VolumeSlide;
-                    out.rate  = SlideRate::Fine;
-                    out.param = static_cast<uint8_t>(sub_param << 4);
-                    break;
-                case 0xb:
-                    out.type  = Effect::VolumeSlide;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0xc:
-                    out.type  = Effect::NoteCut;
-                    out.param = sub_param;
-                    break;
-                case 0xd:
-                    out.type  = Effect::NoteDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xe:
-                    out.type  = Effect::PatternDelay;
-                    out.param = sub_param;
-                    break;
-                default:
-                    ++g_tracker_load_stats.effect_cells_dropped;
-                    break; // EFx (Invert Loop) не разбирается, Effect::None
-            }
             break;
         }
         case 0xf:
@@ -377,6 +248,7 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
             out.param = param;
             break;
         default:
+            decode_protracker_effect(effect_nibble, param, out);
             break;
     }
 }
@@ -470,24 +342,31 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     r.bytes(order_bytes, kOrderEntries);
     if (!r.ok()) return fail("file truncated inside the order table");
 
-    // Как у libxmp (мусор в order у dragnet.mod): список обрывается на
-    // первом байте > 0x7F. order_count обрезается здесь, дальше значений вне
-    // [0, pattern_count) нет.
+    // Позиции - по длине песни, как у OpenMPT: номер паттерна больше 0x7F -
+    // пропуск позиции (мусор в order у dragnet.mod), длина 0 - 128 позиций без
+    // хвостовых нулей. Длина больше 128 - 128.
     //
     // Паттернов в файле - по всем 128 позициям: за длиной песни тоже ссылки на
     // записанные паттерны, без них сэмплы читаются со сдвигом. Файл для них
     // короток - за длиной мусор, тогда по длине песни, как у OpenMPT.
-    uint16_t effective_order_count = 0;
-    uint8_t max_in_song            = 0;
-    uint8_t max_pattern_seen       = 0;
-    for (uint32_t i = 0; i < kOrderEntries && order_bytes[i] <= 0x7f; ++i) {
-        if (i < song_length) {
-            effective_order_count = static_cast<uint16_t>(i + 1);
+    uint16_t effective_order_count = song_length > kOrderEntries ? kOrderEntries : song_length;
+    if (effective_order_count == 0) {
+        effective_order_count = kOrderEntries;
+        while (effective_order_count > 1 && order_bytes[effective_order_count - 1] == 0) {
+            --effective_order_count;
+        }
+    }
+    uint8_t max_in_song      = 0;
+    uint8_t max_pattern_seen = 0;
+    bool any_pattern         = false;
+    for (uint32_t i = 0; i < kOrderEntries; ++i) {
+        if (order_bytes[i] > 0x7f) continue;
+        if (i < effective_order_count) {
+            any_pattern = true;
             if (order_bytes[i] > max_in_song) max_in_song = order_bytes[i];
         }
         if (order_bytes[i] > max_pattern_seen) max_pattern_seen = order_bytes[i];
     }
-    const bool any_pattern = effective_order_count != 0;
     if (any_pattern && max_pattern_seen > max_in_song) {
         uint32_t sample_bytes = 0;
         for (uint32_t i = 0; i < sample_count; ++i) {
@@ -525,7 +404,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         auto* order = memory::arena_new<uint16_t>(mem.resident, effective_order_count);
         if (!order) return fail("resident memory overflowed (order)");
         for (uint32_t i = 0; i < effective_order_count; ++i) {
-            order[i] = order_bytes[i];
+            order[i] = order_bytes[i] <= 0x7f ? order_bytes[i] : model::kOrderSkip;
         }
         out.order = order;
     }
@@ -606,12 +485,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         if (!r.seek(pattern_data_offset + p * pattern_bytes)) {
             return fail("file truncated inside pattern data");
         }
-        // Всё свободное, но не больше kPatternPackBufferBytes: буфер и арена - один пул.
-        uint32_t pack_bytes = 0;
-        uint8_t* pack_buf   = memory::scratch_take_upto(mem.scratch, memory::Scratch::PatternPack, memory::kPatternPackBufferBytes, pack_bytes);
-        if (!pack_buf) return fail("resident memory overflowed (packer buffer)");
-        codec::PatternPacker packer(pack_buf, pack_bytes, kRowsPerPattern, channel_count);
-        for (uint32_t row = 0; row < kRowsPerPattern; ++row) {
+        const char* e = pack_pattern(mem, kRowsPerPattern, channel_count, cells, patterns[p], [&](uint32_t) -> const char* {
             for (uint32_t ch = 0; ch < channel_count; ++ch) {
                 uint8_t b[kCellBytes];
                 r.bytes(b, kCellBytes);
@@ -627,16 +501,10 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
                 decode_effect(effect_nibble, param, vblank_timing, cell.effect);
                 cells[ch] = cell;
             }
-            if (!packer.add_row(cells)) return fail("pattern does not fit the packer buffer");
-        }
-        if (!r.ok()) return fail("file truncated inside pattern data");
-
-        const uint32_t offset = packer.finish(mem.psram);
-        memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
-        patterns[p].row_count     = kRowsPerPattern;
+            return r.ok() ? nullptr : "file truncated inside pattern data";
+        });
+        if (e) return fail(e);
         patterns[p].channel_count = channel_count;
-        patterns[p].psram_offset  = offset;
     }
 
     out.quirks |= mode_quirks(stats, signature.protracker, loop_length_zero);
@@ -670,10 +538,12 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     if (metadata_only) return true;
     for (uint32_t i = 0; i < sample_count; ++i) {
         const SampleDescriptor& sd = out.samples[i];
-        // Данные сэмпла начинаются за концом файла: у MOD отказ всей
-        // загрузки, IT/S3M/XM пропускают сэмпл. Обрыв внутри данных
-        // пропускает только этот сэмпл.
-        if (sd.length_samples != 0 && !r.seek(sd.file_offset)) return fail("file truncated before the sample data");
+        // Данные сэмпла за концом файла (файл обрезан) - сэмпл пропускается,
+        // как у IT/S3M/XM и OpenMPT; обрыв внутри данных - тоже.
+        if (sd.length_samples != 0 && !r.seek(sd.file_offset)) {
+            r.clear_error();
+            continue;
+        }
         if (!model::sample_is_resident(sd)) continue;
         const char* reason = nullptr;
         if (!pack_file_pcm(mem, r, sd, static_cast<uint16_t>(i), &reason)) {
@@ -682,15 +552,6 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     }
 
     return true;
-}
-
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
-    if (sample_index >= song.sample_count) {
-        if (reason_out) *reason_out = "sample number outside the song";
-        return false;
-    }
-    BinaryReader r(src);
-    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::mod

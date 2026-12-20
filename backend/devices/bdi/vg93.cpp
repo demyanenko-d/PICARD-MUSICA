@@ -5,42 +5,57 @@ namespace devices::bdi {
 
 namespace {
 
-// Времена фаз, полупериоды.
-constexpr uint64_t kBusyAt    = 32;   // BUSY и сброс флагов после записи команды
-constexpr uint64_t kCmpSeek   = 192;  // тип I: первое сравнение TRK с целью
-constexpr uint64_t kCmpRest   = 264;  // у Restore - после FF в TRK
-constexpr uint64_t kTr00Done  = 608;  // TR00 при шаге наружу: конец через 304 мкс
-constexpr uint64_t kLeadIn    = 564;  // импульс - на тике не раньше 282 мкс после сравнения
-constexpr uint64_t kLeadOut   = 636;  // наружу - 318 мкс (проверка TR00)
-constexpr uint64_t kLeadStep  = 88;   // у Step без сравнения импульс раньше на 44 мкс
-constexpr uint64_t kStepGrid  = 2000; // тик делителя шагов, 1 мс
-constexpr uint64_t kGridPhase = 56;   // тики - на 28 мкс каждой миллисекунды
-constexpr uint64_t kCmpBefore = 1872; // сравнение - за 936 мкс до тика следующего шага
-constexpr uint64_t kRate[4]   = {6000, 12000, 20000, 30000};
-constexpr uint64_t kSettle    = 30000; // успокоение головки и флаг E, 15 мс
-constexpr uint64_t kSearchAt  = 38;    // тип II/III: начало поиска
-constexpr uint64_t kNotReady  = 62;    // тип II/III без READY или с защитой записи: конец
-constexpr uint64_t kDrqLag    = 20;    // DRQ - через 10 мкс после конца байта
-constexpr uint64_t kReadEnd   = 60;    // INTRQ - через 30 мкс после CRC
-constexpr uint64_t kAddrEnd   = 52;    // Read Address: после CRC заголовка
-constexpr uint64_t kVerifyEnd = 108;   // проверка дорожки: после CRC заголовка
-constexpr uint64_t kRnfLag    = 52;    // RNF - после шестого индекса
-constexpr uint64_t kWrCheck   = 36;    // запись: первый байт обязан быть через 8 байтов после DRQ
-constexpr uint64_t kWrLost    = 44;
-constexpr uint64_t kTrackEnd  = 28;  // Read/Write Track: конец после индекса
-constexpr uint64_t kFmtDrq    = 208; // Write Track: первый DRQ
-constexpr uint64_t kForceAt   = 28;
+// Времена фаз.
+constexpr uint64_t kBusyAt    = us(16);  // BUSY и сброс флагов после записи команды
+constexpr uint64_t kCmpSeek   = us(96);  // тип I: первое сравнение TRK с целью
+constexpr uint64_t kCmpRest   = us(132); // у Restore - после FF в TRK
+constexpr uint64_t kTr00Done  = us(304); // TR00 при шаге наружу: конец команды
+constexpr uint64_t kLeadIn    = us(282); // импульс - на тике не раньше этого после сравнения
+constexpr uint64_t kLeadOut   = us(318); // наружу (проверка TR00)
+constexpr uint64_t kLeadStep  = us(44);  // у Step без сравнения импульс раньше на столько
+constexpr uint64_t kStepGrid  = ms(1);   // тик делителя шагов
+constexpr uint64_t kGridPhase = us(28);  // тики - на 28 мкс каждой миллисекунды
+constexpr uint64_t kCmpBefore = us(936); // сравнение - за столько до тика следующего шага
+constexpr uint64_t kRate[4]   = {ms(3), ms(6), ms(10), ms(15)};
+constexpr uint64_t kSettle    = ms(15); // успокоение головки и флаг E
+constexpr uint64_t kSearchAt  = us(19); // тип II/III: начало поиска
+constexpr uint64_t kNotReady  = us(31); // тип II/III без READY или с защитой записи: конец
+constexpr uint64_t kDrqLag    = us(10); // DRQ после конца байта
+constexpr uint64_t kReadEnd   = us(30); // INTRQ после CRC
+constexpr uint64_t kAddrEnd   = us(26); // Read Address: после CRC заголовка
+constexpr uint64_t kVerifyEnd = us(54); // проверка дорожки: после CRC заголовка
+constexpr uint64_t kRnfLag    = us(26); // RNF - после шестого индекса
+constexpr uint64_t kWrCheck   = us(18); // запись: первый байт обязан быть через 8 байтов после DRQ
+constexpr uint64_t kWrLost    = us(22);
+constexpr uint64_t kTrackEnd  = us(14);  // Read/Write Track: конец после индекса
+constexpr uint64_t kFmtDrq    = us(104); // Write Track: первый DRQ
+constexpr uint64_t kForceAt   = us(14);
 constexpr uint64_t kIdxLen    = 125 * kByte; // импульс индекса 4 мс
-constexpr uint64_t kIdxSeen   = 4;           // статус видит индекс с конца микрослова
-constexpr uint64_t kUnloadLag = 24;          // HLD снимается после 15-го индекса простоя
+constexpr uint64_t kIdxSeen   = us(2);       // статус видит индекс с конца микрослова
+constexpr uint64_t kUnloadLag = us(12);      // HLD снимается после 15-го индекса простоя
 constexpr int kIdxTimeout     = 6;           // поиск - до шестого индекса
 constexpr int kMaxCyl         = 83;          // упор головки: цилиндр 83 (диск длиннее - его последний)
-constexpr uint32_t kLastCmp   = ~0u;         // k_ типа I: следующее сравнение - конец команды
+
+// Write Track: особые байты от Z80.
+constexpr uint8_t kFmtA1  = 0xf5u; // A1 с меткой, начало CRC
+constexpr uint8_t kFmtC2  = 0xf6u; // C2 с меткой
+constexpr uint8_t kFmtCrc = 0xf7u; // два байта CRC
 
 // Ближайший момент не раньше t, когда начинается байт p оборота.
 uint64_t at(uint64_t t, uint32_t p) {
     const uint64_t x = t - t % kRev + p * kByte;
     return x >= t ? x : x + kRev;
+}
+
+// Сколько полупериодов в момент t прошло от начала импульса индекса, видимого
+// статусом (kIdxSeen после начала оборота).
+uint64_t index_phase(uint64_t t) {
+    return (t + kRev - kIdxSeen) % kRev;
+}
+// Ближайший после t край импульса: конец идущего или начало следующего.
+uint64_t index_edge(uint64_t t) {
+    const uint64_t r = index_phase(t);
+    return t - r + (r < kIdxLen ? kIdxLen : kRev);
 }
 
 uint32_t dist(uint32_t from, uint32_t to) {
@@ -49,19 +64,19 @@ uint32_t dist(uint32_t from, uint32_t to) {
 
 // Команды по старшим разрядам.
 bool is_seek(uint8_t c) { // Restore, Seek
-    return c < 0x20;
+    return c < kCmdStep;
 }
 bool is_write(uint8_t c) {
-    return (c & 0xe0) == 0xa0;
+    return (c & kCmdPairMask) == kCmdWrite;
 }
 bool is_addr(uint8_t c) {
-    return (c & 0xf0) == 0xc0;
+    return (c & kCmdTypeMask) == kCmdReadAddr;
 }
 bool is_rtrack(uint8_t c) {
-    return (c & 0xf0) == 0xe0;
+    return (c & kCmdTypeMask) == kCmdReadTrack;
 }
 bool is_wtrack(uint8_t c) {
-    return (c & 0xf0) == 0xf0;
+    return (c & kCmdTypeMask) == kCmdWriteTrack;
 }
 
 // Байт p дорожки с переносом через индекс.
@@ -73,20 +88,20 @@ void put(Track& tr, uint32_t p, uint8_t v, bool mark = false) {
 
 void Vg93::reset(uint64_t t) {
     sys_ = 0xff;
-    write(4, 0, t);
+    write(kRegSys, 0, t);
 }
 
 Track* Vg93::track() {
     if (!ready()) return nullptr;
     bool started   = false;
-    Track* const t = drv().track(side(), now_, started);
+    Track* const t = drv().track(side(), now_, &started);
     if (started) st_.waits++;
     return t;
 }
 
 void Vg93::write(unsigned reg, uint8_t v, uint64_t t) {
     now_ = t;
-    if (reg == 4) {
+    if (reg == kRegSys) {
         const uint8_t old = sys_;
         sys_              = v;
         if (((v ^ old) & kSysDriveMask) != 0) {
@@ -94,42 +109,42 @@ void Vg93::write(unsigned reg, uint8_t v, uint64_t t) {
             drv().drop();
         }
         const bool mr = (v & kSysResetNBit) == 0;
-        if (mr && !mr_) {
+        if (mr && !in_reset_) {
             // /MR: всё стоит, SEC = 1, после снятия - RESTORE 03h.
-            mr_     = true;
-            busy_   = false;
-            drq_    = false;
-            intrq_  = false;
-            hld_    = false;
-            sec_    = 1;
-            ph_     = Ph::Idle;
-            unload_ = kNever;
-        } else if (!mr && mr_) {
-            mr_  = false;
-            cmd_ = 0x03;
-            ph_  = Ph::Start;
-            due_ = t + kBusyAt;
+            in_reset_ = true;
+            busy_     = false;
+            drq_      = false;
+            intrq_    = false;
+            hld_      = false;
+            sec_      = 1;
+            ph_       = Ph::Idle;
+            unload_   = kNever;
+        } else if (!mr && in_reset_) {
+            in_reset_ = false;
+            cmd_      = kCmdRestore;
+            ph_       = Ph::Start;
+            due_      = t + kBusyAt;
         }
         return;
     }
-    if (mr_) return;
+    if (in_reset_) return;
     // Защёлка шины у кристалла одна: записи в одно микрослово отдают
     // прежнему регистру байт второй.
     if (t / 8 == wr_t_ / 8 && reg != wr_reg_) {
-        if (wr_reg_ == 1) trk_ = v;
-        if (wr_reg_ == 2) sec_ = v;
-        if (wr_reg_ == 3) dat_ = v;
+        if (wr_reg_ == kRegTrack) trk_ = v;
+        if (wr_reg_ == kRegSector) sec_ = v;
+        if (wr_reg_ == kRegData) dat_ = v;
     }
     wr_t_   = t;
     wr_reg_ = reg;
     switch (reg) {
-        case 0:
+        case kRegStatus:
             intrq_   = false;
             int_now_ = false;
-            if ((v & 0xf0) == 0xd0) {
+            if (is_force(v)) {
                 cmd_       = busy_ ? cmd_ : v;
-                int_index_ = (v & 0x04) != 0;
-                int_now_   = (v & 0x08) != 0;
+                int_index_ = (v & kForceOnIndex) != 0;
+                int_now_   = (v & kForceNow) != 0;
                 ph_        = Ph::Force;
                 due_       = t + kForceAt;
             } else if (!busy_ && ph_ != Ph::Start) {
@@ -139,10 +154,10 @@ void Vg93::write(unsigned reg, uint8_t v, uint64_t t) {
                 due_       = t + kBusyAt;
             }
             break;
-        case 1:
+        case kRegTrack:
             trk_ = v;
             break;
-        case 2:
+        case kRegSector:
             sec_ = v;
             break;
         default:
@@ -153,27 +168,26 @@ void Vg93::write(unsigned reg, uint8_t v, uint64_t t) {
 
 void Vg93::read(unsigned reg, uint64_t t) {
     now_ = t;
-    if (reg == 0 && !int_now_) intrq_ = false;
-    if (reg == 3) drq_ = false;
+    if (reg == kRegStatus && !int_now_) intrq_ = false;
+    if (reg == kRegData) drq_ = false;
 }
 
 uint8_t Vg93::status(uint64_t t) const {
     uint8_t s = static_cast<uint8_t>(flags_ | (busy_ ? kStBusyBit : 0) | (!ready() ? kStNotReadyBit : 0));
-    if (!t1_) return static_cast<uint8_t>(s | (drq_ ? kStDrqBit : 0));
+    if (!type1_) return static_cast<uint8_t>(s | (drq_ ? kStDrqBit : 0));
     const Drive& d = drv();
     if (ready() && d.write_protect()) s |= kStWprotBit;
     if (hld_ && selected() && (sys_ & kSysHltBit) != 0) s |= kStHeadBit;
     if (selected() && d.cyl == 0) s |= kStTr00Bit;
-    if ((sys_ & kSysHltBit) == 0 || (spins() && (t + kRev - kIdxSeen) % kRev < kIdxLen)) s |= kStIndexBit;
+    if ((sys_ & kSysHltBit) == 0 || (spins() && index_phase(t) < kIdxLen)) s |= kStIndexBit;
     return s;
 }
 
 uint64_t Vg93::due() const {
     uint64_t d = ph_ == Ph::Idle ? unload_ : due_;
     // Края импульса индекса: в статусе типа I и для D4.
-    if ((t1_ || int_index_) && spins()) {
-        const uint64_t r = (now_ + kRev - kIdxSeen) % kRev;
-        const uint64_t e = now_ - r + (r < kIdxLen ? kIdxLen : kRev);
+    if ((type1_ || int_index_) && spins()) {
+        const uint64_t e = index_edge(now_);
         if (e < d) d = e;
     }
     return d;
@@ -202,7 +216,7 @@ void Vg93::step() {
             // Прерывание: идущая команда стоит, флаги как были; без
             // команды статус - типа I.
             if (!busy_) {
-                t1_    = true;
+                type1_ = true;
                 flags_ = 0;
             }
             busy_  = false;
@@ -210,21 +224,21 @@ void Vg93::step() {
             ph_    = Ph::Idle;
             return;
         case Ph::Cmp: {
-            bool done = is_seek(c) ? trk_ == dat_ : k_ != 0;
+            bool done = is_seek(c) ? trk_ == dat_ : stepped_;
             if (is_seek(c) && !done) dir_ = dat_ > trk_ ? 1 : -1;
             if (!done && dir_ < 0 && selected() && drv().cyl == 0) {
-                trk_ = 0;
-                due_ = t + kTr00Done;
-                ph_  = Ph::Cmp;
-                k_   = kLastCmp;
+                trk_      = 0;
+                due_      = t + kTr00Done;
+                ph_       = Ph::Cmp;
+                last_cmp_ = true;
                 return;
             }
-            if (k_ == kLastCmp) done = true;
+            if (last_cmp_) done = true;
             if (!done) {
                 const uint64_t x = t + (dir_ > 0 ? kLeadIn : kLeadOut) - (is_seek(c) ? 0 : kLeadStep) - kGridPhase;
                 due_             = x + (kStepGrid - x % kStepGrid) % kStepGrid + kGridPhase;
                 ph_              = Ph::Pulse;
-            } else if ((c & 0x04) != 0) {
+            } else if ((c & kCmdVerify) != 0) {
                 hld_ = true;
                 search(t + kSettle);
             } else {
@@ -233,22 +247,22 @@ void Vg93::step() {
             return;
         }
         case Ph::Pulse:
-            if (is_seek(c) || (c & 0x10) != 0) trk_ = static_cast<uint8_t>(trk_ + dir_);
+            if (is_seek(c) || (c & kCmdUpdateTrk) != 0) trk_ = static_cast<uint8_t>(trk_ + dir_);
             if (selected() && drv().step(dir_, kMaxCyl)) (void)track(); // цилиндр заказан с шагом, а не с поиском
-            k_++;
-            due_ = t + kRate[c & 3] - kCmpBefore;
-            ph_  = Ph::Cmp;
+            stepped_ = true;
+            due_     = t + kRate[c & kCmdRateMask] - kCmpBefore;
+            ph_      = Ph::Cmp;
             return;
         case Ph::Search:
-            search(s_);
+            search(search_at_);
             return;
         case Ph::Read: {
             tr = track();
             if (drq_) flags_ |= kStLostBit;
-            dat_ = tr != nullptr ? tr->at(pos_ + k_) : 0;
-            if (k_ == 0 && is_addr(c)) sec_ = dat_;
+            dat_ = tr != nullptr ? tr->at(pos_ + byte_) : 0;
+            if (byte_ == 0 && is_addr(c)) sec_ = dat_;
             drq_ = true;
-            if (++k_ < n_) {
+            if (++byte_ < len_) {
                 due_ += kByte;
                 return;
             }
@@ -259,7 +273,7 @@ void Vg93::step() {
                 finish(crc_end + kAddrEnd, id_->id_ok ? 0 : kStCrcBit);
             } else if (!id_->data_ok) {
                 finish(crc_end + kReadEnd, kStCrcBit);
-            } else if ((c & 0x10) != 0) {
+            } else if ((c & kCmdMulti) != 0) {
                 due_ = crc_end;
                 ph_  = Ph::Next;
             } else {
@@ -284,46 +298,46 @@ void Vg93::step() {
                 return;
             }
             // 12 нулей, три A1 и метка - перед данными.
-            for (uint32_t i = 0; i < 12; i++) {
-                put(*tr, pos_ + kTrackLen - 16 + i, 0);
+            for (uint32_t i = 0; i < kSyncLen; i++) {
+                put(*tr, pos_ + kTrackLen - (kSyncLen + 4) + i, 0);
             }
             for (uint32_t i = 0; i < 3; i++) {
-                put(*tr, pos_ + kTrackLen - 4 + i, 0xa1, true);
+                put(*tr, pos_ + kTrackLen - 4 + i, kMfmA1, true);
             }
-            const uint8_t mark = (c & 1) != 0 ? 0xf8 : 0xfb;
+            const uint8_t mark = (c & kCmdDeletedMark) != 0 ? kMfmDeletedMark : kMfmDataMark;
             put(*tr, pos_ + kTrackLen - 1, mark);
-            crc_ = crc16(crc16(0xffff, kA1x3, 3), &mark, 1);
-            k_   = 1;
-            due_ = base_ + 48 * kByte + kDrqLag;
-            ph_  = Ph::Write;
+            crc_  = crc16(crc16(kCrcInit, kA1x3, 3), &mark, 1);
+            byte_ = 1;
+            due_  = base_ + kDataAt * kByte + kDrqLag;
+            ph_   = Ph::Write;
             return;
         }
         case Ph::Write: {
             tr        = track();
             uint8_t v = dat_;
-            if (k_ > 1 && drq_) {
+            if (byte_ > 1 && drq_) {
                 flags_ |= kStLostBit;
                 v       = 0;
             }
-            if (tr != nullptr) put(*tr, pos_ + k_ - 1, v);
+            if (tr != nullptr) put(*tr, pos_ + byte_ - 1, v);
             crc_ = crc16(crc_, &v, 1);
-            if (k_ < n_) {
+            if (byte_ < len_) {
                 drq_ = true;
-                k_++;
+                byte_++;
                 due_ += kByte;
                 return;
             }
             if (tr != nullptr) {
-                put(*tr, pos_ + n_, static_cast<uint8_t>(crc_ >> 8));
-                put(*tr, pos_ + n_ + 1, static_cast<uint8_t>(crc_));
-                put(*tr, pos_ + n_ + 2, 0xff);
-                TrackId& id = const_cast<TrackId&>(*id_);
+                put(*tr, pos_ + len_, static_cast<uint8_t>(crc_ >> 8));
+                put(*tr, pos_ + len_ + 1, static_cast<uint8_t>(crc_));
+                put(*tr, pos_ + len_ + 2, 0xff);
+                TrackId& id = *id_;
                 id.dam      = static_cast<uint16_t>((pos_ + kTrackLen - 1) % kTrackLen);
-                id.mark     = (c & 1) != 0 ? 0xf8 : 0xfb;
+                id.mark     = (c & kCmdDeletedMark) != 0 ? kMfmDeletedMark : kMfmDataMark;
                 id.data_ok  = true;
                 drv().disk->written(drv().cyl, side());
             }
-            if ((c & 0x10) != 0) { // несколько секторов: следующий, как у чтения
+            if ((c & kCmdMulti) != 0) { // несколько секторов: следующий, как у чтения
                 due_ = t - kDrqLag + 4 * kByte;
                 ph_  = Ph::Next;
                 return;
@@ -344,28 +358,28 @@ void Vg93::step() {
             // C2-метка, F7 - два байта CRC.
             tr        = track();
             uint8_t v = dat_;
-            if (k_ > 0 && drq_) {
+            if (byte_ > 0 && drq_) {
                 flags_ |= kStLostBit;
                 v       = 0;
             }
             if (tr != nullptr) {
-                if (v == 0xf5) {
-                    if (k_ == 0 || !tr->mark(k_ - 1) || tr->data[k_ - 1] != 0xa1) crc_ = 0xffff;
-                    put(*tr, k_, 0xa1, true);
+                if (v == kFmtA1) {
+                    if (byte_ == 0 || !tr->mark(byte_ - 1) || tr->data[byte_ - 1] != kMfmA1) crc_ = kCrcInit;
+                    put(*tr, byte_, kMfmA1, true);
                     crc_ = crc16(crc_, kA1x3, 1);
-                } else if (v == 0xf6) {
-                    put(*tr, k_, 0xc2, true);
-                } else if (v == 0xf7) {
-                    put(*tr, k_, static_cast<uint8_t>(crc_ >> 8));
-                    if (k_ + 1 < kTrackLen) put(*tr, ++k_, static_cast<uint8_t>(crc_));
+                } else if (v == kFmtC2) {
+                    put(*tr, byte_, kMfmC2, true);
+                } else if (v == kFmtCrc) {
+                    put(*tr, byte_, static_cast<uint8_t>(crc_ >> 8));
+                    if (byte_ + 1 < kTrackLen) put(*tr, ++byte_, static_cast<uint8_t>(crc_));
                 } else {
-                    put(*tr, k_, v);
+                    put(*tr, byte_, v);
                     crc_ = crc16(crc_, &v, 1);
                 }
             }
             drq_ = true;
-            if (++k_ < kTrackLen) {
-                due_ = base_ + k_ * kByte + kDrqLag;
+            if (++byte_ < kTrackLen) {
+                due_ = base_ + byte_ * kByte + kDrqLag;
                 return;
             }
             if (tr != nullptr) {
@@ -387,23 +401,24 @@ void Vg93::start(uint64_t t) {
     busy_             = true;
     drq_              = false;
     flags_            = 0;
-    t1_               = c < 0x80;
+    type1_            = c < kCmdType2;
     unload_           = kNever;
-    if (t1_) {
-        if ((c & 0x08) != 0) {
+    if (type1_) {
+        if ((c & kCmdHeadLoad) != 0) {
             hld_ = true;
-        } else if ((c & 0x04) == 0) {
+        } else if ((c & kCmdVerify) == 0) {
             hld_ = false;
         }
-        if (c < 0x10) {
+        if (c < kCmdSeek) {
             trk_ = 0xff;
             dat_ = 0;
         }
-        if ((c & 0xe0) == 0x40) dir_ = 1;
-        if ((c & 0xe0) == 0x60) dir_ = -1;
-        k_   = 0;
-        due_ = t0 + (c < 0x10 ? kCmpRest : kCmpSeek);
-        ph_  = Ph::Cmp;
+        if ((c & kCmdPairMask) == kCmdStepIn) dir_ = 1;
+        if ((c & kCmdPairMask) == kCmdStepOut) dir_ = -1;
+        stepped_  = false;
+        last_cmp_ = false;
+        due_      = t0 + (c < kCmdSeek ? kCmpRest : kCmpSeek);
+        ph_       = Ph::Cmp;
         return;
     }
     const bool wr = is_write(c) || is_wtrack(c);
@@ -416,7 +431,7 @@ void Vg93::start(uint64_t t) {
         finish(t0 + kNotReady, kStWprotBit);
         return;
     }
-    const uint64_t s = t0 + kSearchAt + ((c & 0x04) != 0 ? kSettle : 0);
+    const uint64_t s = t0 + kSearchAt + ((c & kCmdSettle) != 0 ? kSettle : 0);
     if (is_wtrack(c)) {
         due_ = t0 + kFmtDrq;
         ph_  = Ph::WrFirst;
@@ -429,15 +444,15 @@ void Vg93::start(uint64_t t) {
 // до шестого индекса, иначе RNF (у проверки типа I - Seek Error). Дорожки
 // ещё нет - ждать источника.
 void Vg93::search(uint64_t s) {
-    s_  = s;
-    ph_ = Ph::Search;
+    search_at_ = s;
+    ph_        = Ph::Search;
     if (s > now_) {
         due_ = s;
         return;
     }
-    const Track* tr = track();
+    Track* tr = track();
     if (tr == nullptr) {
-        due_ = kNever;
+        wait_track();
         return;
     }
     const uint8_t c    = cmd_;
@@ -445,20 +460,20 @@ void Vg93::search(uint64_t s) {
     if (is_rtrack(c) || is_wtrack(c)) {
         base_ = at(s, 0);
         if (!spins()) base_ = kNever;
-        k_   = 0;
-        n_   = kTrackLen - 1; // байт под индексом DRQ уже не даёт
-        pos_ = 0;
-        due_ = base_ == kNever ? kNever : base_ + (is_rtrack(c) ? kByte : 0) + kDrqLag;
-        ph_  = is_rtrack(c) ? Ph::Read : Ph::Format;
-        crc_ = 0xffff;
+        byte_ = 0;
+        len_  = kTrackLen - 1; // байт под индексом DRQ уже не даёт
+        pos_  = 0;
+        due_  = base_ == kNever ? kNever : base_ + (is_rtrack(c) ? kByte : 0) + kDrqLag;
+        ph_   = is_rtrack(c) ? Ph::Read : Ph::Format;
+        crc_  = kCrcInit;
         return;
     }
     uint64_t best = kNever, bad = kNever;
-    const TrackId* id = nullptr;
+    TrackId* id = nullptr;
     for (int i = 0; i < tr->nid; i++) {
-        const TrackId& d = tr->id[i];
-        bool match       = is_addr(c) || d.c == trk_;
-        if (!t1_ && !is_addr(c)) match = match && d.r == sec_ && ((c & 0x02) == 0 || (d.h != 0) == ((c & 0x08) != 0));
+        TrackId& d = tr->id[i];
+        bool match = is_addr(c) || d.c == trk_;
+        if (!type1_ && !is_addr(c)) match = match && d.r == sec_ && ((c & kCmdSideCmp) == 0 || (d.h != 0) == ((c & kCmdSideSel) != 0));
         if (!match) continue;
         const uint64_t f = at(s + 4 * kByte, d.a1);
         if (!d.id_ok && !is_addr(c)) {
@@ -471,22 +486,22 @@ void Vg93::search(uint64_t s) {
     if (id == nullptr || best >= tmo) {
         if (bad < tmo) flags_ |= kStCrcBit;
         if (tmo == kNever) {
-            due_ = kNever;
+            wait_track();
             return;
         }
-        finish(tmo + kRnfLag, t1_ ? kStSeekErrBit : kStRnfBit);
+        finish(tmo + kRnfLag, type1_ ? kStSeekErrBit : kStRnfBit);
         return;
     }
     if (bad < best) flags_ |= kStCrcBit;
     id_   = id;
     base_ = best;
-    k_    = 0;
-    if (t1_) {
+    byte_ = 0;
+    if (type1_) {
         flags_ &= static_cast<uint8_t>(~kStCrcBit);
-        finish(best + 10 * kByte + kVerifyEnd, 0);
+        finish(best + kIdLen * kByte + kVerifyEnd, 0);
     } else if (is_addr(c)) {
         pos_ = id->a1 + 4u;
-        n_   = 6;
+        len_ = 6;
         due_ = best + 5 * kByte + kDrqLag;
         ph_  = Ph::Read;
     } else if (is_write(c) && !drv().disk->stores(drv().cyl, side(), id->r)) {
@@ -494,16 +509,16 @@ void Vg93::search(uint64_t s) {
         // потеря молча (файл образа не дописывается).
         finish(best + 12 * kByte, kStWrtFaultBit);
     } else if (is_write(c)) {
-        pos_ = (id->a1 + 48u) % kTrackLen;
-        n_   = sector_len(id->n);
+        pos_ = (id->a1 + kDataAt) % kTrackLen;
+        len_ = sector_len(id->n);
         due_ = best + 12 * kByte + kDrqLag;
         ph_  = Ph::WrFirst;
     } else if (id->dam == kNoDam) {
         finish(best + 58 * kByte, kStRnfBit);
     } else {
         pos_ = (id->dam + 1u) % kTrackLen;
-        n_   = sector_len(id->n);
-        if ((id->mark & 0xfe) == 0xf8) flags_ |= kStWrtFaultBit;
+        len_ = sector_len(id->n);
+        if ((id->mark & kMfmDeletedMask) == kMfmDeletedMark) flags_ |= kStWrtFaultBit;
         due_ = best + (dist(id->a1, pos_) + 1) * kByte + kDrqLag;
         ph_  = Ph::Read;
     }
@@ -511,17 +526,17 @@ void Vg93::search(uint64_t s) {
 
 // INTRQ микрокод ставит на конце слова: t % 8 == 7.
 void Vg93::finish(uint64_t t, uint8_t flags) {
-    fin_ = flags;
-    due_ = t | 7;
-    ph_  = Ph::End;
+    end_flags_ = flags;
+    due_       = t | 7;
+    ph_        = Ph::End;
 }
 
 void Vg93::end(uint64_t t) {
-    flags_ |= fin_;
+    flags_ |= end_flags_;
     busy_   = false;
     intrq_  = true;
     ph_     = Ph::Idle;
-    if (!t1_) {
+    if (!type1_) {
         st_.ends++;
         if ((flags_ & kStLostBit) != 0) st_.lost++;
         if ((flags_ & kStCrcBit) != 0) st_.crc++;
@@ -542,8 +557,8 @@ void Vg93::insert(int drive, Disk* src, uint64_t t) {
     drv_[drive].disk   = src;
     if (drive != cur_) return;
     drv().drop();
-    if (ph_ == Ph::Search && due_ == kNever) {
-        search(s_ > t ? s_ : t);
+    if (waiting_track()) {
+        resume_search(t);
     } else if (changed && ph_ >= Ph::Read && ph_ <= Ph::Format && ph_ != Ph::Next) {
         finish(t, kStRnfBit);
     }
@@ -558,7 +573,7 @@ void Vg93::source_ready(int drive, uint64_t t) {
     d.waiting        = false;
     const uint64_t w = t - d.wait_t;
     if (w > st_.wait_max) st_.wait_max = static_cast<uint32_t>(w);
-    if (ph_ == Ph::Search && due_ == kNever) search(s_ > t ? s_ : t);
+    if (waiting_track()) resume_search(t);
 }
 
 void Vg93::swap(uint64_t t) {
@@ -567,6 +582,29 @@ void Vg93::swap(uint64_t t) {
     Disk* const b = drv_[1].disk;
     insert(0, b, t);
     insert(1, a, t);
+}
+
+Track* Drive::track(int side, uint64_t now, bool* started_out) {
+    *started_out = false;
+    if (disk == nullptr) return nullptr;
+    if (tracks == nullptr) {
+        tracks = disk->cylinder(cyl);
+        if (tracks == nullptr && !waiting) {
+            waiting      = true;
+            wait_t       = now;
+            *started_out = true;
+        }
+    }
+    return tracks != nullptr ? &tracks[side] : nullptr;
+}
+
+bool Drive::step(int dir, int max_cyl) {
+    const int c   = cyl + dir;
+    const int top = disk != nullptr && disk->cylinders() > max_cyl ? disk->cylinders() - 1 : max_cyl;
+    if (c < 0 || c > top || c == cyl) return false;
+    cyl = c;
+    drop();
+    return true;
 }
 
 } // namespace devices::bdi

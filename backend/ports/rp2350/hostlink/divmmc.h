@@ -15,9 +15,7 @@
 //
 // MAPRAM - бит 6 порта: вместо ПЗУ DivMMC страница ОЗУ 3.
 
-#include <stdint.h>
-
-#include "pico.h"
+#include <cstdint>
 
 #include "firmware_config.h" // SOUNDSINTH_DIVMMC_TRACE
 
@@ -39,12 +37,6 @@ void divmmc_reset();
 // (карты DivMMC, плагин).
 void divmmc_on_bus_write(uint32_t raw);
 
-// Подставлена ли сейчас память DivMMC.
-bool divmmc_mapped();
-
-// Номер текущей страницы ОЗУ (0..15).
-uint8_t divmmc_bank();
-
 // Отметить потерянную запись в следе. Вызывает обработчик прерывания при
 // переполнении приёмной очереди. Счёт потерь - wr_fifo_overruns в
 // bus_stats: очередь записей у памяти и портов одна.
@@ -52,12 +44,8 @@ uint8_t divmmc_bank();
 void divmmc_note_lost(uint32_t drained);
 #endif
 
-// Сколько раз смена подстановки из порта 0xE3 повторялась: трап
-// переключил её посреди. Печатается в строке divmmc:.
-uint32_t divmmc_remaps();
-
-// Строки divmmc: (подстановка, банк, последнее чтение памяти, повторы E3, пик
-// очереди записей) и bus: late queue full. Зовёт log_task по расписанию.
+// Строка divmmc: подстановка, банк, последнее чтение памяти, повторы E3, пик
+// очереди записей. Зовёт log_task по расписанию.
 void divmmc_log_stats();
 
 // След переключений DivMMC с прошлого запуска (память переживает сброс

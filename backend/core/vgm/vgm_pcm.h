@@ -41,7 +41,7 @@ struct PcmRom {
     const Blocks& blocks;
     uint8_t type;
     bool second;
-    uint32_t last   = 0;
+    Blocks::RomCursor last{};
     uint32_t seen   = 0;    // кусков таблицы, по которым посчитаны длина и маска
     uint32_t size   = 0;    // объявленная длина образа
     uint32_t mask   = 0;    // адрес по модулю степени двух, накрывающей образ
@@ -63,7 +63,7 @@ struct PcmRom {
     // концом - ноль.
     uint8_t byte(uint32_t addr) {
         const RomBlock* b = blocks.rom_find(type, second, addr, last);
-        if (b != nullptr) return blocks.data[b->at + (addr - b->start)];
+        if (b != nullptr) return blocks.data[b->file_offset + (addr - b->start)];
         refresh();
         return addr < size ? fill : outside;
     }
@@ -189,7 +189,14 @@ struct Rf5cUnit : Unit {
     uint8_t slot  = 0;
     bool attached = false;
 
-    Rf5cUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) { chip.init(spec.clock | (spec.ym ? 0x80000000u : 0u)); }
+    // RF5C164: вариант (разряд 31 частоты) - нулевой отсчёт как -0x7F.
+    Rf5cUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
+        if constexpr (std::is_same_v<Core, Rf5c164>) {
+            chip.init(spec.clock, spec.variant);
+        } else {
+            chip.init(spec.clock);
+        }
+    }
     void attach() {
         if (attached || ram == nullptr) return;
         attached = true;

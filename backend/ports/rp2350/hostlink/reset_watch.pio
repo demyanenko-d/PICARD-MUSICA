@@ -31,17 +31,13 @@ quiet:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
+#include "pio_preload.h"
 // passes - проходов по два такта автомата до отметки.
 static inline void reset_watch_program_init(PIO pio, uint sm, uint offset, uint pin_m1_n, uint32_t passes) {
     pio_sm_config c = reset_watch_program_get_default_config(offset);
     sm_config_set_jmp_pin(&c, pin_m1_n);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
-    pio_sm_put_blocking(pio, sm, passes);
-    pio_sm_exec(pio, sm, pio_encode_pull(false, true));
-    pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+    sm_preload(pio, sm, pio_y, passes);
 }
 %}

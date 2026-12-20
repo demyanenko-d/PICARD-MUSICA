@@ -56,6 +56,8 @@ private:
     void tick_sweep(Sound& s);
     static void tick_envelope(Sound& s);
     static bool dac(const Sound& s);
+    // Частота канала: NRx3 и младшие 3 разряда NRx4.
+    static uint32_t reg_frequency(const Sound& s) { return ((s.reg[4] & 7u) << 8) | s.reg[3]; }
     static void square(Sound& s, uint32_t cycles);
     void wave(Sound& s, uint32_t cycles);
     void noise(Sound& s, uint32_t cycles);

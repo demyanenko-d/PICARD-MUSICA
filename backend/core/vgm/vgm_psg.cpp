@@ -21,12 +21,17 @@ void Sn76489Unit::end(uint32_t n) {
     if (!chip.end(out)) return;
     // Стерео Game Gear: разряды 4-7 - каналы слева, 0-3 - справа.
     const uint32_t mask = chip.stereo();
+    int32_t gl[SnChip::kChannels], gr[SnChip::kChannels];
     for (uint32_t ch = 0; ch < SnChip::kChannels; ch++) {
-        const int32_t gl = (mask & (0x10u << ch)) != 0 ? gain : 0, gr = (mask & (1u << ch)) != 0 ? gain : 0;
-        for (uint32_t i = 0; i < n; i++) {
-            mix_l[i] += out[ch][i] * gl;
-            mix_r[i] += out[ch][i] * gr;
-        }
+        gl[ch] = (mask & (0x10u << ch)) != 0 ? gain : 0;
+        gr[ch] = (mask & (1u << ch)) != 0 ? gain : 0;
+    }
+    // Один проход: сумма четырёх каналов на отсчёт.
+    static_assert(SnChip::kChannels == 4, "four channels per sample below");
+    for (uint32_t i = 0; i < n; i++) {
+        const int32_t a = out[0][i], b = out[1][i], c = out[2][i], d = out[3][i];
+        mix_l[i] += a * gl[0] + b * gl[1] + c * gl[2] + d * gl[3];
+        mix_r[i] += a * gr[0] + b * gr[1] + c * gr[2] + d * gr[3];
     }
 }
 

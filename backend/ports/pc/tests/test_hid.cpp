@@ -1268,7 +1268,7 @@ void modifier_role_tests() {
     CHECK_EQ(kbd_read(0xf7), 0xfd);
 
     // Настройка меняет роль, раскладка при этом та же.
-    ModifierRoles roles = usb_map_default_modifiers();
+    ModifierRoles roles = ModifierRoles{};
     roles.right_shift   = ModRole::SymbolShift;
     roles.left_alt      = ModRole::CapsShift;
     usb_map_set_modifiers(roles);
@@ -1281,7 +1281,7 @@ void modifier_role_tests() {
     kbd_report(0x04);
     CHECK_EQ(kbd_read(0xfe), 0xfe); // CAPS SHIFT
 
-    usb_map_set_modifiers(usb_map_default_modifiers());
+    usb_map_set_modifiers(ModifierRoles{});
     kbd_report(0);
     CHECK_EQ(kbd_read(0xfe), 0xff);
 }
@@ -1440,6 +1440,16 @@ void key_capture_tests() {
     usb_map_capture_cancel();
     kbd_report(0, 0x1d);
     CHECK(!usb_map_capture_take(code));
+    kbd_report(0);
+
+    // Отчёт, оборванный переполнением (код 01), захват не продвигает.
+    usb_map_capture_arm();
+    kbd_report(0);
+    kbd_report(0, 0x14, 0x01);
+    CHECK(!usb_map_capture_take(code));
+    kbd_report(0, 0x1d);
+    CHECK(usb_map_capture_take(code));
+    CHECK_EQ(code, 0x1d);
     kbd_report(0);
 }
 

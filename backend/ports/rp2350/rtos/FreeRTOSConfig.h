@@ -131,6 +131,7 @@ void soundsinth_assert_failed(int line);
 #define INCLUDE_vTaskPrioritySet            0
 #define INCLUDE_vTaskSuspend                1 // и portMAX_DELAY без срока
 #define INCLUDE_xTaskAbortDelay             0
+#define INCLUDE_xTaskResumeFromISR          0
 
 // platform::os_*_from_isr: разбуженная задача выше приоритетом получает ядро
 // сразу по выходе из прерывания, а не на следующем тике.

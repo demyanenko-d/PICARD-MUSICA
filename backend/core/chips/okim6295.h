@@ -22,8 +22,8 @@ class Okim6295 {
 public:
     // Байт ПЗУ по адресу; вне образа - ноль.
 
-    // clock - вход, разряд 31 - вывод 7.
-    void init(uint32_t clock, ReadFn read, void* ctx);
+    // clock - вход; pin7 - вывод 7 (делитель 132 вместо 165).
+    void init(uint32_t clock, bool pin7, RomRead rom);
     void write(uint8_t reg, uint8_t data);
     // Отсчёт на частоте rate(): сумма голосов.
     int32_t next();
@@ -53,8 +53,7 @@ private:
     uint8_t nmk_bank_[4] = {};
     uint32_t clock_      = 0;
     bool pin7_           = false;
-    ReadFn read_         = nullptr;
-    void* ctx_           = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

@@ -23,7 +23,7 @@ public:
         mixer_        = mixer;
         psram_        = psram;
         ramp_samples_ = mixer->ramp_samples;
-        for (uint16_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
+        for (uint32_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
             restart_[s]       = true; // VoiceRamp нового слота ждёт разгона с тишины
             filter_on_[s]     = false;
             gain_l_[s]        = 0;
@@ -71,7 +71,7 @@ public:
     // трекеров волновых хвостов нет вовсе.
     uint8_t fading_count() const {
         uint8_t n = 0;
-        for (uint16_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
+        for (uint32_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
             if (tail_wave_[s] && !sounding_[s]) ++n;
         }
         return n;
@@ -126,17 +126,23 @@ public:
     }
 
     // Нота или Retrigger, как VoiceMixer::trigger: голос с отсчёта начала.
-    void trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint8_t note,
-                 soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
-                 uint16_t checkpoint_first_page);
+    void trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint32_t start_offset,
+                 soundsinth::model::QuirkFlags quirks, uint16_t checkpoint_first_page);
+
+    // Подмена сэмпла звучащего голоса: позиция та же (в отсчётах файла;
+    // from_decimated - прежний сэмпл прорежен), без разгона с тишины. За
+    // концом нового сэмпла с петлёй wrap_loop заворачивает позицию в петлю,
+    // иначе голос гаснет.
+    void swap_sample(uint8_t slot, bool from_decimated, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page,
+                     soundsinth::model::QuirkFlags quirks, uint16_t checkpoint_first_page, bool wrap_loop);
 
     // Высота звучащего голоса: шаг считает тик, вниз уходит готовое число. Тот
     // же вход - выход сразу (кэш питча): иначе каждый голос каждый тик стоил бы
     // 64-битного деления, а у модели Linear - pow.
-    void set_pitch_amiga(uint8_t slot, uint16_t period, uint32_t c5_speed) {
+    void set_pitch_amiga(uint8_t slot, uint32_t period, uint32_t c5_speed) {
         if (!playing(slot)) return; // нечего двигать
-        if (pitch_memo_[slot] == period && pitch_memo_c5_[slot] == c5_speed) return;
-        pitch_memo_[slot]    = period;
+        if (pitch_memo_[slot] == static_cast<int32_t>(period) && pitch_memo_c5_[slot] == c5_speed) return;
+        pitch_memo_[slot]    = static_cast<int32_t>(period);
         pitch_memo_c5_[slot] = c5_speed;
         step_[slot]          = voice_step_amiga(period, c5_speed);
         send_step(slot);
@@ -177,8 +183,8 @@ public:
         gain_l_[slot] = l;
         gain_r_[slot] = r;
         VoiceCommand cmd{VoiceOp::SetGains, slot, 0, 0, {}};
-        cmd.u.val.x = l;
-        cmd.u.val.y = r;
+        cmd.u.gains.l = l;
+        cmd.u.gains.r = r;
         push(cmd);
     }
     // Усиления этого тика и сглаживание к ним: их всегда ставят вместе, и
@@ -193,8 +199,8 @@ public:
             restart_[slot] = false;
         }
         VoiceCommand cmd{VoiceOp::SetGainsRamp, slot, 0, 0, {}};
-        cmd.u.val.x = l;
-        cmd.u.val.y = r;
+        cmd.u.gains.l = l;
+        cmd.u.gains.r = r;
         push(cmd);
     }
     // Фильтр уже снят - команды нет: у трекерных файлов это почти все голоса
@@ -209,13 +215,13 @@ public:
     // Маршрут держится в голосе между тиками: та же пара - команды нет. У
     // трекерных файлов посыла нет вовсе, и после первого тика маршрут молчит.
     void set_route(uint8_t slot, bool to_discard, uint8_t send_level, uint8_t chorus_level = 0) {
-        const uint8_t packed = static_cast<uint8_t>(send_level | (to_discard ? 0x80u : 0u));
+        const uint8_t packed = static_cast<uint8_t>(send_level | (to_discard ? kRouteDiscardBit : 0u));
         if (route_known_[slot] && route_[slot] == packed && chorus_route_[slot] == chorus_level) return;
         route_known_[slot]  = true;
         route_[slot]        = packed;
         chorus_route_[slot] = chorus_level;
         VoiceCommand cmd{VoiceOp::SetRoute, slot, send_level, static_cast<uint8_t>(to_discard ? 1 : 0), {}};
-        cmd.u.val.x = chorus_level;
+        cmd.u.route.chorus = chorus_level;
         push(cmd);
     }
 
@@ -223,7 +229,7 @@ private:
     void flush_pending_list() {
         if (pending_list_count_ == 0) return;
         VoiceCommand cmd{VoiceOp::ListPush, 0, pending_list_count_, 0, {}};
-        for (uint8_t k = 0; k < pending_list_count_; ++k) {
+        for (uint32_t k = 0; k < pending_list_count_; ++k) {
             cmd.u.slots[k] = pending_list_[k];
         }
         pending_list_count_ = 0;
@@ -237,7 +243,7 @@ private:
     }
     void send_step(uint8_t slot) {
         VoiceCommand cmd{VoiceOp::SetStep, slot, 0, 0, {}};
-        cmd.u.val.z = step_[slot];
+        cmd.u.step.value = step_[slot];
         push(cmd);
     }
     // Кольцо полно - разобрать прямо здесь и положить снова. На одном ядре это
@@ -289,7 +295,7 @@ private:
         tail_wave_[slot]   = true;
     }
     void advance_tails(uint32_t frames) {
-        for (uint16_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
+        for (uint32_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
             if (tail_frames_[s] == 0) continue;
             tail_frames_[s] = (tail_frames_[s] > frames) ? (tail_frames_[s] - frames) : 0;
             if (tail_frames_[s] == 0) tail_wave_[s] = false;
@@ -300,7 +306,7 @@ private:
     // было, микшер не рендерил, и позиция его не двигалась.
     void advance_sounding(uint32_t frames) {
         if (frames == 0) return;
-        for (uint8_t k = 0; k < list_count_; ++k) {
+        for (uint32_t k = 0; k < list_count_; ++k) {
             const uint8_t s = list_[k];
             if (!sounding_[s]) continue;
             const uint64_t total = static_cast<uint64_t>(sounding_frac_[s]) + static_cast<uint64_t>(frames) * static_cast<uint64_t>(step_[s]);
@@ -321,9 +327,12 @@ private:
             }
             const uint32_t len = sounding_loop_end_[s] - sounding_loop_start_[s];
             if (len == 0) continue;
+            // На петлю: обычно один оборот (вычитание), короткая петля на
+            // высокой ноте - много, тогда остатком (как advance_wrapped микшера).
             uint32_t pos = sounding_decoded_[s] + whole;
-            while (pos >= sounding_loop_end_[s]) {
+            if (pos >= sounding_loop_end_[s]) {
                 pos -= len;
+                if (pos >= sounding_loop_end_[s]) pos = sounding_loop_start_[s] + (pos - sounding_loop_start_[s]) % len;
             }
             sounding_decoded_[s] = pos;
         }
@@ -338,6 +347,8 @@ private:
     uint32_t pitch_memo_c5_[SOUNDSINTH_MAX_SLOTS] = {};
 
     // Последний посланный маршрут слота: посыл и признак discard в старшем бите.
+    // Маршрут, отправленный голосу: посыл, kRouteDiscardBit - мимо шины.
+    static constexpr uint8_t kRouteDiscardBit   = 0x80u;
     uint8_t route_[SOUNDSINTH_MAX_SLOTS]        = {};
     uint8_t chorus_route_[SOUNDSINTH_MAX_SLOTS] = {};
     bool route_known_[SOUNDSINTH_MAX_SLOTS]     = {};

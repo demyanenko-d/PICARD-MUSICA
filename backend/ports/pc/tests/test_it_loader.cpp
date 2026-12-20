@@ -754,7 +754,7 @@ void test_header_table() {
         CHECK(song.channel_muted == 1);
         CHECK(song.channel_surround == (uint64_t(1) << 3));
         CHECK_EQ(song.default_speed, static_cast<uint16_t>(6));
-        CHECK_EQ(song.default_tempo, static_cast<uint16_t>(125));
+        CHECK_EQ(song.default_tempo, static_cast<uint16_t>(31)); // max(31, tempo), как у OpenMPT
         memory::track_memory_destroy(mem);
     }
     {
@@ -776,25 +776,37 @@ void test_header_table() {
         CHECK_EQ(song.filter_units_per_octave, static_cast<uint8_t>(20));
         memory::track_memory_destroy(mem);
     }
+    // cmwt 0 - как в синтетическом файле. 0x0217/0x0200 - подпись ModPlug:
+    // петля SBx важнее Bxx той же строки, конец петли цель не сдвигает.
     struct Flow {
         uint16_t cwtv;
+        uint16_t cmwt;
         uint32_t want;
     };
     const Flow flows[] = {
-        {0x0103, soundsinth::model::kFlowLoopGlobalTarget},
-        {0x0200, soundsinth::model::kFlowLoopDelaysSameRowBreak},
-        {0x0210, soundsinth::model::kFlowLoopDelaysSameRowBreak | soundsinth::model::kFlowLoopEndAdvancesRow},
+        {0x0103, 0, soundsinth::model::kFlowLoopGlobalTarget | soundsinth::model::kFlowLoopEndAdvancesRow},
+        {0x0200, 0, soundsinth::model::kFlowLoopDelaysSameRowBreak | soundsinth::model::kFlowLoopClearsLeftJump | soundsinth::model::kFlowLoopEndAdvancesRow},
+        {0x0210, 0, soundsinth::model::kFlowLoopDelaysSameRowBreak | soundsinth::model::kFlowLoopClearsLeftJump | soundsinth::model::kFlowLoopEndAdvancesRow},
+        {0x0217, 0x0214,
+         soundsinth::model::kFlowLoopDelaysSameRowBreak | soundsinth::model::kFlowLoopClearsLeftJump | soundsinth::model::kFlowLoopEndAdvancesRow},
+        {0x0217, 0x0200, soundsinth::model::kFlowLoopOneAtATime},
     };
     for (const Flow& c : flows) {
         std::vector<uint8_t> f = build_synthetic_it();
         f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xff);
         f[0x29]                = static_cast<uint8_t>(c.cwtv >> 8);
+        if (c.cmwt) {
+            f[0x2a] = static_cast<uint8_t>(c.cmwt & 0xff);
+            f[0x2b] = static_cast<uint8_t>(c.cmwt >> 8);
+        }
         io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
         CHECK(tracker::it::load(src.as_byte_source(), mem, song, nullptr));
         CHECK_EQ(static_cast<uint32_t>(song.flow_mode), c.want);
+        // Подпись ModPlug - подмена сэмпла номером без ноты вместо перезапуска.
+        CHECK(((song.quirks & soundsinth::model::kQuirkLoneInstrumentSwap) != 0) == (c.cmwt == 0x0200));
         memory::track_memory_destroy(mem);
     }
 }

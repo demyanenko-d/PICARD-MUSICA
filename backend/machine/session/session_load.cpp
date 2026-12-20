@@ -40,7 +40,7 @@ SOUNDSINTH_ALWAYS_INLINE bool phase_a_parse(SessionOrchestrator& orch) {
     const uint32_t started_us = platform::mono_us();
     const bool ok =
         player::load::run_session_load(orch.current_bus_source->as_byte_source(), player::state::g_track_memory, player::state::g_song, orch.track.load_result,
-                                       /*metadata_only=*/true, player::load::plan_arrays_of(orch.track.plan), &orch.track.plan.use_map);
+                                       /*metadata_only=*/true, orch.track.plan.arrays, &orch.track.plan.use_map);
     if (!ok) return false;
     // Затухание перед концом: последние секунды, у короткого трека - не
     // больше четверти. Длина не продлевается: возвратом к пройденной строке
@@ -91,11 +91,11 @@ SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(SessionOrchestrator& orch, uint3
     // того, докуда дошёл секвенсор.
     const player::load::PlaybackPlan plan =
         orch.track.load_result.plan_usable
-            ? player::load::plan_split_prefetch(player::state::g_song, orch.track.plan.plan_indices, orch.track.load_result.plan_count,
-                                                orch.track.plan.plan_first_use, prefetch_positions, orch.pending_load_order)
-            : player::load::plan_playback_order(player::state::g_song, player::state::g_track_memory.psram, orch.track.plan.plan_indices,
-                                                player::load::kProgressiveSamplesMax, orch.track.plan.plan_last_use, orch.pending_load_order,
-                                                prefetch_positions, orch.track.plan.plan_first_use);
+            ? player::load::plan_split_prefetch(player::state::g_song, orch.track.plan.arrays.indices, orch.track.load_result.plan_count,
+                                                orch.track.plan.arrays.first_use, prefetch_positions, orch.pending_load_order)
+            : player::load::plan_playback_order(player::state::g_song, player::state::g_track_memory.psram, orch.track.plan.arrays.indices,
+                                                player::load::kProgressiveSamplesMax, orch.track.plan.arrays.last_use, orch.pending_load_order,
+                                                prefetch_positions, orch.track.plan.arrays.first_use);
     const uint32_t plan_ms     = (platform::mono_us() - plan_started_us) / 1000u;
     orch.track.plan.plan_count = plan.count;
     orch.track.plan.plan_next  = 0;

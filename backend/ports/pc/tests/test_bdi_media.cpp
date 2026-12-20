@@ -12,10 +12,10 @@
 #include <vector>
 
 #include "devices/bdi/disk.h"
-#include "devices/bdi/drive.h"
 #include "devices/bdi/vg93.h"
 
 using namespace devices::bdi;
+using devices::hal::MediaExtent;
 
 namespace {
 
@@ -70,9 +70,8 @@ struct Rig {
         for (size_t k = 0; k < kTrdBytes; k++)
             media[i].bytes[media[i].at(k)] = pattern(k) ^ fill_xor;
         mem[i].assign(MediaDisk::kArenaBytes, 0);
-        Arena arena{mem[i].data(), mem[i].size(), 0};
         return disk[i].open(ImageFormat::Trd, devices::hal::SectorIo{&Media::rd, &Media::wr, &media[i]}, media[i].ext, 3, i == 0 ? bytes : kTrdBytes, false,
-                            arena);
+                            mem[i].data());
     }
     void service() {
         for (MediaDisk& d : disk) {

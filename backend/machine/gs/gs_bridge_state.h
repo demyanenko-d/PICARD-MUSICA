@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Состояние эмуляции General Sound: общее для моста, разбора принятого и
 // сводки журнала, больше ни для кого.
-#pragma once
 
 #include <atomic>
 #include <cstdint>
@@ -27,6 +28,7 @@ namespace machine::gs::bridge {
 // (17 мкс на байт) и около 18 мс на 14 МГц.
 constexpr uint32_t kRingBytes = 4096;
 constexpr uint32_t kRingMask  = kRingBytes - 1;
+static_assert((kRingBytes & kRingMask) == 0, "the receive ring is a power of two");
 struct RxRing {
     uint8_t ring[kRingBytes] = {};
     volatile uint32_t head   = 0; // пишет приём байта
@@ -57,10 +59,10 @@ struct Memory {
     volatile bool rx_wanted = false; // поток модуля или .mid ждёт приёма
     // Взят ли запрет сборки движка: берётся вместе с областью и разбором
     // модуля, снимается, когда принимать и разбирать больше нечего.
-    bool load_held = false;
+    bool engine_build_locked = false;
     // Отказ в резерве печатается один раз: опрос идёт на каждом витке Core1.
-    bool refused       = false;
-    volatile bool hold = false; // плеер придержан битом занятости
+    bool refused               = false;
+    volatile bool reserve_hold = false; // плеер придержан битом занятости до резерва
 };
 
 // У исходной карты под эффекты отведено 112 КБ, игры заливают единицы
@@ -74,6 +76,8 @@ constexpr uint32_t kBufferBytes = soundsinth::memory::kGsReceiveBytes - kFxAreaB
 // успевает смениться, и хвост сэмпла ушёл бы в модуль. Цена разделения -
 // 2 КБ SRAM, приём модуля не меняется.
 constexpr uint32_t kFxRingBytes = 2048;
+constexpr uint32_t kFxRingMask  = kFxRingBytes - 1;
+static_assert((kFxRingBytes & kFxRingMask) == 0, "the effect ring is a power of two");
 
 // Рабочая область проигрывателя MIDI - в хвосте той части, куда ложится
 // файл: имена дорожек, справка и две порции кадра. Файл длиннее kMidiWorkAt
@@ -103,8 +107,6 @@ struct Parse {
     // не должна услышать модуль, принятый до него.
     volatile uint32_t resets = 0;
 };
-
-constexpr uint32_t kFxRingMask = kFxRingBytes - 1;
 
 // Приём - файл и добивка раскладки: потолок файла раскладка не уменьшает.
 constexpr uint32_t kRxBytes = kBufferBytes + RxLayout::kPadBytes;
@@ -163,8 +165,9 @@ struct FxRx {
 // порядку прихода; запись уходит из очереди после своего разбора, и пока
 // очередь не пуста, обработчик автомат не трогает. Байт открытого потока
 // идёт мимо очереди, в кольцо приёма.
-constexpr uint32_t kBusQueueLen = 32;     // степень двойки
+constexpr uint32_t kBusQueueLen = 32;
 constexpr uint16_t kBusCommand  = 0x100u; // запись в регистр команд, иначе - данных
+static_assert((kBusQueueLen & (kBusQueueLen - 1)) == 0, "the bus queue is a power of two");
 struct BusQueue {
     uint16_t entries[kBusQueueLen] = {};
     volatile uint32_t head         = 0; // пишет обработчик
@@ -188,6 +191,10 @@ extern Stats s_stats;
 extern FxRx s_fxrx;
 extern BusQueue s_busq;
 
+// Запрет сборки движка: берёт мост со сносом трека и разбор модуля.
+inline void lock_engine_build() {
+    s_mem.engine_build_locked = true;
+}
 // Приёмный буфер в PSRAM.
 uint8_t* gs_buffer();
 // Принятый модуль больше не нужен.

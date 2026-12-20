@@ -77,7 +77,7 @@ inline constexpr uint32_t kStreamBytes     = 64u * 1024u;
 inline constexpr uint32_t kStreamBackBytes = 16u * 1024u;
 static_assert((kStreamBytes & (kStreamBytes - 1u)) == 0u, "stream window is addressed by mask");
 // Записи кэша каталогов и окна файла - в хвосте того же блока.
-inline constexpr uint32_t kTableBytes  = 656;
+inline constexpr uint32_t kTableBytes  = 664;
 inline constexpr uint32_t kMemoryBytes = kSlotTableBytes + kStampBytes + kNameHashBytes + kDirCacheBytes + kStreamBytes + kTableBytes;
 static_assert((kDirCacheBytes & (kDirCacheBytes - 1u)) == 0u, "directory ring is addressed by mask");
 static_assert(64u + kDirEntriesMax * kEntryBytesMax <= kDirCacheBytes, "largest listing must fit the directory cache");

@@ -114,6 +114,16 @@ static_assert(kIrqPrioDoorbell < kIrqPrioBusWr && kIrqPrioBusWr < kIrqPrioPortRd
                   kIrqPrioBdi < kIrqPrioUsb,
               "the interrupt priority ladder is doorbell, bus write, port read, audio (and UART1 of Wi-Fi), Beta Disk, USB");
 
+// --- Флаги блока pio0 (TR-DOS и своё ПЗУ) ---
+//
+// Номера флагов IRQ блока pio0; в .pio они же под своими .define, равенство
+// проверяет bus_setup.cpp.
+inline constexpr uint kPio0IrqFetch        = 3; // выборка из окна BDI (TR-DOS)
+inline constexpr uint kPio0IrqNav          = 4; // навигатор образов поднят
+inline constexpr uint kPio0IrqDos          = 5; // DOS включён
+inline constexpr uint kPio0IrqPagingLocked = 6; // порт 7FFD закрыт
+inline constexpr uint kPio0IrqRom48        = 7; // ПЗУ 48
+
 // --- Линии DMA_IRQ ---
 //
 // Индексы для dma_irqn_* и DMA_IRQ_NUM. Линии 2 и 3 свободны.
@@ -143,8 +153,10 @@ inline constexpr uint kPinI2sData = 44;
 inline constexpr uint kPinI2sBck  = 45;
 inline constexpr uint kPinI2sWs   = 46;
 static_assert(kPinI2sWs == kPinI2sBck + 1, "side-set drives BCK and WS on adjacent pins");
-// Блок PIO видит 32 вывода от базы: у RP2350B выводы 44-46 - с базой 16.
-inline constexpr uint kI2sGpioBase = 16;
-static_assert(kPinI2sData >= kI2sGpioBase && kPinI2sBck >= kI2sGpioBase && kPinI2sWs < kI2sGpioBase + 32u, "the I2S pins are within the PIO block window");
+// Окно выводов блока звука pio2 (32 вывода от базы): I2S на 44-46 и
+// DOS_N склейщика видны с базой 16. Одно значение на всех в блоке.
+inline constexpr uint kAudioPioGpioBase = 16;
+static_assert(kPinI2sData >= kAudioPioGpioBase && kPinI2sBck >= kAudioPioGpioBase && kPinI2sWs < kAudioPioGpioBase + 32u,
+              "the I2S pins are within the PIO block window");
 
 } // namespace rp2350::hostlink

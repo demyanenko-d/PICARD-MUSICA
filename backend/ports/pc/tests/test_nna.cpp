@@ -449,7 +449,7 @@ void test_nna_dct_sample_cuts_previously_backgrounded_tail_same_channel() {
 
 // DCT=Sample, как у IT - с kQuirkItDctRequiresInstrumentMatch: другой
 // инструмент с тем же сэмплом не обрывает (живой уходит в фон, прежний
-// фоновый снимается правилом "один на канал" - два голоса), тот же
+// фоновый звучит дальше - три голоса), тот же
 // инструмент с тем же сэмплом обрывает (один голос).
 void test_nna_dct_sample_with_it_instrument_match() {
     std::printf("test_nna_dct_sample_with_it_instrument_match\n");
@@ -464,7 +464,7 @@ void test_nna_dct_sample_with_it_instrument_match() {
         const auto sum             = render_sum(eng, 3 * kSamplesPerRow + 400);
         const float after_row2     = sum[3 * kSamplesPerRow + 300];
         std::printf("  a different instrument: after_row2=%.1f\n", after_row2);
-        CHECK(after_row2 > 1500.0f && after_row2 < 2500.0f);
+        CHECK(after_row2 > 2500.0f && after_row2 < 3500.0f);
     }
     {
         Fixture f;
@@ -477,6 +477,63 @@ void test_nna_dct_sample_with_it_instrument_match() {
         const float after_row2     = sum[3 * kSamplesPerRow + 300];
         std::printf("  the same instrument: after_row2=%.1f\n", after_row2);
         CHECK(after_row2 > 500.0f && after_row2 < 1500.0f);
+    }
+}
+
+// Трекер: хвостов NNA на канал сколько угодно, как у OpenMPT. Четыре
+// триггера Continue подряд - звучат все четыре голоса.
+void test_nna_tracker_keeps_all_channel_tails() {
+    std::printf("test_nna_tracker_keeps_all_channel_tails\n");
+    Fixture f;
+    const uint16_t s     = f.add_constant_sample(1000, 5000);
+    const uint16_t ins_a = f.add_instrument(NewNoteAction::Continue, DuplicateCheckType::Off, DuplicateCheckAction::Cut, s);
+    f.add_pattern({{note_cell(ins_a)}, {note_cell(ins_a)}, {note_cell(ins_a)}, {note_cell(ins_a)}, {empty_cell()}}, 1);
+    engine::TrackerEngine& eng = f.finalize(1);
+    const auto sum             = render_sum(eng, 4 * kSamplesPerRow + 400);
+    const float after_row3     = sum[4 * kSamplesPerRow + 300];
+    std::printf("  after_row3=%.1f\n", after_row3);
+    CHECK(after_row3 > 3500.0f && after_row3 < 4500.0f);
+}
+
+// kQuirkLoneInstrumentSwap: номер инструмента без ноты подменяет сэмпл
+// звучащего голоса с той же позиции. Сэмпл B - 3000 до отсчёта 1300, дальше
+// 2000: на строке 2 подменённый голос уже за 1300, перезапущенный был бы
+// ещё на 3000. Без квирка (IT) звучит прежний сэмпл A.
+void test_lone_instrument_swaps_sample() {
+    std::printf("test_lone_instrument_swaps_sample\n");
+    for (const bool swap : {true, false}) {
+        Fixture f;
+        const uint16_t a = f.add_constant_sample(1000, 5000);
+        std::vector<int16_t> native(5000, 2000);
+        for (uint32_t i = 0; i < 1300; ++i)
+            native[i] = 3000;
+        codec::SamplePacker packer(f.mem.psram, model::ResidentEncoding::Dpcm8);
+        CHECK(packer.add_samples(native.data(), static_cast<uint32_t>(native.size())));
+        const codec::PackResult result = packer.finish();
+        CHECK(result.ok);
+        soundsinth::model::SampleDescriptor sd = f.samples[a];
+        const uint16_t b                       = static_cast<uint16_t>(f.samples.size());
+        f.samples.push_back(sd);
+        CHECK(memory::sample_cache_alloc_slot(f.mem.sample_cache, b, result.first_page, result.checkpoint_first_page) != nullptr);
+        const uint16_t ins_a = f.add_instrument(NewNoteAction::Cut, DuplicateCheckType::Off, DuplicateCheckAction::Cut, a);
+        const uint16_t ins_b = f.add_instrument(NewNoteAction::Cut, DuplicateCheckType::Off, DuplicateCheckAction::Cut, b);
+        PatternCell lone;
+        lone.instrument = ins_b;
+        f.add_pattern({{note_cell(ins_a)}, {lone}, {empty_cell()}, {empty_cell()}}, 1);
+        f.song.quirks = soundsinth::model::kQuirkItEffectBeforeVolColumn | soundsinth::model::kQuirkFineSlideInParam;
+        if (swap) f.song.quirks |= soundsinth::model::kQuirkLoneInstrumentSwap;
+        engine::TrackerEngine& eng = f.finalize(1);
+        const auto sum             = render_sum(eng, 3 * kSamplesPerRow);
+        const float row1           = sum[kSamplesPerRow + 300];
+        const float row2           = sum[2 * kSamplesPerRow + 300];
+        std::printf("  swap=%d row1=%.1f row2=%.1f\n", swap ? 1 : 0, row1, row2);
+        if (swap) {
+            CHECK(row1 > 2500.0f && row1 < 3500.0f);
+            CHECK(row2 > 1500.0f && row2 < 2500.0f);
+        } else {
+            CHECK(row1 > 500.0f && row1 < 1500.0f);
+            CHECK(row2 > 500.0f && row2 < 1500.0f);
+        }
     }
 }
 
@@ -1144,7 +1201,7 @@ void test_channel_mute_mask_does_not_wrap() {
     row[33] = note_cell(ins);
     f.add_pattern({row, std::vector<PatternCell>(kCh, empty_cell())}, kCh);
     engine::TrackerEngine& eng = f.finalize(kCh);
-    eng.set_channel_mute(1u << 1); // отнят канал 1
+    eng.set_mute_mask(1u << 1); // отнят канал 1
 
     const auto sum = render_sum(eng, 800);
     std::printf("  sum=%.1f\n", sum[700]);
@@ -1170,6 +1227,8 @@ void run_nna_tests() {
     test_channel_mute_mask_does_not_wrap();
     test_retrigger_keeps_channel_pitch();
     test_nna_dct_sample_with_it_instrument_match();
+    test_nna_tracker_keeps_all_channel_tails();
+    test_lone_instrument_swaps_sample();
     test_nna_steal_takes_quietest_then_oldest();
     test_nna_continue_backgrounds_old_voice_and_sums_energy();
     test_nna_cut_default_does_not_double();

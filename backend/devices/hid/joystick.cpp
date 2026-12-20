@@ -34,7 +34,7 @@ bool attached() {
 // геймпада дали бы на порт оба направления.
 void publish() {
     uint8_t keys = s_keys;
-    if (!s_wide) keys &= static_cast<uint8_t>(kJoyRight | kJoyLeft | kJoyDown | kJoyUp | kJoyFire);
+    if (!s_wide) keys &= kJoyFiveBitMask;
     const uint8_t pad = pad_bits();
     uint8_t bits      = static_cast<uint8_t>(pad | keys);
     if ((bits & (kJoyLeft | kJoyRight)) == (kJoyLeft | kJoyRight)) bits &= static_cast<uint8_t>(~(kJoyLeft | kJoyRight));
@@ -48,14 +48,16 @@ void publish() {
     debug_logf("hid: kempston bits %02X (keys %02X, pad %02X), port held: keys %u pad %u\n", bits, s_keys, pad, s_keys_held ? 1u : 0u, s_pad_held ? 1u : 0u);
 }
 
-// Источник занимает порт или отпускает его. Отпущенный источник гасит свои
-// разряды; порт снимается, когда его не держит никто.
-void hold(bool& held, uint8_t* source, uint8_t sources, bool on) {
-    held = on;
-    if (on) {
-        hal::z80_port_set_read(kJoystickPort, s_bits);
-        return;
-    }
+// Источник занимает порт.
+void take_port(bool& held) {
+    held = true;
+    hal::z80_port_set_read(kJoystickPort, s_bits);
+}
+
+// Источник отпускает порт и гасит свои разряды; порт снимается, когда его
+// не держит никто.
+void release_port(bool& held, uint8_t* source, uint8_t sources) {
+    held = false;
     for (uint8_t i = 0; i < sources; ++i) {
         source[i] = 0;
     }
@@ -90,19 +92,19 @@ uint8_t joystick_state() {
 }
 
 void joystick_attach() {
-    hold(s_pad_held, s_pad, kJoyPadSources, true);
+    take_port(s_pad_held);
 }
 
 void joystick_detach() {
-    hold(s_pad_held, s_pad, kJoyPadSources, false);
+    release_port(s_pad_held, s_pad, kJoyPadSources);
 }
 
 void joystick_keys_attach() {
-    hold(s_keys_held, &s_keys, 1, true);
+    take_port(s_keys_held);
 }
 
 void joystick_keys_detach() {
-    hold(s_keys_held, &s_keys, 1, false);
+    release_port(s_keys_held, &s_keys, 1);
 }
 
 bool joystick_keys_held() {

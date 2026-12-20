@@ -48,17 +48,20 @@ inline constexpr uint32_t kBootSectorBytes = 512;
 // стеке Core0 до планировщика всего 4 КБ.
 inline constexpr uint32_t kConfigBytes = 4096 + 8192 + 1024;
 
-// Проход секвенсора: отметки посещённых (order_pos, row) 256x256 бит и
-// PlayState прохода. Размер держит static_assert у прохода.
-inline constexpr uint32_t kDurationPassBytes = 8192 + 1024;
+// Проход секвенсора: отметки посещённых (order_pos, row) 256x256 бит,
+// отпечатки строк при идущих петлях (1536 слов) и PlayState прохода. Размер
+// держит static_assert у прохода; меньше kPlayScratchBytes, пик пула тот же.
+inline constexpr uint32_t kDurationPassBytes = 8192 + 6144 + 1024;
 
 // Ревербератор движка (12620 Б при половинной частоте), хорус (2060 Б) и
 // их шины (по кадру буфера на int32). Размер держит static_assert у движка.
 inline constexpr uint32_t kPlayScratchBytes = 12620 + 2060 + 2 * 1024;
+static_assert(kDurationPassBytes <= kPlayScratchBytes, "the duration pass must not raise the peak of the metadata pool");
 
 // Проигрыватели модулей чиптюна (Modules), пока модуль переводится в
-// журнал VGM: 31200 байт на плате. Размер держит static_assert у загрузки.
-inline constexpr uint32_t kAyModuleScratchBytes = 31200;
+// журнал VGM: живёт один проигрыватель (объединение), около 10 КБ. Размер
+// держит static_assert у загрузки.
+inline constexpr uint32_t kAyModuleScratchBytes = 10240;
 static_assert(kAyModuleScratchBytes <= kResidentMetadataBytes, "the module players fit the metadata pool");
 
 // Метаданные самого тяжёлого .mid библиотеки.

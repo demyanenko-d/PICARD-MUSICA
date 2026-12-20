@@ -169,7 +169,7 @@ void on_tick_notes(void* user, uint16_t, const uint16_t*, uint8_t) {
     const uint8_t n = c->eng->channel_count() < 4 ? c->eng->channel_count() : 4;
     for (uint8_t ch = 0; ch < n; ++ch) {
         c->notes[ch].insert(c->eng->channel_note(ch));
-        c->vols[ch].insert(c->eng->channel_volume(ch));
+        c->vols[ch].insert(c->eng->channel_note_volume(ch));
     }
 }
 

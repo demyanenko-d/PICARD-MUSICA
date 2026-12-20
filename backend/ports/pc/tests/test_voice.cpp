@@ -218,6 +218,37 @@ void test_voice_loop_repeats_via_checkpoint() {
     memory::psram_destroy(psram);
 }
 
+// Модель позиции тика (decoded_after_prime) совпадает с голосом микшера после
+// запуска: смещения 0, конец петли без единицы, конец петли, конец сэмпла,
+// с петлёй и без.
+void test_voice_decoded_after_prime_matches_trigger() {
+    std::printf("test_voice_decoded_after_prime_matches_trigger\n");
+    constexpr uint32_t kN       = 12;
+    const int16_t native[kN]    = {100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200};
+    constexpr uint32_t kLoopEnd = 10;
+    memory::PsramStore psram{};
+    memory::psram_create(psram);
+    const codec::PackResult pack = repack_into_psram_dpcm8_with_checkpoints(psram, native, kN);
+    for (bool loop : {false, true}) {
+        soundsinth::model::SampleDescriptor sample;
+        sample.resident_encoding = ResidentEncoding::Dpcm8;
+        sample.length_samples    = kN;
+        sample.loop_enabled      = loop;
+        sample.loop_start        = 4;
+        sample.loop_end          = kLoopEnd;
+        sample.c5_speed          = engine::kSampleRateHz;
+        for (uint32_t offset : {0u, kLoopEnd - 1u, kLoopEnd, kN - 1u}) {
+            const engine::TriggerStart start = engine::voice_trigger_start(sample, pack.first_page, offset, 0);
+            if (!start.sounds) continue;
+            engine::Voice voice;
+            engine::voice_trigger(voice, psram, sample, pack.first_page, /*note=*/48, FrequencyModel::Amiga, offset);
+            const uint32_t loop_end = start.loop_ok ? sample.loop_end : sample.length_samples;
+            CHECK_EQ(voice.decoded_count, engine::decoded_after_prime(start.offset, start.loop_ok, sample.loop_start, loop_end, sample.length_samples));
+        }
+    }
+    memory::psram_destroy(psram);
+}
+
 // Петля удержания (IT): до Note-Off голос крутит loop_* (петлю удержания),
 // voice_release_sustain переводит его на обычную петлю. Без неё сэмпл
 // доигрывает до конца и голос гаснет.
@@ -1495,7 +1526,7 @@ void test_voice_step_ceiling() {
         engine::Voice v;
         engine::voice_trigger(v, psram, sd, r.first_page, 48, FrequencyModel::Linear, 0, 0, r.checkpoint_first_page);
         CHECK(v.active);
-        engine::voice_recompute_linear_step(v, 64 * 12 * 40, sd.c5_speed);
+        v.step = engine::voice_step_linear(64 * 12 * 40, sd.c5_speed);
         CHECK_EQ(v.step, 0xffff0000u);
         CHECK_EQ(engine::voice_debug_counters().step_clamps, 1u);
         constexpr uint32_t kFrames = 300;
@@ -1521,6 +1552,7 @@ void test_voice_step_ceiling() {
 
 void run_voice_tests() {
     test_voice_trigger_offset_at_loop_end_wraps_like_sequential();
+    test_voice_decoded_after_prime_matches_trigger();
     test_voice_hermite_passes_through_samples_with_one_sample_delay();
     test_voice_hermite_fast_paths_match_sequential_oracle();
     test_voice_hermite_suppresses_images();

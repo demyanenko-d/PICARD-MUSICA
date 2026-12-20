@@ -276,6 +276,20 @@ hs_nodot:
         jr      c, hs_row
         ret
 
+;; void dots_enter(u8 off) - шаг въезда снизу, off 1..7; экран тот же, что у
+;; dots_draw(off). Первый шаг рисует всё, следующие - прежняя картинка
+;; (dots_draw(off - 1)) на ряд вверх и один нижний ряд, строка буфера off - 1.
+_dots_enter::
+        cp      #1
+        jp      z, _dots_draw
+        dec     a
+        push    af
+        call    _dots_lift
+        pop     af
+        ld      (draw_src), a
+        ld      a, #DOTS_Y0 + 2 * (DOTS_ROWS - 1)
+        jp      draw_row
+
 ;; void dots_lift(void) - строка на экране на ряд точек вверх, снизу пусто.
 ;; Уход пункта: семь вызовов. Буфер не трогается.
 _dots_lift::

@@ -2,6 +2,8 @@
 // Залитые программы: проигрыватель MIDI, резидент Z-Player, узнанные пробы.
 #include <cstring>
 
+#include "util/crc32.h"
+
 #include "devices/gs/gs_commands.h"
 
 namespace devices::gs {
@@ -23,15 +25,12 @@ void GsDevice::arm_pattern(uint8_t position) {
         last_pattern_num_     = pattern;
         const uint32_t at     = kModPatternsAt + static_cast<uint32_t>(pattern) * kPatternBytes;
         if (at + kPatternBytes <= resident_.module_len) {
-            ex_.block_ptr  = resident_.module_image + at;
-            ex_.block_left = kPatternBytes;
             ++pattern_served_;
-            refresh_data_status();
+            serve_block(resident_.module_image + at, kPatternBytes);
             return;
         }
     }
-    ex_.zeros_left = kPatternBytes;
-    refresh_data_status();
+    serve_block(nullptr, kPatternBytes);
 }
 
 // Залитое - проигрыватель MIDI? Сумма считается в обход семи мест, которые
@@ -40,32 +39,73 @@ bool GsDevice::blob_is_midi() const {
     return blob_.len == kMidiBlobLen && blob_.crc == kMidiBlobCrc;
 }
 
-// Команды залитого проигрывателя MIDI; ответы - из разбора плеера.
-Event GsDevice::midi_command(uint8_t value) {
+// Байт заливаемой программы (#1A). Сам он не нужен, но по трём подряд видно,
+// зовёт ли программа приёмник потока из ПЗУ карты: `call #0C09` это CD 09 0C.
+// Байты, которые плеер подставляет под файл, разбираются и входят в сумму
+// нулём; смещения возрастают, так что хватает указателя на ближайшее.
+void GsDevice::blob_take_byte(uint8_t value) {
+    blob_.window = ((blob_.window << 8) | value) & 0xffffffu;
+    if (blob_.window == kBlobLoaderCall) blob_.is_loader = true;
+    uint8_t counted = value;
+    if (blob_.skip_at < kMidiPatchCount && blob_.len == kMidiPatchOffsets[blob_.skip_at]) {
+        switch (blob_.skip_at) {
+            case kPatchDivisionLo:
+                blob_.facts.division = static_cast<uint16_t>((blob_.facts.division & 0xff00u) | value);
+                break;
+            case kPatchDivisionHi:
+                blob_.facts.division = static_cast<uint16_t>((blob_.facts.division & 0x00ffu) | (value << 8));
+                break;
+            case kPatchUnknown: // что это, не выяснено; плеер кладёт #FF
+                break;
+            case kPatchFirstTrack:
+                blob_.facts.first_track = value;
+                break;
+            case kPatchTrackCount:
+                blob_.facts.track_count = value;
+                break;
+            case kPatchLengthLo:
+                blob_.facts.file_length = static_cast<uint16_t>((blob_.facts.file_length & 0xff00u) | value);
+                break;
+            default: // kPatchLengthHi
+                blob_.facts.file_length = static_cast<uint16_t>((blob_.facts.file_length & 0x00ffu) | (value << 8));
+                break;
+        }
+        ++blob_.skip_at;
+        counted = 0;
+    }
+    blob_.crc = util::crc32_update(blob_.crc, &counted, 1);
+    ++blob_.len;
+}
+
+// Ответ #01: флаги дорожек выше окна, строки окна с first, флаги ниже.
+void GsDevice::build_midi_state(uint8_t first) {
+    uint8_t above = 0;
+    uint8_t below = 0;
+    for (uint8_t i = 0; i < midi_.track_count; ++i) {
+        const uint8_t flag = midi_.tracks != nullptr ? midi_.tracks[i] : 0u;
+        if (i < first) {
+            above |= flag;
+        } else if (i >= static_cast<uint8_t>(first + kMidiStateRows)) {
+            below |= flag;
+        }
+    }
+    midi_state_[kStateAbove] = above;
+    for (uint8_t r = 0; r < kMidiStateRows; ++r) {
+        const uint8_t track         = static_cast<uint8_t>(first + r);
+        midi_state_[kStateRows + r] = (midi_.tracks != nullptr && track < midi_.track_count) ? midi_.tracks[track] : 0u;
+    }
+    midi_state_[kStateBelow] = below;
+}
+
+// Команды залитого проигрывателя MIDI; ответы - из разбора плеера. false -
+// код чужой: блоб завершается, команду обслуживает прошивка.
+bool GsDevice::midi_command(uint8_t value, Event* event_out) {
     if (midi_.await_state_arg) {
         // Аргумент #01: первая дорожка видимого окна.
         midi_.await_state_arg = false;
-        const uint8_t first   = value;
-        uint8_t above         = 0;
-        uint8_t below         = 0;
-        for (uint8_t i = 0; i < midi_.track_count; ++i) {
-            const uint8_t flag = midi_.tracks != nullptr ? midi_.tracks[i] : 0u;
-            if (i < first) {
-                above |= flag;
-            } else if (i >= static_cast<uint8_t>(first + kMidiStateRows)) {
-                below |= flag;
-            }
-        }
-        midi_state_[0] = above;
-        for (uint8_t r = 0; r < kMidiStateRows; ++r) {
-            const uint8_t track = static_cast<uint8_t>(first + r);
-            midi_state_[1 + r]  = (midi_.tracks != nullptr && track < midi_.track_count) ? midi_.tracks[track] : 0u;
-        }
-        midi_state_[1 + kMidiStateRows] = below;
-        ex_.block_ptr                   = midi_state_;
-        ex_.block_left                  = kMidiStateBytes;
-        refresh_data_status();
-        return Event::None;
+        build_midi_state(value);
+        serve_block(midi_state_, kMidiStateBytes);
+        return true;
     }
     switch (value) {
         case kMidiCmdFrame:
@@ -84,35 +124,23 @@ Event GsDevice::midi_command(uint8_t value) {
             }
             ++midi_frames_served_;
             midi_.frame_wanted = true;
-            refresh_data_status();
-            return Event::MidiFrame;
+            set_status_from_exchange();
+            *event_out = Event::MidiFrame;
+            return true;
         case kMidiCmdState: // следующий код - аргумент
             midi_.await_state_arg = true;
-            return Event::None;
+            return true;
         case kMidiCmdReady: // ноль - файл разобран, таблицы готовы
             respond_u8(midi_.ready ? 0u : kMidiNotReady);
-            return Event::None;
+            return true;
         case kMidiCmdNames:
-            if (midi_names_ != nullptr) {
-                ex_.block_ptr  = midi_names_;
-                ex_.block_left = kMidiNamesBytes;
-            } else {
-                ex_.zeros_left = kMidiNamesBytes;
-            }
-            refresh_data_status();
-            return Event::None;
+            serve_block(midi_names_, kMidiNamesBytes);
+            return true;
         case kMidiCmdInfo:
-            if (midi_info_ != nullptr) {
-                ex_.block_ptr  = midi_info_;
-                ex_.block_left = kMidiInfoBytes;
-            } else {
-                ex_.zeros_left = kMidiInfoBytes;
-            }
-            refresh_data_status();
-            return Event::None;
+            serve_block(midi_info_, kMidiInfoBytes);
+            return true;
         default:
-            midi_.active = false;
-            return Event::None;
+            return false;
     }
 }
 

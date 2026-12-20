@@ -61,7 +61,7 @@ void tool_render_check(ToolScreen& scr, const CheckView& k) {
     }
     if (k.phase == CheckPhase::Scan) {
         scr.put(4, "COUNTING FREE SPACE...");
-        scr.progress(5, k.c.sector, storage::fat_check_total(v));
+        scr.progress(5, k.c.sector, v.fat_sectors);
         scr.hint("READING THE FAT, NOTHING IS\nWRITTEN. ESC STOPS.");
         return;
     }

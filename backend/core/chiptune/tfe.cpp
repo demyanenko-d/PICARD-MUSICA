@@ -263,7 +263,8 @@ bool Tfe::sniff(const uint8_t* data, uint32_t size) {
     if (is_v13(data, size)) {
         return size >= 128 && in(data[8], 1, 15) && (in(data[9], 1, 15) || data[9] == 0x80) && (in(data[10], 1, 15) || in(data[10], 0x81, 0x8f));
     }
-    if (size < 80) return false;
+    // Дешёвые поля - до цикла темпа: почти все смещения поиска отсеиваются ими.
+    if (size < 80 || !in(data[1], 1, 6) || !in(data[2], 1, 0x40) || data[3] > 0x3f) return false;
     // Темпы: чётный в старшей тетраде, нечётный в младшей - по таблице.
     static constexpr uint8_t kSpeeds[][2] = {{0x11, 0x13}, {0x21, 0x25}, {0x32, 0x35}, {0x42, 0x46}, {0x52, 0x57},
                                              {0x62, 0x68}, {0x76, 0x79}, {0x87, 0x89}, {0x98, 0x9a}, {0xa6, 0xa8}};
@@ -272,7 +273,7 @@ bool Tfe::sniff(const uint8_t* data, uint32_t size) {
         speed = speed || in(data[0], r[0], r[1]);
     }
     const bool year1 = in(data[4], 0x06, 0x08) || in(data[4], 0x86, 0x88), year2 = in(data[6], 0x06, 0x08) || in(data[6], 0x86, 0x88) || data[6] == 0x80;
-    return speed && in(data[1], 1, 6) && in(data[2], 1, 0x40) && data[3] <= 0x3f && year1 && (in(data[5], 0x08, 0xfd) || data[5] == 0x80) && year2;
+    return speed && year1 && (in(data[5], 0x08, 0xfd) || data[5] == 0x80) && year2;
 }
 
 // Из заголовка нужны только число позиций, позиции и длины паттернов.

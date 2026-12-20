@@ -14,6 +14,7 @@
 #include "platform/compiler.h"
 
 #include "core/config.h"
+#include "core/engine_tick.h"
 #include "core/midi/bank_reader.h"
 #include "core/model/song.h"
 #include "core/midi/midi.h"
@@ -23,51 +24,61 @@
 
 namespace soundsinth::midi {
 
-using soundsinth::model::Effect;
-using soundsinth::model::Envelope;
-using soundsinth::model::FxParam;
-using soundsinth::model::Instrument;
-using soundsinth::model::KeymapRange;
-using soundsinth::model::kFxParamDefault;
-using soundsinth::model::kNoteNone;
-using soundsinth::model::kNoteOff;
-using soundsinth::model::PatternCell;
-using soundsinth::model::SampleDescriptor;
-using soundsinth::model::SlideRate;
-using soundsinth::model::Song;
-using soundsinth::model::VolumeColumnType;
+class LiveMidi;
 
-constexpr uint8_t kMaxChannels = SOUNDSINTH_MAX_CHANNELS; // каналов у движка
-static_assert(kMaxChannels <= soundsinth::model::kMaxPatternChannels, "the packer row mask is 64 channels");
+inline constexpr uint8_t kMaxChannels = SOUNDSINTH_MAX_CHANNELS; // каналов у движка
+static_assert(kMaxChannels <= model::kMaxPatternChannels, "the packer row mask is 64 channels");
 // Потолок слоёв на ноту - общий с выбором слоёв банка.
-constexpr uint8_t kMaxLayers = bank::kMaxNoteLayers;
+inline constexpr uint8_t kMaxLayers = bank::kMaxNoteLayers;
 // Бенд канала трекера "не выписан": таких значений бенд не принимает
 // (диапазон до 24 полутонов - 1536 единиц 1/64 полутона).
-constexpr int16_t kBendUnwritten = -32768;
+inline constexpr int16_t kBendUnwritten = -32768;
 // Выбор RPN пуст (RPN Null, 127/127): Data Entry ничего не меняет.
-constexpr uint8_t kRpnNone = 127;
+inline constexpr uint8_t kRpnNone = 127;
 // RPN 0/0 - диапазон питч-бенда.
-constexpr uint8_t kRpnPitchBendRange = 0;
+inline constexpr uint8_t kRpnPitchBendRange = 0;
 // Общая громкость из SysEx едет в таймлайн своим событием: у неё своё время,
 // а канала нет. Значения 0xf1..0xf6 в дорожке SMF не встречаются.
-constexpr uint8_t kMasterVolumeStatus = 0xf1;
+inline constexpr uint8_t kMasterVolumeStatus = 0xf1;
 // Объявление канала ударным из SysEx - тоже своим событием: у живого потока
 // оно приходит по ходу игры, а не известно заранее, как у файла. d1 - канал,
 // d2 - ударный он теперь или нет.
-constexpr uint8_t kDrumChannelStatus = 0xf2;
+inline constexpr uint8_t kDrumChannelStatus = 0xf2;
 // Параметр общего эффекта из SysEx (sysex_effect_param): d1 - номер
 // FxParam, d2 - значение 0..127.
-constexpr uint8_t kEffectParamStatus = 0xf3;
+inline constexpr uint8_t kEffectParamStatus = 0xf3;
+
+// "Нет" в полях конвертера.
+inline constexpr uint8_t kNoNote           = 0xff;   // нота канала трекера, прошлая нота канала MIDI
+inline constexpr uint8_t kNoMidiChannel    = 0xff;   // канал трекера ещё ничей
+inline constexpr uint8_t kNoPan            = 0xff;   // отложенной панорамы нет
+inline constexpr uint8_t kSendUnwritten    = 0xff;   // посыл реверберации ещё не выписан
+inline constexpr uint8_t kNoTrackerChannel = 0xff;   // в слое клавиши (held) канала нет
+inline constexpr uint16_t kNoSongIndex     = 0xffff; // инструмента или записи сэмпла песни нет
+// Буферы заполняются memset 0xff: значение "нет" обязано из него получаться.
+static_assert(kNoTrackerChannel == 0xff && kNoSongIndex == 0xffff, "held, song_inst_of and bank_to_song_sample are cleared by memset 0xff");
+
+// Шкалы MIDI: данные 0..127, бенд 14 бит с центром 8192; бенд движка - в
+// 1/64 полутона.
+inline constexpr uint32_t kMidiMax              = 127;
+inline constexpr int32_t kBendCenter            = 8192;
+inline constexpr int32_t kPitchUnitsPerSemitone = 64;
 
 // Кэш выбора слоёв ноты: строка - пресет, клавиша и полоса силы удара.
-constexpr uint32_t kLayerCacheSlots = 1024;
+inline constexpr uint32_t kLayerCacheBits  = 10;
+inline constexpr uint32_t kLayerCacheSlots = 1u << kLayerCacheBits;
 struct LayerCacheEntry {
     uint32_t key; // 0 - строка пуста
     uint8_t count;
     bank::NoteLayer items[kMaxLayers];
 };
 
-constexpr uint16_t kMaxInstruments = codec::kMaxCellInstrument; // 9 бит номера в ячейке
+inline constexpr uint16_t kMaxInstruments = codec::kMaxCellInstrument; // 9 бит номера в ячейке
+
+// Ноты, удержанные клавишами: [канал MIDI][нота][слой] -> канал трекера, и
+// отпущенные под педалью: [канал MIDI][нота].
+inline constexpr uint32_t kHeldBytes    = kChannels * kNotes * kMaxLayers;
+inline constexpr uint32_t kPendingBytes = kChannels * kNotes;
 
 // Сетка: строк на долю и тиков на строку.
 struct Grid {
@@ -87,9 +98,12 @@ struct Event {
 // Состояние канала MIDI с умолчаниями GM. Доли файлов в комментариях ("архив") - по
 // набору из 126 тысяч .mid, числа файлов ("библиотека") - по набору из 726 .mid.
 struct MidiChannel {
-    uint8_t program = 0, bank_msb = 0;
-    uint8_t cc7 = 100, cc11 = 127, cc10 = 64;
-    uint8_t sustain = 0;
+    uint8_t program  = 0;
+    uint8_t bank_msb = 0;
+    uint8_t cc7      = 100;
+    uint8_t cc11     = 127;
+    uint8_t cc10     = 64;
+    uint8_t sustain  = 0;
     // Питч-бенд в 1/64 полутона (шкала движка).
     int16_t bend = 0;
     // Диапазон бенда по RPN0 в полутонах, умолчание GM 2.
@@ -109,11 +123,14 @@ struct MidiChannel {
     // Портаменто: CC65 включает, CC5 задаёт время; задевает 2.25% архива.
     // Трекерный TonePorta делает то же: тянет высоту к ноте ячейки, не
     // перезапуская сэмпл.
-    uint8_t porta_on = 0, porta_time = 0, last_note = 0xff;
+    uint8_t porta_on   = 0;
+    uint8_t porta_time = 0;
+    uint8_t last_note  = kNoNote;
     // Выбор RPN (CC101/CC100) изначально пустой (RPN Null, 127/127): Data Entry
     // (CC6) без выбора ничего не делает. С выбором 0/0 CC6 в начале канала
     // переписывает диапазон бенда - так у 50 файлов библиотеки.
-    uint8_t rpn_lsb = kRpnNone, rpn_msb = kRpnNone;
+    uint8_t rpn_lsb = kRpnNone;
+    uint8_t rpn_msb = kRpnNone;
 
     // Reset All Controllers (CC121, 19% архива), как у OpenMPT, и сверх него
     // CC1 и давление канала 0 по RP-015: CC11 127, бенд в центр, диапазон 2, выбор RPN пустой.
@@ -134,23 +151,28 @@ struct MidiChannel {
 // раздаются динамически и переходят от одного канала MIDI к другому, поэтому
 // сверка идёт с последним выписанным, а не с фактом события.
 struct TrackerChannel {
-    bool pend_off = false;
-    uint8_t midi = 0xff, note = 0xff, excl = 0, vel = 100, span = 32, pend_pan = 0xff;
+    bool pend_off    = false;
+    uint8_t midi     = kNoMidiChannel;
+    uint8_t note     = kNoNote;
+    uint8_t excl     = 0;
+    uint8_t vel      = 100;
+    uint8_t span     = 32;
+    uint8_t pend_pan = kNoPan;
     // Нота, снятая с канала и доигрывающая релиз. Помнится затем, чтобы её
     // повтор лёг на этот же канал: на рояле новый удар по клавише глушит
     // прежнюю струну, а не звучит вместе с ней.
-    uint8_t rel_note = 0xff;
+    uint8_t rel_note = kNoNote;
     // Громкость (CC7/CC11) ждёт свободной колонки громкости - как pend_pan.
     bool pend_vol = false;
     int16_t bend  = 0;
     // Скорость вибрато зависит только от частоты тиков - выписывается один раз
     // на канал, дальше только глубина; после смены темпа - заново.
     bool vib_speed_set = false;
-    uint8_t rev        = 0xff;
+    uint8_t rev        = kSendUnwritten;
     // Последний выписанный посыл хоруса. Начало 0, как у канала движка:
     // файл без CC93 не получает ни одной команды хоруса.
     uint8_t cho   = 0;
-    uint16_t inst = 0xffff; // инструмент канала: скользить можно только к тому же тембру
+    uint16_t inst = kNoSongIndex; // инструмент канала: скользить можно только к тому же тембру
     // Сколько строк ещё дописывать TonePorta. Команда действует одну строку
     // (tone_porta_active сбрасывается построчно), поэтому скольжение
     // ведётся явно до конца - как Gxx на каждой строке перехода в модуле.
@@ -166,52 +188,77 @@ struct TrackerChannel {
     uint16_t rel_ms = 0;
 };
 
+// Контроллеры, которые разбирает Converter::on_control. Список один: событие
+// не из него до конвертера не доезжает (EventSource::advance), и обработчик
+// стал бы мёртвым кодом молча.
+constexpr bool controller_handled(uint8_t c) {
+    switch (c) {
+        case cc::kBankSelect:
+        case cc::kModulation:
+        case cc::kPortamentoTime:
+        case cc::kDataEntry:
+        case cc::kVolume:
+        case cc::kPan:
+        case cc::kExpression:
+        case cc::kSustain:
+        case cc::kPortamento:
+        case cc::kReverb:
+        case cc::kChorus:
+        case cc::kNrpnLsb:
+        case cc::kNrpnMsb:
+        case cc::kRpnLsb:
+        case cc::kRpnMsb:
+        case cc::kAllSoundOff:
+        case cc::kResetAll:
+        case cc::kAllNotesOff:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Громкость колонки 1..64 по velocity, CC7 и CC11.
 uint8_t cell_volume(uint8_t velocity, uint8_t cc7, uint8_t cc11);
-
-// Тиков в секунду у движка - 2 * tempo / 5, с отбрасыванием: скорость
-// вибрато и скольжения. Темп не ниже kMinTempo (32), тиков не меньше 12.
-inline uint32_t engine_ticks_per_second(uint32_t tempo) {
-    return 2u * tempo / 5u;
-}
-
-// Миллисекунды в тики движка точной дробью, без округления частоты тиков.
-// В 32 битах: ms из uint16 банка, темп до 255 - произведение меньше 2^25.
-inline uint32_t ms_to_engine_ticks(uint32_t ms, uint32_t tempo) {
-    return ms * 2u * tempo / 5000u;
-}
 
 // Скорость вибрато CC1 при темпе трекера tempo.
 uint8_t vibrato_speed_at(uint32_t tempo);
 
 // Заголовок Song .mid: модель частот, квирки, сведение, фильтр банка, темп
 // и скорость сетки.
-void init_song_header(Song& out, Grid grid, uint32_t tracker_tempo);
+void init_song_header(model::Song& out, Grid grid, uint32_t tracker_tempo);
 
 // Инструмент банка -> поля Instrument (без огибающих и keymap).
-void instrument_from_bank(const bank::BankInstrument& bi, uint32_t ticks_per_second_rounded, Instrument& ins);
+void instrument_from_bank(const bank::BankInstrument& bi, uint32_t ticks_per_second_rounded, model::Instrument& ins);
 
 // Огибающая банка -> огибающая песни; миллисекунды - в тики.
-void envelope_from_bank(const bank::BankEnvelope& be, uint32_t ticks_per_second_rounded, Envelope& env);
+void envelope_from_bank(const bank::BankEnvelope& be, uint32_t ticks_per_second_rounded, model::Envelope& env);
 
 // Запись сэмпла песни из сэмпла банка bs (bs - в file_offset).
-void sample_from_bank(const bank::Bank& bank, uint16_t bs, SampleDescriptor& d);
+void sample_from_bank(const bank::Bank& bank, uint16_t bs, model::SampleDescriptor& d);
 
 // Инструмент песни i из инструмента банка used_instruments[i]; инструменты
 // 0..i-1 уже построены - огибающие с ними общие. Сэмпл keymap без номера в
-// bank_to_song_sample (0xffff) - kNoSample. nullptr - готово, иначе причина
+// bank_to_song_sample (kNoSongIndex) - kNoSample. nullptr - готово, иначе причина
 // отказа; env_copies растёт на число новых огибающих в арене.
-const char* build_instrument(Song& out, memory::TrackMemory& mem, const bank::Bank& bank, const uint16_t* used_instruments, uint16_t i,
+const char* build_instrument(model::Song& out, memory::TrackMemory& mem, const bank::Bank& bank, const uint16_t* used_instruments, uint16_t i,
                              const uint16_t* bank_to_song_sample, uint32_t ticks_per_second_rounded, uint32_t& env_copies);
 
 // Keymap инструмента банка в km (bi.keymap_count мест): сэмпл банка -
-// запись песни по bank_to_song_sample, без записи (0xffff) - kNoSample.
-void fill_keymap(const bank::Bank& bank, const bank::BankInstrument& bi, const uint16_t* bank_to_song_sample, KeymapRange* km);
+// запись песни по bank_to_song_sample, без записи (kNoSongIndex) - kNoSample.
+void fill_keymap(const bank::Bank& bank, const bank::BankInstrument& bi, const uint16_t* bank_to_song_sample, model::KeymapRange* km);
+// То же и подключить km к инструменту ins.
+void attach_keymap(const bank::Bank& bank, const bank::BankInstrument& bi, const uint16_t* bank_to_song_sample, model::KeymapRange* km, model::Instrument& ins);
+
+// Таблица распаковки сэмплов банка - в арене до смены трека, один раз на
+// трек: в SRAM постоянно её не держать, трекерным файлам она не нужна.
+// nullptr - готово, иначе причина отказа.
+const char* ensure_decode_table(const bank::Bank& bank, memory::TrackMemory& mem);
 
 // Инструменты и сэмплы песни из банка, все разом; nullptr - готово, иначе
 // причина отказа; env_copies - огибающих в арене.
-const char* build_instruments(Song& out, memory::TrackMemory& mem, const bank::Bank& bank, const uint16_t* used_instruments, uint16_t used_instrument_count,
-                              uint16_t used_sample_count, const uint16_t* bank_to_song_sample, uint32_t ticks_per_second_rounded, uint32_t& env_copies);
+const char* build_instruments(model::Song& out, memory::TrackMemory& mem, const bank::Bank& bank, const uint16_t* used_instruments,
+                              uint16_t used_instrument_count, uint16_t used_sample_count, const uint16_t* bank_to_song_sample,
+                              uint32_t ticks_per_second_rounded, uint32_t& env_copies);
 
 // Правила MIDI, состояние каналов и запись в ячейки строки - один объект у
 // загрузчика .mid и живого входа. Не на стеке (стек Core1 4 КБ): у
@@ -219,7 +266,7 @@ const char* build_instruments(Song& out, memory::TrackMemory& mem, const bank::B
 struct Converter {
     MidiChannel mch[kChannels];
     TrackerChannel tch[kMaxChannels];
-    PatternCell cells[kMaxChannels];
+    model::PatternCell cells[kMaxChannels];
     // Инструменты песни - по порядку появления; номер даётся в момент
     // постановки ноты, отдельного прохода по событиям нет.
     uint16_t used_instruments[kMaxInstruments];
@@ -229,8 +276,8 @@ struct Converter {
     LoadStats* stats = nullptr;
     Grid grid;
     bool drum_channel[kChannels];
-    uint8_t* held                  = nullptr; // [канал MIDI][нота][слой] -> канал трекера
-    uint8_t* pending               = nullptr; // клавиша отпущена, держит педаль
+    uint8_t* held                  = nullptr; // kHeldBytes: [канал MIDI][нота][слой] -> канал трекера
+    uint8_t* pending               = nullptr; // kPendingBytes: клавиша отпущена, держит педаль
     LayerCacheEntry* layer_cache   = nullptr;
     uint16_t* song_inst_of         = nullptr;
     uint16_t* bank_to_song_sample  = nullptr;
@@ -244,24 +291,14 @@ struct Converter {
     uint8_t want_global = 0;
     // Параметры общих эффектов: запрошенные SysEx и последние выписанные в
     // ячейки. Выписывает finish_row при расхождении.
-    uint8_t want_fx[static_cast<uint32_t>(FxParam::Count)] = {kFxParamDefault, kFxParamDefault, kFxParamDefault};
-    uint8_t cur_fx[static_cast<uint32_t>(FxParam::Count)]  = {kFxParamDefault, kFxParamDefault, kFxParamDefault};
-    bool reverb_used                                       = false;
-    bool chorus_used                                       = false;
-    // Живой вход: потолки песни и колбэки. У загрузчика файла потолок
-    // инструментов - номер в ячейке, сэмплов - без потолка, колбэков нет.
-    // alloc_instrument - номер новому инструменту (0xffff - нет, нота без
-    // этого слоя); on_new_instrument - номер дан, строить сразу (false - не
-    // построился, слой отпадает); on_sample - нота взяла сэмпл банка
-    // инструментом песни song_inst (подгрузить PCM, отметить звучание).
-    uint16_t max_instruments                 = kMaxInstruments;
-    uint16_t max_samples                     = 0xffff;
-    uint16_t (*alloc_instrument)(void* user) = nullptr;
-    // Запись песни сэмплу банка без записи (0xffff - нет, слой отпадает).
-    uint16_t (*alloc_sample)(void* user, uint16_t bank_sample)              = nullptr;
-    bool (*on_new_instrument)(void* user, uint16_t song_inst)               = nullptr;
-    void (*on_sample)(void* user, uint16_t song_inst, uint16_t bank_sample) = nullptr;
-    void* hook_user                                                         = nullptr;
+    uint8_t want_fx[static_cast<uint32_t>(model::FxParam::Count)] = {model::kFxParamDefault, model::kFxParamDefault, model::kFxParamDefault};
+    uint8_t cur_fx[static_cast<uint32_t>(model::FxParam::Count)]  = {model::kFxParamDefault, model::kFxParamDefault, model::kFxParamDefault};
+    bool reverb_used                                              = false;
+    bool chorus_used                                              = false;
+    // Живой вход: номера инструментов и записи сэмплов выдаёт он, о
+    // взятом сэмпле узнаёт (подгрузить PCM, отметить звучание). nullptr -
+    // загрузчик файла: потолок инструментов - номер в ячейке, сэмплов нет.
+    LiveMidi* live = nullptr;
 
     // Заново с начала трека, сохранив нумерацию. Номера инструментов и
     // записей сэмплов песни раздаются по ходу разбора и уже запечены в неё -
@@ -269,8 +306,10 @@ struct Converter {
     // что ведёт игру: состояние каналов MIDI и трекера, ячейки строки,
     // держащиеся ноты и педаль.
     //
-    // held/pending - чужие буферы, их размеры знает вызывающий.
-    void reset_for_replay(uint32_t held_bytes, uint32_t pending_bytes, uint8_t start_tempo, uint8_t global_volume);
+    void reset_for_replay(uint8_t start_tempo, uint8_t global_volume);
+    // Служебные карты - пустыми: инструментов и сэмплов песни нет, нот не
+    // держится, кэш слоёв пуст. Указатели уже стоят.
+    void clear_maps(uint16_t bank_instruments, uint16_t bank_samples);
 
     // --- Запись в ячейки строки ---
 
@@ -297,7 +336,7 @@ struct Converter {
     // вытесняет всё, прочие писатели кладут только в пустую. Вытесненный бенд
     // помечается невыписанным - догон повторит его следующей строкой, иначе
     // сверка tch[c].bend считала бы его выписанным до следующего изменения.
-    SOUNDSINTH_NOINLINE void put_note_effect(uint32_t c, Effect type, uint8_t param);
+    SOUNDSINTH_NOINLINE void put_note_effect(uint32_t c, model::Effect type, uint8_t param);
 
     // --- Снятие ноты ---
 
@@ -307,7 +346,7 @@ struct Converter {
     // hard - глушить сразу (CC120 All Sound Off): в колонку ноты kNoteCut,
     // а не kNoteOff с релизом, как у SF2-синтезаторов.
     SOUNDSINTH_NOINLINE void release_channel(uint8_t c, uint8_t at_delay, bool hard = false);
-    SOUNDSINTH_NOINLINE void release_note(uint8_t mch, uint8_t note, uint8_t at_delay, bool hard = false);
+    SOUNDSINTH_NOINLINE void release_note(uint8_t midi_ch, uint8_t note, uint8_t at_delay, bool hard = false);
     // Забыть канал за его клавишей: канал забрала другая нота (кража
     // самого давнего, обрыв по классу). Иначе снятие прежней клавиши
     // писало бы kNoteOff в канал уже новой ноты.
@@ -321,21 +360,69 @@ struct Converter {
     // Слои ноты: пресет банка, кэш выбора и признание слоя - номер
     // инструмента, запись сэмпла, заказ PCM. Идемпотентно: живой вход зовёт
     // это заранее, по упреждению, а потом ещё раз на самой ноте.
-    uint32_t select_layers(uint8_t bank_no, uint8_t program, uint8_t note, uint8_t velocity, bank::NoteLayer (&picked)[bank::kMaxNoteLayers], bool& capped);
+    uint32_t acquire_layers(uint8_t bank_no, uint8_t program, uint8_t note, uint8_t velocity, bank::NoteLayer (&picked)[kMaxLayers], bool& capped);
+    // Номер песни инструменту банка bi и запись песни сэмплу банка bs, если
+    // их ещё нет. false - не дали (слой отпадает), capped.
+    bool assign_song_instrument(uint16_t bi, bool& capped);
+    bool assign_song_sample(uint16_t bs, bool& capped);
+
+    // Слои клавиши note канала MIDI ch в held и её пометка педали в pending.
+    uint8_t* held_slot(uint32_t ch, uint32_t note) { return held + (ch * kNotes + note) * kMaxLayers; }
+    uint8_t& pending_at(uint32_t ch, uint32_t note) { return pending[ch * kNotes + note]; }
 
     // Событие на тике модуля at_mt; delay - его тики от начала строки.
     void handle(const Event& e, uint32_t at_mt, uint8_t delay);
+    SOUNDSINTH_NOINLINE void on_pitch_bend(uint8_t ch, uint8_t lsb, uint8_t msb);
+    SOUNDSINTH_NOINLINE void on_control(uint8_t ch, uint8_t cc, uint8_t value, uint8_t delay);
+    SOUNDSINTH_NOINLINE void on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t delay);
+
+    // --- Части note-on ---
+
+    // Портаменто: канал, где прежняя нота канала MIDI ещё звучит тем же
+    // инструментом и сэмплом, - новая нота тянет высоту на нём. kMaxChannels -
+    // такого нет.
+    SOUNDSINTH_NOINLINE uint32_t find_glide_channel(uint8_t ch, uint8_t note, uint16_t inst, uint16_t bs_idx) const;
+    // Канал под новую ноту; счётчики note_restacks и steals.
+    SOUNDSINTH_NOINLINE uint32_t pick_channel(uint8_t ch, uint8_t note);
+    // Оборвать ноты канала MIDI с тем же exclusiveClass, кроме pick.
+    SOUNDSINTH_NOINLINE void cut_exclusive_class(uint8_t ch, uint8_t excl, uint32_t pick, uint8_t delay);
+    // TonePorta на канале pick и сколько строк его повторять.
+    SOUNDSINTH_NOINLINE void start_glide(uint32_t pick, uint8_t ch, uint8_t note);
+    // Прежние каналы клавиши, не взятые заново, - в слот; не влезли -
+    // снять. Остаток слота пустой.
+    SOUNDSINTH_NOINLINE void keep_previous_channels(uint8_t* slot, const uint8_t* prev_slot, uint32_t used, uint8_t ch, uint8_t note, uint8_t delay);
+
+    // Снять ноты канала MIDI, удержанные педалью.
+    void release_sustained(uint8_t ch, uint8_t delay) {
+        for (uint32_t n = 0; n < kNotes; ++n) {
+            if (pending_at(ch, n)) release_note(ch, static_cast<uint8_t>(n), delay);
+        }
+    }
+    // Громкость звучащих каналов канала MIDI - по его CC7/CC11.
+    void refresh_channel_volumes(uint8_t ch) {
+        for (uint32_t c = 0; c < kMaxChannels; ++c) {
+            if (tch[c].midi == ch && tch[c].note != kNoNote) refresh_volume(c);
+        }
+    }
+    // Панорама из колонки эффекта уезжает в отложенную: шкала эффекта
+    // 0..255, колонки громкости 0..64.
+    void defer_effect_pan(uint32_t c) { tch[c].pend_pan = static_cast<uint8_t>(cells[c].effect.param >> 2); }
+    // Параметр FineVibrato: скорость в старшем нибле, глубина без сдвига -
+    // тот же размах, что у колонки громкости, даёт нибл depth * 4.
+    uint8_t fine_vibrato_param(uint8_t depth) const { return static_cast<uint8_t>((vibrato_speed << 4) | (depth * 4)); }
 
     // Конец строки: параметры общих эффектов, затем по каналам посыл
     // реверберации, скольжение, бенд, посыл хоруса, вибрато.
     void finish_row(uint64_t row_mt);
 
-    // Первая свободная колонка эффекта строки - темпу и общей громкости.
-    // false - все заняты, писателю ждать следующей строки.
-    bool write_row_effect(Effect type, uint8_t param) {
+    // Первая свободная колонка эффекта строки - темпу, общей громкости и
+    // параметрам общих эффектов (номер параметра в rate). false - все
+    // заняты, писателю ждать следующей строки.
+    bool write_row_effect(model::Effect type, uint8_t param, model::SlideRate rate = model::SlideRate::PerTick) {
         for (uint32_t c = 0; c < kMaxChannels; ++c) {
-            if (cells[c].effect.type != Effect::None) continue;
+            if (cells[c].effect.type != model::Effect::None) continue;
             cells[c].effect.type  = type;
+            cells[c].effect.rate  = rate;
             cells[c].effect.param = param;
             return true;
         }

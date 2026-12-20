@@ -33,9 +33,9 @@ ToolId ToolScreen::tool() const {
 }
 
 bool ToolScreen::key(uint8_t& k, ToolId mine) {
-    volatile ToolArea& a = *a_;
-    const uint8_t ack    = a.ack;
-    const uint8_t req    = a.req;
+    ToolArea& a       = *a_;
+    const uint8_t ack = a.ack;
+    const uint8_t req = a.req;
     if (ack == req) return false;
     // Инструмент и ячейку писатель кладёт раньше счётчика.
     std::atomic_thread_fence(std::memory_order_acquire);
@@ -151,7 +151,7 @@ ToolState ToolScreen::state() const {
 void ToolScreen::publish() {
     // Текст раньше счётчика: меню читает их в обратном порядке.
     std::atomic_thread_fence(std::memory_order_release);
-    *static_cast<volatile uint8_t*>(&a_->upd) = static_cast<uint8_t>(a_->upd + 1u);
+    a_->upd = static_cast<uint8_t>(a_->upd + 1u);
 }
 
 void tool_area_reset(uint8_t* page) {

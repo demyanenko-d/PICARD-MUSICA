@@ -14,6 +14,7 @@
 
 #include "devices/hal/media.h"
 #include "devices/storage/fat_layout.h"
+#include "devices/storage/partition.h"
 #include "devices/storage/storage_host.h"
 
 namespace devices::storage {
@@ -46,10 +47,10 @@ CacheLine& line_for(uint32_t lba) {
 
 // Попадания и промахи по сторонам: нулевая - плата, дальше хозяева
 // эмуляторов.
-inline constexpr uint8_t kStatBoard = 0;
-inline constexpr uint8_t kStatSides = kEmulatorCount + 1u;
+constexpr uint8_t kStatBoard = 0;
+constexpr uint8_t kStatSides = kSdOwnerCount + 1u;
 
-inline uint8_t stat_side_of(SdOwner owner) {
+uint8_t stat_side_of(SdOwner owner) {
     return static_cast<uint8_t>(static_cast<uint8_t>(owner) + 1u);
 }
 uint32_t s_hits[kStatSides]   = {};
@@ -61,7 +62,7 @@ void count(bool hit, uint8_t side) {
 
 // Носитель каждого эмулятора. Умолчание - карта: до разбора настроек
 // флешки всё равно нет.
-hal::Medium s_emulator_medium[kEmulatorCount] = {hal::Medium::Card, hal::Medium::Card, hal::Medium::Card};
+hal::Medium s_emulator_medium[kSdOwnerCount] = {hal::Medium::Card, hal::Medium::Card, hal::Medium::Card};
 
 std::atomic<uint8_t> s_writer[hal::kMediumCount] = {{static_cast<uint8_t>(SdOwner::None)}, {static_cast<uint8_t>(SdOwner::None)}};
 std::atomic<uint32_t> s_writes_denied{0};
@@ -72,7 +73,7 @@ uint32_t s_changes[hal::kMediumCount] = {};
 // автомата эмулятора, не с шины, и отдаётся только носитель.
 hal::Medium medium_of(SdOwner owner) {
     const uint8_t i = static_cast<uint8_t>(owner);
-    return s_emulator_medium[i < kEmulatorCount ? i : 0u];
+    return s_emulator_medium[i < kSdOwnerCount ? i : 0u];
 }
 
 // Носитель платы - всегда карта. Эмуляторы карты берут носитель по номеру
@@ -161,12 +162,12 @@ uint32_t s_block_hits     = 0;
 uint32_t s_block_fills    = 0;
 uint32_t s_prefetch_fills = 0;
 
-inline uint32_t medium_index(hal::Medium m) {
+uint32_t medium_index(hal::Medium m) {
     const uint32_t i = static_cast<uint32_t>(m);
     return i < hal::kMediumCount ? i : 0u;
 }
 
-inline uint8_t* block_data(uint32_t mi, uint32_t bi) {
+uint8_t* block_data(uint32_t mi, uint32_t bi) {
     return s_block_buf + (mi * kBlocksPerMedium + bi) * kCacheBlockBytes;
 }
 
@@ -178,10 +179,19 @@ uint8_t* writable(uint8_t* p, uint32_t bytes) {
 // Секторов в блоке носителя m; ноль - носитель блоками не читается (нет
 // буфера или пачка не дешевле одиночных). Ширина пачки у носителя
 // постоянна, поэтому сектор лежит только в блоке с базой lba - lba % size.
+uint32_t s_block_run[hal::kMediumCount] = {};
+
+// Ширины снимаются при подключении буфера и смене носителя: в горячем пути
+// без вызова драйвера во флеше.
+void take_block_runs() {
+    for (uint32_t mi = 0; mi < hal::kMediumCount; ++mi) {
+        const uint32_t run = s_block_buf != nullptr ? hal::media_run_sectors(static_cast<hal::Medium>(mi)) : 0u;
+        s_block_run[mi]    = run <= 1u ? 0u : (run < kBlockSectors ? run : kBlockSectors);
+    }
+}
+
 uint32_t SOUNDSINTH_HOT_PATH(block_size)(hal::Medium m) {
-    if (s_block_buf == nullptr) return 0;
-    const uint32_t run = hal::media_run_sectors(m);
-    return run <= 1u ? 0u : (run < kBlockSectors ? run : kBlockSectors);
+    return s_block_run[medium_index(m)];
 }
 
 // Номер годного блока с базой base в наборе носителя mi;
@@ -240,6 +250,7 @@ SOUNDSINTH_NOINLINE void drop_for_media_change(uint32_t gen) {
     s_media_gen_seen = gen;
     cache_drop_all();
     blocks_drop_all();
+    take_block_runs();
 }
 
 SOUNDSINTH_ALWAYS_INLINE void follow_media_generation() {
@@ -269,6 +280,7 @@ void storage_attach_block_cache(uint8_t* buf, uint32_t bytes, platform::WriteAli
     blocks_drop_all();
     s_block_buf         = buf;
     s_block_write_alias = to_write;
+    take_block_runs();
 }
 
 bool storage_init() {
@@ -360,13 +372,9 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
 }
 } // namespace
 
-bool SOUNDSINTH_HOT_PATH(storage_read_background)(uint32_t lba, uint8_t* dst) {
-    return read_from(kBoardMedium, lba, dst, true, kStatBoard);
-}
-
 void storage_set_emulator_medium(SdOwner owner, hal::Medium m) {
     const uint8_t i = static_cast<uint8_t>(owner);
-    if (i < kEmulatorCount) s_emulator_medium[i] = m;
+    if (i < kSdOwnerCount) s_emulator_medium[i] = m;
 }
 
 hal::Medium storage_emulator_medium(SdOwner owner) {
@@ -375,8 +383,7 @@ hal::Medium storage_emulator_medium(SdOwner owner) {
 
 // Из снимка: его читают опрос Z-Controller и сверка на каждом проходе цикла
 // Core1, а числа меняются считанные разы за работу.
-SOUNDSINTH_HOT_PATH_ATTR("storage_emulator_state")
-const hal::MediaState& storage_emulator_state(SdOwner owner) {
+const hal::MediaState& SOUNDSINTH_HOT_PATH(storage_emulator_state)(SdOwner owner) {
     return hal::media_state(medium_of(owner));
 }
 
@@ -459,18 +466,20 @@ SOUNDSINTH_NOINLINE bool write_to(hal::Medium m, uint32_t lba, const uint8_t* sr
 }
 } // namespace
 
-bool storage_write_board(uint32_t lba, const uint8_t* src) {
-    ++s_changes[static_cast<uint8_t>(kBoardMedium)];
-    return write_to(kBoardMedium, lba, src);
-}
-
-bool storage_tool_read(hal::Medium m, uint32_t lba, uint8_t* dst) {
+bool SOUNDSINTH_HOT_PATH(storage_tool_read)(hal::Medium m, uint32_t lba, uint8_t* dst) {
     return read_from(m, lba, dst, true, kStatBoard);
 }
 
 bool storage_tool_write(hal::Medium m, uint32_t lba, const uint8_t* src) {
     ++s_changes[static_cast<uint8_t>(m)];
     return write_to(m, lba, src);
+}
+
+bool storage_tool_read_run(hal::Medium m, uint32_t lba, uint32_t count, uint8_t* dst) {
+    follow_media_generation();
+    const hal::MediaState& st = hal::media_state(m);
+    if (dst == nullptr || !st.present || lba >= st.sectors || count > st.sectors - lba) return false;
+    return hal::media_read_run(m, lba, count, dst);
 }
 
 bool storage_image_write(hal::Medium m, uint32_t lba, const uint8_t* src) {
@@ -482,17 +491,23 @@ uint32_t storage_changes(hal::Medium m) {
 }
 
 namespace {
-constexpr hal::Medium kToolMedium[hal::kMediumCount] = {hal::Medium::Card, hal::Medium::Usb};
+// Носитель - в самом указателе user, как у diskio.
+hal::Medium tool_medium(void* user) {
+    return static_cast<hal::Medium>(reinterpret_cast<uintptr_t>(user));
+}
 bool tool_rd(void* user, uint32_t lba, uint8_t* dst) {
-    return storage_tool_read(*static_cast<const hal::Medium*>(user), lba, dst);
+    return storage_tool_read(tool_medium(user), lba, dst);
 }
 bool tool_wr(void* user, uint32_t lba, const uint8_t* src) {
-    return storage_tool_write(*static_cast<const hal::Medium*>(user), lba, src);
+    return storage_tool_write(tool_medium(user), lba, src);
+}
+bool tool_run(void* user, uint32_t lba, uint32_t count, uint8_t* dst) {
+    return storage_tool_read_run(tool_medium(user), lba, count, dst);
 }
 } // namespace
 
 hal::SectorIo storage_tool_io(hal::Medium m) {
-    return hal::SectorIo{&tool_rd, &tool_wr, const_cast<hal::Medium*>(&kToolMedium[static_cast<uint8_t>(m)])};
+    return hal::SectorIo{&tool_rd, &tool_wr, reinterpret_cast<void*>(static_cast<uintptr_t>(m)), &tool_run};
 }
 
 bool storage_write(SdOwner owner, uint32_t lba, const uint8_t* src) {
@@ -537,7 +552,9 @@ void storage_log_health() {
     if (total == 0) return;
     debug_logf("storage: sector cache (hit/miss): board %" PRIu32 "/%" PRIu32 ", divmmc %" PRIu32 "/%" PRIu32 ", zctrl %" PRIu32 "/%" PRIu32
                ", divmmc2 %" PRIu32 "/%" PRIu32 "\n",
-               s_hits[0], s_misses[0], s_hits[1], s_misses[1], s_hits[2], s_misses[2], s_hits[3], s_misses[3]);
+               s_hits[kStatBoard], s_misses[kStatBoard], s_hits[stat_side_of(SdOwner::DivMmc)], s_misses[stat_side_of(SdOwner::DivMmc)],
+               s_hits[stat_side_of(SdOwner::ZController)], s_misses[stat_side_of(SdOwner::ZController)], s_hits[stat_side_of(SdOwner::DivMmc2)],
+               s_misses[stat_side_of(SdOwner::DivMmc2)]);
     // Блочное упреждение: сколько секторов отдано из блока, сколько блоков
     // наполнено и сколько из них - заранее, а не по промаху. Наполнено
     // заранее много - значит хост за сектором не ждал.
@@ -568,7 +585,7 @@ void log_partitions(const uint8_t* sector) {
     debug_log(" TABLE EMPTY -- card is not partitioned");
     // Суперфлоппи: файловая система с нулевого сектора, без таблицы
     // разделов. В начале команда перехода.
-    if (sector[0] == 0xeb || sector[0] == 0xe9) debug_log(" (but looks like a FAT boot sector)");
+    if (is_fat_boot_sector(sector)) debug_log(" (but looks like a FAT boot sector)");
 }
 
 } // namespace
@@ -579,7 +596,7 @@ bool storage_boot_check(uint8_t* sector) {
     if (!ok) return false;
     const bool rd = sector != nullptr && read_from(kBoardMedium, 0, sector, false, kStatBoard);
     debug_logf(" (%" PRIu32 " MB, sector 0 %s)", storage_sector_count() / kSectorsPerMb,
-               !rd ? "unreadable" : ((sector[kMbrSignature] == 0x55 && sector[kMbrSignature + 1] == 0xaa) ? "0x55AA" : "no signature"));
+               !rd ? "unreadable" : (signed_55aa(sector) ? "0x55AA" : "no signature"));
     if (rd) log_partitions(sector);
     return true;
 }

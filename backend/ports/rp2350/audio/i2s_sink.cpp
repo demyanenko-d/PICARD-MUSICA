@@ -37,7 +37,7 @@ static_assert(256u % kPioClocksPerFrame == 0, "the divider scale is whole");
 struct I2sSinkState {
     BufferPool* pool        = nullptr;
     uint32_t sample_rate_hz = 0;
-    uint64_t rate_mhz       = 0; // фактическая частота по делителю
+    uint64_t rate_millihz   = 0; // фактическая частота по делителю
 
     PIO pio                 = nullptr;
     uint sm                 = 0;
@@ -67,6 +67,10 @@ struct I2sSinkState {
     // true - трек снят: DMA гонит тишину, а не повторяет буферы. Пишет Core0,
     // читает ISR; до старта синка запись просто запоминается.
     volatile bool silent = false;
+    // Сколько раз включалась тишина (пишет Core0) и сколько из них видел
+    // канал (ISR). Разница - буфер канала взят до тишины.
+    volatile uint32_t silences = 0;
+    uint32_t silences_seen[2]  = {};
 };
 
 // Единственный экземпляр: обработчик DMA IRQ не несёт контекст
@@ -118,6 +122,15 @@ void fill_phase_test() {
 // вызовом, а не встраивает (образ на 56 байт меньше, код ISR другой).
 inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, const int16_t* volatile& held, uint32_t side) {
     const void* addr;
+    // Буфер, взятый до тишины, - не этого трека: тишина бывает короче двух
+    // перезарядок канала, и трек начинается, пока канал его держит.
+    if (s.silences_seen[side] != s.silences) {
+        s.silences_seen[side] = s.silences;
+        if (held) {
+            s.pool->end_read_from_isr(held);
+            held = nullptr;
+        }
+    }
     if (!s.silent && held) {
         const uint32_t k = s.pool->rendered_count_from_isr();
         ++s.ready[k < kReadyBins ? k : kReadyBins - 1u];
@@ -128,10 +141,6 @@ inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, cons
         // begin_write и смена трека не завершается.
         if (const int16_t* discard = s.pool->try_begin_read_from_isr()) {
             s.pool->end_read_from_isr(discard);
-        }
-        if (held) {
-            s.pool->end_read_from_isr(held);
-            held = nullptr;
         }
         addr = &s_silence_word;
     } else if (const int16_t* next = s.pool->try_begin_read_from_isr()) {
@@ -193,7 +202,7 @@ void __not_in_flash_func(dma_irq_isr)() {
 uint32_t clock_div256(I2sSinkState& s) {
     const uint64_t sys_hz = clock_get_hz(clk_sys);
     const uint32_t div256 = static_cast<uint32_t>((sys_hz * kDivPerHz + s.sample_rate_hz / 2u) / s.sample_rate_hz);
-    s.rate_mhz            = sys_hz * kDivPerHz * 1000u / div256;
+    s.rate_millihz        = sys_hz * kDivPerHz * 1000u / div256;
     return div256;
 }
 
@@ -206,7 +215,7 @@ uint8_t div_frac(uint32_t div256) {
 }
 
 void hw_init_i2s(I2sSinkState& s) {
-    // База kI2sGpioBase уже стоит (i2s_sink_set_block_base на старте платы).
+    // База kAudioPioGpioBase уже стоит (i2s_sink_set_block_base на старте платы).
     s.pio = rp2350::hostlink::kPioAudio;
 
     s.pio_offset = pio_add_program(s.pio, &i2s_out_program);
@@ -322,8 +331,8 @@ void i2s_sink_set_rate(uint32_t sample_rate_hz) {
     pio_sm_set_clkdiv_int_frac8(s.pio, s.sm, div_int(div256), div_frac(div256));
 }
 
-uint64_t i2s_sink_rate_mhz() {
-    return s_state.rate_mhz;
+uint64_t i2s_sink_rate_millihz() {
+    return s_state.rate_millihz;
 }
 
 uint32_t i2s_sink_underrun_count() {
@@ -345,11 +354,12 @@ ReadyStats i2s_sink_ready_stats() {
 }
 
 void i2s_sink_set_silent(bool silent) {
+    if (silent) s_state.silences = s_state.silences + 1u;
     s_state.silent = silent;
 }
 
 void i2s_sink_set_block_base() {
-    pio_set_gpio_base(rp2350::hostlink::kPioAudio, rp2350::hostlink::kI2sGpioBase);
+    pio_set_gpio_base(rp2350::hostlink::kPioAudio, rp2350::hostlink::kAudioPioGpioBase);
 }
 
 void i2s_sink_start(BufferPool& pool, uint32_t sample_rate_hz) {

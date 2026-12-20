@@ -13,15 +13,6 @@ namespace memory = soundsinth::memory;
 
 namespace {
 
-// Сэмпл держит голос - жертвой не годится. Отказ потолком карты занятых
-// считается в evict_capped: звать там, где сэмпл подошёл бы по остальным
-// признакам, иначе счёт поедет.
-bool held(ProgressiveLoader& pl, const SamplesInUse& in_use, uint16_t idx) {
-    if (!in_use.is_busy(idx)) return false;
-    if (in_use.over_cap(idx)) ++pl.evict_capped;
-    return true;
-}
-
 // С картой позиций: жертва - тот, кто понадобится позже всех. Сэмпл,
 // отыгравший до конца песни, получает расстояние через её начало (повтор),
 // не звучащий вовсе - наибольшее. Жертва обязана быть нужна позже
@@ -37,7 +28,11 @@ bool evict_farthest(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t or
         if (idx >= kProgressiveSamplesMax || idx == incoming) continue;
         const uint16_t d = use_map_distance(pl.use_map, idx, order_pos);
         if (d <= farthest) continue;
-        if (held(pl, in_use, idx)) continue;
+        // Держит голос - не жертва; отказ потолком карты занятых - в счёт.
+        if (in_use.is_busy(idx)) {
+            if (in_use.over_cap(idx)) ++pl.evict_capped;
+            continue;
+        }
         victim   = &e;
         farthest = d;
     }
@@ -60,10 +55,8 @@ bool load_evicting(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t ord
     for (uint16_t tries = 0; !ok && why_out != soundsinth::midi::bank::kBankReadError && tries < max_evict; ++tries) {
         const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         if (!progressive_evict_one(pl, mem, order_pos, in_use, idx)) break;
-        if (why_out != memory::kSampleCatalogFull && memory::psram_free_page_count(mem.psram) == free_before) {
-            continue;
-        }
-        ok = load(user, idx, &why_out);
+        const bool freed = why_out == memory::kSampleCatalogFull || memory::psram_free_page_count(mem.psram) != free_before;
+        if (freed) ok = load(user, idx, &why_out);
     }
     return ok;
 }
@@ -80,24 +73,24 @@ ProgressiveStep plan_rescan_step(ProgressiveLoader& pl, memory::TrackMemory& mem
     // Ни вытеснения, ни отказа - всё из плана на месте, проходить незачем.
     if (pl.plan_count == 0 || (pl.evicted == 0 && pl.plan_failed == 0)) return ProgressiveStep::Done;
     const bool by_map     = pl.use_map.words != nullptr;
-    const uint16_t window = static_cast<uint16_t>(((pl.lead_positions != 0 ? pl.lead_positions : 1u) >> pl.use_map.shift) + 1u);
+    const uint16_t window = use_map_window(pl.use_map, pl.lead_positions != 0 ? pl.lead_positions : 1u);
     for (uint16_t n = 0; n < kRescanPerStep; ++n) {
         if (pl.plan_rescan >= pl.plan_count) pl.plan_rescan = 0;
-        const uint16_t idx = pl.plan_indices[pl.plan_rescan++];
+        const uint16_t idx = pl.arrays.indices[pl.plan_rescan++];
         if (idx >= kProgressiveSamplesMax) continue;
         if (by_map) {
             if (use_map_distance(pl.use_map, idx, order_pos) >= window) continue;
         } else {
-            const uint16_t last = pl.plan_last_use[idx];
+            const uint16_t last = pl.arrays.last_use[idx];
             if (last == kSampleNeverUsed || last < order_pos) continue; // отыгравший навсегда
         }
         if (memory::sample_cache_find(mem.sample_cache, idx) != nullptr) continue;
 
         if (loaded_index_out != nullptr) *loaded_index_out = idx;
-        // Не влезло - одно вытеснение; следующий оборот прохода вернётся
-        // сюда сам.
+        // Не влезло - kRescanEvictions вытеснений; следующий оборот прохода
+        // вернётся сюда сам.
         const char* why = nullptr;
-        if (!load_evicting(pl, mem, order_pos, in_use, load, user, idx, 1, why)) {
+        if (!load_evicting(pl, mem, order_pos, in_use, load, user, idx, kRescanEvictions, why)) {
             if (reason_out != nullptr) *reason_out = why;
             ++pl.rescan_failed;
             return ProgressiveStep::Waiting;
@@ -117,17 +110,13 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     // просматривался бы заново на каждом шаге. После Waiting пропущен весь
     // хвост (lead_scan = plan_count), и до этой ноты ответ - снова Waiting
     // без просмотра.
-    uint16_t pick      = pl.plan_next;
-    uint16_t min_first = pl.lead_skip_min_first;
-    if (pl.lead_scan > pl.plan_next && horizon < pl.lead_skip_min_first) {
-        pick = pl.lead_scan < pl.plan_count ? pl.lead_scan : pl.plan_count;
-    } else {
-        min_first = kSampleNeverUsed;
-    }
+    const bool resume  = pl.lead_scan > pl.plan_next && horizon < pl.lead_skip_min_first;
+    uint16_t pick      = !resume ? pl.plan_next : pl.lead_scan < pl.plan_count ? pl.lead_scan : pl.plan_count;
+    uint16_t min_first = resume ? pl.lead_skip_min_first : kSampleNeverUsed;
     while (pick < pl.plan_count) {
-        const uint16_t idx_peek = pl.plan_indices[pick];
+        const uint16_t idx_peek = pl.arrays.indices[pick];
         if (idx_peek >= kProgressiveSamplesMax) break;
-        const uint16_t first = pl.plan_first_use[idx_peek];
+        const uint16_t first = pl.arrays.first_use[idx_peek];
         if (first == kSampleNeverUsed || first <= horizon) break;
         if (first < min_first) min_first = first;
         ++pick;
@@ -143,30 +132,17 @@ bool plan_pick_within_horizon(ProgressiveLoader& pl, uint16_t order_pos) {
     // пропущенный префикс остаётся на месте относительно plan_next: отметка
     // lead_scan переживает выдачу.
     if (pick != pl.plan_next) {
-        const uint16_t idx_pick = pl.plan_indices[pick];
+        const uint16_t idx_pick = pl.arrays.indices[pick];
         for (uint16_t i = pick; i > pl.plan_next; --i) {
-            pl.plan_indices[i] = pl.plan_indices[i - 1];
+            pl.arrays.indices[i] = pl.arrays.indices[i - 1];
         }
-        pl.plan_indices[pl.plan_next] = idx_pick;
+        pl.arrays.indices[pl.plan_next] = idx_pick;
     }
     // Просмотрено включая pick; после сдвига пропущенные лежат на
     // [plan_next + 1, pick], а plan_next вырастет на единицу ниже.
     pl.lead_scan           = static_cast<uint16_t>(pick + 1u);
     pl.lead_skip_min_first = min_first;
     return true;
-}
-
-// Загрузить сэмпл idx; не влезло - вытеснять до kEvictRetriesMax раз.
-ProgressiveStep load_with_eviction(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t order_pos, const SamplesInUse& in_use, ProgressiveLoadFn load,
-                                   void* user, uint16_t idx, const char** reason_out) {
-    const char* why = nullptr;
-    const bool ok   = load_evicting(pl, mem, order_pos, in_use, load, user, idx, kEvictRetriesMax, why);
-    if (reason_out != nullptr) *reason_out = ok ? nullptr : why;
-    if (!ok) {
-        ++pl.plan_failed;
-        return ProgressiveStep::Failed;
-    }
-    return ProgressiveStep::Loaded;
 }
 
 } // namespace
@@ -193,9 +169,12 @@ bool progressive_evict_one(ProgressiveLoader& pl, memory::TrackMemory& mem, uint
         const uint16_t idx          = memory::sample_cache_slot_index(e);
         static_assert(memory::kSampleCacheFreeSlot >= kProgressiveSamplesMax, "a free slot is cut off by the boundary");
         if (idx >= kProgressiveSamplesMax) continue;
-        const uint16_t last = pl.plan_last_use[idx];
+        const uint16_t last = pl.arrays.last_use[idx];
         if (last == kSampleNeverUsed || last >= order_pos) continue;
-        if (held(pl, in_use, idx)) continue;
+        if (in_use.is_busy(idx)) {
+            if (in_use.over_cap(idx)) ++pl.evict_capped;
+            continue;
+        }
         memory::sample_cache_evict(mem.sample_cache, mem.psram, &e);
         ++pl.evicted;
         return true;
@@ -219,10 +198,18 @@ ProgressiveStep progressive_load_next(ProgressiveLoader& pl, memory::TrackMemory
     const bool memory_is_ample = free_pages > (memory::psram_sample_page_count(mem.psram) / kAmpleFreeDivisor);
     if (pl.lead_positions != 0 && !memory_is_ample && !plan_pick_within_horizon(pl, order_pos)) return ProgressiveStep::Waiting;
 
-    const uint16_t idx = pl.plan_indices[pl.plan_next++];
+    const uint16_t idx = pl.arrays.indices[pl.plan_next++];
     if (loaded_index_out != nullptr) *loaded_index_out = idx;
     if (memory::sample_cache_find(mem.sample_cache, idx) != nullptr) return ProgressiveStep::Loaded;
-    return load_with_eviction(pl, mem, order_pos, in_use, load, user, idx, reason_out);
+    // Не влезло - вытеснять до kEvictRetriesMax раз.
+    const char* why = nullptr;
+    const bool ok   = load_evicting(pl, mem, order_pos, in_use, load, user, idx, kEvictRetriesMax, why);
+    if (reason_out != nullptr) *reason_out = ok ? nullptr : why;
+    if (!ok) {
+        ++pl.plan_failed;
+        return ProgressiveStep::Failed;
+    }
+    return ProgressiveStep::Loaded;
 }
 
 } // namespace player::load

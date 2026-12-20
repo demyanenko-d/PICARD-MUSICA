@@ -25,7 +25,7 @@ public:
     // Новый поток: раскладка ещё не выбрана.
     void reset() {
         decided_ = false;
-        on_      = false;
+        paged_   = false;
     }
     bool decided() const { return decided_; }
     // Первые kHeaderBytes байт уже в приёме: выбрать раскладку. mod - поток
@@ -36,16 +36,24 @@ public:
     // kSamples.
     uint32_t place(uint32_t at, uint32_t* room, uint32_t* sample = nullptr) const;
     // Длина сэмпла из заголовка, байт.
-    uint32_t sample_bytes(uint32_t sample) const { return static_cast<uint32_t>(words_[sample]) * 2u; }
+    uint32_t sample_bytes(uint32_t sample) const { return static_cast<uint32_t>(sample_words_[sample]) * 2u; }
     // Сколько от начала приёма лежит подряд как в файле: заголовок и
     // паттерны при раскладке, иначе всё принятое.
-    uint32_t image_len(uint32_t received) const { return on_ && head_ < received ? head_ : received; }
+    uint32_t image_len(uint32_t received) const { return paged_ && head_bytes_ < received ? head_bytes_ : received; }
+    // Сколько байт приёма занимают первые received байт файла, с добивкой
+    // страниц.
+    uint32_t laid_len(uint32_t received) const {
+        uint32_t room = 0;
+        return place(received, &room);
+    }
 
 private:
-    bool decided_             = false;
-    bool on_                  = false;
-    uint32_t head_            = 0;  // заголовок и паттерны, байт
-    uint16_t words_[kSamples] = {}; // длины сэмплов из заголовка, слов
+    // Одно слово длины у ProTracker - пустой сэмпл: страница ему не нужна.
+    static constexpr uint16_t kEmptySampleWords = 1;
+    bool decided_                               = false;
+    bool paged_                                 = false;
+    uint32_t head_bytes_                        = 0;  // заголовок и паттерны, байт
+    uint16_t sample_words_[kSamples]            = {}; // длины сэмплов из заголовка, слов
 };
 
 } // namespace machine::gs

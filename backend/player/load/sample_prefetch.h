@@ -103,6 +103,11 @@ void use_map_mark(UseMap& m, uint16_t sample, uint16_t order_pos);
 // После последней отметки счёт идёт с начала песни - так играет повтор.
 // kUseMapNever - не звучит вовсе или карты нет.
 uint16_t use_map_distance(const UseMap& m, uint16_t sample, uint16_t order_pos);
+// Окно упреждения в корзинах: корзина позиции и все, куда достают ещё
+// positions позиций.
+inline uint16_t use_map_window(const UseMap& m, uint16_t positions) {
+    return static_cast<uint16_t>((positions >> m.shift) + 1u);
+}
 
 // --- Тот же план, но проходом длительности ---
 //

@@ -19,11 +19,13 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 namespace machine::gs {
 
 // Подключить эмуляцию к шине. Звать после подъёма шины порта. serve -
 // обслуживание шины и карты посреди долгой работы основного потока.
-void bridge_init(void (*serve)(void*));
+void bridge_init(util::ServiceFn serve);
 
 // Сброс машины: карта - как по линии RESET, эффекты смолкают, модуль
 // выброшен. Звать из основного потока.

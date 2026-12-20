@@ -27,9 +27,6 @@
 
 namespace devices::sd {
 
-using storage::kSdOwnerCount;
-using storage::SdOwner;
-
 // Строка sd в лог: выбор, писатель, отказы записи, очередь тактов; по
 // zctrl и divmmc - команды с приростом, чтения, отказы носителя и записи,
 // последняя команда. divmmc2 - своей строкой, если к ней обращались.
@@ -49,17 +46,17 @@ void sd_spi_emu_init();
 void sd_spi_emu_ensure_up();
 
 // Выбор: select = true - CS опущен, карта слушает.
-void sd_spi_select(SdOwner who, bool select);
+void sd_spi_select(storage::SdOwner who, bool select);
 
 // Один такт обмена: хост отдал mosi, карта отвечает возвращаемым.
-uint8_t sd_spi_byte(SdOwner who, uint8_t mosi);
+uint8_t sd_spi_byte(storage::SdOwner who, uint8_t mosi);
 
 // Ответ последнего исполненного такта стороны - то, что должно лежать в
 // ячейке порта данных. Ячейку пишут два обработчика разного приоритета;
 // вытесненный между возвратом sd_spi_byte и записью ячейки затёр бы
 // свежий ответ вытеснившего своим. Запись повторяется, пока ячейка не
 // совпадёт с этим значением.
-uint8_t sd_spi_latch(SdOwner who);
+uint8_t sd_spi_latch(storage::SdOwner who);
 
 // Сверить свойства носителя с действительностью: флешка встаёт позже
 // подъёма эмулятора, карту вынимают на ходу, а эмулятор с отсутствующим
@@ -71,6 +68,6 @@ void sd_spi_task();
 
 // Сколько раз носитель не отдал заказанный сектор этой стороне. Растёт в
 // цикле Core1; хост видит это таймаутом и ничем больше.
-uint32_t sd_spi_media_failures(SdOwner who);
+uint32_t sd_spi_media_failures(storage::SdOwner who);
 
 } // namespace devices::sd

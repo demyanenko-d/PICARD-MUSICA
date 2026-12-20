@@ -36,8 +36,9 @@ struct PageFieldInfo {
     const char* name;
     Kind kind;
     PageKind page_kind;
-    uint8_t min; // у строки - признак секрета
+    uint8_t min;
     uint8_t max; // у строки - знаков
+    bool secret; // строка-пароль: значение не показывается
 };
 PageFieldInfo config_field_info(uint32_t i);
 // Значение поля; у строки - её длина.
@@ -50,9 +51,11 @@ const char* config_field_text(const Settings& s, uint32_t i);
 // Номер поля по имени ключа, kNoField - нет такого.
 uint8_t config_field_by_name(const char* name);
 // Имя значения n вида kind; у ПЗУ вместо SLOT1 и SLOT2 - имя файла области.
-const char* config_choice_name(Kind kind, uint32_t n);
+// divmmc_rom - ПЗУ DivMMC во флеше годно (rom_image: CRC 8 КБ, вызывающий
+// считает раз и держит).
+const char* config_choice_name(Kind kind, uint32_t n, bool divmmc_rom);
 // Значение можно выбрать: DISKSYS=DIVMMC - только с записанным или
 // выбранным к записи ПЗУ DivMMC.
-bool config_choice_allowed(Kind kind, uint8_t value);
+bool config_choice_allowed(Kind kind, uint8_t value, bool divmmc_rom);
 
 } // namespace player::config

@@ -16,6 +16,8 @@
 
 #include <cstdint>
 
+#include "core/codec/pattern_cell_codec.h"
+#include "core/config.h"
 #include "core/model/song.h"
 #include "core/memory/psram_store.h"
 
@@ -29,8 +31,9 @@ extern uint32_t g_max_dict_bytes;
 extern uint32_t g_max_rows_bytes;
 extern uint32_t g_max_dict_cells;
 extern uint32_t g_max_pattern_bytes;
-// Сравнений записей словаря за прогон: m + 1 при попадании, весь словарь
-// при промахе.
+// Пик буфера во время упаковки: строки, словарь с цепочками и головы хеша.
+extern uint32_t g_max_pack_bytes;
+// Сравнений записей словаря за прогон: шагов по цепочке хеша.
 extern uint32_t g_dict_compares;
 #endif
 
@@ -57,15 +60,27 @@ public:
 private:
     static bool cell_is_active(const model::PatternCell& c);
 
-    // Ищет cell в словаре [dict_cursor_, buffer_size_), не нашёл - вставляет
-    // (словарь растёт на 6 байт к началу буфера). Возвращает индекс в
-    // порядке появления; словарь не пересортировывается, поэтому индексы,
+    // Ищет cell в словаре по цепочке своего хеша, не нашёл - вставляет
+    // (словарь растёт на kPackEntryBytes к началу буфера). Возвращает индекс
+    // в порядке появления; словарь не пересортировывается, поэтому индексы,
     // выданные раньше, не меняются. kDictFull - переполнение буфера.
     static constexpr uint16_t kDictFull = 0xffffu;
     uint16_t dict_lookup_or_insert(const model::PatternCell& cell);
 
-    // Запись словаря с индексом вставки k: новые ближе к началу буфера.
-    uint8_t* dict_entry(uint32_t k);
+    // Хвост буфера на время упаковки: kHashHeads голов цепочек (индекс
+    // последней записи с этим хешем, kDictFull - нет), под ними словарь:
+    // запись - ячейка kEncodedCellBytes и индекс предыдущей записи цепочки.
+    // finish сжимает записи до kEncodedCellBytes.
+    static constexpr uint32_t kHashBits       = 7;
+    static constexpr uint32_t kHashHeads      = 1u << kHashBits;
+    static constexpr uint32_t kHeadsBytes     = kHashHeads * 2u;
+    static constexpr uint32_t kPackEntryBytes = kEncodedCellBytes + 2u;
+    static uint32_t hash_of(uint32_t key_lo, uint16_t key_hi) { return ((key_lo ^ key_hi) * 2654435761u) >> (32u - kHashBits); }
+    uint8_t* heads() { return buffer_ + buffer_size_ - kHeadsBytes; }
+
+    // Запись словаря с индексом вставки k на время упаковки: новые ближе к
+    // началу буфера.
+    uint8_t* dict_entry(uint32_t k) { return heads() - (k + 1u) * kPackEntryBytes; }
 
     // Маска и индексы строки с row_start; false - переполнение словаря.
     bool write_row_body(uint32_t row_start, uint64_t mask, const model::PatternCell* cells);

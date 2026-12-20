@@ -15,7 +15,8 @@ SECTIONS
         __bdi_code_start__ = .;
         *(.bdi_code*)
         *libsoundsinth_bdi.a:*(.text* .rodata*)
-        . = ALIGN(4);
+        /* За концом кода - BdiHost (alignof 8), его адрес считается от конца. */
+        . = ALIGN(8);
         __bdi_code_end__ = .;
     } AT> FLASH
     __bdi_code_source__ = LOADADDR(.bdi_code);

@@ -22,7 +22,7 @@ uint8_t nes_read(void* ctx, uint32_t addr) {
     const RomBlock* b = n.blocks.rom_find(kNesRam, n.spec.second, addr, n.last);
     const uint32_t a  = b != nullptr ? addr : addr + 0x8000u;
     if (b == nullptr) b = n.blocks.rom_find(kNesRam, n.spec.second, a, n.last);
-    return b != nullptr ? n.blocks.data[b->at + (a - b->start)] : uint8_t{0};
+    return b != nullptr ? n.blocks.data[b->file_offset + (a - b->start)] : uint8_t{0};
 }
 
 // Чип со стерео в 32 разрядах на частоте выхода (HuC6280, WonderSwan):
@@ -41,7 +41,8 @@ void wide_add(Unit& u, Chip& chip, int32_t* l, int32_t* r, uint32_t n) {
 } // namespace
 
 NesApuUnit::NesApuUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
-    chip.init(spec.clock, spec.ym, &nes_read, this);
+    const bool fds = spec.variant;
+    chip.init(spec.clock, fds, {&nes_read, this});
     set_span(*this, 4);
 }
 
@@ -85,8 +86,8 @@ PokeyBaseUnit<C>::PokeyBaseUnit(const Unit& u, const Blocks&) : Unit(u) {
     // Такты записей - как у VGMPlay. Он выполняет команды момента k перед
     // отсчётом k - 1, а первый отсчёт чипа выдаёт без хода времени. Поэтому
     // чип стоит отсчёт выхода и ещё такт, звуча текущим уровнем.
-    hold = spec.clock + kRate;
-    lead = true;
+    pre_write_rest  = spec.clock + kRate;
+    rest_is_initial = true;
     if constexpr (kHw) out.recip = spec.clock != 0 ? (uint64_t{1} << 34) / spec.clock : 0u;
 }
 
@@ -97,17 +98,17 @@ void PokeyBaseUnit<C>::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b,
     run_to(*this, at);
     // Как у VGMPlay, запись действует со следующей границы такта: начатый
     // такт доигрывает со старым уровнем.
-    if (left != 0) {
-        const uint32_t done = span_ticks * kRate - left;
+    if (span_rest != 0) {
+        const uint32_t done = span_ticks * kRate - span_rest;
         const uint32_t part = done % kRate;
-        held                = chip.level();
-        hold                = part != 0 ? kRate - part : 0u;
+        pre_write_level     = chip.level();
+        pre_write_rest      = part != 0 ? kRate - part : 0u;
         chip.advance(done / kRate + (part != 0 ? 1u : 0u));
     } else if (span_ticks != 0) {
         chip.advance(span_ticks);
     }
     span_ticks = 0;
-    left       = 0;
+    span_rest  = 0;
     chip.write(a & 0x7fu, b);
 }
 
@@ -115,25 +116,51 @@ template <class C>
 int64_t PokeyBaseUnit<C>::take(uint32_t need) {
     int64_t acc = 0;
     while (need != 0) {
-        if (hold != 0) {
-            const uint32_t part  = need < hold ? need : hold;
-            acc                 += static_cast<int64_t>(lead ? chip.level() : held) * part;
-            hold                -= part;
+        if (pre_write_rest != 0) {
+            const uint32_t part  = need < pre_write_rest ? need : pre_write_rest;
+            acc                 += static_cast<int64_t>(rest_is_initial ? chip.level() : pre_write_level) * part;
+            pre_write_rest      -= part;
             need                -= part;
-            lead                 = lead && hold != 0;
+            rest_is_initial      = rest_is_initial && pre_write_rest != 0;
             continue;
         }
-        if (left == 0) {
+        if (span_rest == 0) {
             chip.advance(span_ticks);
             span_ticks = chip.start();
-            left       = span_ticks * kRate;
+            span_rest  = span_ticks * kRate;
         }
-        const uint32_t part  = need < left ? need : left;
+        const uint32_t part  = need < span_rest ? need : span_rest;
         acc                 += static_cast<int64_t>(chip.level()) * part;
-        left                -= part;
+        span_rest           -= part;
         need                -= part;
     }
     return acc;
+}
+
+template <class C>
+SOUNDSINTH_ALWAYS_INLINE int32_t PokeyBaseUnit<C>::hw_sample() {
+    if constexpr (!kHw) {
+        return 0; // явный экземпляр Pokey: окна и фильтра нет
+    } else {
+        // Четверти отсчёта: границы - доли clock * k / 4, без накопления ошибки.
+        uint32_t from = 0;
+        for (uint32_t k = 1; k <= 4; ++k) {
+            const uint32_t to = static_cast<uint32_t>(static_cast<uint64_t>(spec.clock) * k / 4u);
+            const auto level  = static_cast<int32_t>(static_cast<uint64_t>(take(to - from)) * out.recip >> 32);
+            from              = to;
+            out.hist[out.pos] = out.hist[out.pos + PokeyHwOut::kTaps] = level;
+            out.pos                                                   = (out.pos + 1u) % PokeyHwOut::kTaps;
+        }
+        // Окно - последние kTaps четвертей подряд с out.pos; отводы симметричны.
+        const int32_t* x = out.hist + out.pos;
+        int32_t y        = 0;
+        for (uint32_t j = 0; j < PokeyHwOut::kTaps / 2; ++j) {
+            y += kPokeyFir[j] * (x[j] + x[PokeyHwOut::kTaps - 1u - j]);
+        }
+        y      >>= 15;
+        out.dc  += ((static_cast<int64_t>(y) << 16) - out.dc) * 6 >> 11; // 44100 * 6 / 2048 / 2pi: 20.6 Гц
+        return y - static_cast<int32_t>(out.dc >> 16);
+    }
 }
 
 template <class C>
@@ -142,29 +169,13 @@ void PokeyBaseUnit<C>::run(int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         int32_t v = 0;
         if constexpr (kHw) {
-            // Четверти отсчёта: границы - доли clock * k / 4, без накопления ошибки.
-            uint32_t from = 0;
-            for (uint32_t k = 1; k <= 4; ++k) {
-                const uint32_t to = static_cast<uint32_t>(static_cast<uint64_t>(spec.clock) * k / 4u);
-                const auto level  = static_cast<int32_t>(static_cast<uint64_t>(take(to - from)) * out.recip >> 32);
-                from              = to;
-                out.hist[out.pos] = out.hist[out.pos + PokeyHwOut::kTaps] = level;
-                out.pos                                                   = (out.pos + 1u) % PokeyHwOut::kTaps;
-            }
-            // Окно - последние kTaps четвертей подряд с out.pos; отводы симметричны.
-            const int32_t* x = out.hist + out.pos;
-            int32_t y        = 0;
-            for (uint32_t j = 0; j < PokeyHwOut::kTaps / 2; ++j) {
-                y += kPokeyFir[j] * (x[j] + x[PokeyHwOut::kTaps - 1u - j]);
-            }
-            y      >>= 15;
-            out.dc  += ((static_cast<int64_t>(y) << 16) - out.dc) * 6 >> 11; // 44100 * 6 / 2048 / 2pi: 20.6 Гц
-            v        = (y - static_cast<int32_t>(out.dc >> 16)) * gain;
+            v = hw_sample() * gain;
         } else {
             v = static_cast<int32_t>(take(spec.clock) * gain / spec.clock);
         }
-        if (!spec.ym || !spec.second) l[i] += v;
-        if (!spec.ym || spec.second) r[i] += v;
+        const bool sap_pair = spec.variant; // пара POKEY по сторонам (SAP)
+        if (!sap_pair || !spec.second) l[i] += v;
+        if (!sap_pair || spec.second) r[i] += v;
     }
 }
 

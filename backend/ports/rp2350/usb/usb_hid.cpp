@@ -37,66 +37,63 @@ HidStats g_hid;
 
 namespace {
 
-// Роль интерфейса HID запоминается при подключении: в отчёте её нет, а
-// спрашивать стек на каждом отчёте - лишние обращения в горячем месте.
 using Role = devices::hid::HidRole;
 
-// Состояние интерфейса HID - массивами по idx обратных вызовов: idx - номер в
-// общем массиве интерфейсов HID стека (CFG_TUH_HID на все устройства), а не
-// номер интерфейса в устройстве.
+// Состояние интерфейса HID по idx обратных вызовов: idx - номер в общем
+// массиве интерфейсов HID стека (CFG_TUH_HID на все устройства), а не номер
+// интерфейса в устройстве. Подключение начинает его с Itf{}, отключение
+// взятого интерфейса возвращает к Itf{}: следующее устройство на том же idx
+// чужого не получит.
 constexpr uint8_t kItfCount = CFG_TUH_HID;
 static_assert(kItfCount <= devices::hid::kMouseSources, "every HID interface has its own mouse buttons");
 
-Role s_role[kItfCount];
-uint8_t s_dev[kItfCount]; // адрес устройства: повтору заказа нужна пара
+struct Itf {
+    // Прошлый отчёт: у клавиатуры модификаторы и шесть кодов, у геймпада
+    // первые 8 байт. Печатается только отличный от него: иначе в журнал идёт
+    // и автоповтор, а он идёт, пока клавишу держат.
+    uint8_t last[8];
+    // Длина отчёта по дескриптору. Хост TinyUSB переводит загрузочную
+    // клавиатуру в загрузочный протокол, мышь - в протокол отчётов
+    // (SET_PROTOCOL при подключении). Принявшая клавиатура шлёт короткий отчёт
+    // без номера, а карта снята с дескриптора: отчёт короче этой длины
+    // читается загрузочной раскладкой.
+    uint16_t desc_report_bytes;
+    // Роль запоминается при подключении: в отчёте её нет, а спрашивать стек
+    // на каждом отчёте - лишние обращения в горячем месте.
+    Role role;
+    uint8_t dev;      // адрес устройства: повтору заказа нужна пара
+    uint8_t pad_slot; // слот геймпада, kPadNoSlot - третий; читается только у роли Gamepad
+    // Клавиатура несёт и мышь (составное устройство): считается и мышью в
+    // счёте роли Mouse.
+    bool kbd_mouse : 1;
+    bool first_report : 1;  // первый отчёт напечатан
+    bool boot_protocol : 1; // интерфейс в загрузочном протоколе
+    // Отчёты мыши не читаются: она без годного дескриптора и ещё не в
+    // загрузочном протоколе.
+    bool reports_held : 1;
+};
+Itf s_itf[kItfCount];
 
-void count_role(Role r, int delta) {
-    switch (r) {
-        case Role::Keyboard:
-            g_hid.keyboards = static_cast<uint8_t>(g_hid.keyboards + delta);
-            break;
-        case Role::Mouse:
-            g_hid.mice = static_cast<uint8_t>(g_hid.mice + delta);
-            break;
-        case Role::Gamepad:
-            g_hid.gamepads = static_cast<uint8_t>(g_hid.gamepads + delta);
-            break;
-        default:
-            break;
-    }
-}
-
-// Интерфейс клавиатуры несёт и мышь (составное устройство); считается и
-// мышью в g_hid.mice.
-bool s_kbd_mouse[kItfCount];
-
-// Сколько интерфейсов держат роль. Порт устройства один на роль, и снимать
-// его можно только с последним: вынули одну клавиатуру - геймпад или вторая
-// клавиатура обязаны работать дальше.
-uint8_t role_count(Role r) {
-    switch (r) {
-        case Role::Keyboard:
-            return g_hid.keyboards;
-        case Role::Mouse:
-            return g_hid.mice;
-        case Role::Gamepad:
-            return g_hid.gamepads;
-        default:
-            return 0;
-    }
-}
-
+// Бит kUsbRole* роли: биты идут в порядке HidRole с Keyboard.
 uint8_t role_bit(Role r) {
-    switch (r) {
-        case Role::Keyboard:
-            return platform::kUsbRoleKeyboard;
-        case Role::Mouse:
-            return platform::kUsbRoleMouse;
-        case Role::Gamepad:
-            return platform::kUsbRoleGamepad;
-        default:
-            return 0;
-    }
+    static_assert(platform::kUsbRoleKeyboard == 1u << (static_cast<uint8_t>(Role::Keyboard) - 1u), "role bits follow HidRole");
+    static_assert(platform::kUsbRoleMouse == 1u << (static_cast<uint8_t>(Role::Mouse) - 1u), "role bits follow HidRole");
+    static_assert(platform::kUsbRoleGamepad == 1u << (static_cast<uint8_t>(Role::Gamepad) - 1u), "role bits follow HidRole");
+    return r == Role::None ? 0u : static_cast<uint8_t>(1u << (static_cast<uint8_t>(r) - 1u));
+}
+
+const char* role_name(Role r) {
+    static const char* const kName[] = {"device", "keyboard", "mouse", "gamepad"};
+    static_assert(std::size(kName) == std::size(HidStats{}.by_role), "a name for every role");
+    return kName[static_cast<uint8_t>(r)];
+}
+
+// Мышь отпущена (интерфейс мыши или мышь клавиатуры): кнопка, зажатая при
+// выдёргивании, не висит до отчёта другой мыши; порт - с последней.
+void mouse_release(uint8_t idx) {
+    --role_count(Role::Mouse);
+    devices::hid::mouse_set_buttons(devices::hid::kMouseButtonsIdle, idx);
+    if (role_count(Role::Mouse) == 0) devices::hid::mouse_detach();
 }
 
 // --- Что видно в журнале ---
@@ -107,35 +104,8 @@ uint8_t role_bit(Role r) {
 
 // Карта полей интерфейса: что нашлось в его дескрипторе. Снимается один
 // раз при подключении, дальше по ней разбирается каждый отчёт. По карте
-// на интерфейс стека (CFG_TUH_HID), блок от maps_attach (PSRAM, в конфигураторе - арена).
+// на интерфейс стека (CFG_TUH_HID), блок от hid_maps_attach (PSRAM, в конфигураторе - арена).
 devices::hid::ReportMap* s_map = nullptr;
-
-// Напечатан ли первый отчёт этого интерфейса, и прошлый отчёт: у
-// клавиатуры модификаторы и шесть кодов, у геймпада первые 8 байт.
-// Печатать каждый - значит печатать и автоповтор, а он идёт пока клавишу
-// держат.
-//
-// При отпускании интерфейса чистится, иначе следующая клавиатура на том же
-// idx получила бы чужой прошлый отчёт и первое нажатие не напечаталось бы.
-bool s_first_report[kItfCount];
-// Слот геймпада у интерфейса, kPadNoSlot - третий геймпад. Ставится при
-// подключении геймпада и читается только у роли Gamepad.
-uint8_t s_pad_slot[kItfCount];
-uint8_t s_last_kbd[kItfCount][8];
-
-// Что прислал интерфейс: для утилиты проверки HID и для выбора карты на
-// каждом отчёте. Хост TinyUSB переводит загрузочную клавиатуру в
-// загрузочный протокол, мышь - в протокол отчётов (SET_PROTOCOL при
-// подключении). Принявшая клавиатура шлёт короткий отчёт без номера, а карта
-// снята с дескриптора: отчёт короче, чем требует дескриптор (need), читается
-// загрузочной раскладкой. hold - отчёты мыши не читаются: она без годного
-// дескриптора и ещё не в загрузочном протоколе.
-struct HidFix {
-    bool boot;
-    bool hold;
-    uint16_t need;
-};
-HidFix s_fix[kItfCount];
 
 // Для утилиты USB HID TEST - блок в начале арены, только при загрузке в setup;
 // рабочей прошивке он не нужен и памяти не стоит.
@@ -160,7 +130,7 @@ constexpr devices::hid::ReportMap kNoMap{};
 
 static_assert(sizeof(devices::hid::ReportMap) * kItfCount <= kMapsBytes, "the HID maps fit their block");
 
-void maps_attach(void* mem) {
+void hid_maps_attach(void* mem) {
     if (mem == nullptr) return;
     s_map = static_cast<devices::hid::ReportMap*>(mem);
     for (uint32_t i = 0; i < kItfCount; ++i) {
@@ -180,13 +150,6 @@ void hid_diag_attach(void* mem) {
 
 namespace {
 
-void itf_forget(uint8_t idx) {
-    s_first_report[idx] = false;
-    for (uint8_t& b : s_last_kbd[idx]) {
-        b = 0;
-    }
-}
-
 // Мышь: накопленное между строками и время прошлой.
 int32_t s_mouse_dx                = 0;
 int32_t s_mouse_dy                = 0;
@@ -197,19 +160,6 @@ uint32_t s_mouse_prev_us          = 0;
 uint32_t s_mouse_gap_max_us       = 0;
 uint32_t s_mouse_logged_us        = 0;
 constexpr uint32_t kMousePeriodUs = 500u * 1000u;
-
-const char* role_name(Role r) {
-    switch (r) {
-        case Role::Keyboard:
-            return "keyboard";
-        case Role::Mouse:
-            return "mouse";
-        case Role::Gamepad:
-            return "gamepad";
-        default:
-            return "device";
-    }
-}
 
 void log_raw(const char* what, uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
     // Буфер журнала 192 байта, поэтому не больше шестнадцати байт отчёта:
@@ -235,7 +185,7 @@ bool report_changed(uint8_t (&last)[8], const uint8_t* report, uint16_t len) {
 }
 
 void log_pad_change(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
-    if (s_pad_logged >= kPadLogMax || !report_changed(s_last_kbd[idx], report, len)) return;
+    if (s_pad_logged >= kPadLogMax || !report_changed(s_itf[idx].last, report, len)) return;
     ++s_pad_logged;
     char hex[3 * 16 + 1];
     hex_bytes(hex, sizeof(hex), report, len);
@@ -247,7 +197,7 @@ void log_pad_change(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16
 constexpr bool kLogKeys = false;
 
 void log_keyboard(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
-    if (len < 8 || !report_changed(s_last_kbd[idx], report, len)) return; // автоповтор: состояние то же
+    if (len < 8 || !report_changed(s_itf[idx].last, report, len)) return; // автоповтор: состояние то же
 
     uint8_t codes[6];
     uint8_t n = 0;
@@ -290,8 +240,7 @@ void log_mouse(const devices::hid::ReportMap& map, const uint8_t* report, uint16
     }
     s_mouse_prev_us = now;
 
-    if (now - s_mouse_logged_us < kMousePeriodUs) return;
-    s_mouse_logged_us = now;
+    if (!platform::period_elapsed(s_mouse_logged_us, now, kMousePeriodUs)) return;
     debug_logf("usb: mouse - reports %" PRIu32 " (foreign %" PRIu32 "), delta %+" PRId32 " %+" PRId32 ", buttons 0x%02X, ZX x=%u y=%u b=0x%02X\n",
                s_mouse_reports, s_mouse_foreign, s_mouse_dx, s_mouse_dy, s_mouse_buttons, devices::hid::mouse_page()[devices::hid::kMouseHiX],
                devices::hid::mouse_page()[devices::hid::kMouseHiY], devices::hid::mouse_page()[devices::hid::kMouseHiButtons]);
@@ -363,19 +312,20 @@ struct PadQuiet {
 PadQuiet s_pad_quiet;
 uint32_t s_report_us[kItfCount]; // последний отчёт интерфейса
 
+constexpr uint32_t kPadQuietUs = 1000000; // и период проверки, и порог молчания
+
 void pad_quiet_watch(uint32_t now) {
     static uint32_t s_last_us = 0;
-    if (now - s_last_us < 1000000u) return;
-    s_last_us = now;
+    if (!platform::period_elapsed(s_last_us, now, kPadQuietUs)) return;
     for (uint8_t idx = 0; idx < kItfCount; ++idx) {
         const uint32_t quiet = now - s_report_us[idx];
-        if (s_role[idx] != Role::Gamepad || quiet < 1000000u) continue;
+        if (s_itf[idx].role != Role::Gamepad || quiet < kPadQuietUs) continue;
         PadQuiet& p = s_pad_quiet;
-        p.dev       = s_dev[idx];
+        p.dev       = s_itf[idx].dev;
         p.idx       = idx;
-        p.busy      = !tuh_hid_receive_ready(s_dev[idx], idx);
+        p.busy      = !tuh_hid_receive_ready(s_itf[idx].dev, idx);
         p.quiet_ms  = quiet / 1000u;
-        if (!soundsinth_hcd_int_in_state(s_dev[idx], p.ep)) p.ep[0] = p.ep[1] = p.ep[2] = 0;
+        if (!soundsinth_hcd_int_in_state(s_itf[idx].dev, p.ep)) p.ep[0] = p.ep[1] = p.ep[2] = 0;
         __dmb();
         p.seq = p.seq + 1;
         return;
@@ -387,9 +337,9 @@ void hid_tick(uint32_t now) {
     devices::hid::usb_map_mouse_tick();
 #pragma GCC unroll 1
     for (uint8_t idx = 0; idx < kItfCount; ++idx) {
-        if (s_role[idx] == Role::None) continue;
-        if (!tuh_hid_receive_ready(s_dev[idx], idx)) continue;
-        if (tuh_hid_receive_report(s_dev[idx], idx)) ++g_rearms;
+        if (s_itf[idx].role == Role::None) continue;
+        if (!tuh_hid_receive_ready(s_itf[idx].dev, idx)) continue;
+        if (tuh_hid_receive_report(s_itf[idx].dev, idx)) ++g_rearms;
     }
 }
 
@@ -399,11 +349,8 @@ bool hid_stack_up() {
         debug_log("usb: no memory for the HID maps, the host is not started\n");
         return false;
     }
-    for (Role& r : s_role) {
-        r = Role::None;
-    }
-    for (uint8_t& d : s_dev) {
-        d = 0;
+    for (Itf& itf : s_itf) {
+        itf = Itf{};
     }
     g_hid = HidStats{};
     return true;
@@ -412,7 +359,7 @@ bool hid_stack_up() {
 uint8_t hid_roles(uint8_t addr) {
     uint8_t roles = 0;
     for (uint8_t i = 0; i < kItfCount; ++i) {
-        if (s_dev[i] == addr) roles |= role_bit(s_role[i]);
+        if (s_itf[i].dev == addr) roles |= role_bit(s_itf[i].role);
     }
     return roles;
 }
@@ -425,18 +372,21 @@ void hid_log_health() {
     const HidStats& s          = g_hid;
     const uint32_t delta       = s.reports >= s_reported ? s.reports - s_reported : s.reports;
     s_reported                 = s.reports;
-    debug_logf("usb: keyboards %u, mice %u, gamepads %u | reports %" PRIu32 " (+%" PRIu32 "), from gamepads %" PRIu32 "\n", s.keyboards, s.mice, s.gamepads,
-               s.reports, delta, s.pad_reports);
-    // Отказы HID: передачи отчётов не SUCCESS (result: 1 failed, 2 stalled,
-    // 3 timeout) и пустые, отказы запроса дескриптора отчётов, снятые STALL
-    // точки отчётов, слишком длинный дескриптор.
-    if (const soundsinth_hid_diag_t& h = soundsinth_hid_diag;
-        h.xfer_failed != 0 || h.xfer_empty != 0 || h.cfg_failed != 0 || h.halt_cleared != 0 || h.desc_too_large != 0) {
-        debug_logf(
-            "usb: HID transfers failed %" PRIu32 " (last device %u, result %u), empty %" PRIu32 ", halts cleared %" PRIu32
-            " | config requests failed %u (last device %u, interface %u, request %02X, result %u), mounted without descriptor %u, descriptor too large %u B\n",
-            h.xfer_failed, h.xfer_daddr, h.xfer_result, h.xfer_empty, h.halt_cleared, h.cfg_failed, h.cfg_daddr, h.cfg_itf, h.cfg_request, h.cfg_result,
-            h.cfg_given_up, h.desc_too_large);
+    debug_logf("usb: keyboards %u, mice %u, gamepads %u | reports %" PRIu32 " (+%" PRIu32 "), from gamepads %" PRIu32 "\n", role_count(Role::Keyboard),
+               role_count(Role::Mouse), role_count(Role::Gamepad), s.reports, delta, s.pad_reports);
+    // Отказы HID, две строки - вместе не входят в буфер debug_logf. Передачи
+    // отчётов не SUCCESS (result: 1 failed, 2 stalled, 3 timeout) и пустые,
+    // снятые STALL точки отчётов; отказы запроса дескриптора отчётов, слишком
+    // длинный дескриптор.
+    const soundsinth_hid_diag_t& h = soundsinth_hid_diag;
+    if (h.xfer_failed != 0 || h.xfer_empty != 0 || h.halt_cleared != 0) {
+        debug_logf("usb: HID transfers failed %" PRIu32 " (last device %u, result %u), empty %" PRIu32 ", halts cleared %" PRIu32 "\n", h.xfer_failed,
+                   h.xfer_daddr, h.xfer_result, h.xfer_empty, h.halt_cleared);
+    }
+    if (h.cfg_failed != 0 || h.cfg_given_up != 0 || h.desc_too_large != 0) {
+        debug_logf("usb: HID config requests failed %u (last device %u, interface %u, request %02X, result %u), mounted without descriptor %u, "
+                   "descriptor too large %u B\n",
+                   h.cfg_failed, h.cfg_daddr, h.cfg_itf, h.cfg_request, h.cfg_result, h.cfg_given_up, h.desc_too_large);
     }
     {
         static uint32_t s_quiet_seen = 0;
@@ -463,14 +413,112 @@ uint8_t s_pad_start[devices::hid::kPadStartReportMax];
 // отсутствие ничего не ломает, а повтор из-за неподключенной мыши стоил бы
 // перечисления на каждой загрузке.
 bool hid_expected_missing() {
-    return keyboard_expected() && g_hid.keyboards == 0;
+    return keyboard_expected() && role_count(Role::Keyboard) == 0;
 }
 
 // Хоть одно устройство HID вернулось (геймпад Xbox считается здесь же) -
 // концентратор отработал. Перезапуск рвёт вернувшиеся, и устройства за
 // концентратором после него по замеру не опознаются ещё десятки секунд.
 bool hid_in_use() {
-    return g_hid.keyboards + g_hid.mice + g_hid.gamepads != 0u;
+    return role_count(Role::Keyboard) + role_count(Role::Mouse) + role_count(Role::Gamepad) != 0u;
+}
+
+// --- Подключение интерфейса по шагам ---
+
+// Роль берётся или нет по настройкам. Взята - счёт роли, порт устройства и
+// itf.role; не взята - false, интерфейс молчит до отключения.
+bool role_take(Itf& itf, uint8_t idx, Role role) {
+    const uint8_t dev_addr = itf.dev;
+    if (role == Role::Keyboard) {
+        // Интерфейс берётся всегда, а на шину клавиатура выходит только по
+        // настройке: Win+F12 обязан работать и при выключенной, иначе
+        // вернуть её будет нечем. Сигнальные клавиши идут мимо матрицы.
+        ++role_count(role);
+        if (keyboard_expected() || platform::config_rom_active()) {
+            devices::hid::keyboard_attach();
+        } else {
+            debug_logf("usb: keyboard off the bus by settings, interface %u of device %u taken for the hotkeys only\n", idx, dev_addr);
+        }
+    } else if (role == Role::Mouse) {
+        // В конфигураторе мышь берётся всегда: её видит USB HID TEST.
+        if (!devices::hid::mouse_allowed()) {
+            debug_logf("usb: mouse disabled by settings, interface %u of device %u not taken\n", idx, dev_addr);
+            return false;
+        }
+        ++role_count(role);
+        devices::hid::mouse_attach();
+        devices::hid::usb_map_mouse_attached();
+    } else {
+        if (!devices::hid::joystick_allowed()) {
+            debug_logf("usb: gamepad disabled by settings, interface %u of device %u not taken\n", idx, dev_addr);
+            return false;
+        }
+        itf.pad_slot = pad_take(dev_addr);
+    }
+    itf.role = role;
+    return true;
+}
+
+enum class MapSource : uint8_t { Table, Parsed, NotParsed };
+
+// Карта полей в s_map[idx]. Дескриптор разбирается здесь и только здесь:
+// таблица предметов разборщика велика, а нужна из неё выжимка в полсотни
+// байт. Геймпад с битым или слишком большим для разборщика дескриптором
+// читается раскладкой из таблицы по VID:PID.
+MapSource map_build(Itf& itf, uint8_t idx, uint8_t proto, uint16_t vid, uint16_t pid, const uint8_t* desc, uint16_t desc_len) {
+    devices::hid::ReportMap& map         = s_map[idx];
+    const devices::hid::ReportMap* fixed = itf.role == Role::Gamepad ? devices::hid::fixed_map(vid, pid, desc_len) : nullptr;
+    MapSource src                        = MapSource::Table;
+    if (fixed != nullptr) {
+        map = *fixed;
+    } else {
+        src = devices::hid::report_map_build(desc, desc_len, map) ? MapSource::Parsed : MapSource::NotParsed;
+    }
+    if (itf.role == Role::Mouse && !map.field(devices::hid::Axis::X).present()) {
+        // Дескриптор не разобрался или осей в нём нет: раскладка
+        // загрузочной мыши задана спецификацией, ею и пользуемся. Мышь при
+        // перечислении ушла в протокол отчётов - её надо вернуть в
+        // загрузочный, иначе раскладка не та.
+        map = devices::hid::kBootMouseMap;
+        if (!itf.boot_protocol) {
+            // До ответа отчёты не читаются: в протоколе отчётов раскладка не та.
+            itf.reports_held     = true;
+            const bool requested = proto == HID_ITF_PROTOCOL_MOUSE && tuh_hid_set_protocol(itf.dev, idx, HID_PROTOCOL_BOOT);
+            debug_logf("usb: mouse %u/%u without a usable descriptor: %s\n", itf.dev, idx,
+                       requested ? "boot protocol requested" : "no boot protocol, reports ignored");
+        }
+    }
+    itf.desc_report_bytes = devices::hid::report_map_bytes(map);
+    return src;
+}
+
+void log_mount(const Itf& itf, uint8_t idx, MapSource src, const uint8_t* desc, uint16_t desc_len) {
+    const devices::hid::ReportMap& map = s_map[idx];
+    debug_logf("usb: %s on device %u, interface %u, t=%" PRIu32 " ms\n", role_name(itf.role), itf.dev, idx, platform::mono_ms());
+    // Код отказа разборщика рядом со словом: переполнение его таблиц
+    // (коллекций, номеров отчёта, назначений) лечится не так, как незнакомая
+    // страница.
+    debug_logf("usb: descriptor %u B %s (code %u) | axes %u, hat %u, buttons %u, report ids %u | protocol %s, report %u B\n", desc_len,
+               src == MapSource::Table    ? "replaced by the table layout"
+               : src == MapSource::Parsed ? "parsed"
+                                          : "NOT PARSED",
+               src == MapSource::Table ? 0u : devices::hid::report_map_last_error(), map.has_axes() ? 1u : 0u, map.hat.present() ? 1u : 0u, map.button_count,
+               map.uses_report_ids ? 1u : 0u, itf.boot_protocol ? "boot" : "report", itf.desc_report_bytes);
+    dump_descriptor(desc, desc_len);
+    dump_report_map(map);
+}
+
+// Первый заказ отчёта: дальше каждый следующий заказывается из обработчика
+// принятого, иначе поток прекратится после первого. Пульту, который молчит
+// до отчёта настройки (DualShock 3), - этот отчёт.
+void itf_start(uint8_t dev_addr, uint8_t idx, uint16_t vid, uint16_t pid) {
+    if (!tuh_hid_receive_report(dev_addr, idx)) {
+        debug_logf("usb: report from device %u not armed\n", dev_addr);
+    }
+    const devices::hid::PadStartReport start = devices::hid::pad_start_report(devices::hid::pad_kind(vid, pid));
+    if (start.len != 0 && !tuh_hid_get_report(dev_addr, idx, start.id, HID_REPORT_TYPE_FEATURE, s_pad_start, start.len)) {
+        debug_logf("usb: pad on device %u: start request not sent\n", dev_addr);
+    }
 }
 
 } // namespace
@@ -492,13 +540,15 @@ extern "C" {
 void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* desc, uint16_t desc_len) {
     if (idx >= kItfCount) return;
     const uint8_t proto = tuh_hid_interface_protocol(dev_addr, idx);
-    HidFix& fix         = s_fix[idx];
-    fix                 = HidFix{};
-    fix.boot            = tuh_hid_get_protocol(dev_addr, idx) == HID_PROTOCOL_BOOT;
-    uint16_t top_page   = 0;
-    uint16_t top_usage  = 0;
-    const bool top      = devices::hid::report_top_usage(desc, desc_len, top_page, top_usage);
-    s_dev[idx]          = dev_addr;
+    // С чистого: первый отчёт печатается заново после каждого подключения -
+    // воткнули то же устройство, должно быть видно, что оно ожило.
+    Itf& itf           = s_itf[idx];
+    itf                = Itf{};
+    itf.dev            = dev_addr;
+    itf.boot_protocol  = tuh_hid_get_protocol(dev_addr, idx) == HID_PROTOCOL_BOOT;
+    uint16_t top_page  = 0;
+    uint16_t top_usage = 0;
+    const bool top     = devices::hid::report_top_usage(desc, desc_len, top_page, top_usage);
     if (s_diag != nullptr) {
         HidDiag& d     = s_diag[idx];
         d              = HidDiag{};
@@ -511,104 +561,33 @@ void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* desc, uint16
     }
 
     // None - чужая страница, не берётся.
-    Role role = devices::hid::hid_role_of(proto, top, top_page, top_usage);
+    const Role role = devices::hid::hid_role_of(proto, top, top_page, top_usage);
     if (role == Role::None) {
         debug_logf("usb: interface %u of device %u not taken: top usage %04x:%04x\n", idx, dev_addr, top_page, top_usage);
         dump_descriptor(desc, desc_len);
         return;
     }
-    if (role == Role::Keyboard) {
-        // Интерфейс берётся всегда, а на шину клавиатура выходит только по
-        // настройке: Win+F12 обязан работать и при выключенной, иначе
-        // вернуть её будет нечем. Сигнальные клавиши идут мимо матрицы.
-        if (keyboard_expected() || platform::config_rom_active()) {
-            devices::hid::keyboard_attach();
-        } else {
-            debug_logf("usb: keyboard off the bus by settings, interface %u of device %u taken for the hotkeys only\n", idx, dev_addr);
-        }
-    } else if (role == Role::Mouse) {
-        // В конфигураторе мышь берётся всегда: её видит USB HID TEST.
-        if (!devices::hid::mouse_allowed()) {
-            debug_logf("usb: mouse disabled by settings, interface %u of device %u not taken\n", idx, dev_addr);
-            return;
-        }
-        devices::hid::mouse_attach();
-        devices::hid::usb_map_mouse_attached();
-    } else {
-        if (!devices::hid::joystick_allowed()) {
-            debug_logf("usb: gamepad disabled by settings, interface %u of device %u not taken\n", idx, dev_addr);
-            return;
-        }
-        s_pad_slot[idx] = pad_take(dev_addr);
-    }
-    s_role[idx]      = role;
+    if (!role_take(itf, idx, role)) return;
     s_report_us[idx] = platform::mono_us();
-    count_role(role, +1);
-    // Первый отчёт печатается заново после каждого подключения: воткнули
-    // то же устройство - должно быть видно, что оно ожило.
-    itf_forget(idx);
-    // Дескриптор разбирается здесь и только здесь: таблица предметов
-    // разборщика велика, а нужна из неё выжимка в полсотни байт.
-    // Геймпад с битым или слишком большим для разборщика дескриптором
-    // читается раскладкой из таблицы по VID:PID.
-    devices::hid::ReportMap& map = s_map[idx];
-    uint16_t vid                 = 0;
-    uint16_t pid                 = 0;
+    uint16_t vid     = 0;
+    uint16_t pid     = 0;
     tuh_vid_pid_get(dev_addr, &vid, &pid);
-    const devices::hid::ReportMap* fixed = role == Role::Gamepad ? devices::hid::fixed_map(vid, pid, desc_len) : nullptr;
-    if (fixed != nullptr) map = *fixed;
-    const bool parsed = fixed != nullptr || devices::hid::report_map_build(desc, desc_len, map);
-    if (role == Role::Mouse && !map.field(devices::hid::Axis::X).present()) {
-        // Дескриптор не разобрался или осей в нём нет: раскладка
-        // загрузочной мыши задана спецификацией, ею и пользуемся. Мышь при
-        // перечислении ушла в протокол отчётов - её надо вернуть в
-        // загрузочный, иначе раскладка не та.
-        map = devices::hid::kBootMouseMap;
-        if (!fix.boot) {
-            // До ответа отчёты не читаются: в протоколе отчётов раскладка не та.
-            fix.hold             = true;
-            const bool requested = proto == HID_ITF_PROTOCOL_MOUSE && tuh_hid_set_protocol(dev_addr, idx, HID_PROTOCOL_BOOT);
-            debug_logf("usb: mouse %u/%u without a usable descriptor: %s\n", dev_addr, idx,
-                       requested ? "boot protocol requested" : "no boot protocol, reports ignored");
-        }
-    }
-    fix.need = devices::hid::report_map_bytes(map);
+    const MapSource src = map_build(itf, idx, proto, vid, pid, desc, desc_len);
     // Клавиатура с мышью в одном интерфейсе (составное устройство в
     // протоколе отчётов): мышь читается из того же потока отчётов, своим
     // номером отчёта. В загрузочном протоколе отчётов мыши у такого
     // интерфейса нет.
-    s_kbd_mouse[idx] = role == Role::Keyboard && !fix.boot && map.field(devices::hid::Axis::X).present() && devices::hid::mouse_allowed();
-    if (s_kbd_mouse[idx]) {
+    const devices::hid::ReportMap& map = s_map[idx];
+    itf.kbd_mouse = role == Role::Keyboard && !itf.boot_protocol && map.field(devices::hid::Axis::X).present() && devices::hid::mouse_allowed();
+    if (itf.kbd_mouse) {
+        ++role_count(Role::Mouse);
         devices::hid::mouse_attach();
         devices::hid::usb_map_mouse_attached();
-        count_role(Role::Mouse, +1);
         debug_logf("usb: keyboard %u/%u also carries a mouse\n", dev_addr, idx);
     }
-    if (role == Role::Gamepad) pad_diag_open(s_pad_slot[idx], dev_addr, map);
-
-    debug_logf("usb: %s on device %u, interface %u, t=%" PRIu32 " ms\n", role_name(role), dev_addr, idx, platform::mono_ms());
-    // Код отказа разборщика рядом со словом: переполнение его таблиц
-    // (коллекций, номеров отчёта, назначений) лечится не так, как незнакомая
-    // страница.
-    debug_logf("usb: descriptor %u B %s (code %u) | axes %u, hat %u, buttons %u, report ids %u | protocol %s, report %u B\n", desc_len,
-               fixed != nullptr ? "replaced by the table layout"
-               : parsed         ? "parsed"
-                                : "NOT PARSED",
-               fixed != nullptr ? 0u : devices::hid::report_map_last_error(), map.has_axes() ? 1u : 0u, map.hat.present() ? 1u : 0u, map.button_count,
-               map.uses_report_ids ? 1u : 0u, fix.boot ? "boot" : "report", fix.need);
-    dump_descriptor(desc, desc_len);
-    dump_report_map(map);
-
-    // Первый заказ отчёта: дальше каждый следующий заказывается из
-    // обработчика принятого, иначе поток прекратится после первого.
-    if (!tuh_hid_receive_report(dev_addr, idx)) {
-        debug_logf("usb: report from device %u not armed\n", dev_addr);
-    }
-    // Пульт, который молчит до отчёта настройки (DualShock 3).
-    const devices::hid::PadStartReport start = devices::hid::pad_start_report(devices::hid::pad_kind(vid, pid));
-    if (start.len != 0 && !tuh_hid_get_report(dev_addr, idx, start.id, HID_REPORT_TYPE_FEATURE, s_pad_start, start.len)) {
-        debug_logf("usb: pad on device %u: start request not sent\n", dev_addr);
-    }
+    if (role == Role::Gamepad) pad_diag_open(itf.pad_slot, dev_addr, map);
+    log_mount(itf, idx, src, desc, desc_len);
+    itf_start(dev_addr, idx, vid, pid);
 }
 
 void tuh_hid_get_report_complete_cb(uint8_t dev_addr, [[maybe_unused]] uint8_t idx, uint8_t report_id, [[maybe_unused]] uint8_t report_type, uint16_t len) {
@@ -619,61 +598,50 @@ void tuh_hid_get_report_complete_cb(uint8_t dev_addr, [[maybe_unused]] uint8_t i
 void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx) {
     if (idx >= kItfCount) return;
     if (s_diag != nullptr) s_diag[idx].live = false;
-    Role& r = s_role[idx];
-    if (r == Role::None) return;
-    count_role(r, -1);
+    Itf& itf = s_itf[idx];
     // Отпустить всё: зажатое при отключении осталось бы висеть на шине.
     // Оставшиеся устройства той же роли пришлют своё состояние следующим
     // отчётом. Порт снимается только с последним держателем роли.
-    const bool last = role_count(r) == 0;
-    switch (r) {
+    switch (itf.role) {
         case Role::Keyboard:
+            --role_count(Role::Keyboard);
             devices::hid::usb_map_keyboard_release_all();
-            if (last) devices::hid::keyboard_detach();
-            if (s_kbd_mouse[idx]) {
-                s_kbd_mouse[idx] = false;
-                count_role(Role::Mouse, -1);
-                devices::hid::mouse_set_buttons(devices::hid::kMouseButtonsIdle, idx);
-                if (role_count(Role::Mouse) == 0) devices::hid::mouse_detach();
-            }
+            if (role_count(Role::Keyboard) == 0) devices::hid::keyboard_detach();
+            if (itf.kbd_mouse) mouse_release(idx);
             break;
         case Role::Mouse:
-            // Кнопка, зажатая при выдёргивании, не висит до отчёта другой мыши.
-            devices::hid::mouse_set_buttons(devices::hid::kMouseButtonsIdle, idx);
-            if (last) devices::hid::mouse_detach();
+            mouse_release(idx);
             break;
         case Role::Gamepad:
-            pad_drop(s_pad_slot[idx]);
-            s_pad_slot[idx] = devices::hid::kPadNoSlot;
-            if (last) devices::hid::joystick_detach();
+            pad_drop(itf.pad_slot);
             break;
         default:
-            break;
+            return;
     }
-    r          = Role::None;
-    s_dev[idx] = 0;
-    itf_forget(idx);
+    itf = Itf{};
     debug_logf("usb: interface %u of device %u detached\n", idx, dev_addr);
 }
 
 // Ответ на SET_PROTOCOL, посланный платой (мышь без годного дескриптора):
 // загрузочный принят - отчёты читаются загрузочной раскладкой.
 void tuh_hid_set_protocol_complete_cb(uint8_t dev_addr, uint8_t idx, uint8_t protocol) {
-    if (idx >= kItfCount || s_role[idx] != Role::Mouse) return;
-    s_fix[idx].boot = protocol == HID_PROTOCOL_BOOT;
-    s_fix[idx].hold = !s_fix[idx].boot;
-    debug_logf("usb: mouse %u/%u protocol %s%s\n", dev_addr, idx, s_fix[idx].boot ? "boot" : "report", s_fix[idx].hold ? ", reports ignored" : "");
+    if (idx >= kItfCount || s_itf[idx].role != Role::Mouse) return;
+    Itf& itf          = s_itf[idx];
+    itf.boot_protocol = protocol == HID_PROTOCOL_BOOT;
+    itf.reports_held  = !itf.boot_protocol;
+    debug_logf("usb: mouse %u/%u protocol %s%s\n", dev_addr, idx, itf.boot_protocol ? "boot" : "report", itf.reports_held ? ", reports ignored" : "");
 }
 
 void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* report, uint16_t len) {
     if (idx >= kItfCount) return;
-    const Role role = s_role[idx];
+    Itf& itf        = s_itf[idx];
+    const Role role = itf.role;
 
     // Первый отчёт печатается целиком: по нему видно, что отчёты доходят от
     // устройства, и сразу показывает раскладку - у джойстиков она
     // своя у каждого.
-    if (role != Role::None && !s_first_report[idx]) {
-        s_first_report[idx] = true;
+    if (role != Role::None && !itf.first_report) {
+        itf.first_report = true;
         log_raw(role_name(role), dev_addr, idx, report, len);
     }
 
@@ -688,28 +656,27 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx, const uint8_t* re
     // загрузочной раскладке; принявшая протокол, но шлющая полный отчёт,
     // читается по дескриптору. Мышь - одной картой с подключения: по
     // дескриптору в протоколе отчётов, загрузочной - без дескриптора.
-    const bool boot_report             = s_fix[idx].boot && len < s_fix[idx].need;
+    const bool boot_report             = itf.boot_protocol && len < itf.desc_report_bytes;
     const devices::hid::ReportMap& map = s_map[idx];
     switch (role) {
         case Role::Keyboard:
             devices::hid::usb_map_keyboard(boot_report ? kNoMap : map, report, len);
-            if (s_kbd_mouse[idx]) devices::hid::usb_map_mouse(map, report, len, idx);
+            if (itf.kbd_mouse) devices::hid::usb_map_mouse(map, report, len, idx);
             if (kLogKeys) log_keyboard(dev_addr, idx, report, len);
             break;
         case Role::Mouse:
-            if (s_fix[idx].hold) break;
+            if (itf.reports_held) break;
             devices::hid::usb_map_mouse(map, report, len, idx);
             log_mouse(map, report, len);
             break;
         case Role::Gamepad:
-            ++g_hid.pad_reports;
             s_report_us[idx] = platform::mono_us();
             log_pad_change(dev_addr, idx, report, len);
             if (devices::hid::pad_gamepad_settle(s_map[idx], report, len)) {
                 debug_logf("usb: gamepad %u/%u axis repeats settled at rest\n", dev_addr, idx);
                 dump_report_map(map);
             }
-            pad_report(s_pad_slot[idx], map, report, len);
+            pad_report(itf.pad_slot, map, report, len);
             break;
         default:
             break;
@@ -731,15 +698,15 @@ uint32_t platform::usb_host_hid(UsbHidItf* out, uint32_t max) {
         const auto& k = u::s_diag[i];
         if (!k.live) continue;
         UsbHidItf d{};
-        d.addr = u::s_dev[i];
+        d.addr = u::s_itf[i].dev;
         d.idx  = i;
         tuh_vid_pid_get(d.addr, &d.vid, &d.pid);
-        d.role         = u::role_bit(u::s_role[i]);
+        d.role         = u::role_bit(u::s_itf[i].role);
         d.itf_protocol = k.itf_protocol;
-        d.boot         = u::s_fix[i].boot;
+        d.boot         = u::s_itf[i].boot_protocol;
         d.top_page     = k.top_page;
         d.top_usage    = k.top_usage;
-        d.need         = u::s_fix[i].need;
+        d.need         = u::s_itf[i].desc_report_bytes;
         d.desc_len     = k.desc_len;
         d.desc         = k.desc;
         d.last_len     = k.last_len;

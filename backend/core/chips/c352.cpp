@@ -48,11 +48,10 @@ inline void ramp(uint16_t& cur, uint32_t to) {
 
 } // namespace
 
-void C352::init(bool mute_rear, ReadFn read, void* ctx) {
+void C352::init(bool mute_rear, RomRead rom) {
     *this      = C352{};
     mute_rear_ = mute_rear;
-    read_      = read;
-    ctx_       = ctx;
+    rom_       = rom;
 }
 
 void C352::write(uint32_t reg, uint16_t data) {
@@ -88,7 +87,7 @@ void C352::fetch(Voice& v) {
         v.sample = static_cast<int16_t>(random_);
         return;
     }
-    const int8_t s     = static_cast<int8_t>(read_(ctx_, v.pos));
+    const int8_t s     = static_cast<int8_t>(rom_(v.pos));
     v.sample           = (v.flags & kMuLawBit) != 0 ? kMuLaw.v[static_cast<uint8_t>(s)] : static_cast<int16_t>(s * 256);
     const uint16_t pos = static_cast<uint16_t>(v.pos);
     if ((v.flags & kLoopBit) != 0 && (v.flags & kReverseBit) != 0) {

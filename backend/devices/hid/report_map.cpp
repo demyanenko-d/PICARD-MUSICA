@@ -8,6 +8,13 @@ extern "C" {
 namespace devices::hid {
 namespace {
 
+// Данные короткого предмета: 0, 1, 2 или 4 байта по младшим разрядам
+// заголовка; остальные шесть - тег.
+constexpr uint8_t item_data_bytes(uint8_t head) {
+    return static_cast<uint8_t>((head & 3u) == 3u ? 4u : (head & 3u));
+}
+constexpr uint8_t kTagMask = 0xfcu;
+
 // Страницы назначений, которые нас касаются.
 constexpr uint16_t kPageDesktop  = 0x01;
 constexpr uint16_t kPageKeyboard = 0x07;
@@ -15,6 +22,8 @@ constexpr uint16_t kPageButton   = 0x09;
 
 // Назначения Generic Desktop.
 constexpr uint16_t kUsageMouse    = 0x02;
+constexpr uint16_t kUsageJoystick = 0x04;
+constexpr uint16_t kUsageGamepad  = 0x05;
 constexpr uint16_t kUsageKeyboard = 0x06;
 constexpr uint16_t kUsageX        = 0x30;
 constexpr uint16_t kUsageWheel    = 0x38; // колесо мыши - последняя ось
@@ -119,13 +128,13 @@ TopCollections top_collections(const uint8_t* desc, uint16_t len) {
     for (uint16_t i = 0; desc != nullptr && i < len;) {
         const uint8_t head = desc[i];
         if (head == kLongItem) break;
-        const uint8_t size = static_cast<uint8_t>((head & 3u) == 3u ? 4u : (head & 3u));
+        const uint8_t size = item_data_bytes(head);
         if (i + 1u + size > len) break;
         uint32_t v = 0;
         for (uint8_t k = 0; k < size; ++k) {
             v |= static_cast<uint32_t>(desc[i + 1u + k]) << (8u * k);
         }
-        const uint8_t tag = static_cast<uint8_t>(head & 0xfcu);
+        const uint8_t tag = static_cast<uint8_t>(head & kTagMask);
         if (tag == kTagUsagePage) page = static_cast<uint16_t>(v);
         if (tag == kTagUsage) {
             // Назначение в четыре байта несёт страницу в старшей половине.
@@ -151,6 +160,62 @@ TopCollections top_collections(const uint8_t* desc, uint16_t len) {
 // Один предмет дескриптора в карту. Зовётся из отбора разборщика, по
 // предмету за раз. Берутся оси, шляпка, кнопки и клавиши, всё прочее
 // выбрасывается; номер отчёта отмечается только у взятых.
+// Кнопка: только разряд с назначением кнопки. Поле-массив несёт номер
+// кнопки значением, а поле без назначения (добивка с флагом Data) в покое
+// стоит единицей - FIRE был бы зажат всегда.
+void add_button(ReportMap& out, const HID_ReportItem_t& it, uint16_t usage) {
+    if ((it.ItemFlags & HID_IOF_VARIABLE) == 0 || usage == 0 || usage > kMaxButtons) return;
+    if (out.button_count >= kMaxButtons) return;
+    ButtonBit& b = out.button[out.button_count++];
+    b.report_id  = it.ReportID;
+    b.bit_offset = it.BitOffset;
+}
+
+// Клавиатура: разряд - модификатор (назначение 0xE0..0xE7); массив - слоты
+// подряд, разборщик отдаёт их по одному. Назначения слотов не значат
+// ничего - код клавиши приходит значением, а не номером поля.
+void add_keyboard_item(KeyboardMap& k, const HID_ReportItem_t& it, uint16_t usage) {
+    if ((it.ItemFlags & HID_IOF_VARIABLE) != 0) {
+        if (k.modifier_count >= kMaxModifiers) return;
+        k.modifier[k.modifier_count].report_id  = it.ReportID;
+        k.modifier[k.modifier_count].bit_offset = it.BitOffset;
+        k.modifier_usage[k.modifier_count]      = static_cast<uint8_t>(usage);
+        ++k.modifier_count;
+        return;
+    }
+    if (k.slot_count == 0) {
+        k.report_id       = it.ReportID;
+        k.slot_bit_offset = it.BitOffset;
+        k.slot_bit_size   = it.Attributes.BitSize;
+    }
+    ++k.slot_count;
+}
+
+// Одно поле в другом месте отчёта: тот же отчёт, ширина и пределы.
+bool same_shape(const Field& a, const Field& b) {
+    return a.report_id == b.report_id && a.bit_size == b.bit_size && a.logical_min == b.logical_min && a.logical_max == b.logical_max;
+}
+
+// Ось X..Wheel. Повтор X или Y той же формы - копия оси (AxisRepeats);
+// повтор в другом отчёте не берётся: у геймпадов ту же ось иногда
+// объявляют второй раз в отчёте другого назначения.
+void add_axis(ReportMap& out, const HID_ReportItem_t& it, uint16_t usage) {
+    const uint16_t a = static_cast<uint16_t>(usage - kUsageX);
+    Field& f         = out.axis[a];
+    if (!f.present()) {
+        fill(f, it);
+        if (a <= static_cast<uint16_t>(Axis::Y) && (it.ItemFlags & HID_IOF_RELATIVE) == 0) out.absolute |= static_cast<uint8_t>(1u << a);
+        return;
+    }
+    Field same;
+    fill(same, it);
+    if (a > static_cast<uint16_t>(Axis::Y) || !same_shape(same, f)) return;
+    AxisRepeats& r = out.repeat[a];
+    if (r.count >= kMaxAxisRepeats) return;
+    r.bit_offset[r.count++] = it.BitOffset;
+    out.repeats_unsettled   = true;
+}
+
 void consider_item(ReportMap& out, const HID_ReportItem_t& it) {
     // Только то, что устройство присылает само.
     if (it.ItemType != HID_REPORT_ITEM_In) return;
@@ -162,61 +227,14 @@ void consider_item(ReportMap& out, const HID_ReportItem_t& it) {
     if (it.ReportID != 0) out.uses_report_ids = true;
 
     if (page == kPageButton) {
-        // Только разряд с назначением кнопки: поле-массив несёт номер
-        // кнопки значением, а поле без назначения (добивка с флагом Data)
-        // в покое стоит единицей - FIRE был бы зажат всегда.
-        if ((it.ItemFlags & HID_IOF_VARIABLE) == 0 || usage == 0 || usage > kMaxButtons) return;
-        if (out.button_count >= kMaxButtons) return;
-        ButtonBit& b = out.button[out.button_count++];
-        b.report_id  = it.ReportID;
-        b.bit_offset = it.BitOffset;
-        return;
-    }
-    if (page == kPageKeyboard) {
-        KeyboardMap& k = out.keyboard;
-        if ((it.ItemFlags & HID_IOF_VARIABLE) != 0) {
-            // Разряд: это модификатор, его назначение 0xE0..0xE7.
-            if (k.modifier_count >= kMaxModifiers) return;
-            k.modifier[k.modifier_count].report_id  = it.ReportID;
-            k.modifier[k.modifier_count].bit_offset = it.BitOffset;
-            k.modifier_usage[k.modifier_count]      = static_cast<uint8_t>(usage);
-            ++k.modifier_count;
-            return;
-        }
-        // Массив: слоты идут подряд, разборщик отдаёт их по одному.
-        // Назначения слотов не значат ничего - код клавиши приходит
-        // значением, а не номером поля.
-        if (k.slot_count == 0) {
-            k.report_id       = it.ReportID;
-            k.slot_bit_offset = it.BitOffset;
-            k.slot_bit_size   = it.Attributes.BitSize;
-        }
-        ++k.slot_count;
-        return;
-    }
-    if (usage == kUsageHat) {
+        add_button(out, it, usage);
+    } else if (page == kPageKeyboard) {
+        add_keyboard_item(out.keyboard, it, usage);
+    } else if (usage == kUsageHat) {
         if (!out.hat.present()) fill(out.hat, it);
-        return;
+    } else {
+        add_axis(out, it, usage);
     }
-    const uint16_t a = static_cast<uint16_t>(usage - kUsageX);
-    Field& f         = out.axis[a];
-    if (!f.present()) {
-        fill(f, it);
-        if (a <= static_cast<uint16_t>(Axis::Y) && (it.ItemFlags & HID_IOF_RELATIVE) == 0) out.absolute |= static_cast<uint8_t>(1u << a);
-        return;
-    }
-    // Повтор в другом отчёте не берётся: у геймпадов ту же ось иногда
-    // объявляют второй раз в отчёте другого назначения.
-    Field same;
-    fill(same, it);
-    if (a > static_cast<uint16_t>(Axis::Y) || same.report_id != f.report_id || same.bit_size != f.bit_size || same.logical_min != f.logical_min ||
-        same.logical_max != f.logical_max) {
-        return;
-    }
-    AxisRepeats& r = out.repeat[a];
-    if (r.count >= kMaxAxisRepeats) return;
-    r.bit_offset[r.count++] = it.BitOffset;
-    out.repeats_unsettled   = true;
 }
 
 } // namespace
@@ -235,7 +253,7 @@ namespace {
 uint16_t whole_items_len(const uint8_t* desc, uint16_t len) {
     uint16_t i = 0;
     while (i < len) {
-        const uint8_t size = static_cast<uint8_t>((desc[i] & 3u) == 3u ? 4u : (desc[i] & 3u));
+        const uint8_t size = item_data_bytes(desc[i]);
         if (i + 1u + size > len) break;
         i = static_cast<uint16_t>(i + 1u + size);
     }
@@ -332,18 +350,17 @@ bool report_button_read(const ButtonBit& b, const uint8_t* report, uint16_t len)
 HidRole hid_role_of(uint8_t itf_protocol, bool top, uint16_t top_page, uint16_t top_usage) {
     constexpr uint8_t kProtoKeyboard = 1;
     constexpr uint8_t kProtoMouse    = 2;
-    constexpr uint16_t kPageDesktop  = 0x01;
     if (itf_protocol == kProtoKeyboard) return HidRole::Keyboard;
     if (itf_protocol == kProtoMouse) return HidRole::Mouse;
     if (itf_protocol != 0 || !top) return HidRole::Gamepad;
     if (top_page != kPageDesktop) return HidRole::None;
     switch (top_usage) {
-        case 2:
+        case kUsageMouse:
             return HidRole::Mouse;
-        case 4:
-        case 5:
+        case kUsageJoystick:
+        case kUsageGamepad:
             return HidRole::Gamepad;
-        case 6:
+        case kUsageKeyboard:
             return HidRole::Keyboard;
         default:
             return HidRole::None;

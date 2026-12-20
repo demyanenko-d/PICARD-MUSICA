@@ -18,7 +18,7 @@ class SegaPcm {
 public:
     // intf - слово банков из заголовка VGM (0x3C): сдвиг в младшем байте,
     // маска в разрядах 16-23.
-    void init(uint32_t intf, ReadFn read, SizeFn size, void* ctx);
+    void init(uint32_t intf, RomRead rom, SizeFn size);
     void write(uint32_t addr, uint8_t data) { ram_[addr & (std::size(ram_) - 1u)] = data; }
     void next(int32_t& l, int32_t& r);
     uint32_t heard() const;
@@ -51,9 +51,8 @@ private:
     uint32_t rgn_mask_   = 0x7ffff;
     uint32_t intf_       = 0;
     uint32_t rom_size_   = 0;
-    ReadFn read_         = nullptr;
-    SizeFn size_         = nullptr;
-    void* ctx_           = nullptr;
+    RomRead rom_;
+    SizeFn size_ = nullptr;
 };
 
 } // namespace soundsinth::chips

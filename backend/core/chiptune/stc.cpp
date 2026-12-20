@@ -436,6 +436,9 @@ void Stc::text(bool author, char* out, uint32_t cap) const {
 // ST1: поля сэмплов, позиций, темпа и строк - в своих пределах.
 bool Stc::sniff_st1(const uint8_t* data, uint32_t size) {
     if (size < kSt1MinSize) return false;
+    // Поля заголовка - до проходов по сэмплам и позициям: дёшево и отсеивают
+    // почти все смещения поиска.
+    if (data[kSt1Length] > 0x7f || data[kSt1Tempo] < 2 || data[kSt1Tempo] > 15 || data[kSt1Rows] < 0x20 || data[kSt1Rows] > 0x40) return false;
     for (uint32_t s = 0; s < 15; ++s) {
         const uint8_t* p = data + s * kSt1Sample;
         for (uint32_t i = 0; i < 32; ++i) {
@@ -446,7 +449,7 @@ bool Stc::sniff_st1(const uint8_t* data, uint32_t size) {
     for (uint32_t i = 0; i < 256; ++i) {
         if (data[kSt1Positions + 2 * i] < 1 || data[kSt1Positions + 2 * i] > 32) return false;
     }
-    return data[kSt1Length] <= 0x7f && data[kSt1Tempo] >= 2 && data[kSt1Tempo] <= 15 && data[kSt1Rows] >= 0x20 && data[kSt1Rows] <= 0x40;
+    return true;
 }
 
 // ST1: паттерн - 64 строки по 9 байт; ячейка переводится в поток STC, как у

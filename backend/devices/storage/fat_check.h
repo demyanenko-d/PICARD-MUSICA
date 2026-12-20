@@ -49,14 +49,11 @@ struct FatCheck {
 
 void fat_check_begin(FatCheck& c);
 
-// До run секторов FAT за вызов. buf - два сектора: копия 1 и копия 2.
+// До run секторов FAT за вызов. buf - 2 * kFatCheckBatch секторов: копия 1 и
+// копия 2 пачками по kFatCheckBatch (io.read_run; без него - по сектору).
 // true - работа ещё есть. FAT12 не проверяется: сразу false.
+inline constexpr uint32_t kFatCheckBatch = 4;
 bool fat_check_step(const hal::SectorIo& io, const FatVolume& v, FatCheck& c, uint8_t* buf, uint32_t run);
-
-// Секторов FAT, которые пройдёт проверка.
-inline uint32_t fat_check_total(const FatVolume& v) {
-    return v.fat_sectors;
-}
 
 // Подсказка FSINFO, с которой ищут свободный кластер, пустая, за томом или
 // перед длинным занятым участком: поиск шёл бы через него.

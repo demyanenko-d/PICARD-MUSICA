@@ -267,7 +267,7 @@ void media_log_health() {}
 
 namespace {
 
-using devices::sd::SdOwner;
+using devices::storage::SdOwner;
 SdOwner g_who = SdOwner::ZController;
 
 // Свёртка обмена для побайтной сверки: ответы эмулятора хосту (x) и байты
@@ -324,7 +324,7 @@ void fill_disk() {
     g_card_present = true;
     g_card_pending = false;
     g_card_sectors = kDiskSectors;
-    for (uint8_t o = 0; o < devices::storage::kEmulatorCount; ++o) {
+    for (uint8_t o = 0; o < devices::storage::kSdOwnerCount; ++o) {
         devices::storage::storage_set_emulator_medium(static_cast<SdOwner>(o), devices::hal::Medium::Card);
     }
     // Буфер блочного кэша: на плате он в PSRAM, здесь - статический. Без
@@ -477,7 +477,7 @@ void test_board_write_drops_emulator_slot() {
     CHECK(read_matches("W1", 300)); // упреждение кладёт 301 в слот
     uint8_t in[512];
     std::memset(in, 0x6b, sizeof(in));
-    CHECK(devices::storage::storage_write_board(301, in));
+    CHECK(devices::storage::storage_tool_write(devices::hal::Medium::Card, 301, in));
     CHECK(g_disk[301][0] == 0x6b);
     CHECK(read_matches("W3", 301));
 }
@@ -942,7 +942,7 @@ void test_changes_counter() {
     CHECK_EQ(st::storage_changes(Medium::Card), card + 1u);
     CHECK(st::storage_tool_write(Medium::Card, 62, sec));
     CHECK_EQ(st::storage_changes(Medium::Card), card + 2u);
-    CHECK(st::storage_write_board(63, sec));
+    CHECK(st::storage_tool_write(Medium::Card, 63, sec));
     CHECK_EQ(st::storage_changes(Medium::Card), card + 3u);
     CHECK_EQ(st::storage_changes(Medium::Usb), usb);
 }
@@ -1020,14 +1020,14 @@ void test_failed_write_drops_block() {
     CHECK_EQ(out[0], 0x3cu);
 
     // То же через путь платы (FatFs): запись платы и фоновое чтение.
-    CHECK(devices::storage::storage_read_background(310, out));
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 310, out));
     devices::storage::storage_prefetch_step();
     g_fail_write_lba     = 310;
     g_fail_write_partial = true;
-    CHECK(!devices::storage::storage_write_board(310, blk));
+    CHECK(!devices::storage::storage_tool_write(devices::hal::Medium::Card, 310, blk));
     g_fail_write_lba     = 0xffffffffu;
     g_fail_write_partial = false;
-    CHECK(devices::storage::storage_read_background(310, out));
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 310, out));
     CHECK(std::memcmp(out, g_disk[310], 512) == 0);
 }
 
@@ -1052,8 +1052,8 @@ void test_line_cache_without_blocks() {
     CHECK_EQ(g_reads - r0, 0u);
     CHECK_EQ(out[0], 0x77u);
     r0 = g_reads;
-    CHECK(devices::storage::storage_read_background(6, out));
-    CHECK(devices::storage::storage_read_background(6, out));
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
     CHECK_EQ(g_reads - r0, 2u);
     fill_disk(); // блочный буфер обратно
 }
@@ -1072,11 +1072,11 @@ void test_background_yields_on_block_path() {
     devices::storage::storage_set_host_yield(&count_yield, nullptr);
     g_yields = 0;
     uint8_t out[512];
-    CHECK(devices::storage::storage_read_background(65, out)); // промах
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 65, out)); // промах
     CHECK_EQ(g_yields, 1u);
     devices::storage::storage_prefetch_step_board(); // блок 64..79 по фоновому заказу
     CHECK_EQ(g_yields, 2u);
-    CHECK(devices::storage::storage_read_background(66, out)); // попадание
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 66, out)); // попадание
     CHECK_EQ(g_yields, 2u);
     // Заказ эмулятора наполняется без пропуска: хост здесь сам заказчик.
     const auto dm = SdOwner::DivMmc;
@@ -1100,7 +1100,7 @@ void test_yield_does_not_fill_block_twice() {
     std::printf("test_sd_emu_yield_does_not_fill_block_twice\n");
     fill_disk();
     uint8_t out[512];
-    CHECK(devices::storage::storage_read_background(97, out)); // заказ блока 96..111
+    CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 97, out)); // заказ блока 96..111
     devices::storage::storage_set_host_yield(&host_reads_ordered_block, nullptr);
     const uint32_t reads0 = g_reads;
     devices::storage::storage_prefetch_step_board();
@@ -1114,7 +1114,7 @@ void test_yield_does_not_fill_block_twice() {
     // Следующие заказы вытесняют слоты по старшинству: правленая копия
     // уходит первой, если копий две.
     for (uint32_t lba = 161; lba < 161 + 16u * 8u; lba += 16) {
-        CHECK(devices::storage::storage_read_background(lba, out));
+        CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, lba, out));
         devices::storage::storage_prefetch_step_board();
     }
     CHECK(devices::storage::storage_emulator_read(SdOwner::DivMmc, 98, out));
@@ -2960,7 +2960,7 @@ void test_card_driver_wire_golden() {
 
     const uint32_t faults = devices::sd::sd_card_faults() - faults0;
     std::printf("  wire hash %08X, log hash %08X, faults +%u\n", g_wire, logs, faults);
-    CHECK_EQ(g_wire, 0x6bc06b51u);
+    CHECK_EQ(g_wire, 0xc695ddd1u);
     CHECK_EQ(logs, 0x48f5fec9u);
     CHECK_EQ(faults, 11u);
 }
@@ -3022,13 +3022,13 @@ void test_storage_cache_golden() {
     devices::storage::storage_prefetch_step();
     rd(devices::storage::storage_emulator_read(zc, 17, out));
     // Плата фоном, запись платы в лежащий блок.
-    rd(devices::storage::storage_read_background(500, out));
+    rd(devices::storage::storage_tool_read(devices::hal::Medium::Card, 500, out));
     devices::storage::storage_prefetch_step_board();
-    rd(devices::storage::storage_read_background(501, out));
+    rd(devices::storage::storage_tool_read(devices::hal::Medium::Card, 501, out));
     uint8_t blk[512];
     std::memset(blk, 0x6e, sizeof(blk));
-    CHECK(devices::storage::storage_write_board(502, blk));
-    rd(devices::storage::storage_read_background(502, out));
+    CHECK(devices::storage::storage_tool_write(devices::hal::Medium::Card, 502, blk));
+    rd(devices::storage::storage_tool_read(devices::hal::Medium::Card, 502, out));
     rd(devices::storage::storage_tool_read(devices::hal::Medium::Usb, 20, out));
     CHECK(devices::storage::storage_tool_write(devices::hal::Medium::Usb, 21, blk));
     rd(devices::storage::storage_tool_read(devices::hal::Medium::Usb, 21, out));
@@ -3047,8 +3047,8 @@ void test_storage_cache_golden() {
     rd(devices::storage::storage_emulator_read(dm, 5, out));
     rd(devices::storage::storage_emulator_read(dm, 5, out));
     rd(devices::storage::storage_emulator_read(zc, 5, out));
-    rd(devices::storage::storage_read_background(6, out));
-    rd(devices::storage::storage_read_background(6, out));
+    rd(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
+    rd(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
     rd(devices::storage::storage_emulator_read(dm, 6, out));
 
     const CacheStats s1 = cache_stats();

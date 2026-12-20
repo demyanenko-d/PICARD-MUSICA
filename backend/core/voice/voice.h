@@ -33,10 +33,6 @@ struct Voice {
 
     // --- Позиция в исходном потоке сэмпла, в отсчётах ---
     uint32_t decoded_count = 0; // сколько исходных отсчётов уже декодировано (индекс следующего)
-    // Кэш питча: период или позиция питча и c5_speed (pitch_memo_c5), по
-    // которым посчитан step. Оба поля стоят там, где не сдвигают поля цикла
-    // рендера.
-    int32_t pitch_memo = 0;
 
     // --- Петля (SampleDescriptor::loop_*, только прямая) ---
     bool loop_enabled = false;
@@ -61,13 +57,12 @@ struct Voice {
     // один родной отсчёт. Упреждения нет: декодер, петли и конец сэмпла те
     // же, что у линейной, окно само проходит через стык петли. Только Raw8
     // и Dpcm8.
-    int16_t prev_sample    = 0;
-    int16_t next_sample    = 0;
-    int16_t older_sample   = 0; // только hermite: отсчёт до prev_sample
-    int16_t oldest_sample  = 0; // только hermite: отсчёт до older_sample
-    uint32_t pitch_memo_c5 = 0; // c5_speed кэша питча, 0 - кэша нет
-    uint32_t frac_pos      = 0; // Q16.16, всегда в [0, 0x10000)
-    uint32_t step          = 0; // Q16.16, прирост frac_pos за выходной отсчёт (питч)
+    int16_t prev_sample   = 0;
+    int16_t next_sample   = 0;
+    int16_t older_sample  = 0; // только hermite: отсчёт до prev_sample
+    int16_t oldest_sample = 0; // только hermite: отсчёт до older_sample
+    uint32_t frac_pos     = 0; // Q16.16, всегда в [0, 0x10000)
+    uint32_t step         = 0; // Q16.16, прирост frac_pos за выходной отсчёт (питч)
 
     // Номер канала эмулятора у голоса stream: цепочки страниц у него нет, номер
     // лежит в first_page.
@@ -75,7 +70,7 @@ struct Voice {
     void set_stream_channel(uint16_t channel) { first_page = channel; }
 };
 // 96 слотов: каждые 4 байта Voice - 384 байта SRAM.
-static_assert(sizeof(Voice) == 60, "Voice: fields were reordered or added - recompute the layout");
+static_assert(sizeof(Voice) == 52, "Voice: fields were reordered or added - recompute the layout");
 
 // Эрмитова интерполяция этого сэмпла: у Raw16 её нет, он играет линейно.
 inline bool voice_hermite([[maybe_unused]] const soundsinth::model::SampleDescriptor& sample, [[maybe_unused]] soundsinth::model::QuirkFlags quirks) {
@@ -92,6 +87,17 @@ struct TriggerStart {
     bool steps      = false; // лесенка Paula (kQuirkPaulaSteps у сэмпла Raw8)
     uint32_t offset = 0;     // отсчёт начала, уже с правилами формата
 };
+// Счётчик отсчётов голоса после подготовки интерполяции с отсчёта offset:
+// первый отсчёт, на конце петли - заворот на loop_start, второй - если сэмпл
+// не кончился (loop_end у незацикленного - конец данных). Та же модель у
+// микшера (prime_interpolation) и у тика (VoiceLink::trigger).
+inline uint32_t decoded_after_prime(uint32_t offset, bool loop_ok, uint32_t loop_start, uint32_t loop_end, uint32_t length) {
+    uint32_t decoded = offset + 1u;
+    if (loop_ok && decoded >= loop_end) decoded = loop_start;
+    if (decoded < length) ++decoded;
+    return decoded;
+}
+
 // Исход запуска ноты без голоса: звучит ли она, с какого отсчёта, годна ли петля.
 TriggerStart voice_trigger_start(const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint32_t start_offset,
                                  soundsinth::model::QuirkFlags quirks);
@@ -102,15 +108,15 @@ TriggerStart voice_trigger_start(const soundsinth::model::SampleDescriptor& samp
 void voice_trigger_prepared(Voice& voice, memory::PsramStore& psram, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page,
                             uint16_t checkpoint_first_page, const TriggerStart& start, bool hermite);
 
-// Запуск голоса с нуля: позиция start_offset (в отсчётах файла, у
-// прореженного сэмпла вдвое меньше), первые отсчёты окна и при set_step -
-// шаг по ноте. Пустой, нерезидентный сэмпл и смещение за концом без квирков
-// IT - голос не запускается. checkpoint_first_page нужен только Dpcm8 при
-// start_offset > 0, без него - линейный проход. Движок set_step не просит:
-// высоту выставляет синхронизация того же тика, до рендера.
+// Запуск голоса с нуля для тестов и сборки ПК: позиция start_offset (в
+// отсчётах файла, у прореженного сэмпла вдвое меньше), первые отсчёты окна
+// и шаг по ноте. Пустой, нерезидентный сэмпл и смещение за концом без
+// квирков IT - голос не запускается. checkpoint_first_page нужен только
+// Dpcm8 при start_offset > 0, без него - линейный проход. Движок зовёт
+// VoiceLink::trigger: высоту там выставляет синхронизация того же тика.
 void voice_trigger(Voice& voice, memory::PsramStore& psram, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint8_t note,
                    soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset = 0, soundsinth::model::QuirkFlags quirks = 0,
-                   uint16_t checkpoint_first_page = memory::kPageChainEnd, bool set_step = true);
+                   uint16_t checkpoint_first_page = memory::kPageChainEnd);
 
 // Перевод голоса с петли удержания на обычную (Note-Off, IT): параметры -
 // из Song::SusRelease, у незацикленного loop_end - конец данных. Позиция не
@@ -120,29 +126,8 @@ void voice_release_sustain(Voice& voice, memory::PsramStore& psram, uint32_t loo
 
 // Шаг Q16.16 по периоду Amiga или позиции питча Linear (1/64 полутона) и
 // c5_speed; каждый вызов - в pitch_recalcs.
-uint32_t voice_step_amiga(uint16_t period, uint32_t c5_speed);
+uint32_t voice_step_amiga(uint32_t period, uint32_t c5_speed);
 uint32_t voice_step_linear(int32_t amount_units, uint32_t c5_speed);
-
-// Шаг и кэш питча голоса. Не встраиваются, лежат во флеше: зовутся только при
-// сдвиге питча.
-void voice_recompute_amiga_step(Voice& voice, uint16_t period, uint32_t c5_speed);
-void voice_recompute_linear_step(Voice& voice, int32_t amount_units, uint32_t c5_speed);
-
-// Шаг из периода Amiga без перезапуска и сброса позиции и фазы интерполяции.
-// Тот же вход (кэш питча) или неактивный голос - ничего не делает. Для
-// Linear - voice_set_linear_pitch.
-inline void voice_set_amiga_period(Voice& voice, uint16_t period, uint32_t c5_speed) {
-    if (!voice.active) return; // нечего двигать
-    if (voice.pitch_memo == period && voice.pitch_memo_c5 == c5_speed) return;
-    voice_recompute_amiga_step(voice, period, c5_speed);
-}
-
-// То же для Linear: amount_units - смещение от опорной ноты в 1/64 полутона.
-inline void voice_set_linear_pitch(Voice& voice, int32_t amount_units, uint32_t c5_speed) {
-    if (!voice.active) return;
-    if (voice.pitch_memo == amount_units && voice.pitch_memo_c5 == c5_speed) return;
-    voice_recompute_linear_step(voice, amount_units, c5_speed);
-}
 
 // Рендерит до n_frames моно-отсчётов int16 без громкости (её накладывает
 // сведение) в out; возвращает число отрендеренных. У

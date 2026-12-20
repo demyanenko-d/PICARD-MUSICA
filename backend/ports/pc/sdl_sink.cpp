@@ -40,6 +40,7 @@ struct SdlSinkState {
     uint32_t underrun_count = 0; // диагностика
     std::atomic<bool> quit{false};
     platform::Semaphore* exited = nullptr;
+    platform::OsObjectPlace exited_place;
 };
 
 SdlSinkState s_state;
@@ -126,7 +127,7 @@ bool sdl_sink_start(player::audio::BufferPool& pool) {
     if (state->device == 0) {
         return false;
     }
-    state->exited = platform::os_sem_create(0, 1);
+    state->exited = platform::os_sem_create(state->exited_place, 0, 1);
     platform::os_task_create(&feed_task, state, "sdl_feed", kFeedStackWords, SOUNDSINTH_RENDER_TASK_PRIORITY + 1);
     SDL_PauseAudioDevice(state->device, 0);
     return true;

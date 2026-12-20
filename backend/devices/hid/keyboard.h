@@ -32,18 +32,25 @@ inline constexpr uint8_t kKeyboardKeysPerRow = 5;
 // Разряды 5..7 ответа: 5 не используется, 6 - вход магнитофона, 7 не
 // используется. Магнитофона нет, поэтому все три единицы.
 inline constexpr uint8_t kKeyboardIdleMask = 0xe0;
+// Разряды клавиш строки.
+inline constexpr uint8_t kKeyboardKeyMask = 0x1fu;
+static_assert((kKeyboardKeyMask | kKeyboardIdleMask) == 0xff && (kKeyboardKeyMask & kKeyboardIdleMask) == 0, "a row is keys and idle bits");
 
 // Состояние матрицы: разряды 0..4 каждой строки, ноль - нажата.
 void keyboard_reset();
 void keyboard_set_key(uint8_t row, uint8_t key, bool pressed);
-void keyboard_set_rows(const uint8_t rows[kKeyboardRows]);
+void keyboard_set_rows(const uint8_t (&rows)[kKeyboardRows]);
 
 // Клавиши от геймпада в гнезде, отдельным слоем: складываются с клавиатурой
 // USB, отпускание на одном не гасит другой. Разряд на клавишу строки,
 // единица - нажата. Порт занимается, пока нажата хоть одна, и без
 // клавиатуры USB.
 inline constexpr uint8_t kKeyboardPadSources = 2;
-void keyboard_set_pad_rows(uint8_t slot, const uint8_t pressed[kKeyboardRows]);
+void keyboard_set_pad_rows(uint8_t slot, const uint8_t (&pressed)[kKeyboardRows]);
+// Клавиши от команд порта журнала (авторежим), свой слой как у геймпада:
+// держит порт и без клавиатуры USB. Разряд на клавишу строки, единица -
+// нажата. Зовётся из того же цикла, что и USB (Core1).
+void keyboard_set_remote_rows(const uint8_t (&pressed)[kKeyboardRows]);
 
 // Страница ответов, 256 байт, выровнена на 256. Пересчитывается при каждой
 // смене состояния, читать её можно в любой момент.

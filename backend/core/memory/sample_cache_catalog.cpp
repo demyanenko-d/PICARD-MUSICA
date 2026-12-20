@@ -18,17 +18,23 @@ void sample_cache_reset(SampleCacheCatalog& catalog) {
 
 // В SRAM: зовётся из тика движка на каждой ноте.
 SampleCacheEntry* SOUNDSINTH_HOT_PATH(sample_cache_find)(SampleCacheCatalog& catalog, uint16_t sample_index) {
-    // По указателю, а не по индексу: цикл без пересчёта адреса записи.
-    SampleCacheEntry* e         = catalog.entries;
-    SampleCacheEntry* const end = e + catalog.used_end.load(std::memory_order_acquire);
-    for (; e != end; ++e) {
-        if (e->sample_index.load(std::memory_order_relaxed) == sample_index) {
-            // Парный к release в sample_cache_alloc_slot: виден ключ - видны и поля.
-            std::atomic_thread_fence(std::memory_order_acquire);
-            return e;
+    SampleCacheEntry* const base = catalog.entries;
+    const uint16_t used          = catalog.used_end.load(std::memory_order_acquire);
+    // Трекерные сэмплы грузятся по порядку: запись обычно лежит под своим
+    // номером, и проход по каталогу не нужен. Граница used здесь не
+    // проверяется: ключ пишется только записи своего сэмпла.
+    static_assert((kSampleCacheCatalogCapacity & (kSampleCacheCatalogCapacity - 1)) == 0, "the capacity masks the index");
+    SampleCacheEntry* e = base + (sample_index & (kSampleCacheCatalogCapacity - 1));
+    if (e->sample_index.load(std::memory_order_relaxed) != sample_index) {
+        // По указателю, а не по индексу: цикл без пересчёта адреса записи.
+        SampleCacheEntry* const end = base + used;
+        for (e = base; e != end && e->sample_index.load(std::memory_order_relaxed) != sample_index; ++e) {
         }
+        if (e == end) return nullptr;
     }
-    return nullptr;
+    // Парный к release в sample_cache_alloc_slot: виден ключ - видны и поля.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return e;
 }
 
 SampleCacheEntry* sample_cache_alloc_slot(SampleCacheCatalog& catalog, uint16_t sample_index, uint16_t first_page, uint16_t checkpoint_first_page) {

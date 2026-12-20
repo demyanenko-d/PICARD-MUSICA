@@ -131,6 +131,11 @@ inline constexpr uint16_t kMidiStateBytes = 135;  // блок состояния
 // Сколько строк списка дорожек плеер показывает разом: по ним он красит
 // тринадцать строк атрибутов, а соседние байты - стрелки прокрутки.
 inline constexpr uint8_t kMidiStateRows = 13;
+// Байты блока #01: флаги дорожек выше окна, строки окна, флаги ниже.
+inline constexpr uint8_t kStateAbove = 0;
+inline constexpr uint8_t kStateRows  = 1;
+inline constexpr uint8_t kStateBelow = kStateRows + kMidiStateRows;
+static_assert(kStateBelow < kMidiStateBytes, "the #01 window fits the state block");
 
 // Поля, которые плеер правит в теле блоба перед заливкой: всё, что блобу
 // нужно о файле. Ловить их дешевле, чем разбирать MThd.
@@ -338,13 +343,10 @@ public:
     void set_midi_ready(bool ready) { midi_.ready = ready; }
     bool midi_active() const { return midi_.active; }
     const MidiFileFacts& midi_facts() const { return blob_.facts; }
-    // Кадр забран, платформе готовить следующий. Чтение просьбу гасит.
-    bool take_midi_frame_request() {
-        const bool wanted  = midi_.frame_wanted;
-        midi_.frame_wanted = false;
-        return wanted;
-    }
+    // Кадр забран, платформе готовить следующий (midi_frame_wanted);
+    // взявшись готовить, платформа просьбу гасит.
     bool midi_frame_wanted() const { return midi_.frame_wanted; }
+    void clear_midi_frame_request() { midi_.frame_wanted = false; }
     uint32_t midi_frames_served() const { return midi_frames_served_; }
     // Сколько раз плеер получил пустую порцию: следующая не успела.
     uint32_t midi_frames_empty() const { return midi_frames_empty_; }
@@ -456,8 +458,27 @@ private:
     void respond(const uint8_t* bytes, uint8_t n);
     void respond_u24(uint32_t v);
     void respond_u8(uint8_t v);
-    // Бит данных стоит, пока есть что отдать (блок, нули #15, ответ) или байт в регистре данных не забран.
-    void refresh_data_status() {
+    // Отдать n байт блока p, без блока - n нулей; бит данных по итогу.
+    void serve_block(const uint8_t* p, uint16_t n) {
+        if (p != nullptr) {
+            ex_.block_ptr  = p;
+            ex_.block_left = n;
+        } else {
+            ex_.zeros_left = n;
+        }
+        set_status_from_exchange();
+    }
+    // Начало приёма потока s (#30, #38, #3E, загрузчик): счёт байтов с нуля.
+    Event open_stream(Stream s) {
+        stream_       = s;
+        stream_bytes_ = 0;
+        return Event::StreamBegin;
+    }
+    // Состояние по обмену: бит данных стоит, пока есть что отдать (блок,
+    // нули #15, ответ) или байт в регистре данных не забран; бит команды
+    // гаснет. Только бит данных не трогать нельзя: на этом держится детект
+    // Z-Player.
+    void set_status_from_exchange() {
         status_ = (ex_.block_left > 0 || ex_.zeros_left > 0 || ex_.resp_pos < ex_.resp_n || ex_.data_pending) ? kStatusData : kStatusIdle;
     }
     // Связь бита состояния с внутренним портом #0A/#0B (модель железа карты).
@@ -469,7 +490,7 @@ private:
     // Части write_command: резидент (true - обслужил), эффекты (false -
     // код не их), память карты #13..#1D и остальная прошивка.
     bool resident_command(uint8_t value);
-    bool fx_command(uint8_t value, Event& event);
+    bool fx_command(uint8_t value, Event* event_out);
     Event card_memory_command(uint8_t value);
     Event firmware_command(uint8_t value);
     void arm_blob_answer();
@@ -489,7 +510,10 @@ private:
     Event arm_fx_start(uint8_t channel, uint8_t handle, uint8_t note, uint8_t volume);
     uint8_t fx_busy() const;
     Event direct_play(uint8_t value);
-    Event midi_command(uint8_t value);
+    void direct_play_tail(uint8_t value);
+    void blob_take_byte(uint8_t value);
+    bool midi_command(uint8_t value, Event* event_out);
+    void build_midi_state(uint8_t first);
     bool blob_is_midi() const;
     // Начать узнавание заливки с нуля.
     void blob_restart();
@@ -658,11 +682,12 @@ private:
     // Залитый резидент плеера: отвечает на свои команды #ED/#EE/#EF и
     // живёт, пока не придёт чужая - тогда настоящий возвращается в прошивку,
     // и плеер заливает его заново.
+    static constexpr uint8_t kNoteNeverServed = 0xff;
     struct Resident {
         bool active        = false;
         bool await_pattern = false;
         // Нота, отданная плееру в прошлый раз: по совпадению взводится бит
-        // "не менялось". 0xFF - не отдавали ещё ни разу.
+        // "не менялось". kNoteNeverServed - не отдавали ещё ни разу.
         uint8_t served_note[kModuleChannels] = {};
         // Принятый модуль: паттерн длиннее буфера ответа, поэтому отдаётся
         // прямо из приёмного буфера, без копии.

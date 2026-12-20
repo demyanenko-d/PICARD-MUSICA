@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "core/audio/sound_source.h"
+
 #include "machine/live/live_tap.h"
 
 namespace soundsinth::memory {
@@ -29,6 +30,7 @@ enum class DacPort : uint8_t {
     SdC    = 3, // #4F, справа
     SdD    = 4, // #5F, справа
     Beeper = 5, // #FE, байт - разряды 4 (EAR) и 3 (MIC)
+    Count,
 };
 
 // Ёмкость - самый частый поток (Soundrive, 60 тысяч записей в секунду) на
@@ -45,6 +47,9 @@ inline constexpr uint8_t kDacCovox     = 0x01;
 inline constexpr uint8_t kDacSoundrive = 0x02;
 inline constexpr uint8_t kDacBeeperEar = 0x10;
 inline constexpr uint8_t kDacBeeperMic = 0x08;
+// Уровень бипера - пара (EAR, MIC) от разряда MIC.
+inline constexpr uint32_t kDacBeeperLevelLsb = 3;
+static_assert(kDacBeeperMic == 1u << kDacBeeperLevelLsb && kDacBeeperEar == 2u << kDacBeeperLevelLsb, "EAR and MIC are adjacent bits");
 extern volatile uint8_t g_dac_on;
 
 // beeper - как SOUNDSINTH_BEEPER: 0 нет, 1 EAR, 2 с MIC.

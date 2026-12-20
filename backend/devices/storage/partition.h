@@ -24,6 +24,8 @@ uint32_t find_fat_volume(hal::SectorReadFn read, void* user, uint8_t* buf);
 
 // Сектор - загрузочный сектор тома FAT (12/16/32).
 bool is_fat_boot_sector(const uint8_t* s);
+// В конце сектора подпись 0x55 0xAA (MBR, EBR, загрузочный сектор).
+bool signed_55aa(const uint8_t* s);
 
 // Где на носителе тома FatFs (kVolumeCard, kVolumeUsb) начинается его том:
 // сектор тома + это = сектор носителя. Знает переходник FatFs с последнего

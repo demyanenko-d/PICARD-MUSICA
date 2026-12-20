@@ -27,10 +27,9 @@ void test_note_on_from_rom_stream() {
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{1});
-    CHECK(ev[0].kind == MidiKind::NoteOn);
-    CHECK_EQ(ev[0].channel, uint8_t{0});
-    CHECK_EQ(ev[0].a, uint8_t{60});
-    CHECK_EQ(ev[0].b, uint8_t{100});
+    CHECK_EQ(ev[0].status, uint8_t{0x90});
+    CHECK_EQ(ev[0].d1, uint8_t{60});
+    CHECK_EQ(ev[0].d2, uint8_t{100});
     CHECK_EQ(in.bytes(), uint32_t{3});
     CHECK_EQ(in.framing_errors(), uint32_t{0});
 }
@@ -41,10 +40,11 @@ void test_running_status_and_zero_velocity() {
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{3});
-    CHECK(ev[0].kind == MidiKind::NoteOn);
-    CHECK_EQ(ev[1].a, uint8_t{62});
-    CHECK(ev[2].kind == MidiKind::NoteOff);
-    CHECK_EQ(ev[2].channel, uint8_t{3});
+    CHECK_EQ(ev[0].status, uint8_t{0x93});
+    CHECK_EQ(ev[1].d1, uint8_t{62});
+    // Скорость 0 - NoteOn как есть, снятием его считает получатель.
+    CHECK_EQ(ev[2].status, uint8_t{0x93});
+    CHECK_EQ(ev[2].d2, uint8_t{0});
 }
 
 // Музыка на том же AY пишет другие регистры между байтами MIDI: поток
@@ -62,9 +62,9 @@ void test_other_registers_do_not_disturb() {
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{1});
-    CHECK(ev[0].kind == MidiKind::Program);
-    CHECK_EQ(ev[0].channel, uint8_t{5});
-    CHECK_EQ(ev[0].a, uint8_t{0x10});
+    CHECK_EQ(ev[0].status, uint8_t{0xc5});
+    CHECK_EQ(ev[0].d1, uint8_t{0x10});
+    CHECK_EQ(ev[0].d2, uint8_t{0});
 }
 
 void test_pitch_bend_and_control() {
@@ -73,11 +73,11 @@ void test_pitch_bend_and_control() {
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{2});
-    CHECK(ev[0].kind == MidiKind::PitchBend);
-    CHECK_EQ(ev[0].value, uint16_t{8192});
-    CHECK(ev[1].kind == MidiKind::Control);
-    CHECK_EQ(ev[1].a, uint8_t{7});
-    CHECK_EQ(ev[1].b, uint8_t{127});
+    CHECK_EQ(ev[0].status, uint8_t{0xe0});
+    CHECK_EQ(ev[0].d1 | (ev[0].d2 << 7), 8192);
+    CHECK_EQ(ev[1].status, uint8_t{0xb1});
+    CHECK_EQ(ev[1].d1, uint8_t{7});
+    CHECK_EQ(ev[1].d2, uint8_t{127});
 }
 
 // SysEx пропускается целиком, реальное время внутри сообщения не мешает.
@@ -87,9 +87,9 @@ void test_sysex_and_realtime() {
     AyMidiInput in;
     const auto ev = run(rom, in);
     CHECK_EQ(ev.size(), size_t{1});
-    CHECK(ev[0].kind == MidiKind::NoteOn);
-    CHECK_EQ(ev[0].a, uint8_t{64});
-    CHECK_EQ(ev[0].b, uint8_t{80});
+    CHECK_EQ(ev[0].status & 0xf0, 0x90);
+    CHECK_EQ(ev[0].d1, uint8_t{64});
+    CHECK_EQ(ev[0].d2, uint8_t{80});
 }
 
 // Тело SysEx собирается началом и отдаётся на F7 - ровно на той записи, где
@@ -171,7 +171,7 @@ void test_framing_error_resyncs() {
     const auto ev = run(rom, in);
     CHECK_EQ(in.framing_errors(), uint32_t{1});
     CHECK_EQ(ev.size(), size_t{1});
-    CHECK(ev[0].kind == MidiKind::NoteOn);
+    CHECK_EQ(ev[0].status & 0xf0, 0x90);
 }
 
 // Данные без статуса (подключились посреди потока) пропускаются.
@@ -182,7 +182,7 @@ void test_data_before_status_skipped() {
     const auto ev = run(rom, in);
     CHECK_EQ(in.skipped_bytes(), uint32_t{2});
     CHECK_EQ(ev.size(), size_t{1});
-    CHECK(ev[0].kind == MidiKind::NoteOff);
+    CHECK_EQ(ev[0].status, uint8_t{0x80});
 }
 
 } // namespace

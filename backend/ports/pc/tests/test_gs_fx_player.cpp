@@ -66,7 +66,7 @@ void requests_on_all_channels_survive() {
         a.add_sample(1024);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
 
     for (uint8_t c = 0; c < kChannels; ++c)
@@ -84,7 +84,7 @@ void stop_and_start_in_one_pass() {
     a.add_sample(1024);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
 
     fx.request_start(start_of(a, 0, 1));
@@ -111,7 +111,7 @@ void stop_mask_silences_every_channel() {
         a.add_sample(1024);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
 
     for (uint8_t c = 0; c < kChannels; ++c)
@@ -132,7 +132,7 @@ void voice_adds_to_the_mix() {
     a.add_sample(2048);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
     fx.request_start(start_of(a, 0, 1));
 
@@ -161,7 +161,7 @@ void start_without_length_does_not_sound() {
     a.add_sample(0);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
     fx.request_start(start_of(a, 0, 1));
     render(fx);
@@ -180,7 +180,7 @@ void loop_end_cuts_the_sound() {
     a.dev.write_data(0x00);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
     fx.request_start(start_of(a, 0, h));
     // Нота 60: около 0.376 байта на кадр - 400 байт за 1063 кадра, 1000
@@ -199,7 +199,7 @@ void start_keeps_the_header_snapshot() {
     const uint8_t h = a.add_sample(1000);
     FxPlayer fx;
     fx.reset();
-    fx.attach(&a.dev, a.pcm.data());
+    fx.attach(a.pcm.data());
     fx.set_fx_volume(0x40);
     fx.request_start(start_of(a, 0, h));
     a.dev.set_fx_length(h, 0, 10); // десять байт - около 27 кадров на ноте 60
@@ -237,7 +237,7 @@ void stop_cancels_earlier_and_waiting_starts() {
     FxPlayer fx;
     fx.reset();
     std::atomic<uint32_t> ready{0};
-    fx.attach(&a.dev, a.pcm.data(), &ready);
+    fx.attach(a.pcm.data(), &ready);
     fx.set_fx_volume(0x40);
 
     ready.store(4096);

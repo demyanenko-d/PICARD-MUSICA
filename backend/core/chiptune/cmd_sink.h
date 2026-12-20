@@ -22,11 +22,11 @@ inline uint32_t period_samples(uint64_t base, uint32_t period, uint32_t clock) {
     return static_cast<uint32_t>((base + period) * vgm::fmt::kLogRate / clock - base * vgm::fmt::kLogRate / clock);
 }
 
-// Отсчёт журнала такта now (от начала трека) внутри периода с base; не
-// дальше последнего отсчёта периода.
-inline uint32_t sample_in_period(uint64_t base, uint32_t period, uint64_t now, uint32_t clock) {
-    const uint32_t lim = period_samples(base, period, clock);
-    const auto at      = static_cast<uint32_t>(now * vgm::fmt::kLogRate / clock - base * vgm::fmt::kLogRate / clock);
+// Отсчёт журнала такта now (от начала трека) внутри периода: s0 - отсчёт
+// начала периода (base * kLogRate / clock), lim - отсчётов в периоде
+// (period_samples); оба - раз на период. Не дальше последнего отсчёта.
+inline uint32_t sample_in_period(uint64_t now, uint32_t clock, uint64_t s0, uint32_t lim) {
+    const auto at = static_cast<uint32_t>(now * vgm::fmt::kLogRate / clock - s0);
     return at < lim ? at : lim - 1u;
 }
 

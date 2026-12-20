@@ -25,6 +25,10 @@ inline constexpr uint8_t kPadAxisFirst   = 20; // 20 + 2 * ось + (0 - к ми
 inline constexpr uint8_t kPadAxes        = 8;  // X .. Dial, колесо не привязывается
 inline constexpr uint8_t kPadControls    = kPadAxisFirst + 2 * kPadAxes;
 static_assert(kPadHatFirst == kPadButtonFirst + kMaxButtons, "the hat follows the buttons");
+inline constexpr uint8_t kHatUp    = kPadHatFirst + 0;
+inline constexpr uint8_t kHatRight = kPadHatFirst + 1;
+inline constexpr uint8_t kHatDown  = kPadHatFirst + 2;
+inline constexpr uint8_t kHatLeft  = kPadHatFirst + 3;
 
 constexpr uint8_t pad_axis_control(Axis a, bool high) {
     return static_cast<uint8_t>(kPadAxisFirst + 2u * static_cast<uint8_t>(a) + (high ? 1u : 0u));
@@ -40,6 +44,7 @@ static_assert(kPadControls <= 64, "a control set fits one word");
 inline constexpr uint8_t kTargetNone       = 0;
 inline constexpr uint8_t kTargetJoyFirst   = 0x01;
 inline constexpr uint8_t kJoyTargets       = 8; // разрядов Kempston
+inline constexpr uint8_t kTargetJoyLast    = kTargetJoyFirst + kJoyTargets - 1;
 inline constexpr uint8_t kTargetKeyFirst   = 0x10;
 inline constexpr uint8_t kTargetKeyLast    = kTargetKeyFirst + kKeyboardRows * kKeyboardKeysPerRow - 1;
 inline constexpr uint8_t kTargetMouseFirst = 0x40;
@@ -155,6 +160,7 @@ static_assert(sizeof(PadEntry) == 8 + kPadProfiles * sizeof(PadProfile), "the en
 // а с органом даёт действие. Номера действий лежат во флеше.
 enum class PadAction : uint8_t { Profile1, Profile2, Profile3, Nmi, Reset, FullReset, Configurator, Count };
 inline constexpr uint8_t kPadActions = static_cast<uint8_t>(PadAction::Count);
+static_assert(static_cast<uint8_t>(PadAction::Profile3) == kPadProfiles - 1u, "the first actions are the profiles");
 struct PadSystem {
     uint8_t button;             // орган + 1, 0 - нет
     uint8_t combo[kPadActions]; // орган + 1 при зажатой системной, 0 - нет

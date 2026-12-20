@@ -71,7 +71,7 @@ void VoiceMixer::start_tail(VoiceRamp& r, int32_t from_l, int32_t from_r) const 
 }
 
 void VoiceMixer::fade_out(VoiceRamp& r) const {
-    if (r.last_output != 0 && (r.gain_l != 0 || r.gain_r != 0)) start_tail(r, r.gain_l, r.gain_r);
+    if (r.audible()) start_tail(r, r.gain_l, r.gain_r);
     r.gain_l = 0;
     r.gain_r = 0;
 }
@@ -83,11 +83,11 @@ void VoiceMixer::fade_out(VoiceRamp& r) const {
 // что и перезапуск ноты. Без этого волна обрывается на ненулевом значении.
 SOUNDSINTH_HOT_PATH_ATTR("vm_fade_stopped")
 void VoiceMixer::fade_stopped(bool wave_tail) {
-    for (uint8_t k = 0; k < active_count; ++k) {
+    for (uint32_t k = 0; k < active_count; ++k) {
         const uint8_t idx = active[k];
         if (voices[idx].active) continue; // ещё звучит
         VoiceRamp& r = ramp[idx];
-        if (wave_tail && r.last_output != 0 && (r.gain_l != 0 || r.gain_r != 0) && r.wave_remaining == 0 && r.tail_remaining == 0) {
+        if (wave_tail && r.audible() && r.wave_remaining == 0 && r.tail_remaining == 0) {
             r.wave_remaining    = static_cast<uint8_t>(ramp_samples);
             r.tail_start_gain_l = r.gain_l;
             r.tail_start_gain_r = r.gain_r;
@@ -104,32 +104,36 @@ void VoiceMixer::fade_stopped(bool wave_tail) {
 SOUNDSINTH_HOT_PATH_ATTR("vm_ramp_to_gains")
 void VoiceMixer::ramp_to_gains(uint8_t slot) {
     VoiceRamp& r = ramp[slot];
-    if (r.restart) {
+    if (ramp_restart[slot]) {
         // Перезапущенный голос стартует с тишины, иначе первый отсчёт новой ноты
         // выходит на громкости прежней.
         // Прежняя нота на этом голосе обрывается здесь, на произвольном месте
         // волны. Её последнее значение гасится параллельно разгону новой: ступенька
         // сидит в самом разрыве, и сглаживание громкости новой ноты её не уберёт.
-        if (r.last_output != 0 && (r.gain_l != 0 || r.gain_r != 0)) {
+        if (r.audible()) {
             start_tail(r, r.gain_l, r.gain_r);
         }
         // Волновой хвост продолжал старый сэмпл, а голос занят новым - продолжать
         // нечего. Стык закрывает разгон новой ноты.
         if (r.wave_remaining != 0) ++wave_tail_cut_note;
-        r.wave_remaining = 0;
-        r.gain_l         = 0;
-        r.gain_r         = 0;
-        r.restart        = false;
+        r.wave_remaining   = 0;
+        r.gain_l           = 0;
+        r.gain_r           = 0;
+        ramp_restart[slot] = false;
     }
     const int32_t target_l = gain_l_q24[slot];
     const int32_t target_r = gain_r_q24[slot];
     if (ramp_samples == 0 || (r.gain_l == target_l && r.gain_r == target_r)) {
         r.ramp_remaining = 0; // ничего не изменилось - сглаживать нечего
     } else {
-        const int32_t n  = static_cast<int32_t>(ramp_samples);
-        r.step_l         = (target_l - r.gain_l) / n;
-        r.step_r         = (target_r - r.gain_r) / n;
-        r.ramp_remaining = static_cast<uint8_t>(n);
+        // На весь тик - только между ненулевыми громкостями: начало ноты и
+        // обрыв остаются короткими.
+        const bool smooth  = smooth_ramp_samples > ramp_samples && (r.gain_l | r.gain_r) != 0 && (target_l | target_r) != 0;
+        const uint32_t len = smooth ? (smooth_ramp_samples < kMaxSmoothRamp ? smooth_ramp_samples : kMaxSmoothRamp) : ramp_samples;
+        const int32_t n    = static_cast<int32_t>(len);
+        r.step_l           = (target_l - r.gain_l) / n;
+        r.step_r           = (target_r - r.gain_r) / n;
+        r.ramp_remaining   = static_cast<uint16_t>(len);
     }
 }
 
@@ -143,7 +147,7 @@ void VoiceMixer::fade_before_missing(uint8_t slot) {
         r.fading_sample  = r.last_output;
         r.tail_remaining = r.wave_remaining;
         r.wave_remaining = 0;
-    } else if (r.last_output != 0 && (r.gain_l != 0 || r.gain_r != 0)) {
+    } else if (r.audible()) {
         start_tail(r, r.gain_l, r.gain_r);
         r.gain_l = 0;
         r.gain_r = 0;
@@ -159,7 +163,7 @@ void VoiceMixer::move(uint8_t from, uint8_t to) {
     // голоса, устаревший.
     {
         VoiceRamp& r = ramp[to];
-        if (r.last_output != 0 && (r.gain_l != 0 || r.gain_r != 0) && r.wave_remaining == 0) {
+        if (r.audible() && r.wave_remaining == 0) {
             start_tail(r, r.gain_l, r.gain_r);
             r.gain_l = 0;
             r.gain_r = 0;
@@ -185,7 +189,7 @@ void VoiceMixer::move(uint8_t from, uint8_t to) {
     dst.last_output    = src.last_output;
     if (dst.wave_remaining != 0) ++wave_tail_cut_move;
     dst.wave_remaining = 0;
-    dst.restart        = false;
+    ramp_restart[to]   = false;
     src.last_output    = 0;
 }
 
@@ -196,11 +200,11 @@ void VoiceMixer::move(uint8_t from, uint8_t to) {
 SOUNDSINTH_HOT_PATH_ATTR("vm_collect_tails")
 void VoiceMixer::collect_tails() {
     uint32_t listed[(SOUNDSINTH_MAX_SLOTS + 31u) / 32u] = {};
-    for (uint8_t k = 0; k < active_count; ++k) {
+    for (uint32_t k = 0; k < active_count; ++k) {
         listed[active[k] / 32u] |= 1u << (active[k] % 32u);
     }
     tail_count = 0;
-    for (uint16_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
+    for (uint32_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
         if (!ramp[s].fading()) continue;
         if ((listed[s / 32u] & (1u << (s % 32u))) != 0) continue; // сведётся вместе с голосом
         tails[tail_count++] = static_cast<uint8_t>(s);
@@ -216,19 +220,17 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
     int16_t voice_scratch[kVoiceRenderChunk];
     collect_tails();
     const uint16_t total = static_cast<uint16_t>(active_count) + tail_count;
-    for (uint16_t k = 0; k < total; ++k) {
+    for (uint32_t k = 0; k < total; ++k) {
         const uint8_t idx = (k < active_count) ? active[k] : tails[k - active_count];
         Voice& v          = voices[idx];
+        VoiceRamp& r      = ramp[idx];
         // Мёртвый голос пропускаем, но не пока он догашивается.
-        if (!v.active && ramp[idx].tail_remaining == 0 && ramp[idx].wave_remaining == 0 && ramp[idx].last_output == 0) {
-            continue;
-        }
+        if (!v.active && !r.fading() && r.last_output == 0) continue;
 
         // Маршрут и посыл поставил тик: solo чужого канала - в discard.
         int32_t* out_l = discard[idx] ? discard_l : mix_l;
         int32_t* out_r = discard[idx] ? discard_r : mix_r;
 
-        VoiceRamp& r = ramp[idx];
         // Подмешать хвост с позиции from внутри батча и не дальше конца: голос
         // может кончиться посреди батча, и гасить надо с того же места.
         auto mix_tail = [&](uint32_t from) {
@@ -251,36 +253,33 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
         // собственное продолжение, а не замороженный отсчёт - в миксе ни разрыва,
         // ни постоянной составляющей. Голос на время рендера возвращается в живые,
         // иначе voice_render не отдаст ни отсчёта.
-        {
-            VoiceRamp& wr = r;
-            // Именно !v.active: голос, взятый новой нотой, иначе попадал бы сюда с
-            // недоигранным хвостом прошлой, отдавал отсчёты гаснущей кривой и тут же
-            // гасился - нота пропадала целиком.
-            if (!v.active && wr.wave_remaining != 0) {
-                const uint32_t want = wr.wave_remaining < batch ? wr.wave_remaining : batch;
-                v.active            = true;
-                const uint32_t got  = voice_render(v, psram, voice_scratch, want);
-                v.active            = false;
-                for (uint32_t j = 0; j < got; ++j) {
-                    const int32_t c = tail_curve_q15(wr.wave_remaining - j - 1, ramp_samples);
-                    mix_native_sample(voice_scratch[j], scale_by_curve_q15(wr.tail_start_gain_l, c), scale_by_curve_q15(wr.tail_start_gain_r, c),
-                                      &out_l[at + j], &out_r[at + j]);
-                }
-                if (got > 0) wr.last_output = voice_scratch[got - 1];
-                wr.wave_remaining = static_cast<uint8_t>(wr.wave_remaining - got);
-                if (got < want && wr.wave_remaining != 0) {
-                    // Данные кончились посреди гашения: последнее значение волны
-                    // гаснет той же кривой с того же места, в этом же батче.
-                    wr.fading_sample  = wr.last_output;
-                    wr.tail_remaining = wr.wave_remaining;
-                    wr.wave_remaining = 0;
-                    mix_tail(got);
-                } else if (wr.wave_remaining == 0) {
-                    wr.fading_sample = 0;
-                    wr.last_output   = 0;
-                }
-                continue; // мёртвый голос
+        // Именно !v.active: голос, взятый новой нотой, иначе попадал бы сюда с
+        // недоигранным хвостом прошлой, отдавал отсчёты гаснущей кривой и тут же
+        // гасился - нота пропадала целиком.
+        if (!v.active && r.wave_remaining != 0) {
+            const uint32_t want = r.wave_remaining < batch ? r.wave_remaining : batch;
+            v.active            = true;
+            const uint32_t got  = voice_render(v, psram, voice_scratch, want);
+            v.active            = false;
+            for (uint32_t j = 0; j < got; ++j) {
+                const int32_t c = tail_curve_q15(r.wave_remaining - j - 1, ramp_samples);
+                mix_native_sample(voice_scratch[j], scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[at + j],
+                                  &out_r[at + j]);
             }
+            if (got > 0) r.last_output = voice_scratch[got - 1];
+            r.wave_remaining = static_cast<uint8_t>(r.wave_remaining - got);
+            if (got < want && r.wave_remaining != 0) {
+                // Данные кончились посреди гашения: последнее значение волны
+                // гаснет той же кривой с того же места, в этом же батче.
+                r.fading_sample  = r.last_output;
+                r.tail_remaining = r.wave_remaining;
+                r.wave_remaining = 0;
+                mix_tail(got);
+            } else if (r.wave_remaining == 0) {
+                r.fading_sample = 0;
+                r.last_output   = 0;
+            }
+            continue; // мёртвый голос
         }
 
         // Усиления готовы; здесь только умножение на отсчёт.
@@ -300,19 +299,7 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
         // Иначе оно работало бы только для мёртвых голосов, а самый частый случай -
         // перезапуск ноты на живом канале: старая гаснет, новая разгорается, и они
         // накладываются.
-        if (r.tail_remaining != 0) {
-            uint32_t n = (r.tail_remaining < batch) ? r.tail_remaining : batch;
-            for (uint32_t j = 0; j < n; ++j) {
-                const int32_t c = tail_curve_q15(r.tail_remaining - j - 1, ramp_samples);
-                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[at + j],
-                                  &out_r[at + j]);
-            }
-            r.tail_remaining = static_cast<uint8_t>(r.tail_remaining - n);
-            if (r.tail_remaining == 0) {
-                r.fading_sample = 0;
-                r.last_output   = 0;
-            } // отработало, второй раз не начинать
-        }
+        mix_tail(0);
 
         uint32_t done = 0;
         while (done < batch && v.active) {
@@ -345,7 +332,7 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
                     gl += r.step_l;
                     gr += r.step_r;
                 }
-                r.ramp_remaining = static_cast<uint8_t>(r.ramp_remaining - n);
+                r.ramp_remaining = static_cast<uint16_t>(r.ramp_remaining - n);
                 // Доехали - садимся точно на цель: деление на ramp с остатком иначе
                 // оставило бы голос чуть тише или громче навсегда.
                 r.gain_l = (r.ramp_remaining == 0) ? gain_l : gl;

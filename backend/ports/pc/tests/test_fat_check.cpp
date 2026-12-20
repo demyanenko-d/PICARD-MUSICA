@@ -20,6 +20,7 @@ using Sector = std::array<uint8_t, 512>;
 struct Image {
     std::map<uint32_t, Sector> s;
     uint32_t writes = 0;
+    uint32_t reads  = 0;
 
     uint8_t* at(uint32_t lba) {
         auto it = s.find(lba);
@@ -30,7 +31,8 @@ struct Image {
 
 bool img_read(void* user, uint32_t lba, uint8_t* dst) {
     auto& img = *static_cast<Image*>(user);
-    auto it   = img.s.find(lba);
+    ++img.reads;
+    auto it = img.s.find(lba);
     if (it == img.s.end()) {
         std::memset(dst, 0, 512);
     } else {
@@ -119,8 +121,23 @@ devices::hal::SectorIo io_of(Image& img) {
     return devices::hal::SectorIo{&img_read, &img_write, &img};
 }
 
+// Пачка через img_read: та же выдача, что по сектору.
+bool img_run(void* user, uint32_t lba, uint32_t count, uint8_t* dst) {
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!img_read(user, lba + i, dst + i * 512u)) return false;
+    }
+    return true;
+}
+
+// Проход по сектору и пачками (read_run) - итоги одинаковы.
 void run_check(const devices::hal::SectorIo& io, const FatVolume& v, FatCheck& c) {
-    uint8_t buf[1024];
+    uint8_t buf[2u * devices::storage::kFatCheckBatch * 512u];
+    devices::hal::SectorIo by_run = io;
+    by_run.read_run               = &img_run;
+    FatCheck r;
+    fat_check_begin(r);
+    while (fat_check_step(by_run, v, r, buf, 7)) {
+    }
     fat_check_begin(c);
     uint32_t steps = 0;
     while (fat_check_step(io, v, c, buf, 8)) {
@@ -128,6 +145,8 @@ void run_check(const devices::hal::SectorIo& io, const FatVolume& v, FatCheck& c
     }
     CHECK_EQ(c.sector, v.fat_sectors);
     CHECK(steps > 0);
+    CHECK(r.sector == c.sector && r.free == c.free && r.bad == c.bad && r.invalid == c.invalid && r.copies_differ == c.copies_differ &&
+          r.first_free == c.first_free && r.free_after_hint == c.free_after_hint && r.dirty == c.dirty && r.io_error == c.io_error);
 }
 
 void test_fat32_counts_and_fixes() {
@@ -305,9 +324,13 @@ void test_find_volume() {
         put32(img.at(2) + 128 + 32, 34000);
         boot(img.at(34000), 8, 32, 0);
         CHECK_EQ(find_fat_volume(&img_read, &img, sector), 34000u);
-        // exFAT: поле размера сектора обнулено.
+        // exFAT: поле размера сектора обнулено. Проход по всем 128 записям
+        // читает сектор таблицы раз на 4 записи (по 128 Б) и после пробы
+        // тома: MBR, заголовок, 32 сектора таблицы, повтор после пробы.
         put16(img.at(34000) + 11, 0);
+        img.reads = 0;
         CHECK_EQ(find_fat_volume(&img_read, &img, sector), kNoFatVolume);
+        CHECK_EQ(img.reads, 2u + 128u / 4u + 2u);
     }
 }
 

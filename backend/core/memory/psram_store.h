@@ -155,6 +155,12 @@ inline uint32_t psram_sample_page_count(const PsramStore& store) {
 // --- Данные трека: байтовый bump снизу блока вверх ---
 // Не выше границы временного: встреча двух указателей - отказ.
 uint32_t psram_track_alloc(PsramStore& store, uint32_t size); // kPsramAllocFailed при переполнении
+// Запись подряд неизвестной заранее длины в данные трека: open - начало и
+// место до временной зоны в room_out, close - занять used байт (не больше
+// room, выравнивание как у psram_track_alloc). Между ними других выделений
+// данных трека нет.
+uint8_t* psram_track_open(PsramStore& store, uint32_t* room_out);
+void psram_track_close(PsramStore& store, uint32_t used);
 
 // --- Временное загрузчика: сверху блока вниз ---
 // Нужное только внутри загрузки (копия файла, события, служебные карты)

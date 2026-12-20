@@ -119,11 +119,12 @@ inline constexpr uint8_t kDirectPlayMask = 0xe4u;
 inline constexpr uint8_t kDirectPlayCode = 0x80u;
 // Смена ноты и громкости канала на лету, #A0-#A3 и #A8-#AB. Значение -
 // аргументом до кода, хвоста нет; бит 3 выбирает, что меняется.
-inline constexpr uint8_t kChannelSetMask = 0xf4u;
-inline constexpr uint8_t kChannelSetCode = 0xa0u;
-inline constexpr uint8_t kWithNoteBit    = 0x08u;
-inline constexpr uint8_t kWithVolumeBit  = 0x10u;
-inline constexpr uint8_t kDirectChanMask = 0x03u;
+inline constexpr uint8_t kChannelSetMask      = 0xf4u;
+inline constexpr uint8_t kChannelSetCode      = 0xa0u;
+inline constexpr uint8_t kChannelSetVolumeBit = 0x08u; // #A8-#AB - громкость, #A0-#A3 - нота
+inline constexpr uint8_t kWithNoteBit         = 0x08u;
+inline constexpr uint8_t kWithVolumeBit       = 0x10u;
+inline constexpr uint8_t kDirectChanMask      = 0x03u;
 // Старший байт начала петли #FF означает "петли нет" - так пишет руководство.
 inline constexpr uint8_t kLoopOffHigh = 0xffu;
 
@@ -217,8 +218,17 @@ inline constexpr BlobAnswer kBlobAnswers[] = {
 // короче самого раннего из этих мест.
 inline constexpr uint16_t kMidiPatchOffsets[] = {0x62du, 0x62eu, 0x63cu, 0x76bu, 0x7bcu, 0x853u, 0x854u};
 inline constexpr uint8_t kMidiPatchCount      = static_cast<uint8_t>(sizeof(kMidiPatchOffsets) / sizeof(kMidiPatchOffsets[0]));
-inline constexpr uint16_t kMidiBlobLen        = 2356;
-inline constexpr uint32_t kMidiBlobCrc        = 0x5502a4f0u;
+// Номера мест в kMidiPatchOffsets.
+inline constexpr uint8_t kPatchDivisionLo = 0; // #62D - разрешение, младший
+inline constexpr uint8_t kPatchDivisionHi = 1; // #62E - разрешение, старший
+inline constexpr uint8_t kPatchUnknown    = 2; // #63C
+inline constexpr uint8_t kPatchFirstTrack = 3; // #76B - смещение первой дорожки
+inline constexpr uint8_t kPatchTrackCount = 4; // #7BC - число дорожек
+inline constexpr uint8_t kPatchLengthLo   = 5; // #853 - длина файла, младший
+inline constexpr uint8_t kPatchLengthHi   = 6; // #854 - длина файла, старший
+static_assert(kMidiPatchCount == 7, "one name per patched place");
+inline constexpr uint16_t kMidiBlobLen = 2356;
+inline constexpr uint32_t kMidiBlobCrc = 0x5502a4f0u;
 
 // Ответ на пробу #02, пока файл не разобран: ненулевое плеер понимает как
 // "карты нет" и уходит без MIDI; ноль без готовых таблиц подвесил бы его.

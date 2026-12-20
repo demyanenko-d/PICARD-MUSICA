@@ -22,15 +22,18 @@ constexpr uint8_t kUp    = 3;
 constexpr uint8_t kFire  = 4;
 static_assert((1u << kFire) == kJoyFire && (1u << kUp) == kJoyUp, "Kempston bit numbers");
 
+// Профиль по умолчанию: первые кнопки - огонь Kempston и три дополнительных.
+constexpr uint8_t kDefaultFireButtons = 4;
+
 constexpr PadProfile default_profile() {
     PadProfile p{};
-    for (uint8_t b = 0; b < 4; ++b) {
+    for (uint8_t b = 0; b < kDefaultFireButtons; ++b) {
         p.target[kPadButtonFirst + b][0] = target_joy(static_cast<uint8_t>(kFire + b));
     }
-    p.target[kPadHatFirst + 0][0]                 = target_joy(kUp);
-    p.target[kPadHatFirst + 1][0]                 = target_joy(kRight);
-    p.target[kPadHatFirst + 2][0]                 = target_joy(kDown);
-    p.target[kPadHatFirst + 3][0]                 = target_joy(kLeft);
+    p.target[kHatUp][0]                           = target_joy(kUp);
+    p.target[kHatRight][0]                        = target_joy(kRight);
+    p.target[kHatDown][0]                         = target_joy(kDown);
+    p.target[kHatLeft][0]                         = target_joy(kLeft);
     p.target[pad_axis_control(Axis::X, false)][0] = target_joy(kLeft);
     p.target[pad_axis_control(Axis::X, true)][0]  = target_joy(kRight);
     p.target[pad_axis_control(Axis::Y, false)][0] = target_joy(kUp);
@@ -38,24 +41,27 @@ constexpr PadProfile default_profile() {
     return p;
 }
 
+// Половина оси - разряды: у повторов осей они складываются.
+enum : uint8_t { kHalfNone = 0, kHalfLow = 1, kHalfHigh = 2 };
+
 // Половина оси: середина из логических границ, мёртвая зона - их восьмая
-// часть. Поэтому правило одно на ось любой разрядности. 1 - к минимуму,
-// 2 - к максимуму. depth - отклонение за мёртвой зоной, 0..255.
+// часть. Поэтому правило одно на ось любой разрядности. depth - отклонение
+// за мёртвой зоной, 0..255.
 uint8_t axis_half(const Field& f, int32_t value, uint8_t& depth) {
     depth = 0;
-    if (!f.present() || f.logical_max == f.logical_min) return 0;
+    if (!f.present() || f.logical_max == f.logical_min) return kHalfNone;
     // Перевёрнутая ось - половины местами.
     const bool rev       = f.reversed();
     const int32_t lo     = rev ? f.logical_max : f.logical_min;
     const int32_t hi     = rev ? f.logical_min : f.logical_max;
     const int32_t centre = lo + (hi - lo) / 2;
     const int32_t dead   = (hi - lo) / 8;
-    if (value >= centre - dead && value <= centre + dead) return 0;
+    if (value >= centre - dead && value <= centre + dead) return kHalfNone;
     const auto span = static_cast<uint32_t>((hi - lo) / 2 - dead);
     const auto off  = static_cast<uint32_t>((value < centre ? centre - value : value - centre) - dead);
     depth           = static_cast<uint8_t>(span == 0 || off >= span ? 255u : uint64_t{off} * 255u / span);
-    if (value < centre) return rev ? 2 : 1;
-    return rev ? 1 : 2;
+    if (value < centre) return rev ? kHalfHigh : kHalfLow;
+    return rev ? kHalfLow : kHalfHigh;
 }
 
 // Мышь гнезда: скорости из последнего отчёта и накопленные доли.
@@ -64,9 +70,9 @@ struct MouseState {
     int16_t vy;
     int16_t wheel;
     uint8_t buttons;
-    bool wheel_on;      // колесо крутится: первый щелчок уже дан
-    int32_t wheel_wait; // до повтора колеса, мкс
-    int32_t ax;         // накопленное, точка * мкс
+    bool wheel_on;         // колесо крутится: первый щелчок уже дан
+    int32_t wheel_wait_us; // до повтора колеса
+    int32_t ax;            // накопленное, точка * мкс
     int32_t ay;
     int32_t aw;
     uint32_t last_us;
@@ -75,14 +81,15 @@ constexpr int32_t kUsPerSecond                   = 1000000;
 constexpr uint32_t kTickCapUs                    = 50000;  // дольше - пауза, а не ход
 constexpr int32_t kWheelDelayUs                  = 400000; // повтор колеса после первого щелчка
 constexpr int32_t kWheelRate                     = 10;     // щелчков в секунду при полном отклонении
+constexpr int32_t kFullDepth                     = 255;    // отклонение кнопки и полной оси
 constexpr uint16_t kMouseSpeeds[kPadMouseSpeeds] = {40, 60, 90, 130, 200, 300, 450, 650};
 
-int32_t mouse_step(int32_t& acc, int16_t v, uint32_t dt) {
+int32_t mouse_step(int32_t& acc, int16_t v, uint32_t dt_us) {
     if (v == 0) {
         acc = 0;
         return 0;
     }
-    acc             += v * static_cast<int32_t>(dt);
+    acc             += v * static_cast<int32_t>(dt_us);
     const int32_t n  = acc / kUsPerSecond;
     acc             -= n * kUsPerSecond;
     return n;
@@ -103,7 +110,7 @@ uint8_t hat_dirs(const Field& f, int32_t value) {
     if (f.dpad_bits()) {
         uint8_t dirs = 0;
         for (uint8_t i = 0; i < 4; ++i) {
-            if ((value >> i & 1) != 0) dirs = static_cast<uint8_t>(dirs | 1u << (f.logical_min >> (2 * i) & 3));
+            if (((value >> i) & 1) != 0) dirs = static_cast<uint8_t>(dirs | (1u << dpad_dir(f, i)));
         }
         return dirs;
     }
@@ -139,7 +146,7 @@ bool pad_controls(const ReportMap& map, const uint8_t* report, uint16_t len, Pad
         uint8_t d    = 0;
         uint8_t half = axis_half(f, v, d);
         // Повторы X и Y: отклонение любого из них, глубина - наибольшая.
-        if (a < 2) {
+        if (a < kRepeatAxes) {
             const AxisRepeats& r = map.repeat[a];
             for (uint8_t i = 0; i < r.count; ++i) {
                 f.bit_offset = r.bit_offset[i];
@@ -149,8 +156,8 @@ bool pad_controls(const ReportMap& map, const uint8_t* report, uint16_t len, Pad
             }
         }
         if (depth != nullptr) depth[2 * a] = depth[2 * a + 1] = d;
-        if ((half & 1u) != 0) out |= PadControls{1} << pad_axis_control(static_cast<Axis>(a), false);
-        if ((half & 2u) != 0) out |= PadControls{1} << pad_axis_control(static_cast<Axis>(a), true);
+        if ((half & kHalfLow) != 0) out |= PadControls{1} << pad_axis_control(static_cast<Axis>(a), false);
+        if ((half & kHalfHigh) != 0) out |= PadControls{1} << pad_axis_control(static_cast<Axis>(a), true);
     }
     if (report_field_read(map.hat, report, len, v)) {
         seen  = true;
@@ -183,61 +190,83 @@ uint16_t pad_mouse_speed(const PadProfile& p) {
     return kMouseSpeeds[v >= 2 && v < 2 + kPadMouseSpeeds ? v - 2 : kPadMouseSpeedDefault - 1];
 }
 
+namespace {
+
+// Орган по номеру с единицы (0 - не назначен) - его разряд; 0 - нет такого.
+PadControls control_bit(uint8_t plus_one) {
+    return plus_one != 0 && plus_one <= kPadControls ? PadControls{1} << (plus_one - 1u) : PadControls{0};
+}
+
+// Ход мыши и колеса, набранный целями.
+struct MouseSum {
+    int32_t x     = 0;
+    int32_t y     = 0;
+    int32_t wheel = 0;
+};
+
+// Цель t с отклонением d (kFullDepth - полностью) - в выход и ход мыши.
+void apply_target(uint8_t t, int32_t d, int32_t speed, PadOutput& o, MouseSum& m) {
+    if (t >= kTargetJoyFirst && t <= kTargetJoyLast) {
+        o.joy = static_cast<uint8_t>(o.joy | (1u << (t - kTargetJoyFirst)));
+    } else if (t >= kTargetKeyFirst && t <= kTargetKeyLast) {
+        const uint8_t k                  = static_cast<uint8_t>(t - kTargetKeyFirst);
+        o.rows[k / kKeyboardKeysPerRow] |= static_cast<uint8_t>(1u << (k % kKeyboardKeysPerRow));
+    } else if (t >= kTargetMouseFirst && t <= kTargetMouseLast) {
+        const int32_t v     = speed * d / kFullDepth;
+        const int32_t wheel = kWheelRate * d / kFullDepth;
+        const int32_t w     = wheel > 0 ? wheel : 1; // колесо щёлкает и от малого отклонения
+        switch (static_cast<PadMouse>(t - kTargetMouseFirst)) {
+            case PadMouse::Up:
+                m.y += v;
+                break;
+            case PadMouse::Down:
+                m.y -= v;
+                break;
+            case PadMouse::Left:
+                m.x -= v;
+                break;
+            case PadMouse::Right:
+                m.x += v;
+                break;
+            case PadMouse::ButtonL:
+                o.mouse_buttons |= kMouseButtonLeft;
+                break;
+            case PadMouse::ButtonR:
+                o.mouse_buttons |= kMouseButtonRight;
+                break;
+            case PadMouse::ButtonM:
+                o.mouse_buttons |= kMouseButtonMiddle;
+                break;
+            case PadMouse::WheelUp:
+                m.wheel += w;
+                break;
+            case PadMouse::WheelDown:
+                m.wheel -= w;
+                break;
+            case PadMouse::Count: // цель проверена выше
+                break;
+        }
+    }
+}
+
+} // namespace
+
 PadOutput pad_apply(const PadProfile& p, PadControls controls, const uint8_t* depth, const uint8_t (*shift)[kPadTargets], PadControls shifted) {
     PadOutput o;
+    MouseSum m;
     const int32_t speed = pad_mouse_speed(p);
-    int32_t mx = 0, my = 0, mw = 0;
     for (uint8_t c = 0; c < kPadControls && controls != 0; ++c, controls >>= 1) {
         if ((controls & 1u) == 0) continue;
         // Половина оси - по отклонению, кнопка - полностью.
-        const int32_t d  = depth != nullptr && c >= kPadAxisFirst ? depth[c - kPadAxisFirst] : 255;
+        const int32_t d  = depth != nullptr && c >= kPadAxisFirst ? depth[c - kPadAxisFirst] : kFullDepth;
         const bool layer = shift != nullptr && (shifted >> c & 1u) != 0 && (shift[c][0] | shift[c][1]) != kTargetNone;
         for (const uint8_t t : layer ? shift[c] : p.target[c]) {
-            if (t >= kTargetJoyFirst && t < kTargetJoyFirst + 8u) {
-                o.joy = static_cast<uint8_t>(o.joy | (1u << (t - kTargetJoyFirst)));
-            } else if (t >= kTargetKeyFirst && t <= kTargetKeyLast) {
-                const uint8_t k                  = static_cast<uint8_t>(t - kTargetKeyFirst);
-                o.rows[k / kKeyboardKeysPerRow] |= static_cast<uint8_t>(1u << (k % kKeyboardKeysPerRow));
-            } else if (t >= kTargetMouseFirst && t <= kTargetMouseLast) {
-                const int32_t v = speed * d / 255;
-                const int32_t w = kWheelRate * d / 255 > 0 ? kWheelRate * d / 255 : 1;
-                switch (static_cast<PadMouse>(t - kTargetMouseFirst)) {
-                    case PadMouse::Up:
-                        my += v;
-                        break;
-                    case PadMouse::Down:
-                        my -= v;
-                        break;
-                    case PadMouse::Left:
-                        mx -= v;
-                        break;
-                    case PadMouse::Right:
-                        mx += v;
-                        break;
-                    case PadMouse::ButtonL:
-                        o.mouse_buttons |= kMouseButtonLeft;
-                        break;
-                    case PadMouse::ButtonR:
-                        o.mouse_buttons |= kMouseButtonRight;
-                        break;
-                    case PadMouse::ButtonM:
-                        o.mouse_buttons |= kMouseButtonMiddle;
-                        break;
-                    case PadMouse::WheelUp:
-                        mw += w;
-                        break;
-                    case PadMouse::WheelDown:
-                        mw -= w;
-                        break;
-                    case PadMouse::Count: // цель проверена выше
-                        break;
-                }
-            }
+            apply_target(t, d, speed, o, m);
         }
     }
-    o.mouse_x = clamp_i16(mx);
-    o.mouse_y = clamp_i16(my);
-    o.wheel   = clamp_i16(mw);
+    o.mouse_x = clamp_i16(m.x);
+    o.mouse_y = clamp_i16(m.y);
+    o.wheel   = clamp_i16(m.wheel);
     // Разряды 5..7 Kempston идут, когда назначены; ширину 5/8 профиль не
     // хранит.
     return o;
@@ -247,22 +276,19 @@ PadControls pad_system_step(const PadSystem* sys, uint8_t modifier, PadControls 
     action                 = kPadActions;
     const PadControls rose = now & st.released;
     PadControls out        = now;
-    if (sys != nullptr && sys->button != 0 && sys->button <= kPadControls) {
-        const PadControls key = PadControls{1} << (sys->button - 1u);
-        if ((now & key) != 0) {
+    if (const PadControls sys_key = sys != nullptr ? control_bit(sys->button) : 0; sys_key != 0) {
+        if ((now & sys_key) != 0) {
             for (uint8_t a = 0; a < kPadActions && action == kPadActions; ++a) {
-                const uint8_t c = sys->combo[a];
-                if (c != 0 && c <= kPadControls && (rose >> (c - 1u) & 1u) != 0) action = a;
+                if ((rose & control_bit(sys->combo[a])) != 0) action = a;
             }
             st.muted |= now;
         }
         st.muted &= now;
-        out      &= ~key & ~st.muted;
+        out      &= ~sys_key & ~st.muted;
     }
-    if (modifier != 0 && modifier <= kPadControls) {
-        const PadControls key = PadControls{1} << (modifier - 1u);
-        if ((now & key) != 0) st.shifted |= rose;
-        out &= ~key;
+    if (const PadControls shift_key = control_bit(modifier); shift_key != 0) {
+        if ((now & shift_key) != 0) st.shifted |= rose;
+        out &= ~shift_key;
     }
     st.shifted  &= out;
     st.released  = ~now;
@@ -272,11 +298,11 @@ PadControls pad_system_step(const PadSystem* sys, uint8_t modifier, PadControls 
 bool pad_gamepad_settle(ReportMap& map, const uint8_t* report, uint16_t len) {
     if (!map.repeats_unsettled) return false;
     int32_t v = 0;
-    for (uint8_t a = 0; a < 2; ++a) {
+    for (uint8_t a = 0; a < kRepeatAxes; ++a) {
         // Отчёт не того номера или короткий: ждать своего.
         if (map.repeat[a].count != 0 && !report_field_read(map.axis[a], report, len, v)) return false;
     }
-    for (uint8_t a = 0; a < 2; ++a) {
+    for (uint8_t a = 0; a < kRepeatAxes; ++a) {
         Field& f       = map.axis[a];
         AxisRepeats& r = map.repeat[a];
         if (r.count == 0) continue;
@@ -286,7 +312,7 @@ bool pad_gamepad_settle(ReportMap& map, const uint8_t* report, uint16_t len) {
         for (uint8_t i = 0; i <= r.count; ++i) {
             probe.bit_offset = i == 0 ? f.bit_offset : r.bit_offset[i - 1];
             uint8_t d        = 0;
-            if (report_field_read(probe, report, len, v) && axis_half(probe, v, d) == 0) keep[n++] = probe.bit_offset;
+            if (report_field_read(probe, report, len, v) && axis_half(probe, v, d) == kHalfNone) keep[n++] = probe.bit_offset;
         }
         r = AxisRepeats{};
         if (n == 0) continue;
@@ -366,17 +392,22 @@ void pad_store_set(const uint8_t* store, uint32_t bytes) {
 
 bool pad_slot_bind_stored(uint8_t slot, uint16_t vid, uint16_t pid, uint32_t serial_crc, PadKind kind) {
     const PadEntry* e = pad_entry_find(s_store != nullptr ? s_store->entry : nullptr, vid, pid, serial_crc);
-    // Не записан - встроенный пресет вида, если он есть.
-    if (const PadSet* p = e == nullptr ? pad_preset(kind) : nullptr; p != nullptr) {
-        pad_slot_bind(slot, &p->profile, &p->system, &p->modifier);
+    if (e == nullptr) {
+        // Не записан - встроенный пресет вида, если он есть.
+        const PadSet* p = pad_preset(kind);
+        if (p != nullptr) {
+            pad_slot_bind(slot, &p->profile, &p->system, &p->modifier);
+        } else {
+            pad_slot_bind(slot, nullptr, nullptr, nullptr);
+        }
         return false;
     }
     // Короткая запись: без системных кнопок или без модификаторов.
-    const bool with_system   = e != nullptr && s_store_bytes >= offsetof(PadStore, modifier);
-    const bool with_modifier = e != nullptr && s_store_bytes == sizeof(PadStore);
-    pad_slot_bind(slot, e != nullptr ? &e->profile : nullptr, with_system ? &s_store->system[e - s_store->entry] : nullptr,
-                  with_modifier ? &s_store->modifier[e - s_store->entry] : nullptr);
-    return e != nullptr;
+    const ptrdiff_t i        = e - s_store->entry;
+    const bool with_system   = s_store_bytes >= offsetof(PadStore, modifier);
+    const bool with_modifier = s_store_bytes == sizeof(PadStore);
+    pad_slot_bind(slot, &e->profile, with_system ? &s_store->system[i] : nullptr, with_modifier ? &s_store->modifier[i] : nullptr);
+    return true;
 }
 
 void pad_gamepad(uint8_t slot, const ReportMap& map, const uint8_t* report, uint16_t len) {
@@ -403,7 +434,7 @@ void pad_gamepad(uint8_t slot, const ReportMap& map, const uint8_t* report, uint
     m.buttons     = o.mouse_buttons;
     // Порт мыши - с первым действием мыши: без USB-мыши он снят. Только при
     // USB_MOUSE: иначе порт может быть у своей мыши машины.
-    if ((o.mouse_x | o.mouse_y | o.wheel | o.mouse_buttons) != 0 && !mouse_attached() && mouse_allowed()) mouse_attach();
+    if ((o.mouse_x | o.mouse_y | o.wheel | o.mouse_buttons) != 0 && !mouse_port_held() && mouse_allowed()) mouse_attach();
     mouse_set_pad_buttons(static_cast<uint8_t>(s_slot[0].mouse.buttons | s_slot[1].mouse.buttons));
 }
 
@@ -415,26 +446,28 @@ void pad_gamepad_mute(bool on) {
 }
 
 void pad_gamepad_tick(uint32_t now_us) {
-    int32_t dx = 0, dy = 0, dw = 0;
+    int32_t dx = 0;
+    int32_t dy = 0;
+    int32_t dw = 0;
     for (Slot& s : s_slot) {
-        MouseState& m = s.mouse;
-        uint32_t dt   = now_us - m.last_us;
-        m.last_us     = now_us;
-        if (dt > kTickCapUs) dt = kTickCapUs;
-        dx += mouse_step(m.ax, m.vx, dt);
-        dy += mouse_step(m.ay, m.vy, dt);
+        MouseState& m  = s.mouse;
+        uint32_t dt_us = now_us - m.last_us;
+        m.last_us      = now_us;
+        if (dt_us > kTickCapUs) dt_us = kTickCapUs;
+        dx += mouse_step(m.ax, m.vx, dt_us);
+        dy += mouse_step(m.ay, m.vy, dt_us);
         // Колесо: щелчок сразу, повтор после паузы.
         if (m.wheel == 0) {
             m.wheel_on = false;
             m.aw       = 0;
         } else if (!m.wheel_on) {
-            m.wheel_on    = true;
-            m.wheel_wait  = kWheelDelayUs;
-            dw           += m.wheel > 0 ? 1 : -1;
-        } else if (m.wheel_wait > 0) {
-            m.wheel_wait -= static_cast<int32_t>(dt);
+            m.wheel_on       = true;
+            m.wheel_wait_us  = kWheelDelayUs;
+            dw              += m.wheel > 0 ? 1 : -1;
+        } else if (m.wheel_wait_us > 0) {
+            m.wheel_wait_us -= static_cast<int32_t>(dt_us);
         } else {
-            dw += mouse_step(m.aw, m.wheel, dt);
+            dw += mouse_step(m.aw, m.wheel, dt_us);
         }
     }
     if ((dx | dy) != 0) mouse_move(clamp_i8(dx), clamp_i8(dy));

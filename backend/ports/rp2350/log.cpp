@@ -206,9 +206,62 @@ constexpr uint32_t kLiveFirstMs     = 2000; // строка живого реж�
 constexpr uint32_t kLivePeriodMs    = 5000;
 constexpr uint32_t kDrainChunkBytes = 64; // байт колец за проход, не больше места в TX FIFO
 
-// Настал ли срок at (с заворотом счёта мс).
-bool due(uint32_t now, uint32_t at) {
-    return static_cast<int32_t>(now - at) >= 0;
+// Полный блок истории - сжать до выдачи: здесь, а не в выдаче байта, которую
+// зовут и обработчики отказа.
+void log_history_pack() {
+    const uint32_t t0     = platform::mono_us();
+    const uint32_t packed = util::log_history_service();
+    if (packed == 0) return;
+    static uint32_t s_pack_max = 0;
+    const uint32_t us          = platform::mono_us() - t0;
+    s_pack_max                 = us > s_pack_max ? us : s_pack_max;
+    debug_logf("log: history block %" PRIu32 " packed %" PRIu32 " of %" PRIu32 " B in %" PRIu32 " us (max %" PRIu32 ")\n", util::log_history_info().seq - 1u,
+               packed, util::kLogRawBytes, us, s_pack_max);
+}
+
+// Вывод звука: недоборы буфера слышны щелчком в любом режиме, не только при
+// треке. Строка - с первого недобора.
+void log_audio_underruns() {
+    static uint32_t s_under = 0, s_late = 0;
+    const uint32_t under = player::hal::audio_out_underruns(), late = player::hal::audio_out_late();
+    if (under == s_under && late == s_late) return;
+    const player::hal::ReadyStats r = player::hal::audio_out_ready_stats();
+    debug_logf("audio: underruns %" PRIu32 " (bg %" PRIu32 ") late %" PRIu32 " | ready q0 %" PRIu32 " q1 %" PRIu32 "\n", under,
+               player::hal::audio_out_underruns_bg(), late, r.ready[0], r.ready[1]);
+    s_under = under;
+    s_late  = late;
+}
+
+// Карта и её владелец, подстановка DivMMC, здоровье носителя.
+void log_storage() {
+    devices::sd::sd_spi_log_stats();
+    rp2350::hostlink::divmmc_log_stats();
+    devices::storage::storage_log_health();
+    rp2350::usb::host_log_health();
+    // Нет банка: строка повторяется в каждом разборе - строку загрузки
+    // застаёт не всякий. Банк с карты играет .mid файлом; флеш-банк нужен
+    // живому MIDI и .mid у плеера GS.
+    if (player::state::g_banks_ready.load(std::memory_order_acquire) && !player::state::g_flash_bank.valid()) {
+        if (!player::state::g_bank.valid()) {
+            debug_log("WARNING: no bank - .mid does not play, flash bank.uf2\n");
+        } else {
+            debug_log("WARNING: no bank in flash - live MIDI and .mid via GS unavailable, flash bank.uf2\n");
+        }
+    }
+}
+
+// Живой режим - своим сроком и отдельно от плотного блока карты: там строки
+// не влезают в кольцо лога.
+void log_live(uint32_t now, uint32_t& live_at) {
+    if (!platform::due(now, live_at)) return;
+    if (player::live::session_active()) {
+        live_at = now + kLivePeriodMs;
+        player::live::session_log_stats();
+    } else if (machine::live::tap_seen() != 0) {
+        // Записи в порты AY идут, а живой режим не включился.
+        live_at = now + kLivePeriodMs;
+        player::live::ay_tap_log_stats();
+    }
 }
 
 } // namespace
@@ -219,23 +272,12 @@ void rp2350::log_task(void* /*arg*/) {
     uint32_t stack_at   = kStackPeriodMs;
     uint32_t devices_at = kGsFirstMs;
     uint32_t sd_at      = kSdFirstMs;
-    // Живой режим - своим сроком и отдельно от плотного блока карты: там
-    // строки не влезают в кольцо лога.
-    uint32_t live_at = kLiveFirstMs;
+    uint32_t live_at    = kLiveFirstMs;
     for (;;) {
-        // Полный блок истории - сжать до выдачи: здесь, а не в выдаче байта,
-        // которую зовут и обработчики отказа. Выдача - не больше места в
-        // сыром блоке: хвост прохода за полным блоком ушёл бы в потери.
-        const uint32_t t0     = platform::mono_us();
-        const uint32_t packed = util::log_history_service();
-        if (packed != 0) {
-            static uint32_t s_pack_max = 0;
-            const uint32_t us          = platform::mono_us() - t0;
-            s_pack_max                 = us > s_pack_max ? us : s_pack_max;
-            debug_logf("log: history block %" PRIu32 " packed %" PRIu32 " of %" PRIu32 " B in %" PRIu32 " us (max %" PRIu32 ")\n",
-                       util::log_history_info().seq - 1u, packed, util::kLogRawBytes, us, s_pack_max);
-        }
-        // Выгрести и доложить о потерях самого журнала.
+        log_history_pack();
+        // Выгрести и доложить о потерях самого журнала. Выдача - не больше
+        // места в сыром блоке истории: хвост прохода за полным блоком ушёл
+        // бы в потери.
         const uint32_t room = util::log_history_room();
         const bool pending  = platform::log_service(room < kDrainChunkBytes ? room : kDrainChunkBytes);
         // Очереди шины: сброс машины по M1, фронты сигналов, опоздания выдачи
@@ -243,54 +285,22 @@ void rp2350::log_task(void* /*arg*/) {
         rp2350::hostlink::bus_queues_poll();
         log_core1_liveness();
         const uint32_t now = platform::mono_ms();
-        // Эмуляция GS: печать, только когда с ней говорили.
-        if (due(now, devices_at)) {
+        // Живые устройства: печать, только когда с ними говорили.
+        if (platform::due(now, devices_at)) {
             devices_at = now + kSlowPeriodMs;
             machine::gs::bridge_log_stats();
             machine::live::ay_live_log_stats();
             machine::live::saa_live_log_stats();
             machine::live::dac_live_log_stats();
-            // Вывод звука: недоборы буфера слышны щелчком в любом режиме, не
-            // только при треке.
-            static uint32_t s_under = 0, s_late = 0; // строка - с первого недобора
-            const uint32_t under = player::hal::audio_out_underruns(), late = player::hal::audio_out_late();
-            if (under != s_under || late != s_late) {
-                const player::hal::ReadyStats r = player::hal::audio_out_ready_stats();
-                debug_logf("audio: underruns %" PRIu32 " (bg %" PRIu32 ") late %" PRIu32 " | ready q0 %" PRIu32 " q1 %" PRIu32 "\n", under,
-                           player::hal::audio_out_underruns_bg(), late, r.ready[0], r.ready[1]);
-                s_under = under;
-                s_late  = late;
-            }
+            log_audio_underruns();
         }
-        if (due(now, sd_at)) {
+        if (platform::due(now, sd_at)) {
             sd_at = now + kSlowPeriodMs;
-            // Карта и её владелец, подстановка DivMMC, здоровье носителя.
-            devices::sd::sd_spi_log_stats();
-            rp2350::hostlink::divmmc_log_stats();
-            devices::storage::storage_log_health();
-            rp2350::usb::host_log_health();
-            // Нет банка: строка повторяется в каждом разборе - строку загрузки
-            // застаёт не всякий. Банк с карты играет .mid файлом; флеш-банк
-            // нужен живому MIDI и .mid у плеера GS.
-            if (player::state::g_banks_ready.load(std::memory_order_acquire) && !player::state::g_flash_bank.valid()) {
-                if (!player::state::g_bank.valid()) {
-                    debug_log("WARNING: no bank - .mid does not play, flash bank.uf2\n");
-                } else {
-                    debug_log("WARNING: no bank in flash - live MIDI and .mid via GS unavailable, flash bank.uf2\n");
-                }
-            }
+            log_storage();
         }
         devices::sd::sd_spi_log_trace_if_new();
-
-        if (player::live::session_active() && due(now, live_at)) {
-            live_at = now + kLivePeriodMs;
-            player::live::session_log_stats();
-        } else if (machine::live::tap_seen() != 0 && due(now, live_at)) {
-            // Записи в порты AY идут, а живой режим не включился.
-            live_at = now + kLivePeriodMs;
-            player::live::ay_tap_log_stats();
-        }
-        if (due(now, stack_at)) {
+        log_live(now, live_at);
+        if (platform::due(now, stack_at)) {
             stack_at = now + kStackPeriodMs;
             log_stack_marks();
             log_core1_loop_rate(now);

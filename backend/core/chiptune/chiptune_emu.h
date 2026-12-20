@@ -42,6 +42,7 @@ void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user);
 void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user);
 // После пробы и scratch_leave: эмулятор в постоянной памяти трека,
 // заголовок журнала и плеер с подачей.
-bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error);
+bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error,
+                   util::ServiceFn service, void* user);
 
 } // namespace soundsinth::chiptune::detail

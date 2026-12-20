@@ -145,11 +145,12 @@ enum QuirkBit : QuirkFlags {
     // MOD, эвристики панорамы OpenMPT. IgnorePanning - файл ProTracker (как
     // kQuirkGlissandoPtMode), где 8xx и E8x не больше 0x2F: это метки
     // синхронизации для демо, а не панорама.
-    // 7BitPanning - 8xx в шкале 0..0x80 (есть значения меньше 0x80, нет
-    // больших 0x8F, кроме A4, максимум от 0x30): параметр удваивается, A4 -
-    // surround.
+    // 7BitPanning - 8xx/Xxx в шкале 0..0x80, A4 - surround: у S3M всегда, у
+    // MOD - по эвристике (есть значения меньше 0x80, нет больших 0x8F, кроме
+    // A4, максимум от 0x30). Параметр удваивается; больше 0x80 у MOD -
+    // 0xFF, у S3M панорама не меняется (OpenMPT Snd_fx.cpp Panning).
     kQuirkModIgnorePanning = 1ull << 36, // MOD
-    kQuirkMod7BitPanning   = 1ull << 37, // MOD
+    kQuirk7BitPanning      = 1ull << 37, // MOD, S3M
 
     // Эрмитова интерполяция по четырём точкам вместо линейной, только Raw8 и
     // Dpcm8: линейная гасит зеркала у частоты сэмпла лишь на 14..26 дБ. Не
@@ -190,10 +191,45 @@ enum QuirkBit : QuirkFlags {
     // её эффекты). Не из файла: ставит мост GS после разбора; загрузчик
     // задаёт quirks заново на каждой загрузке.
     kQuirkGsModule = 1ull << 47, // модуль GS
+    // Номер инструмента без ноты, инструмент другой: заново запускает
+    // последнюю ноту канала (OpenMPT kITInstrWithoutNote; нет у ModPlug до 1.17).
+    kQuirkItLoneInstrumentNewRetrig = 1ull << 48, // IT
+    // То же, когда сэмпл канала доиграл (OpenMPT kITMultiSampleInstrumentNumber;
+    // нет у ModPlug, OpenMPT до 1.27 и Schism Tracker до 2023-10-22).
+    kQuirkItLoneInstrumentEndRetrig = 1ull << 49, // IT
+    // Быстрые слайды громкости ST3: обычный слайд и на тике 0 (флаг заголовка
+    // 0x40 или Scream Tracker 3.00, как у OpenMPT SONG_FASTVOLSLIDES).
+    kQuirkS3mFastVolSlides = 1ull << 50, // S3M
+    // Высота модели Amiga в герцах (OpenMPT kPeriodsAreHertz), иначе целым
+    // периодом по таблице ST3: IT, кроме ModPlug, OpenMPT до 1.30 и Schism до
+    // 2021-05-02; S3M из Impulse Tracker и Schism с 2021-05-02.
+    kQuirkPeriodsInHertz = 1ull << 51, // S3M, IT
+    // Номер инструмента без ноты с другим сэмплом подменяет сэмпл звучащего
+    // голоса: та же позиция, без перезапуска, громкость - умолчание сэмпла
+    // (OpenMPT InstrumentChange). IT от ModPlug (правила IT сброшены), S3M
+    // из ST3 с SoundBlaster и из Impulse Tracker (kST3SampleSwap); у S3M
+    // позиция за концом нового сэмпла его глушит, у IT - заворачивает в петлю.
+    kQuirkLoneInstrumentSwap = 1ull << 52, // S3M, IT
 };
+// Правила формата по квирку, который их выдаёт: один бит решает десяток
+// правил движка, и здесь видно, какой. Тело - тот же бит, что ставит
+// загрузчик.
+inline constexpr bool is_it_rules(QuirkFlags q) {
+    return (q & kQuirkItEffectBeforeVolColumn) != 0;
+}
+inline constexpr bool is_s3m_or_it_rules(QuirkFlags q) {
+    return (q & kQuirkFineSlideInParam) != 0;
+}
+inline constexpr bool is_xm_rules(QuirkFlags q) {
+    return (q & kQuirkXmVolColumnBeforeEffect) != 0;
+}
+inline constexpr bool is_midi_rules(QuirkFlags q) {
+    return (q & kQuirkFadeoutExponential) != 0;
+}
+
 // Следующий свободный бит: новый квирк - этим номером, затем число +1.
-inline constexpr uint32_t kQuirkNextFreeBit = 48;
-static_assert(kQuirkGsModule == 1ull << (kQuirkNextFreeBit - 1), "kQuirkNextFreeBit follows the last quirk");
+inline constexpr uint32_t kQuirkNextFreeBit = 53;
+static_assert(kQuirkLoneInstrumentSwap == 1ull << (kQuirkNextFreeBit - 1), "kQuirkNextFreeBit follows the last quirk");
 
 // Отдельный набор под Pattern Loop/Break/Jump: не бит на трекер, а
 // комбинация примитивов, которая менялась между версиями одного трекера
@@ -202,9 +238,12 @@ using FlowModeFlags = uint32_t;
 
 enum FlowModeBit : FlowModeFlags {
     kFlowLoopGlobalTarget = 1u << 0, // цель и счётчик лупа общие на все каналы (ST3, IT < 1.04)
-    // Конец лупа сдвигает цель на следующую строку (ST3, IT >= 2.10); движок не читает.
+    // Конец лупа сдвигает цель на следующую строку: следующий SBx без SB0
+    // повторяет строки после прошлого лупа (S3M, IT кроме ModPlug, как у OpenMPT).
     kFlowLoopEndAdvancesRow = 1u << 1,
-    // Бит 2 свободен: номера не сдвигаются, значения могут лежать в файлах.
+    // Dxx/Bxx на строке сработавшего E6x побеждает петлю, а цель Dxx левее
+    // E6x становится строкой начала петли (FT2, OpenMPT kFT2PatternLoopWithJumps).
+    kFlowFt2JumpBeatsLoop = 1u << 2,
     // Position Jump на строке сработавшего лупа побеждает луп (IT >= 2.00, как
     // у OpenMPT). Без флага сработавший луп отменяет break/jump той же строки;
     // Pattern Break без Position Jump лупу проигрывает и с флагом.
@@ -216,6 +255,18 @@ enum FlowModeBit : FlowModeFlags {
     kFlowJumpNoRowReset = 1u << 5,
     // Любой break/jump на строке сработавшего лупа отбрасывается (ST3 3.21); нигде не выставляется.
     kFlowLoopNoBreakJump = 1u << 6,
+    // Смена паттерна (строка 0 или переход) обнуляет общую цель лупа (S3M,
+    // как у OpenMPT: LoopReset.s3m). Только вместе с kFlowLoopGlobalTarget.
+    kFlowLoopResetOnPattern = 1u << 7,
+    // После повтора петли следующий паттерн начинается со строки её начала,
+    // пока не встретится Dxx/Bxx (ошибка FT2 с E60, kFT2LoopE60Restart).
+    kFlowFt2E60Restart = 1u << 8,
+    // Сработавший SBx гасит Bxx левее себя: петля, потом прыжок (OpenMPT
+    // kITPatternLoopWithJumps, тест sbx-priority.it). Bxx правее побеждает.
+    kFlowLoopClearsLeftJump = 1u << 9,
+    // Первый заход E6x/SBx не срабатывает, пока идёт петля другого канала
+    // (IT и XM без kITFT2PatternLoop у OpenMPT: ModPlug, OpenMPT старых версий).
+    kFlowLoopOneAtATime = 1u << 10,
 };
 
 } // namespace soundsinth::model

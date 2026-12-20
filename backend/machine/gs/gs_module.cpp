@@ -58,10 +58,14 @@ struct RxSource {
     // Сэмпл целиком внутри своего отрезка и с его начала - страницы приёма.
     static uint16_t pages_at(void* self, uint32_t offset, uint32_t n) {
         uint32_t room = 0, sample = RxLayout::kSamples;
-        const uint32_t at     = s_lay.place(offset, &room, &sample);
-        const uint32_t len    = sample < RxLayout::kSamples ? s_lay.sample_bytes(sample) : 0u;
-        const bool page_start = (at & (soundsinth::memory::kPsramPageBytes - 1u)) == 0u;
-        if (sample == RxLayout::kSamples || room != len || !page_start || n > room || offset + n > s_rx.len) return soundsinth::memory::kPsramNoPage;
+        const uint32_t at  = s_lay.place(offset, &room, &sample);
+        const uint32_t len = sample < RxLayout::kSamples ? s_lay.sample_bytes(sample) : 0u;
+        // Байт в сэмпле, и отрезок - весь сэмпл; сэмпл с начала страницы;
+        // чтение не выходит ни за сэмпл, ни за принятое.
+        const bool whole_sample = sample < RxLayout::kSamples && room == len;
+        const bool page_start   = (at & (soundsinth::memory::kPsramPageBytes - 1u)) == 0u;
+        const bool inside       = n <= room && offset + n <= s_rx.len;
+        if (!whole_sample || !page_start || !inside) return soundsinth::memory::kPsramNoPage;
         return static_cast<uint16_t>(static_cast<RxSource*>(self)->first_page + at / soundsinth::memory::kPsramPageBytes);
     }
     soundsinth::io::ByteSource as_byte_source() { return {this, &read, &seek, &size, &pages_at}; }
@@ -146,6 +150,19 @@ Received drain_received() {
     return rx;
 }
 
+// Дыра в кольце - отказ: MOD с нехваткой PCM играл бы мусором, а обратного
+// давления у потока нет. true - модуль отвергнут, плеер отпущен.
+bool reject_damaged(uint32_t lost) {
+    if (!s_rx.overflow && s_rx.len != 0 && lost == 0) return false;
+    log_module_rejected(lost);
+    ++s_stats.module_fails;
+    if (lost != 0) ++s_stats.fails_lost;
+    if (s_rx.overflow) ++s_stats.fails_overflow;
+    log_module_details(0, false);
+    release_parse_hold();
+    return true;
+}
+
 } // namespace
 
 SOUNDSINTH_NOINLINE void finish_module() {
@@ -154,17 +171,7 @@ SOUNDSINTH_NOINLINE void finish_module() {
     s_mem.rx_wanted = false;
     log_stream_tally(s_stats.writes_dat - s_stats.writes_dat_at_begin, rx.lost);
     g_core1_phase.store(Core1Phase::GsModule, std::memory_order_relaxed);
-    // Дыра в кольце - отказ: MOD с нехваткой PCM играл бы мусором, а
-    // обратного давления у потока нет.
-    if (s_rx.overflow || s_rx.len == 0 || rx.lost != 0) {
-        log_module_rejected(rx.lost);
-        ++s_stats.module_fails;
-        if (rx.lost != 0) ++s_stats.fails_lost;
-        if (s_rx.overflow) ++s_stats.fails_overflow;
-        log_module_details(0, false);
-        release_parse_hold();
-        return;
-    }
+    if (reject_damaged(rx.lost)) return;
 
     // Разбор пишет Song и память трека, которые читает движок: сначала снять
     // его. Плеер всё это время придержан (#D2). Буфер разбор читает тем же
@@ -172,10 +179,10 @@ SOUNDSINTH_NOINLINE void finish_module() {
     TeardownWait wait{platform::mono_us(), false};
     player::state::track_load_begin(&serve_teardown_wait, &wait);
     // Захват - парой со снятием в bridge_poll: резерв области уже есть с
-    // прошлого потока, и try_reserve_receive_buffer s_mem.load_held не ставит.
+    // прошлого потока, и try_reserve_receive_buffer запрет не берёт.
     // Без этого второй модуль подряд или модуль после сэмпла эффекта
     // оставляет запрет до загрузки трека с хоста.
-    s_mem.load_held            = true;
+    lock_engine_build();
     const uint32_t teardown_ms = (platform::mono_us() - wait.started_us) / 1000u;
     // Прежний трек снят - его модуль больше не нужен.
     drop_live();
@@ -203,20 +210,20 @@ SOUNDSINTH_NOINLINE void finish_module() {
     // поколение песни не ставятся, как при брошенном приёме.
     const bool current = rx.current();
     if (!current) debug_log("gs: module result dropped - reset or new stream during the parse\n");
-    if (good && current) protocol::publish_file_info(load.total_frames, player::state::g_song);
-    s_parse.module_ready = good && current;
+    const bool accepted = good && current;
+    if (accepted) protocol::publish_file_info(load.total_frames, player::state::g_song);
+    s_parse.module_ready = accepted;
     // Приём становится модулем трека, ужатым до принятого с добивкой: из него
     // же играют сэмплы. Следующему потоку - новый приём.
-    uint32_t room = 0;
-    soundsinth::memory::psram_shrink_kept(player::state::g_track_memory.psram, s_mem.rx, s_lay.place(s_rx.len, &room));
+    soundsinth::memory::psram_shrink_kept(player::state::g_track_memory.psram, s_mem.rx, s_lay.laid_len(s_rx.len));
     s_mem.live = s_mem.rx;
     s_mem.rx   = soundsinth::memory::PsramBlock{};
     // Принятый модуль - источник паттернов для залитого резидента: плеер
     // просит их по номеру позиции, и отдаются они прямо из буфера. При
     // раскладке подряд как в файле лежат только заголовок и паттерны.
     const uint32_t image_len = s_lay.image_len(s_rx.len);
-    if (current) s_dev.set_module_image(good ? image : nullptr, good ? image_len : 0u);
-    if (good && current) {
+    if (current) s_dev.set_module_image(accepted ? image : nullptr, accepted ? image_len : 0u);
+    if (accepted) {
         ++s_stats.module_loads;
         // Принятый модуль на карте не играет до #31 или #65: движок не
         // собирается. Конец задаёт плеер GS.
@@ -253,9 +260,12 @@ SOUNDSINTH_NOINLINE void finish_midi() {
     if (!intact) {
         debug_logf("gs: midi stream damaged - %" PRIu32 " B, overflow %u, lost %" PRIu32 "\n", s_parse.midi_len, s_rx.overflow ? 1u : 0u, rx.lost);
     }
-    const bool parsed = s_midi.begin(buffer, intact ? s_parse.midi_len : 0u, s_dev.midi_facts(), buffer + kMidiWorkAt, s_dev.midi_state_buffer());
+    // Разбор и подсчёт длины - проходы по файлу в PSRAM без обслуживания шины.
+    const uint32_t begin_us = platform::mono_us();
+    const bool parsed       = s_midi.begin(buffer, intact ? s_parse.midi_len : 0u, s_dev.midi_facts(), buffer + kMidiWorkAt, s_dev.midi_state_buffer());
     // Сброс или новый поток за время разбора - таблицы не ставятся.
-    const bool ok = parsed && rx.current();
+    const uint32_t parse_us = platform::mono_us() - begin_us;
+    const bool ok           = parsed && rx.current();
     if (ok) {
         s_dev.set_midi_tables(s_midi.names(), s_midi.info());
         s_dev.set_midi_tracks(s_midi.track_flags(), s_midi.track_count());
@@ -275,10 +285,10 @@ SOUNDSINTH_NOINLINE void finish_midi() {
     s_dev.set_midi_ready(ok && live_on);
     const devices::gs::MidiFileFacts& f = s_dev.midi_facts();
     debug_logf("gs: midi %s - %" PRIu32 " B, ppqn %u, tracks %u of %u, first at %u | len field %u, skipped %" PRIu32 ", stop at %" PRIu32 ", frame %" PRIu32
-               " B\n",
+               " B, parse %" PRIu32 " us\n",
                ok ? "accepted" : (parsed ? "dropped by reset" : "REJECTED"), s_parse.midi_len, static_cast<unsigned>(f.division),
                static_cast<unsigned>(s_midi.track_count()), static_cast<unsigned>(f.track_count), static_cast<unsigned>(f.first_track),
-               static_cast<unsigned>(f.file_length), s_midi.skipped(), s_midi.stopped_at(), s_midi.bytes_out());
+               static_cast<unsigned>(f.file_length), s_midi.skipped(), s_midi.stopped_at(), s_midi.bytes_out(), parse_us);
     release_parse_hold();
 }
 

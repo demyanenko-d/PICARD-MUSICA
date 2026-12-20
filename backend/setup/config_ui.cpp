@@ -39,12 +39,7 @@ bool stops(const MenuItemDesc& it) {
 }
 
 // Значение поля текстом.
-// Текстовое поле-секрет (пароль): min у текста - признак секрета.
-bool is_secret(const player::config::PageFieldInfo& fi) {
-    return fi.min != 0;
-}
-
-const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) {
+const char* value_text(const player::config::Settings& s, uint8_t f, char* buf, bool divmmc_rom) {
     const player::config::PageFieldInfo fi = player::config::config_field_info(f);
     const uint8_t v                        = player::config::config_field_value(s, f);
     switch (fi.page_kind) {
@@ -53,7 +48,7 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) 
         case player::config::PageKind::Text: {
             const char* t = player::config::config_field_text(s, f);
             if (t[0] == 0) return "-";
-            if (!is_secret(fi)) return t;
+            if (!fi.secret) return t;
             // Секрет - звёздочками по длине.
             const uint32_t n = len_of(t);
             std::memset(buf, '*', n);
@@ -66,7 +61,7 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf) 
         case player::config::PageKind::Choice: {
             const player::config::NameTable t = player::config::names_of(fi.kind);
             for (uint32_t n = 0; n < t.count; ++n) {
-                if (t.items[n].value == v) return player::config::config_choice_name(fi.kind, n);
+                if (t.items[n].value == v) return player::config::config_choice_name(fi.kind, n, divmmc_rom);
             }
             break;
         }
@@ -119,21 +114,24 @@ const char* take_pad(FIL& f, uint8_t*, const char*, void*) {
 
 void ConfigUi::start(const player::config::Settings& saved, const ConfigUiHost& host, ToolArea* tools) {
     tools_ = tools;
+    // Флеш за сеанс конфигуратора не меняется: годность ПЗУ DivMMC - раз.
+    divmmc_rom_ = player::config::rom_image(platform::RomArea::Divmmc) != nullptr;
     ++changes_;
-    saved_ = saved;
-    draft_ = saved;
-    shown_ = saved;
-    host_  = host;
-    exit_  = ConfigUiExit::None;
-    depth_ = 0;
-    col_   = 0;
-    dlg_   = nullptr;
+    saved_       = saved;
+    draft_       = saved;
+    shown_       = saved;
+    active_mask_ = player::config::settings_active_mask(shown_);
+    host_        = host;
+    exit_        = ConfigUiExit::None;
+    depth_       = 0;
+    col_         = 0;
+    dlg_         = nullptr;
     open_menu(kMenuMain);
     first_sel();
 }
 
 bool ConfigUi::active(uint8_t f) const {
-    return f == player::config::kNoField || (f < player::config::kActiveMaskBits && ((player::config::settings_active_mask(shown_) >> f) & 1u) != 0);
+    return f == player::config::kNoField || (f < player::config::kActiveMaskBits && ((active_mask_ >> f) & 1u) != 0);
 }
 
 bool ConfigUi::changed(uint8_t f) const {
@@ -142,9 +140,14 @@ bool ConfigUi::changed(uint8_t f) const {
     return player::config::config_field_value(shown_, f) != player::config::config_field_value(saved_, f);
 }
 
+// Номера полей пунктов - раз на экран: поиск по имени ключа - strcmp по
+// всем полям.
 void ConfigUi::open_menu(uint8_t m) {
     menu_ = m;
     top_  = 0;
+    for (uint8_t i = 0; i < kMenus[m].count; ++i) {
+        fields_[i] = item_field(item_of(m, i));
+    }
 }
 
 // Строк под пункты: у главного экрана - под заголовком, у подменю - под
@@ -192,6 +195,7 @@ void ConfigUi::go_back() {
 void ConfigUi::reclamp() {
     shown_ = draft_;
     player::config::settings_clamp(shown_);
+    active_mask_ = player::config::settings_active_mask(shown_);
 }
 
 void ConfigUi::set_value(uint8_t f, uint8_t v) {
@@ -246,10 +250,10 @@ void ConfigUi::activate() {
             go_back();
             break;
         case T::KeyRow:
-            edit_field(static_cast<uint8_t>(item_field(it) + col_));
+            edit_field(static_cast<uint8_t>(fields_[cursor_] + col_));
             break;
         case T::Field:
-            edit_field(item_field(it));
+            edit_field(fields_[cursor_]);
             break;
         default:
             break;
@@ -358,7 +362,7 @@ void ConfigUi::key(uint8_t k) {
                 return;
             }
             const MenuItemDesc& it = item_of(menu_, cursor_);
-            const uint8_t f        = static_cast<uint8_t>(item_field(it) + col_);
+            const uint8_t f        = static_cast<uint8_t>(fields_[cursor_] + col_);
             if (it.type == T::KeyRow && active(f)) set_value(f, 0);
             return;
         }
@@ -444,7 +448,7 @@ void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
     }
     char vb[TextDialog::kTextMax + 8];
     const bool sel   = i == cursor_;
-    const uint8_t f  = item_field(mi);
+    const uint8_t f  = fields_[i];
     const bool rom   = mi.type == T::RomImage;
     const bool act   = rom ? player::config::rom_stage_ready() : active(f);
     const uint8_t ra = sel ? (act ? kAttrBar : kAttrBarDim) : (act ? kAttrNormal : kAttrDim);
@@ -460,7 +464,7 @@ void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
         if (sub) rb.b[kInner - 2] = '>';
         if (mi.type == T::Field || rom || (sub && f != player::config::kNoField)) {
             // Значение прижато вправо к краю перед ">", не левее метки.
-            const char* v    = rom ? rom_text(mi) : value_text(shown_, f, vb);
+            const char* v    = rom ? rom_text(mi) : value_text(shown_, f, vb, divmmc_rom_);
             uint32_t len     = len_of(v);
             const uint32_t c = kInner - 3u;
             const uint32_t e = lab + 2u;
@@ -473,8 +477,8 @@ void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
             v_len   = len;
             std::memcpy(rb.b + start, v, len);
         } else if (mi.type == T::KeyRow) {
-            rb.left(value_text(shown_, f, vb), kTbCell1, kTbCellW);
-            rb.left(value_text(shown_, static_cast<uint8_t>(f + 1u), vb), kTbCell2, kTbCellW);
+            rb.left(value_text(shown_, f, vb, divmmc_rom_), kTbCell1, kTbCellW);
+            rb.left(value_text(shown_, static_cast<uint8_t>(f + 1u), vb, divmmc_rom_), kTbCell2, kTbCellW);
             if (sel && act) {
                 const uint32_t b        = col_ == 0 ? kTbCell1 - 1u : kTbCell2 - 1u;
                 rb.b[b]                 = '[';

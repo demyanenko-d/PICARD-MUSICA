@@ -257,7 +257,7 @@ bool Tfc::open(const uint8_t* data, uint32_t size) {
     restart();
     for (uint32_t c = 0; c < kChannels; ++c) {
         Chan& ch = ch_[c];
-        for (uint32_t n = 0; n < kMaxFrames && !ch.ended && ch.size == 0; ++n) {
+        for (uint32_t n = 0; n < kMaxFrames && !ch.ended && ch.size == 0 && !bad_; ++n) {
             channel_frame(c, ch, nullptr);
         }
         if (ch.size == 0 && !ch.ended) ch.size = ch.s.frame;

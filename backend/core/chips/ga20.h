@@ -13,7 +13,7 @@ namespace soundsinth::chips {
 
 class Ga20 {
 public:
-    void init(ReadFn read, void* ctx);
+    void init(RomRead rom);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 4 (половина шкалы).
     void generate(int16_t* out, uint32_t n);
@@ -25,8 +25,7 @@ private:
         bool play = false;
     };
     Channel ch_[4];
-    ReadFn read_ = nullptr;
-    void* ctx_   = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

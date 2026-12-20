@@ -18,7 +18,7 @@ namespace {
 
 using soundsinth::model::ResidentEncoding;
 
-// Период ноты 48 (kAmigaPeriodTable[12]).
+// Период ноты 48 (428 в таблице ProTracker).
 constexpr uint32_t kC4Period = 428;
 
 // Отдельные переменные, а не структура: структура меняет распределение
@@ -158,7 +158,7 @@ int16_t SOUNDSINTH_HOT_PATH(decode_and_advance)(Voice& v, memory::PsramStore& ps
 }
 
 // Обёртка для холодного пути: запуск ноты.
-int16_t decode_and_advance_rt(Voice& v, memory::PsramStore& psram) {
+int16_t decode_and_advance_any_codec(Voice& v, memory::PsramStore& psram) {
     switch (v.resident_encoding) {
         case ResidentEncoding::Raw8:
             return decode_and_advance<ResidentEncoding::Raw8>(v, psram);
@@ -236,10 +236,12 @@ int16_t read_direct_sample(memory::PsramStore& psram, const SeekPosition& pos) {
 }
 
 // Шаг Q16.16 из периода Amiga, не меньше 1 (иначе голос не продвинется).
-uint32_t amiga_period_to_step_impl(uint16_t period, uint32_t c5_speed) {
+uint32_t amiga_period_to_step_impl(uint32_t period, uint32_t c5_speed) {
     const uint64_t numerator   = static_cast<uint64_t>(kC4Period) * c5_speed * kQ16One;
     const uint64_t denominator = static_cast<uint64_t>(kSampleRateHz) * period;
-    const uint32_t step        = static_cast<uint32_t>(numerator / denominator);
+    // С округлением, как у модели Linear: отбрасывание дроби занижало
+    // частоту на долю шага, и тянущаяся нота уходила по фазе от эталона.
+    const uint32_t step = static_cast<uint32_t>((numerator + denominator / 2u) / denominator);
     return step != 0 ? step : 1;
 }
 
@@ -324,7 +326,7 @@ void seek_voice_to(Voice& voice, memory::PsramStore& psram, uint16_t checkpoint_
     }
     if (checkpoint_first_page == memory::kPageChainEnd) {
         for (uint32_t i = 0; i < offset; ++i) {
-            decode_and_advance_rt(voice, psram);
+            decode_and_advance_any_codec(voice, psram);
         }
         return;
     }
@@ -348,7 +350,7 @@ void seek_voice_to(Voice& voice, memory::PsramStore& psram, uint16_t checkpoint_
 // next брался бы за петлёй, а decoded_count за loop_end разводил бы прыжок
 // прямых кодеков и последовательный путь.
 void prime_interpolation(Voice& voice, memory::PsramStore& psram, uint32_t length_samples) {
-    voice.prev_sample = decode_and_advance_rt(voice, psram);
+    voice.prev_sample = decode_and_advance_any_codec(voice, psram);
     if (voice.loop_enabled && voice.decoded_count >= voice.loop_end) {
         if (soundsinth::model::resident_is_direct(voice.resident_encoding)) {
             direct_loop_checkpoint(voice, psram, soundsinth::model::resident_bytes_per_sample(voice.resident_encoding));
@@ -361,7 +363,7 @@ void prime_interpolation(Voice& voice, memory::PsramStore& psram, uint32_t lengt
         voice.decoded_count = voice.loop_start;
     }
     if (voice.decoded_count < length_samples) {
-        voice.next_sample = decode_and_advance_rt(voice, psram);
+        voice.next_sample = decode_and_advance_any_codec(voice, psram);
     } else {
         voice.next_sample = voice.prev_sample;
     }
@@ -432,13 +434,13 @@ void voice_release_sustain(Voice& voice, memory::PsramStore& psram, uint32_t loo
 
 void voice_trigger(Voice& voice, memory::PsramStore& psram, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint8_t note,
                    soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
-                   uint16_t checkpoint_first_page, bool set_step) {
+                   uint16_t checkpoint_first_page) {
     const TriggerStart start = voice_trigger_start(sample, first_page, start_offset, quirks);
     voice_trigger_prepared(voice, psram, sample, first_page, checkpoint_first_page, start, voice_hermite(sample, quirks));
-    if (set_step) voice.step = compute_step(sample, note, frequency_model, quirks);
+    voice.step = compute_step(sample, note, frequency_model, quirks);
 }
 
-uint32_t voice_step_amiga(uint16_t period, uint32_t c5_speed) {
+uint32_t voice_step_amiga(uint32_t period, uint32_t c5_speed) {
     ++s_pitch_recalcs;
     return amiga_period_to_step_impl(period, c5_speed);
 }
@@ -446,18 +448,6 @@ uint32_t voice_step_amiga(uint16_t period, uint32_t c5_speed) {
 uint32_t voice_step_linear(int32_t amount_units, uint32_t c5_speed) {
     ++s_pitch_recalcs;
     return step_from_semitones(c5_speed, static_cast<double>(amount_units) / static_cast<double>(kLinearAmountUnitsPerSemitone));
-}
-
-void voice_recompute_amiga_step(Voice& voice, uint16_t period, uint32_t c5_speed) {
-    voice.step          = voice_step_amiga(period, c5_speed);
-    voice.pitch_memo    = period;
-    voice.pitch_memo_c5 = c5_speed;
-}
-
-void voice_recompute_linear_step(Voice& voice, int32_t amount_units, uint32_t c5_speed) {
-    voice.step          = voice_step_linear(amount_units, c5_speed);
-    voice.pitch_memo    = amount_units;
-    voice.pitch_memo_c5 = c5_speed;
 }
 
 namespace {

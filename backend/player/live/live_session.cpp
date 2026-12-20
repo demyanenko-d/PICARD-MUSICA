@@ -78,8 +78,6 @@ struct SessionStats {
 // тривиально копируем, и нули ему годятся.
 static_assert(std::is_trivially_copyable_v<SessionStats>, "SessionStats is cleared with memset");
 
-constexpr uint16_t kNoRetry = 0xffff;
-
 // Приём: разбор записей в порт A AY, очередь с упреждением, живая песня и
 // заказы PCM.
 struct State {
@@ -97,8 +95,9 @@ struct State {
     // Нехватка PSRAM: подгрузка просит тик отдать запись (free_pcm) и
     // повторяет отказавшую, когда отдача вернула страницы.
     std::atomic<bool> pcm_short{false};
-    uint16_t retry       = 0; // kNoRetry ставит session_begin: начальные нули держат s_state в .bss
-    uint32_t retry_after = 0; // stats.retired на момент отказа
+    bool retry_armed     = false; // повтор ждёт; нуль .bss - повтора нет
+    uint16_t retry       = 0;     // отказавший по памяти сэмпл, ждёт отдачи записи
+    uint32_t retry_after = 0;     // stats.retired на момент отказа
     // Пишет Core0 (session_begin/session_end), читает и Core1: поднимается
     // последним шагом session_begin, после обнуления счётчиков.
     std::atomic<bool> active{false};
@@ -248,20 +247,13 @@ void scan_stream_before_session(uint32_t now_ms) {
     s_state.seen_events += drain_tap_to_stream(now_ms);
 }
 
+// События считаются только при банке во флеше (scan_stream_before_session).
 bool stream_detected() {
-    return !s_state.active.load(std::memory_order_relaxed) && state::g_flash_bank.valid() && s_state.seen_events >= kStartEvents;
+    return !s_state.active.load(std::memory_order_relaxed) && s_state.seen_events >= kStartEvents;
 }
 
 uint32_t silent_ms(uint32_t now_ms) {
     return s_state.active.load(std::memory_order_relaxed) ? s_state.stream.silent_ms(now_ms) : 0;
-}
-
-void feed_stream_before_session(uint32_t now_ms) {
-    // После включения режима очередь пишет тик движка - второй
-    // писатель сломал бы и автомат разбора, и SysEx.
-    if (s_state.active.load(std::memory_order_relaxed)) return;
-    if (!state::g_flash_bank.valid()) return;
-    s_state.seen_events += drain_tap_to_stream(now_ms);
 }
 
 // Рукопожатие передачи памяти. Просьбу ставит Core0, подтверждение -
@@ -298,7 +290,7 @@ bool session_begin(uint32_t now_ms) {
     std::memset(s_state.retire_pending, 0, sizeof(s_state.retire_pending));
     s_state.retire_waiting = 0;
     s_state.pcm_short.store(false, std::memory_order_relaxed);
-    s_state.retry = kNoRetry;
+    s_state.retry_armed = false;
     // Строка = тик: у живого потока сетки нет, и задержку ноты внутри строки
     // выписывать некуда.
     const char* err = s_state.live.begin(state::g_song, state::g_track_memory, state::g_flash_bank,
@@ -339,8 +331,10 @@ void session_end() {
 }
 
 void session_reset() {
+    // session_end забывает поток сама, но только у включённого режима.
+    const bool was_active = s_state.active.load(std::memory_order_relaxed);
     session_end();
-    forget_stream();
+    if (!was_active) forget_stream();
 }
 
 bool SOUNDSINTH_HOT_PATH(serve_requests)() {
@@ -375,17 +369,17 @@ bool SOUNDSINTH_HOT_PATH(serve_requests)() {
             s_state.stats.rec_state[r] = kRecDropped;
             s_state.stats.rec_row[r]   = static_cast<uint16_t>(s_state.stats.rows);
             s_state.retire_done.push(r);
-            if (r == s_state.retry) s_state.retry = kNoRetry; // номер займёт другой сэмпл
+            if (s_state.retry_armed && r == s_state.retry) s_state.retry_armed = false; // номер займёт другой сэмпл
             worked = true;
         }
     }
     // Отказ по памяти - первым, как только отдача записи что-то вернула.
     uint16_t index = 0;
-    bool again     = s_state.retry != kNoRetry && s_state.stats.retired != s_state.retry_after;
+    bool again     = s_state.retry_armed && s_state.stats.retired != s_state.retry_after;
     if (again) {
-        index         = s_state.retry;
-        s_state.retry = kNoRetry;
-    } else if (s_state.retry != kNoRetry) {
+        index               = s_state.retry;
+        s_state.retry_armed = false;
+    } else if (s_state.retry_armed) {
         // Отказавший ещё ждёт отдачи: следующий заказ тоже не влез бы и
         // затёр бы его номер. Заказы ждут в кольце.
         return worked;
@@ -437,6 +431,7 @@ bool SOUNDSINTH_HOT_PATH(serve_requests)() {
             // Не хватило памяти: тик отдаст запись, отказавшая повторится.
             if (reason == soundsinth::midi::kSamplesDoNotFit || reason == soundsinth::memory::kSampleCatalogFull) {
                 s_state.retry       = index;
+                s_state.retry_armed = true;
                 s_state.retry_after = s_state.stats.retired;
                 s_state.pcm_short.store(true, std::memory_order_release);
             }

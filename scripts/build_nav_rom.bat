@@ -18,7 +18,9 @@ cd /d "%~dp0..\frontend\nav_rom"
 if not exist obj mkdir obj
 
 set FW=..\z80_fw
-set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size --disable-warning 85
+REM --max-allocs-per-node 50000: main.c -294 bytes for 29 s of compiling
+REM (default 3000; 200000 gives -306 for 108 s, 1000000 is worse).
+set CFLAGS=-mz80 --sdcccall 1 --no-std-crt0 --opt-code-size --disable-warning 85 --max-allocs-per-node 50000
 set ASFLAGS=-plosgff
 set PAGE_H=..\..\backend\machine\nav\nav_page.h
 

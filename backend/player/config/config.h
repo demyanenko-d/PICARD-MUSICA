@@ -132,7 +132,7 @@ struct Settings {
     uint8_t legacy_live_midi = 1;
     uint8_t reset_signal     = 0;
 
-    uint8_t keyboard_layout = static_cast<uint8_t>(Layout::None);
+    uint8_t keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     // Левого Shift здесь нет и не будет: он выбирает верхний знак клавиши,
     // а не роль на матрице.
     uint8_t mod_right_shift = static_cast<uint8_t>(ModRole::CapsShift);
@@ -229,6 +229,9 @@ struct Settings {
     uint8_t psram_clock   = kPsramClockDefault;
     uint8_t psram_rxdelay = kPsramRxDefault;
 };
+// Умолчания одной копией во флеше: запасные значения прижима и строки
+// "default" файла настроек.
+inline constexpr Settings kSettingsDefaults{};
 inline constexpr uint32_t kLegacyBytes = 24;
 static_assert(offsetof(Settings, joy_8bit) == kLegacyBytes, "the fixed part of the block keeps its 24 bytes");
 

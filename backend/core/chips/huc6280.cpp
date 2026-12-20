@@ -52,6 +52,8 @@ void Huc6280::init(uint32_t clock, uint32_t rate, bool honey) {
     }
     honey_    = honey;
     resample_ = static_cast<double>(clock) / rate;
+    lfo_f0_   = 0;
+    lfo_f1_   = 0;
     for (Channel& c : ch_) {
         for (int32_t& w : c.wave) {
             w = kWaveReset;
@@ -73,8 +75,8 @@ uint32_t Huc6280::delta_of(uint32_t frq) const {
 }
 
 void Huc6280::write(uint8_t reg, uint8_t data) {
-    Channel& c = ch_[sel_ < kChannels ? sel_ : 0];
-    switch (reg & 15) {
+    const uint8_t r = reg & 15u;
+    switch (r) {
         case 0:
             sel_ = data & 7u;
             break;
@@ -85,14 +87,27 @@ void Huc6280::write(uint8_t reg, uint8_t data) {
                 levels(x);
             }
             break;
+        case 8:
+            lfo_frq_ = data;
+            break;
+        case 9:
+            if ((data & 0x80u) != 0) ch_[1].phase = 0;
+            lfo_ctrl_ = data & 7u;
+            if ((lfo_ctrl_ & 4u) != 0) lfo_ctrl_ = 0;
+            break;
+        default:
+            break;
+    }
+    // Регистры 2-7 - выбранного канала; sel_ 6 и 7 каналов не выбирает.
+    if (r < 2 || r > 7 || sel_ >= kChannels) return;
+    Channel& c = ch_[sel_];
+    switch (r) {
         case 2:
         case 3:
-            if (sel_ >= kChannels) break;
-            c.frq   = (reg & 15) == 2 ? (c.frq & ~0xffu) | data : (c.frq & ~0xf00u) | ((data & 0x0fu) << 8);
+            c.frq   = r == 2 ? (c.frq & ~0xffu) | data : (c.frq & ~0xf00u) | ((data & 0x0fu) << 8);
             c.delta = delta_of(c.frq);
             break;
         case 4: {
-            if (sel_ >= kChannels) break;
             if (honey_ && c.on && data == 0) {
                 if ((main_l_ & 1u) == 0) c.volume_l = 0;
                 if ((main_r_ & 1u) == 0) c.volume_r = 0;
@@ -117,13 +132,11 @@ void Huc6280::write(uint8_t reg, uint8_t data) {
             break;
         }
         case 5:
-            if (sel_ >= kChannels) break;
             c.volume_l = (data >> 4) & 0x0fu;
             c.volume_r = data & 0x0fu;
             levels(c);
             break;
         case 6: {
-            if (sel_ >= kChannels) break;
             uint32_t d  = data & 0x1fu;
             wave_crash_ = false;
             if (!c.on) {
@@ -138,19 +151,11 @@ void Huc6280::write(uint8_t reg, uint8_t data) {
             break;
         }
         case 7:
-            if (sel_ >= 4 && sel_ < kChannels) {
+            if (sel_ >= 4) { // шум - только у каналов 4 и 5
                 c.noise_on    = (data & 0x80u) != 0;
                 c.noise_frq   = 0x1fu - (data & 0x1fu);
                 c.noise_delta = static_cast<uint32_t>(2048.0 * resample_ / (c.noise_frq != 0 ? c.noise_frq : 1u) + 0.5);
             }
-            break;
-        case 8:
-            lfo_frq_ = data;
-            break;
-        case 9:
-            if ((data & 0x80u) != 0) ch_[1].phase = 0;
-            lfo_ctrl_ = data & 7u;
-            if ((lfo_ctrl_ & 4u) != 0) lfo_ctrl_ = 0;
             break;
         default:
             break;
@@ -188,8 +193,21 @@ void Huc6280::generate(int32_t* l, int32_t* r, uint32_t n) {
                         const double k    = kPhaseScale * resample_;
                         const int32_t f0  = static_cast<int32_t>(ch_[0].frq) + lfo;
                         const uint32_t f1 = ch_[1].frq * lfo_frq_;
-                        if (f0 > 0) ch_[0].phase += static_cast<uint32_t>(k / f0 + 0.5);
-                        if (f1 > 0) ch_[1].phase += static_cast<uint32_t>(k / f1 + 0.5);
+                        // Деление - только на смене частоты: f1 меняет запись, f0 - отсчёт волны канала 2.
+                        if (f0 > 0) {
+                            if (f0 != lfo_f0_) {
+                                lfo_f0_    = f0;
+                                lfo_step0_ = static_cast<uint32_t>(k / f0 + 0.5);
+                            }
+                            ch_[0].phase += lfo_step0_;
+                        }
+                        if (f1 > 0) {
+                            if (f1 != lfo_f1_) {
+                                lfo_f1_    = f1;
+                                lfo_step1_ = static_cast<uint32_t>(k / f1 + 0.5);
+                            }
+                            ch_[1].phase += lfo_step1_;
+                        }
                     } else {
                         c.phase += c.delta;
                     }

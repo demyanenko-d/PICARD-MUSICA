@@ -53,9 +53,9 @@ struct FormatOps {
 };
 
 const FormatOps kIt{&tracker::it::load, &tracker::it::load_sample_pcm};
-const FormatOps kS3m{&tracker::s3m::load, &tracker::s3m::load_sample_pcm};
-const FormatOps kXm{&tracker::xm::load, &tracker::xm::load_sample_pcm};
-const FormatOps kMod{&tracker::mod::load, &tracker::mod::load_sample_pcm};
+const FormatOps kS3m{&tracker::s3m::load, &tracker::load_sample_pcm};
+const FormatOps kXm{&tracker::xm::load, &tracker::load_sample_pcm};
+const FormatOps kMod{&tracker::mod::load, &tracker::load_sample_pcm};
 
 void check_reverse_order_matches_eager(const FormatOps& ops, const char* path) {
     const std::vector<uint8_t> bytes = read_whole_file(path);

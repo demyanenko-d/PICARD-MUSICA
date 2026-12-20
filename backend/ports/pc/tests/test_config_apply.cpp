@@ -59,17 +59,17 @@ void media_reach_each_emulator() {
     s.divmmc_card2 = static_cast<uint8_t>(cfg::Media::Sd);
     s.zcontroller  = static_cast<uint8_t>(cfg::Media::Sd);
     machine::config::config_apply(s);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::DivMmc) == devices::hal::Medium::Usb);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::ZController) == devices::hal::Medium::Card);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::DivMmc2) == devices::hal::Medium::Card);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::DivMmc) == devices::hal::Medium::Usb);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::ZController) == devices::hal::Medium::Card);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::DivMmc2) == devices::hal::Medium::Card);
 
     s.divmmc_card1 = static_cast<uint8_t>(cfg::Media::Sd);
     s.divmmc_card2 = static_cast<uint8_t>(cfg::Media::Usb);
     s.zcontroller  = static_cast<uint8_t>(cfg::Media::Usb);
     machine::config::config_apply(s);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::DivMmc) == devices::hal::Medium::Card);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::ZController) == devices::hal::Medium::Usb);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::DivMmc2) == devices::hal::Medium::Usb);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::DivMmc) == devices::hal::Medium::Card);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::ZController) == devices::hal::Medium::Usb);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::DivMmc2) == devices::hal::Medium::Usb);
 }
 
 // Умолчания блока доходят как умолчания устройств: кнопки не переставлены,
@@ -78,8 +78,8 @@ void defaults_reach_devices() {
     const cfg::Settings s;
     machine::config::config_apply(s);
     CHECK(!devices::hid::usb_map_mouse_swapped());
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::DivMmc) == devices::hal::Medium::Card);
-    CHECK(devices::storage::storage_emulator_medium(devices::sd::SdOwner::ZController) == devices::hal::Medium::Card);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::DivMmc) == devices::hal::Medium::Card);
+    CHECK(devices::storage::storage_emulator_medium(devices::storage::SdOwner::ZController) == devices::hal::Medium::Card);
 }
 
 } // namespace

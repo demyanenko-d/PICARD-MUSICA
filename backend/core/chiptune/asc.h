@@ -78,7 +78,9 @@ private:
     int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use);
     uint32_t decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool& broken) const;
     Object object(uint32_t offset, uint32_t line_bytes) const;
-    bool service(uint32_t at, uint32_t bytes);
+    // Служебная область в ranges (только на время open); учитывается и в
+    // конце задействованных данных.
+    bool service(ServiceRanges& ranges, uint32_t at, uint32_t bytes);
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell);
     void synth(Chan& c, uint32_t index);
@@ -89,7 +91,6 @@ private:
     uint32_t header_     = 0; // байт заголовка с позициями
     uint32_t pat_off_    = 0;
     uint32_t end_        = 0; // конец задействованных данных
-    ServiceRanges ranges_;
     Object samples_[32];
     Object orns_[32];
 

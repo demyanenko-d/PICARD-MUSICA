@@ -63,9 +63,9 @@ Ym2610Unit::Ym2610Unit(const Unit& u, const Blocks& blocks)
     , rom(blocks, spec.second, 0x82, opna ? 0x81 : 0x83)
     , pcm_a(rom, opna ? 0u : 8u)
     , pcm_b(rom, opna ? 0u : 8u)
-    , fm_mask(opna      ? 0x07
-              : spec.ym ? 0x3f
-                        : 0x36)
+    , fm_mask(opna           ? 0x07
+              : spec.variant ? 0x3f // YM2610B: шесть каналов FM
+                             : 0x36)
     , ssg_gain((kSsgGain * spec.ssg_volume) >> 8) {
     pcm_a.reset();
     pcm_b.reset();
@@ -210,7 +210,8 @@ void Ym2612Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     // каждого трека, разрыв у нуля тот же). У YM3438 её нет.
     const auto& regs   = fm.engine.regs();
     const int16_t* dac = sc->fm[kChannels] + done;
-    const bool ladder  = !spec.ym;
+    const bool ym3438  = spec.variant;
+    const bool ladder  = !ym3438;
     auto step_of       = [ladder](int32_t v) { return ladder && v < 0 ? v - 7 : v; };
     bool to_l[kChannels], to_r[kChannels];
     for (uint32_t c = 0; c < kChannels; c++) {
@@ -220,7 +221,7 @@ void Ym2612Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     }
     const int32_t width = static_cast<int32_t>(span);
     for (uint32_t i = 0; i < n;) {
-        const uint32_t m     = n - i < box_room(span) ? n - i : box_room(span);
+        const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
         const uint32_t live  = fresh != 0 ? fm.engine.generate_channels((1u << kChannels) - 1u, out, fresh, kRatioOne, kNineBitShift, kNineBitClip) : 0u;
         // Каналы 1-5 со звуком.

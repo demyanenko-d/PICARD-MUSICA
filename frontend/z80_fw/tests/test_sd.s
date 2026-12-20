@@ -5,14 +5,15 @@
 ;;
 ;; Результат в 0x8F00:
 ;;   0x8F00  0 успех, 1 инициализация не удалась, 2 чтение не удалось
-;;   0x8F01  _sd_type после инициализации
+;;   0x8F01  тип карты (_sd_types) после инициализации
 ;;   0x8F02  на каком секторе споткнулись (индекс 0..2)
 ;;   0x8F03  вход: устройство карты для _sd_use, его кладёт эмулятор
 
         .module test_sd
         .globl  _sd_init
         .globl  _sd_read_sector
-        .globl  _sd_type
+        .globl  _sd_types
+        .globl  _sd_dev
         .globl  _sd_use
         .globl  start
 
@@ -37,7 +38,11 @@ start::
         ld      (RESULT+0), a
         halt
 init_ok:
-        ld      a, (_sd_type)
+        ld      hl, (_sd_dev)   ; L = устройство
+        ld      h, #0
+        ld      de, #_sd_types
+        add     hl, de
+        ld      a, (hl)
         ld      (RESULT+1), a
 
         ld      ix, #BUFFER

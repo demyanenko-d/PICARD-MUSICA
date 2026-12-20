@@ -24,7 +24,7 @@ void i2s_sink_start(player::audio::BufferPool& pool, uint32_t sample_rate_hz);
 void i2s_sink_set_rate(uint32_t sample_rate_hz);
 
 // Частота вывода по поставленному делителю, мГц.
-uint64_t i2s_sink_rate_mhz();
+uint64_t i2s_sink_rate_millihz();
 
 // Диагностика: сколько раз DMA IRQ не нашёл готового буфера в pool и
 // снова поставил в канал его прежний буфер.

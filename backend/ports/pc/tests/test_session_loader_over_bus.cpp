@@ -579,9 +579,10 @@ void check_progressive_load_over_bus(const char* path) {
     }
     CHECK_EQ(mismatched, 0u);
     // Запросы с начала сектора; медленный - только хвост файла, по разу на
-    // метаданные и на сэмплы (у XM заголовки инструментов идут до конца).
+    // метаданные и на сэмплы (у XM заголовки инструментов идут до конца), и
+    // у XM без ясной приметы трекера - блоки за сэмплами (ModPlug или FT2).
     CHECK_EQ(host.link.unaligned, 0u);
-    CHECK(host.link.slow <= 2u);
+    CHECK(host.link.slow <= 3u);
     if constexpr (std::is_same_v<Host, SeekingHost>) {
         CHECK_EQ(host.served_wrong_offset, 0u);
         // План по файлу: назад - после метаданных к первому сэмплу префетча

@@ -14,6 +14,7 @@ uint8_t s_rows[kKeyboardRows] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
 uint8_t s_kbd[kKeyboardRows]  = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 // Клавиши от геймпадов по гнезду, единица - нажата.
 uint8_t s_pad[kKeyboardPadSources][kKeyboardRows] = {};
+uint8_t s_remote[kKeyboardRows]                   = {}; // команды порта журнала, единица - нажата
 
 // Нули значат "нажато всё", поэтому страницу заполняет keyboard_reset и
 // каждая смена состояния.
@@ -31,7 +32,7 @@ bool s_held    = false;
 static_assert(kKeyboardRows == 8, "the hi bits are the half-rows themselves");
 void rebuild() {
     s_page[0xff] = 0xff; // нулевых разрядов нет, гасить нечем
-    for (int hi = 0xfe; hi >= 0; --hi) {
+    for (int32_t hi = 0xfe; hi >= 0; --hi) {
         uint32_t r = 0;
         while ((static_cast<uint32_t>(hi) & (1u << r)) != 0u) {
             ++r;
@@ -52,7 +53,7 @@ void hold_port(bool hold) {
 
 bool any_pressed(const uint8_t (&rows)[kKeyboardRows]) {
     for (const uint8_t r : rows) {
-        if ((r & 0x1fu) != 0x1fu) return true;
+        if ((r & kKeyboardKeyMask) != kKeyboardKeyMask) return true;
     }
     return false;
 }
@@ -63,7 +64,7 @@ void publish() {
     uint8_t pad_any = 0;
     bool changed    = false;
     for (uint32_t r = 0; r < kKeyboardRows; ++r) {
-        uint8_t pressed = 0;
+        uint8_t pressed = s_remote[r];
         for (const auto& slot : s_pad) {
             pressed = static_cast<uint8_t>(pressed | slot[r]);
         }
@@ -74,7 +75,7 @@ void publish() {
         changed   = true;
     }
     if (changed) rebuild();
-    hold_port((s_present && any_pressed(s_kbd)) || (pad_any & 0x1fu) != 0);
+    hold_port((s_present && any_pressed(s_kbd)) || (pad_any & kKeyboardKeyMask) != 0);
 }
 
 } // namespace
@@ -83,8 +84,10 @@ void keyboard_reset() {
     for (uint8_t& r : s_kbd) {
         r = 0xff;
     }
+    // Страница в .bss - нули, то есть "нажато всё": собрать её до того, как
+    // publish отдаст порт.
+    rebuild();
     publish();
-    rebuild(); // страница в .bss - нули, то есть "нажато всё"
 }
 
 void keyboard_set_key(uint8_t row, uint8_t key, bool pressed) {
@@ -94,17 +97,24 @@ void keyboard_set_key(uint8_t row, uint8_t key, bool pressed) {
     publish();
 }
 
-void keyboard_set_rows(const uint8_t rows[kKeyboardRows]) {
+void keyboard_set_rows(const uint8_t (&rows)[kKeyboardRows]) {
     for (uint32_t r = 0; r < kKeyboardRows; ++r) {
         s_kbd[r] = static_cast<uint8_t>(rows[r] | kKeyboardIdleMask);
     }
     publish();
 }
 
-void keyboard_set_pad_rows(uint8_t slot, const uint8_t pressed[kKeyboardRows]) {
+void keyboard_set_pad_rows(uint8_t slot, const uint8_t (&pressed)[kKeyboardRows]) {
     if (slot >= kKeyboardPadSources) return;
     for (uint32_t r = 0; r < kKeyboardRows; ++r) {
-        s_pad[slot][r] = static_cast<uint8_t>(pressed[r] & 0x1fu);
+        s_pad[slot][r] = static_cast<uint8_t>(pressed[r] & kKeyboardKeyMask);
+    }
+    publish();
+}
+
+void keyboard_set_remote_rows(const uint8_t (&pressed)[kKeyboardRows]) {
+    for (uint32_t r = 0; r < kKeyboardRows; ++r) {
+        s_remote[r] = static_cast<uint8_t>(pressed[r] & kKeyboardKeyMask);
     }
     publish();
 }

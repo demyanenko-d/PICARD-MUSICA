@@ -24,8 +24,7 @@
         .globl  _fat_ent_clus
         .globl  _fat_ent_size
         .globl  _fat_open
-        .globl  _fat_read_sectors
-        .globl  _fat_read_dest
+        .globl  _fat_read_sectors_to_port
         .globl  _fat_file_size
         .globl  _fat_clus
         .globl  _fat_page_check
@@ -140,8 +139,6 @@ ts_scanned:
 
 ;; -- Прогнать каждый файл целиком на плату --
 ts_go:
-        ld      a, #1
-        ld      (_fat_read_dest), a     ; прямо в порт платы
         ld      hl, #TABLE
         ld      (ts_ptr), hl
         ld      a, (ts_count)
@@ -179,7 +176,7 @@ ts_one:
         ld      a, b
         or      c
         jr      z, ts_next
-        call    _fat_read_sectors
+        call    _fat_read_sectors_to_port   ; прямо в порт платы
         jp      c, ts_io
 ts_next:
         pop     bc

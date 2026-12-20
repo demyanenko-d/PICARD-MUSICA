@@ -5,8 +5,6 @@
 
 #include <cstdint>
 
-#include "util/service.h"
-
 #include "core/sequencer/sequencer.h"
 #include "core/model/song.h"
 #include "core/memory/psram_store.h"
@@ -15,11 +13,12 @@
 namespace soundsinth::engine {
 
 // Буфер прохода даёт вызывающий: отметки посещённых (order_pos, row),
-// 256x256 бит, и PlayState прохода. Ни стек, ни статика - сценарий
+// 256x256 бит, отпечатки строк при идущих петлях и PlayState прохода. Ни стек, ни статика - сценарий
 // DurationPass: длительность и префетч считаются после разбора, до
 // перепаковки сэмплов, когда буфер свободен.
-inline constexpr uint32_t kVisitedScratchBytes  = 8192;
-inline constexpr uint32_t kDurationScratchBytes = kVisitedScratchBytes + static_cast<uint32_t>(sizeof(PlayState));
+inline constexpr uint32_t kVisitedScratchBytes   = 8192;
+inline constexpr uint32_t kLoopStateScratchBytes = 6144;
+inline constexpr uint32_t kDurationScratchBytes  = kVisitedScratchBytes + kLoopStateScratchBytes + static_cast<uint32_t>(sizeof(PlayState));
 static_assert(kDurationScratchBytes <= memory::kDurationPassBytes, "the sequencer pass does not fit its scratch");
 
 // Как кончился проход: для строки лога, по которой видна неверная
@@ -64,12 +63,10 @@ using RowObserver = void (*)(void* user, const soundsinth::model::PatternCell* c
 // stats (может быть nullptr) - как кончился проход: для строки лога,
 // по которой видна неверная длительность.
 //
-// service - обслуживание цикла Core1 (шина, эмулятор карты): проход идёт
-// секунды, без него esxDOS ждёт сектор до конца прохода. Зовётся на границе
-// позиции order; nullptr - обслуживать нечем (ПК).
+// На границе позиции order зовётся util::serve_long_work: проход идёт
+// секунды.
 uint32_t compute_song_total_frames(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes,
-                                   DurationStats* stats = nullptr, RowObserver on_row = nullptr, void* on_row_user = nullptr, util::ServiceFn service = nullptr,
-                                   void* service_user = nullptr);
+                                   DurationStats* stats = nullptr, RowObserver on_row = nullptr, void* on_row_user = nullptr);
 const char* duration_stop_name(DurationStop stop);
 
 // Сколько позиций order трек проходит за первые frames выходных отсчётов.

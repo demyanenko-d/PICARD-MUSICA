@@ -147,6 +147,15 @@ uint32_t psram_track_alloc(PsramStore& store, uint32_t size) {
     return offset;
 }
 
+uint8_t* psram_track_open(PsramStore& store, uint32_t* room_out) {
+    *room_out = store.temp_floor > store.track_data_end ? store.temp_floor - store.track_data_end : 0u;
+    return store.base + psram_track_byte_base(store) + store.track_data_end;
+}
+
+void psram_track_close(PsramStore& store, uint32_t used) {
+    store.track_data_end += align_up(used, 4u);
+}
+
 uint32_t psram_temp_alloc(PsramStore& store, uint32_t size) {
     // На 8: в событиях и картах uint32_t, копии через LDRD.
     const uint32_t aligned = align_up(size, 8u);

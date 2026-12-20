@@ -26,7 +26,7 @@ struct MachineSound {
     // из выключенного.
     void (*chips_on)(bool on);
     // Частота вывода, когда он запущен: по ней идут часы живых устройств.
-    void (*set_out_rate)(uint64_t actual_mhz, uint32_t nominal_hz);
+    void (*set_out_rate)(uint64_t actual_millihz, uint32_t nominal_hz);
     // Голосов машины слышно - в счётчик полифонии.
     uint32_t (*heard)();
     // Машина звучит: рендер нужен и без трека.

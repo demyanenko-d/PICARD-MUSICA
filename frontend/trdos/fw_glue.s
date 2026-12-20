@@ -17,7 +17,7 @@
         .globl  _fw_dir_page
         .globl  _fw_open
         .globl  _fw_seek
-        .globl  _fw_read_sectors
+        .globl  _fw_read_sectors_to_bus
         .globl  _fw_read_bytes
 
         .globl  _sd_init
@@ -29,7 +29,7 @@
         .globl  _fat_dir_get
         .globl  _fat_open
         .globl  _fat_seek
-        .globl  _fat_read_sectors
+        .globl  _fat_read_sectors_to_port
         .globl  _fat_read_bytes
         .globl  _fat_clus
         .globl  _fat_ent_clus
@@ -153,14 +153,12 @@ _fw_seek::
         pop     ix
         ret
 
-;; u8 fw_read_sectors(void *dst, u16 sectors)
-_fw_read_sectors::
+;; u8 fw_read_sectors_to_bus(u16 sectors)
+_fw_read_sectors_to_bus::
         push    ix
-        push    hl
-        pop     ix
-        ld      b, d
-        ld      c, e
-        call    _fat_read_sectors
+        ld      b, h
+        ld      c, l
+        call    _fat_read_sectors_to_port
         pop     ix
         jp      fw_cy
 

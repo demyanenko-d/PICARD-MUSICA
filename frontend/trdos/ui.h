@@ -71,16 +71,23 @@ void ui_alarm(const char *text);
     обычный круг пунктов. */
 void ui_help(void);
 
-/** Громкость 1..UI_VOL_MAX и AUTO VOLUME - значок на деке; show:
-    UI_SHOW_VOLUME или UI_SHOW_AUTO - этот пункт в строке инфо сразу,
-    UI_SHOW_NONE - VOLUME с NOT SUPPORTED, 0 - только значок. */
+/** Громкость ui_vol (1..UI_VOL_MAX) и AUTO VOLUME ui_vol_auto - их меняет
+    main, ui_volume рисует значок на деке; show: UI_SHOW_VOLUME или
+    UI_SHOW_AUTO - этот пункт в строке инфо сразу, UI_SHOW_NONE - VOLUME с
+    NOT SUPPORTED, 0 - только значок. */
 #define UI_VOL_MAX     7
 #define UI_SHOW_VOLUME 1
 #define UI_SHOW_AUTO   2
 #define UI_SHOW_NONE   3   /* пункт VOLUME: NOT SUPPORTED - плата не умеет */
-void ui_volume(u8 level, bool_t autov, u8 show);
+extern u8 ui_vol;
+extern bool_t ui_vol_auto;
+void ui_volume(u8 show);
 
 /* Сколько чипов первой модели у играющего трека, по метаданным 0x1B. */
 extern u8 ui_chips;
+
+/* Номер платы в её имени ("PI-MUSICA V0.60"): знак после V, 0 - номера
+   нет. Ставит main после bus_ping. */
+extern const char *board_ver;
 
 #endif /* UI_H */

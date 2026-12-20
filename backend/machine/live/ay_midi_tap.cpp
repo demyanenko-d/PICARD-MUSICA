@@ -33,7 +33,7 @@ uint32_t SOUNDSINTH_HOT_PATH(ay_drain)(void*, const player::live::LiveSink* sink
     uint32_t e = 0;
     soundsinth::midi::MidiEvent ev{};
     while (tap_pop(s_ay.tap, e)) {
-        const TapPort port = tap_port(e);
+        const auto port = static_cast<TapPort>(tap_port(e));
         if (port != TapPort::AySelect && port != TapPort::AyData) continue;
         ++writes;
         const uint16_t write = static_cast<uint16_t>((port == TapPort::AySelect ? soundsinth::midi::kAyWriteSelect : 0u) | tap_data(e));
@@ -44,10 +44,7 @@ uint32_t SOUNDSINTH_HOT_PATH(ay_drain)(void*, const player::live::LiveSink* sink
         }
         if (!message) continue;
         ++got;
-        if (sink == nullptr) continue;
-        uint8_t status = 0, d1 = 0, d2 = 0;
-        soundsinth::midi::midi_event_bytes(ev, status, d1, d2);
-        sink->event(sink->user, status, d1, d2);
+        if (sink != nullptr) sink->event(sink->user, ev.status, ev.d1, ev.d2);
     }
     // Сколько записей накопилось между разборами: запас кольца отвода видно
     // только отсюда, а считать их у писателя нельзя - это обработчик шины.

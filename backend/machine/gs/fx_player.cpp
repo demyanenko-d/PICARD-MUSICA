@@ -98,7 +98,7 @@ void FxPlayer::apply_requests() {
     }
     const uint8_t start = pending_mask_.exchange(0, std::memory_order_acquire);
     if (start == 0) return;
-    if (dev_ == nullptr || base_ == nullptr) return;
+    if (base_ == nullptr) return;
     for (uint8_t c = 0; c < devices::gs::kFxChannels; ++c) {
         if ((start & (1u << c)) == 0) continue;
         // Слот читается копией под счётчиком: Core1 мог начать писать
@@ -177,19 +177,15 @@ void FxPlayer::render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n_frames) {
         const int32_t gain = static_cast<int32_t>(v.volume) * static_cast<int32_t>(fx_vol_.load(std::memory_order_relaxed));
         for (uint32_t i = 0; i < n_frames; ++i) {
             if (v.pos >= v.end) {
-                if (!v.loop) {
-                    v.active = false;
-                    ended_[c].store(v.seq, std::memory_order_relaxed);
+                // Петля нулевой длины или с началом за концом не крутится
+                // вечно: снимок её не пропускает, но цикл ниже не должен
+                // зависеть от этого.
+                const bool can_loop = v.loop && v.loop_begin < v.end;
+                if (!can_loop) {
+                    end_voice(c);
                     break;
                 }
                 const uint32_t span = v.end - v.loop_begin;
-                // Петля нулевой длины не крутится вечно: снимок её не
-                // пропускает, но цикл ниже не должен зависеть от этого.
-                if (span == 0u || span > v.end) {
-                    v.active = false;
-                    ended_[c].store(v.seq, std::memory_order_relaxed);
-                    break;
-                }
                 do {
                     v.pos -= span;
                 } while (v.pos >= v.end);
@@ -211,8 +207,7 @@ namespace {
 FxPlayer s_fx; // все поля нулевые: объект лежит в .bss и не требует запуска
 } // namespace
 
-SOUNDSINTH_HOT_PATH_ATTR("gs_fx_player")
-FxPlayer& fx_player() {
+FxPlayer& SOUNDSINTH_HOT_PATH(fx_player)() {
     return s_fx;
 }
 

@@ -88,6 +88,11 @@ struct BankDecodeTable {
     uint32_t entry[kModelContexts * kModelStates];
 };
 static_assert(kModelContexts * kModelStates <= 0x10000u, "the index base is 16 bit");
+inline constexpr uint32_t kEntrySymbolMask = 0xffu;
+inline constexpr uint32_t kEntryBitsShift  = 8;
+inline constexpr uint32_t kEntryBitsMask   = 0xfu;
+inline constexpr uint32_t kEntryBaseShift  = 16;
+static_assert(kModelStateBits <= kEntryBitsMask, "the bit count to read fits its field");
 
 inline void bank_build_decode_table(const BankModel& m, BankDecodeTable& t) {
     for (uint32_t c = 0; c < kModelContexts; ++c) {
@@ -97,7 +102,7 @@ inline void bank_build_decode_table(const BankModel& m, BankDecodeTable& t) {
                 ++nb;
             }
             const uint32_t base           = model_context(static_cast<uint8_t>(s)) * kModelStates + ((v << nb) - kModelStates);
-            t.entry[c * kModelStates + i] = s | (nb << 8) | (base << 16);
+            t.entry[c * kModelStates + i] = s | (nb << kEntryBitsShift) | (base << kEntryBaseShift);
         });
     }
 }
@@ -143,7 +148,9 @@ inline uint32_t bank_compress(const BankEncodeTable& t, const uint8_t* src, uint
     const uint32_t start = x - kModelStates;
     dst[0]               = static_cast<uint8_t>(start);
     dst[1]               = static_cast<uint8_t>(start >> 8);
-    uint32_t pos = 2, acc = 0, cnt = 0;
+    uint32_t pos         = 2;
+    uint32_t acc         = 0;
+    uint32_t cnt         = 0;
     for (uint32_t j = 0; j < src_bytes; ++j) {
         acc |= (scratch[j] & 0xffffu) << cnt;
         cnt += scratch[j] >> 16;

@@ -163,8 +163,7 @@ off:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
+#include "pio_preload.h"
 // entry - адрес входа навигатора (0x0066) или все единицы: тогда выборка
 // с ним не сравнится никогда. Кладётся в Y: в set не помещается.
 static inline void trdos_fetch_program_init(PIO pio, uint sm, uint offset, uint pin_a0, uint pin_m1_n, uint32_t entry) {
@@ -172,11 +171,8 @@ static inline void trdos_fetch_program_init(PIO pio, uint sm, uint offset, uint 
     sm_config_set_in_pins(&c, pin_a0);
     sm_config_set_jmp_pin(&c, pin_m1_n);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
-    pio_sm_put_blocking(pio, sm, entry);
-    pio_sm_exec(pio, sm, pio_encode_pull(false, true));
-    pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+    sm_preload(pio, sm, pio_y, entry);
 }
 
 // word - база блока навигатора >> 14, банк 0. ROM_BLK_N - автомату без
@@ -190,11 +186,8 @@ static inline void trdos_nav_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_mov_status(&c, STATUS_IRQ_SET, TRDOS_IRQ_NAV);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset + trdos_nav_offset_poll, &c);
-    pio_sm_put_blocking(pio, sm, word);
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, word);
     pio_sm_set_pins_with_mask(pio, sm, 1u << pin_rom_blk_n, 1u << pin_rom_blk_n);
     pio_sm_set_pindirs_with_mask(pio, sm, 1u << pin_rom_blk_n, 1u << pin_rom_blk_n);
     pio_gpio_init(pio, pin_rom_blk_n);
@@ -207,17 +200,13 @@ static inline void trdos_gate_program_init(PIO pio, uint sm, uint offset, uint p
     // Флаг следующего блока по кругу: для pio2 это pio0.
     sm_config_set_mov_status(&c, STATUS_IRQ_SET, PIO_SM0_EXECCTRL_STATUS_N_VALUE_IRQ_NEXTPIO | TRDOS_IRQ_ROM48);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset + trdos_gate_wrap_target, &c);
-    pio_sm_put_blocking(pio, sm, window_hi);
-    pio_sm_exec(pio, sm, pio_encode_pull(false, true));
-    pio_sm_exec(pio, sm, pio_encode_mov(pio_y, pio_osr));
+    sm_preload(pio, sm, pio_y, window_hi);
 }
 
 static inline void dos_follow_program_init(PIO pio, uint sm, uint offset, uint pin_dos_n) {
     pio_sm_config c = dos_follow_program_get_default_config(offset);
     sm_config_set_jmp_pin(&c, pin_dos_n);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset + dos_follow_wrap_target, &c);
 }
 %}

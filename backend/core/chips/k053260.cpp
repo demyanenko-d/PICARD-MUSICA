@@ -9,12 +9,11 @@ constexpr int8_t kDpcm[16] = {0, 1, 2, 4, 8, 16, 32, 64, -128, -64, -32, -16, -8
 
 } // namespace
 
-void K053260::init(uint32_t clock, ReadFn read, SizeFn size, void* ctx) {
+void K053260::init(uint32_t clock, RomRead rom, SizeFn size) {
     *this  = K053260{};
     clock_ = clock;
-    read_  = read;
+    rom_   = rom;
     size_  = size;
-    ctx_   = ctx;
 }
 
 // Шаг по сэмплу на отсчёт чипа, 16.16: вход / (0x1000 - rate) против
@@ -49,12 +48,12 @@ void K053260::generate(int16_t* l, int16_t* r, uint32_t n) {
                 // Новый полубайт - на старте или когда место перешло через
                 // половину байта.
                 if (c.pos == 0 || ((c.pos ^ (c.pos - delta)) & 0x8000u) != 0) {
-                    const uint8_t b = read_(ctx_, base + (c.pos >> 16));
+                    const uint8_t b = rom_(base + (c.pos >> 16));
                     c.ppcm_data     = static_cast<int8_t>(c.ppcm_data + kDpcm[(c.pos & 0x8000u) != 0 ? (b >> 4) & 15 : b & 15]);
                 }
                 d = c.ppcm_data;
             } else {
-                d = static_cast<int8_t>(read_(ctx_, base + (c.pos >> 16)));
+                d = static_cast<int8_t>(rom_(base + (c.pos >> 16)));
             }
             c.pos += delta;
             if ((mode_ & 2u) != 0) {
@@ -84,7 +83,7 @@ void K053260::write(uint8_t reg, uint8_t data) {
             c.pos       = 0;
             c.ppcm_data = 0;
             // Границы ПЗУ: начало за концом - молчит, хвост - обрезан.
-            const uint32_t rom   = size_ != nullptr ? size_(ctx_) : 0u;
+            const uint32_t rom   = size_ != nullptr ? size_(rom_.ctx) : 0u;
             const int32_t start  = static_cast<int32_t>((c.bank << 16) + c.start);
             const int32_t finish = start + static_cast<int32_t>(c.size) - 1;
             if (start > static_cast<int32_t>(rom)) {

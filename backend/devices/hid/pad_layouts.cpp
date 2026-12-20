@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: MIT
 #include "devices/hid/pad_layouts.h"
 
+#include <iterator>
+
 #include "util/le_bytes.h"
 
 namespace devices::hid {
 namespace {
+
+// Отчёт kPadMap (сюда переводится и пакет Xbox): шляпка, кнопки 16
+// разрядов, четыре оси стиков по 16, курки Z и Rz байтом.
+constexpr uint8_t kPadHatByte     = 0;
+constexpr uint8_t kPadButtonsByte = 1;
+constexpr uint8_t kPadSticksByte  = 3;
+constexpr uint8_t kPadZByte       = 11;
+constexpr uint8_t kPadRzByte      = 12;
+static_assert(kPadRzByte + 1 == kPadReportBytes, "the report ends with Rz");
 
 constexpr Field axis_field(uint8_t report_id, uint16_t bit, uint8_t size, int32_t lo, int32_t hi) {
     Field f{};
@@ -64,8 +75,8 @@ constexpr ReportMap ds4_map() {
 
 // Порядок разрядов крестовины: вверх, вправо, вниз,
 // влево - и вниз, вверх, вправо, влево.
-constexpr int32_t kDpadUrdl = 0 | 1 << 2 | 2 << 4 | 3 << 6;
-constexpr int32_t kDpadDurl = 2 | 0 << 2 | 1 << 4 | 3 << 6;
+constexpr int32_t kDpadUrdl = 0 | (1 << 2) | (2 << 4) | (3 << 6);
+constexpr int32_t kDpadDurl = 2 | (0 << 2) | (1 << 4) | (3 << 6);
 
 // Switch Pro 057e:2009 по USB, отчёт 0x30, байты - от байта за номером:
 // дескриптор описывает другую раскладку, по нему счётчик времени в байте 0
@@ -124,13 +135,13 @@ constexpr ReportMap dualsense_map() {
 constexpr uint16_t kPadButtons[] = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
 constexpr ReportMap pad_map() {
     ReportMap m{};
-    m.hat             = axis_field(0, 0, 4, 0, 7);
-    m.field(Axis::X)  = axis_field(0, 24, 16, -32768, 32767);
-    m.field(Axis::Y)  = axis_field(0, 40, 16, -32768, 32767);
-    m.field(Axis::Rx) = axis_field(0, 56, 16, -32768, 32767);
-    m.field(Axis::Ry) = axis_field(0, 72, 16, -32768, 32767);
-    m.field(Axis::Z)  = axis8(0, 88);
-    m.field(Axis::Rz) = axis8(0, 96);
+    m.hat             = axis_field(0, kPadHatByte * 8, 4, 0, 7);
+    m.field(Axis::X)  = axis_field(0, kPadSticksByte * 8, 16, -32768, 32767);
+    m.field(Axis::Y)  = axis_field(0, (kPadSticksByte + 2) * 8, 16, -32768, 32767);
+    m.field(Axis::Rx) = axis_field(0, (kPadSticksByte + 4) * 8, 16, -32768, 32767);
+    m.field(Axis::Ry) = axis_field(0, (kPadSticksByte + 6) * 8, 16, -32768, 32767);
+    m.field(Axis::Z)  = axis8(0, kPadZByte * 8);
+    m.field(Axis::Rz) = axis8(0, kPadRzByte * 8);
     put_buttons(m, 0, kPadButtons);
     return m;
 }
@@ -148,16 +159,18 @@ struct Fixed {
     const ReportMap* map;
     PadKind kind;
 };
-constexpr uint16_t kSony = 0x054c;
-constexpr Fixed kFixed[] = {
-    {0x0079, 0x0011, 101, &kDragonRise, PadKind::Hid},    // DragonRise, оси не там, где объявлены
-    {kSony, 0x0268, 0, &kDs3, PadKind::Ds3},              // DualShock 3, крестовина кнопками
-    {kSony, 0x05c4, 0, &kDs4, PadKind::Ds4},              // DualShock 4
-    {kSony, 0x09cc, 0, &kDs4, PadKind::Ds4},              // DualShock 4, вторая ревизия
-    {kSony, 0x0ba0, 0, &kDs4, PadKind::Ds4},              // приёмник DualShock 4
-    {kSony, 0x0ce6, 0, &kDualSense, PadKind::DualSense},  // DualSense
-    {kSony, 0x0df2, 0, &kDualSense, PadKind::DualSense},  // DualSense Edge
-    {0x057e, 0x2009, 0, &kSwitchPro, PadKind::SwitchPro}, // Switch Pro, отчёт 0x30 не по дескриптору
+constexpr uint16_t kSony          = 0x054c;
+constexpr uint16_t kVidDragonRise = 0x0079;
+constexpr uint16_t kVidNintendo   = 0x057e;
+constexpr Fixed kFixed[]          = {
+    {kVidDragonRise, 0x0011, 101, &kDragonRise, PadKind::Hid},  // DragonRise, оси не там, где объявлены
+    {kSony, 0x0268, 0, &kDs3, PadKind::Ds3},                    // DualShock 3, крестовина кнопками
+    {kSony, 0x05c4, 0, &kDs4, PadKind::Ds4},                    // DualShock 4
+    {kSony, 0x09cc, 0, &kDs4, PadKind::Ds4},                    // DualShock 4, вторая ревизия
+    {kSony, 0x0ba0, 0, &kDs4, PadKind::Ds4},                    // приёмник DualShock 4
+    {kSony, 0x0ce6, 0, &kDualSense, PadKind::DualSense},        // DualSense
+    {kSony, 0x0df2, 0, &kDualSense, PadKind::DualSense},        // DualSense Edge
+    {kVidNintendo, 0x2009, 0, &kSwitchPro, PadKind::SwitchPro}, // Switch Pro, отчёт 0x30 не по дескриптору
 };
 
 // Имена кнопок по порядку раскладок выше, по видам PadKind.
@@ -172,16 +185,22 @@ constexpr const char* kDs3Names[]    = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE",
 constexpr const char* kDs4Names[]    = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "SHARE", "OPTIONS", "L3", "R3", "PS", "L2", "R2"};
 constexpr const char* kSenseNames[]  = {"CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "CREATE", "OPTIONS", "L3", "R3", "PS", "L2", "R2"};
 constexpr const char* kSwitchNames[] = {"B", "A", "Y", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LS", "RS", "HOME", "CAPTURE"};
-static_assert(sizeof(kXboxButtons) / sizeof(kXboxButtons[0]) == sizeof(kPadButtons) / sizeof(kPadButtons[0]), "a name for every Xbox button");
-static_assert(sizeof(kDs3Names) / sizeof(kDs3Names[0]) == sizeof(kDs3Buttons) / sizeof(kDs3Buttons[0]), "a name for every DS3 button");
-static_assert(sizeof(kDs4Names) / sizeof(kDs4Names[0]) == sizeof(kDs4Buttons) / sizeof(kDs4Buttons[0]), "a name for every DS4 button");
-static_assert(sizeof(kSenseNames) / sizeof(kSenseNames[0]) == sizeof(kDualSenseButtons) / sizeof(kDualSenseButtons[0]), "a name for every DualSense button");
-static_assert(sizeof(kSwitchNames) / sizeof(kSwitchNames[0]) == sizeof(kSwitchButtons) / sizeof(kSwitchButtons[0]), "a name for every Switch button");
-constexpr Names kNames[] = {
-    {"GAMEPAD", nullptr, 0, {nullptr, nullptr}}, {"XBOX", kXboxButtons, 11, {"LT", "RT"}},     {"DS3", kDs3Names, 13, {nullptr, nullptr}},
-    {"DS4", kDs4Names, 13, {"L2", "R2"}},        {"DUALSENSE", kSenseNames, 13, {"L2", "R2"}}, {"SWITCH PRO", kSwitchNames, 14, {nullptr, nullptr}},
+static_assert(std::size(kXboxButtons) == std::size(kPadButtons), "a name for every Xbox button");
+static_assert(std::size(kDs3Names) == std::size(kDs3Buttons), "a name for every DS3 button");
+static_assert(std::size(kDs4Names) == std::size(kDs4Buttons), "a name for every DS4 button");
+static_assert(std::size(kSenseNames) == std::size(kDualSenseButtons), "a name for every DualSense button");
+static_assert(std::size(kSwitchNames) == std::size(kSwitchButtons), "a name for every Switch button");
+// Кнопок в пакете Xbox - по именам; разметка XboxLayout::buttons той же длины.
+constexpr uint8_t kXboxButtonCount = std::size(kXboxButtons);
+constexpr Names kNames[]           = {
+    {"GAMEPAD", nullptr, 0, {nullptr, nullptr}},
+    {"XBOX", kXboxButtons, kXboxButtonCount, {"LT", "RT"}},
+    {"DS3", kDs3Names, std::size(kDs3Names), {nullptr, nullptr}},
+    {"DS4", kDs4Names, std::size(kDs4Names), {"L2", "R2"}},
+    {"DUALSENSE", kSenseNames, std::size(kSenseNames), {"L2", "R2"}},
+    {"SWITCH PRO", kSwitchNames, std::size(kSwitchNames), {nullptr, nullptr}},
 };
-static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<uint8_t>(PadKind::SwitchPro) + 1u, "names for every kind");
+static_assert(std::size(kNames) == static_cast<uint8_t>(PadKind::SwitchPro) + 1u, "names for every kind");
 
 // Пакет Xbox: где что лежит. Разряд 8 - кнопки в пакете нет.
 struct Bit {
@@ -192,7 +211,7 @@ struct XboxLayout {
     uint8_t type;    // байт 0 пакета с кнопками
     uint8_t min_len; // до последнего байта стиков
     uint8_t dpad;    // байт крестовины: вверх 1, вниз 2, влево 4, вправо 8
-    Bit buttons[11];
+    Bit buttons[kXboxButtonCount];
     uint8_t lt;
     uint8_t rt;
     bool wide_triggers; // курки по 16 разрядов (0..1023), а не байтом
@@ -215,8 +234,8 @@ uint8_t dpad_hat(uint8_t d) {
         {6, 8, 2},
         {5, 4, 3},
     };
-    const int dx = ((d >> 3) & 1) - ((d >> 2) & 1);
-    const int dy = ((d >> 1) & 1) - (d & 1);
+    const int32_t dx = ((d >> 3) & 1) - ((d >> 2) & 1);
+    const int32_t dy = ((d >> 1) & 1) - (d & 1);
     return kHat[dy + 1][dx + 1];
 }
 
@@ -267,24 +286,24 @@ const ReportMap* fixed_map(uint16_t vid, uint16_t pid, uint16_t desc_len) {
 bool xbox_to_pad(XboxProto proto, const uint8_t* in, uint16_t len, uint8_t (&out)[kPadReportBytes]) {
     const XboxLayout& l = proto == XboxProto::X360 ? k360 : kOne;
     if (in == nullptr || len < l.min_len || in[0] != l.type) return false;
-    out[0]     = dpad_hat(static_cast<uint8_t>(in[l.dpad] & 0x0fu));
-    uint16_t b = 0;
-    for (uint8_t i = 0; i < 11; ++i) {
+    out[kPadHatByte] = dpad_hat(static_cast<uint8_t>(in[l.dpad] & 0x0fu));
+    uint16_t b       = 0;
+    for (uint8_t i = 0; i < kXboxButtonCount; ++i) {
         const Bit& k = l.buttons[i];
         if (k.bit < 8 && ((in[k.byte] >> k.bit) & 1u) != 0) b = static_cast<uint16_t>(b | (1u << i));
     }
-    out[1] = static_cast<uint8_t>(b);
-    out[2] = static_cast<uint8_t>(b >> 8);
+    out[kPadButtonsByte]     = static_cast<uint8_t>(b);
+    out[kPadButtonsByte + 1] = static_cast<uint8_t>(b >> 8);
     for (uint8_t a = 0; a < 4; ++a) {
         uint16_t v = le16(in + l.sticks + 2 * a);
         // Y у Xbox вверх положителен, в HID - вниз. Инверсия разрядов
         // переводит -32768..32767 в 32767..-32768 без переполнения.
         if ((a & 1u) != 0) v = static_cast<uint16_t>(~v);
-        out[3 + 2 * a] = static_cast<uint8_t>(v);
-        out[4 + 2 * a] = static_cast<uint8_t>(v >> 8);
+        out[kPadSticksByte + 2 * a]     = static_cast<uint8_t>(v);
+        out[kPadSticksByte + 2 * a + 1] = static_cast<uint8_t>(v >> 8);
     }
-    out[11] = trigger(in, l.lt, l.wide_triggers);
-    out[12] = trigger(in, l.rt, l.wide_triggers);
+    out[kPadZByte]  = trigger(in, l.lt, l.wide_triggers);
+    out[kPadRzByte] = trigger(in, l.rt, l.wide_triggers);
     return true;
 }
 

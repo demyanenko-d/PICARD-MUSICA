@@ -52,11 +52,13 @@ FileKind session_file_kind(SessionOrchestrator& orch) {
 #else
     const uint32_t size = src.size(src.self);
     if (size > soundsinth::chiptune::kMaxFile || size < soundsinth::chiptune::kTailBytes) return FileKind::Song;
-    const uint32_t n = size < soundsinth::chiptune::kHeadBytes ? size : soundsinth::chiptune::kHeadBytes;
-    uint8_t tail[soundsinth::chiptune::kTailBytes];
+    const uint32_t n                               = size < soundsinth::chiptune::kHeadBytes ? size : soundsinth::chiptune::kHeadBytes;
+    uint8_t tail[soundsinth::chiptune::kTailBytes] = {};
     if (!src.seek(src.self, 0) || src.read(src.self, head, n) != n) return FileKind::Song;
-    if (!src.seek(src.self, size - soundsinth::chiptune::kTailBytes) ||
-        src.read(src.self, tail, soundsinth::chiptune::kTailBytes) != soundsinth::chiptune::kTailBytes) {
+    // Хвост нужен только подвалу 02TS: у файла длиннее kTsFileMax его нет,
+    // чтение хвоста стоило бы хосту лишнего окна и перемотки.
+    if (size <= soundsinth::chiptune::kTsFileMax && (!src.seek(src.self, size - soundsinth::chiptune::kTailBytes) ||
+                                                     src.read(src.self, tail, soundsinth::chiptune::kTailBytes) != soundsinth::chiptune::kTailBytes)) {
         return FileKind::Song;
     }
     return soundsinth::chiptune::sniff(head, n, tail, size) ? FileKind::Chiptune : FileKind::Song;
@@ -133,6 +135,13 @@ SOUNDSINTH_NOINLINE void log_vgm(const soundsinth::vgm::Player& track, uint32_t 
                    static_cast<unsigned>(info.chips[i].ssg_volume));
     }
     if (info.unsupported != nullptr) debug_logf("vgm: %s is in the file and stays silent\n", info.unsupported);
+    for (uint32_t i = 0; i < info.count; ++i) {
+        if (info.chips[i].kind != soundsinth::vgm::Chip::Ym2608) continue;
+        debug_logf("vgm: YM2608 rhythm ROM %s\n", player::config::rom_image(platform::RomArea::Rhythm) != nullptr
+                                                      ? "from the flash"
+                                                      : "not flashed (configurator, ROM IMAGES) - the rhythm is silent");
+        break;
+    }
     // Теги: трек, игра, система. Строка журнала - до 192 байт.
     char tag[3][48];
     using namespace soundsinth::vgm::fmt;
@@ -143,12 +152,7 @@ SOUNDSINTH_NOINLINE void log_vgm(const soundsinth::vgm::Player& track, uint32_t 
 
 // Ударные YM2608 - образ ПЗУ чипа, 8 КБ, прошитый пользователем в область
 // флеша (конфигуратор, ROM IMAGES). В прошивке его нет: это код Yamaha.
-const uint8_t* ym2608_rom_from_flash(soundsinth::memory::TrackMemory&) {
-    static_assert(platform::rom_area_bytes(platform::RomArea::Rhythm) == soundsinth::vgm::kRhythmRomBytes, "the rhythm ROM area is the chip ROM");
-    const uint8_t* const rom = player::config::rom_image(platform::RomArea::Rhythm);
-    debug_logf("vgm: YM2608 rhythm ROM %s\n", rom != nullptr ? "from the flash" : "not flashed (configurator, ROM IMAGES) - the rhythm is silent");
-    return rom;
-}
+static_assert(platform::rom_area_bytes(platform::RomArea::Rhythm) == soundsinth::vgm::kRhythmRomBytes, "the rhythm ROM area is the chip ROM");
 
 // Журнал VGM вместо песни: файл целиком в PSRAM трека, плеер и чипы в арене.
 // Сэмплов и плана догрузки нет. nullptr - отказ, причина в load_result.
@@ -156,9 +160,9 @@ SOUNDSINTH_NOINLINE soundsinth::audio::StreamTrack* load_vgm(SessionOrchestrator
     orch.track.load_result            = player::load::SessionLoadResult{};
     const uint32_t started_us         = platform::mono_us();
     soundsinth::vgm::Loading* loading = nullptr;
-    soundsinth::vgm::Player* const track =
-        soundsinth::vgm::load_track_loading(orch.current_bus_source->as_byte_source(), player::state::g_track_memory, &loading, &orch.track.load_result.error,
-                                            &serve_without_wait, nullptr, &ym2608_rom_from_flash);
+    soundsinth::vgm::set_rhythm_rom(player::config::rom_image(platform::RomArea::Rhythm));
+    soundsinth::vgm::Player* const track = soundsinth::vgm::load_track_loading(orch.current_bus_source->as_byte_source(), player::state::g_track_memory,
+                                                                               &loading, &orch.track.load_result.error, &serve_without_wait, nullptr);
     if (track == nullptr) return nullptr;
     soundsinth::audio::StreamTrack* const stream = soundsinth::vgm::stream_track(*track, player::state::g_track_memory);
     if (stream == nullptr) {

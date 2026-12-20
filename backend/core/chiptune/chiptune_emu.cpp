@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cinttypes>
 #include <cstring>
+#include <new>
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
@@ -84,10 +85,15 @@ struct EmuStream {
     static constexpr uint32_t kReportEvery = 500; // кадров между строками замера
 
     Machine machine = Machine::Ay;
-    AyEmul ay;
-    Kss ks;
-    Sap sp;
-    Sndh sn;
+    // Эмулятор машины machine - живёт только он; строит его open_emulator.
+    // Арена не разрушает объекты, деструктор не нужен.
+    union {
+        AyEmul ay;
+        Kss ks;
+        Sap sp;
+        Sndh sn;
+    };
+    EmuStream() {}
     uint8_t prev[3][kSaaRegs] = {}; // AY, SAA и второй AY: записанное, для записи изменений
     uint32_t frame            = 0;
     uint32_t frames           = 0;
@@ -296,7 +302,7 @@ uint32_t emu_rate(const EmuStream& e) {
 
 // Эмулятор заново в постоянной памяти трека; число кадров с затуханием.
 // nullptr - открыт, иначе причина отказа.
-const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem) {
+const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, util::ServiceFn service, void* user) {
     e.machine             = p.machine;
     const uint32_t zbytes = p.machine == Machine::Sndh  ? Sndh::ram_need(len)
                             : p.machine == Machine::Sap ? Sap::kMemBytes
@@ -309,19 +315,23 @@ const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t 
         case Machine::Sndh:
             // Окно держит Z80 с начала загрузки; 68000 до этого не исполнялся.
             platform::hot_code_load(platform::HotCode::M68k);
-            if (!e.sn.open(file, len, zmem, zbytes)) return "the SNDH INIT did not return";
+            new (&e.sn) Sndh();
+            if (!e.sn.open(file, len, zmem, zbytes, 0, service, user)) return "the SNDH INIT did not return";
             p.length = e.sn.periods();
             copy_text(p.title, sizeof(p.title), e.sn.title());
             copy_text(p.author, sizeof(p.author), e.sn.composer());
             break;
         case Machine::Sap:
+            new (&e.sp) Sap();
             if (!e.sp.open(file, len, zmem, static_cast<int32_t>(p.song))) return "the SAP INIT did not return";
             break;
         case Machine::Kss:
             std::memcpy(copy, file, len);
+            new (&e.ks) Kss();
             e.ks.open(copy, len, zmem, p.song);
             break;
         case Machine::Ay:
+            new (&e.ay) AyEmul();
             e.ay.open(file, len, zmem);
             e.ay.set_beeper(!p.saa && !p.cpc);
             e.ay.set_frame_ticks(p.pentagon ? AyEmul::kPentagonTicks : AyEmul::kFrameTicks);
@@ -438,7 +448,10 @@ void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
     const AySink sink{nullptr, [](void*, uint32_t, uint32_t, uint8_t, uint8_t) {}};
     Tuning tuning;
     // Строй - дольше пробы, пока не наберётся нот: вступление бывает тихим.
-    for (uint32_t i = 0; i < kProbeFrames || (i < kTuneFrames && tuning.n < kTuneNotes); ++i) {
+    // Не нужен он у SAA и CPC и у бипера без единой записи в AY - там проба
+    // кончается на kProbeFrames.
+    auto tune_needed = [&ay] { return !ay.saa_used() && !ay.cpc() && !(ay.beeper_toggles() >= 16 && !ay.ay_used()); };
+    for (uint32_t i = 0; i < kProbeFrames || (i < kTuneFrames && tuning.n < kTuneNotes && tune_needed()); ++i) {
         if (service != nullptr) service(user);
         ay.frame(sink);
         tuning.frame(ay.regs(0));
@@ -466,21 +479,25 @@ void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
 }
 
 void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user) {
+    p.length = Kss::kFrames;
+    // Песню выбрал подбор: его снимок после тех же кадров с открытия.
+    if (kss.probed(p.kss_chips)) return;
+    static_assert(Kss::kProbeFrames == kProbeFrames, "the song pick snapshot is taken at the probe length");
     const CmdSink sink{nullptr, [](void*, uint32_t, const uint8_t*, uint32_t) {}};
     for (uint32_t i = 0; i < kProbeFrames; ++i) {
         if (service != nullptr) service(user);
         kss.frame(sink);
     }
     p.kss_chips = static_cast<uint8_t>(kss.chips() | kss.flagged());
-    p.length    = Kss::kFrames;
 }
 
 // После пробы и scratch_leave: эмулятор в постоянной памяти трека,
 // заголовок журнала и плеер с подачей.
-bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error) {
+bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error,
+                   util::ServiceFn service, void* user) {
     EmuStream* const e = memory::arena_new<EmuStream>(mem.resident);
     if (e == nullptr) return fail(error, "no memory for the emulated machine");
-    if (const char* why = open_emulator(*e, p, file, len, mem); why != nullptr) return fail(error, why);
+    if (const char* why = open_emulator(*e, p, file, len, mem, service, user); why != nullptr) return fail(error, why);
     uint8_t* const feed = memory::psram_resident_new<uint8_t>(mem.psram, EmuStream::kFeedBytes);
     if (feed == nullptr) return fail(error, "no memory for the emulated machine");
     // Файл больше не нужен: временное уходит вместе с хвостом блока.

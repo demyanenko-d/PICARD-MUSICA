@@ -20,17 +20,18 @@ namespace soundsinth::engine {
 enum class VoiceOp : uint8_t {
     Stop,              // slot
     Trigger,           // slot, сэмпл и начало ноты
-    SetStep,           // slot, z - шаг Q16.16
+    Swap,              // slot, другой сэмпл с той же позиции: шаг, дробь, громкость и фильтр прежние
+    SetStep,           // slot, step
     FadeBeforeMissing, // slot
     Move,              // slot -> arg
     Fade,              // slot
     FadeStopped,       // flags - волновое гашение
-    SetGains,          // slot, x - левое, y - правое
+    SetGains,          // slot, gains
     SetGainsRamp,      // то же плюс сглаживание к ним: их всегда ставят вместе
     FilterOff,         // slot
     SetFilter,         // slot, коэффициенты
-    SetRoute,          // slot, flags - в discard, arg - посыл, x - посыл в хорус
-    ReleaseSustain,    // slot, x/y - обычная петля, z - цепочка точек Dpcm8, flags - петля есть
+    SetRoute,          // slot, flags - мимо шины, arg - посыл в ревербератор, route
+    ReleaseSustain,    // slot, sustain, flags - петля есть
     ListClear,
     ListPush,     // arg - сколько номеров слотов в записи, сами номера - в slots
     ListRemoveAt, // arg - номер в списке
@@ -52,10 +53,24 @@ struct VoiceCommand {
     uint8_t flags = 0;
     union Payload {
         struct {
-            int32_t x;
-            int32_t y;
-            uint32_t z;
-        } val;
+            int32_t l;
+            int32_t r;
+        } gains; // SetGains, SetGainsRamp
+        struct {
+            int32_t chorus; // посыл в хорус
+        } route;
+        // Обычная петля после петли удержания и цепочка точек Dpcm8.
+        struct {
+            uint32_t loop_start;
+            uint32_t loop_end;
+            uint32_t checkpoint_first_page; // слово, как у прочих полей записи
+        } sustain;
+        // Шаг на смещении 8, как был: на 0 запись в TrackerEngine::advance_tick
+        // (SRAM) на 8 Б длиннее.
+        struct {
+            uint32_t reserved[2];
+            uint32_t value; // шаг Q16
+        } step;
         // Коэффициенты фильтра: fir121 и active - в flags и arg команды.
         struct {
             int32_t a0;

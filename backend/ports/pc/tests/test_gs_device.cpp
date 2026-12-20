@@ -1096,7 +1096,7 @@ void test_fx_player_renders() {
     d.set_fx_length(1, 0, sizeof(pcm));
 
     machine::gs::FxPlayer fx;
-    fx.attach(&d, pcm);
+    fx.attach(pcm);
     fx.set_fx_volume(0x40);
 
     gs::FxStart cmd;
@@ -1646,8 +1646,9 @@ void test_midi_blob_serves() {
     CHECK(b.gd() == 100);
     CHECK(b.gd() == 0xff);
     CHECK(d.midi_frames_served() == served0 + 1);
-    CHECK(d.take_midi_frame_request()); // платформе готовить следующую
-    CHECK(!d.take_midi_frame_request());
+    CHECK(d.midi_frame_wanted()); // платформе готовить следующую
+    d.clear_midi_frame_request();
+    CHECK(!d.midi_frame_wanted());
 
     // Пока следующая не готова, та же порция второй раз НЕ уходит: это
     // были бы те же ноты дважды. Пустая порция - пропущенный кадр.

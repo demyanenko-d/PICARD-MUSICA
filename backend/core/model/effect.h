@@ -33,7 +33,7 @@ enum class Effect : uint8_t {
     // --- Громкость и панорама ---
     VolumeSlide,        // MOD Axy / S3M,IT Dxy / XM Axy
     SetVolume,          // MOD,XM Cxx; у S3M/IT только колонка громкости (VolumeColumnType::SetVolume)
-    SetPanning,         // MOD,XM 8xx / S3M,IT Xxx; у MOD эвристики панорамы (kQuirkModIgnorePanning, kQuirkMod7BitPanning)
+    SetPanning,         // MOD,XM 8xx / S3M,IT Xxx; у MOD эвристики панорамы (kQuirkModIgnorePanning, kQuirk7BitPanning)
     PanningSlide,       // S3M,IT Pxy / XM Pxy
     Panbrello,          // S3M,XM,IT Yxy, нет в MOD
     SetGlobalVolume,    // S3M Vxx / XM Gxx / IT Vxx

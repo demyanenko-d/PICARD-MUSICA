@@ -4,7 +4,8 @@
 
 namespace soundsinth::vgm {
 
-Ym2413Unit::Ym2413Unit(const Unit& u, const Blocks&) : Unit(u), core(intf, spec.ym), channels(spec.ym ? kVrc7Channels : kChannels) {
+// Вариант - VRC7: свой набор инструментов и шесть каналов.
+Ym2413Unit::Ym2413Unit(const Unit& u, const Blocks&) : Unit(u), core(intf, spec.variant), channels(spec.variant ? kVrc7Channels : kChannels) {
     core.engine().set_tables(chips::fm_tables());
     core.reset();
     set_span(*this, 72);

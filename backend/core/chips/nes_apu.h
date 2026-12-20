@@ -21,7 +21,7 @@ public:
     // Байт памяти DMC по адресу 0x8000-0xFFFF.
 
     // clock - вход, Гц; fds - есть ли FDS.
-    void init(uint32_t clock, bool fds, ReadFn read, void* ctx);
+    void init(uint32_t clock, bool fds, RomRead rom);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 4, в шкале int16 (сумма каналов / 2).
     void generate(int16_t* out, uint32_t n);
@@ -29,15 +29,43 @@ public:
     uint32_t heard() const;
 
 private:
+    // Огибающая громкости прямоугольника и шума: param (val & 15) - и период
+    // делителя, и постоянная громкость; loop - ещё и останов счётчика длины.
+    struct Envelope {
+        bool constant = false, loop = false, restart = false;
+        int32_t param = 0, div = 0, level = 0;
+        void load(uint8_t data) {
+            param    = data & 15;
+            constant = ((data >> 4) & 1) != 0;
+            loop     = ((data >> 5) & 1) != 0;
+        }
+        // Такт четверти кадра: перезапуск после записи длины, иначе делитель.
+        void clock() {
+            if (restart) {
+                restart = false;
+                level   = 15;
+                div     = 0;
+            } else if (++div > param) {
+                div = 0;
+                if (loop && level == 0) {
+                    level = 15;
+                } else if (level > 0) {
+                    --level;
+                }
+            }
+        }
+        int32_t volume() const { return constant ? param : level; }
+    };
     struct Pulse {
-        int32_t counter = 0, phase = 0, duty = 0, volume = 0, freq = 0, sfreq = 0;
+        int32_t counter = 0, phase = 0, duty = 0, freq = 0, sfreq = 0;
         bool sweep_on = false, sweep_neg = false, sweep_write = false;
         int32_t sweep_period = 0, sweep_div = 1, sweep_shift = 0;
-        bool env_off = false, env_loop = false, env_write = false;
-        int32_t env_period = 0, env_div = 0, env = 0;
+        Envelope env;
         int32_t length = 0;
         bool enable    = false;
     };
+    // Свип глушит канал: период меньше 8 или цель свипа за 0x7FF.
+    static bool sweep_muted(const Pulse& p) { return p.freq < 8 || p.sfreq >= 0x800; }
     // Пары полей FDS: модулятор и волна.
     enum : uint32_t { kMod = 0, kWave = 1 };
     struct Fds {
@@ -61,6 +89,10 @@ private:
     uint32_t noise(uint32_t clocks);
     uint32_t dmc(uint32_t clocks);
     int32_t fds_tick(uint32_t clocks);
+    void fds_envelopes(uint32_t clocks);
+    void fds_mod_run(uint32_t clocks);
+    int32_t fds_mod_offset() const;
+    int32_t fds_output();
     void fds_write(uint32_t adr, uint8_t data);
     int32_t tnd_mix(uint32_t t, uint32_t n, uint32_t d);
 
@@ -86,27 +118,21 @@ private:
     uint32_t noise_freq_    = 4;
     uint32_t noise_         = 1 | 41;
     uint32_t noise_tap_     = 2;
-    int32_t noise_volume_   = 0;
     int32_t noise_length_   = 0;
-    bool nenv_off_          = false;
-    bool nenv_loop_         = false;
-    bool nenv_write_        = false;
-    int32_t nenv_period_    = 0;
-    int32_t nenv_div_       = 0;
-    int32_t nenv_           = 0;
-    bool enable_[2]         = {}; // треугольник, шум; у DMC - dmc_active_
-    uint32_t dmc_counter_   = 0;
-    uint32_t dmc_freq_      = 428;
-    uint32_t dmc_addr_      = 0;
-    uint32_t dmc_len_       = 0;
-    uint32_t dmc_data_      = 0x100;
-    uint32_t dmc_adr_reg_   = 0;
-    uint32_t dmc_len_reg_   = 0;
-    int32_t damp_           = 0;
-    int32_t dac_lsb_        = 0;
-    int32_t dmc_mode_       = 0;
-    bool dmc_active_        = false;
-    bool pal_               = false;
+    Envelope noise_env_;
+    bool enable_[2]       = {}; // треугольник, шум; у DMC - dmc_active_
+    uint32_t dmc_counter_ = 0;
+    uint32_t dmc_freq_    = 428;
+    uint32_t dmc_addr_    = 0;
+    uint32_t dmc_len_     = 0;
+    uint32_t dmc_data_    = 0x100;
+    uint32_t dmc_adr_reg_ = 0;
+    uint32_t dmc_len_reg_ = 0;
+    int32_t damp_         = 0;
+    int32_t dac_lsb_      = 0;
+    int32_t dmc_mode_     = 0;
+    bool dmc_active_      = false;
+    bool pal_             = false;
     // Кадровый счётчик.
     int32_t fs_count_  = 0;
     int32_t fs_length_ = 7458;
@@ -121,8 +147,7 @@ private:
     int32_t tnd_val_  = 0;
     bool has_fds_     = false;
     Fds fds_;
-    ReadFn read_ = nullptr;
-    void* ctx_   = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

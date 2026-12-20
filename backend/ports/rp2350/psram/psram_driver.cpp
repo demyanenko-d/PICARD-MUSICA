@@ -33,14 +33,14 @@ constexpr int kCsHighNops = 20;
 // CS1 вверх, пауза, снять принятое. Только встраиваемая: в прямом режиме
 // окно флеша закрыто, и вызов во флеш - отказ.
 __force_inline void direct_cmd(uint32_t tx) {
-    qmi_hw->direct_csr |= QMI_DIRECT_CSR_ASSERT_CS1N_BITS;
-    qmi_hw->direct_tx   = tx;
+    hw_set_bits(&qmi_hw->direct_csr, QMI_DIRECT_CSR_ASSERT_CS1N_BITS);
+    qmi_hw->direct_tx = tx;
     while (qmi_hw->direct_csr & QMI_DIRECT_CSR_BUSY_BITS) {
         tight_loop_contents();
     }
-    qmi_hw->direct_csr &= ~QMI_DIRECT_CSR_ASSERT_CS1N_BITS;
+    hw_clear_bits(&qmi_hw->direct_csr, QMI_DIRECT_CSR_ASSERT_CS1N_BITS);
     for (int i = 0; i < kCsHighNops; ++i) {
-        __asm volatile("nop");
+        __nop();
     }
     (void)qmi_hw->direct_rx;
 }
@@ -92,7 +92,7 @@ void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
     direct_cmd(kCmdReset);
     direct_cmd(kCmdEnterQpi);
 
-    qmi_hw->direct_csr &= ~(QMI_DIRECT_CSR_ASSERT_CS1N_BITS | QMI_DIRECT_CSR_EN_BITS);
+    hw_clear_bits(&qmi_hw->direct_csr, QMI_DIRECT_CSR_ASSERT_CS1N_BITS | QMI_DIRECT_CSR_EN_BITS);
     restore_interrupts(intr_stash);
 
     // --- Настройка QMI CS1 для непрерывного доступа XIP ---
@@ -121,7 +121,7 @@ void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
 void psram_set_timing(uint32_t clkdiv, uint32_t rxdelay) {
     constexpr uint32_t kMask = QMI_M1_TIMING_CLKDIV_BITS | QMI_M1_TIMING_RXDELAY_BITS;
     const uint32_t t         = (clkdiv << QMI_M1_TIMING_CLKDIV_LSB) | (rxdelay << QMI_M1_TIMING_RXDELAY_LSB);
-    qmi_hw->m[1].timing      = (qmi_hw->m[1].timing & ~kMask) | (t & kMask);
+    hw_write_masked(&qmi_hw->m[1].timing, t, kMask);
 }
 
 void psram_get_timing(uint32_t& clkdiv, uint32_t& rxdelay) {

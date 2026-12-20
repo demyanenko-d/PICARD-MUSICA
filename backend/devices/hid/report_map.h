@@ -39,6 +39,11 @@ struct Field {
     bool dpad_bits() const { return reversed(); }
 };
 
+// Направление разряда i крестовины (0 вверх, 1 вправо, 2 вниз, 3 влево).
+constexpr uint8_t dpad_dir(const Field& f, uint8_t i) {
+    return static_cast<uint8_t>((f.logical_min >> (2 * i)) & 3);
+}
+
 // Кнопка: у неё всегда один разряд и границы 0..1, хранить остальное незачем.
 struct ButtonBit {
     uint8_t report_id   = 0;
@@ -75,11 +80,15 @@ struct AxisRepeats {
     uint8_t count                        = 0;
 };
 
+// Оси с повторами в отчёте: X и Y.
+inline constexpr uint8_t kRepeatAxes = 2;
+static_assert(kRepeatAxes == static_cast<uint8_t>(Axis::Y) + 1u, "repeats are kept for X and Y");
+
 struct ReportMap {
     KeyboardMap keyboard;
 
     Field axis[kAxisCount];
-    AxisRepeats repeat[2]; // X, Y
+    AxisRepeats repeat[kRepeatAxes];
     bool repeats_unsettled = false;
     Field hat;
     ButtonBit button[kMaxButtons];

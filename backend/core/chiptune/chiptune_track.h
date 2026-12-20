@@ -20,6 +20,9 @@ namespace soundsinth::chiptune {
 // Сколько байт начала и конца файла нужно sniff().
 inline constexpr uint32_t kHeadBytes = 512;
 inline constexpr uint32_t kTailBytes = 16;
+// Подвал пары 02TS (ts_footer) бывает только у файла не длиннее: пара
+// PT3 - до 65534 байт перед подвалом. Хвост длиннее файла не нужен sniff().
+inline constexpr uint32_t kTsFileMax = kTailBytes + 65534u;
 // Файл длиннее не берётся. Трекерные модули - до 96 КБ (пара PT3 по
 // 0xC000 и подвал), длиннее бывают записи регистров: TFD до 332 КБ в
 // коллекции.

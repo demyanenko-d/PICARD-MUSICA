@@ -35,7 +35,6 @@ void banks_open(const uint8_t* flash_blob, uint32_t flash_bytes) {
     } else {
         debug_logf("boot: no bank in flash (%s)\n", bank_err != nullptr ? bank_err : "reason not given");
     }
-    bank_err = nullptr;
     if (bank_sd_open(state::g_bank)) {
         load::session_loader_set_bank(&state::g_bank);
         // Таблицы банка лежат в конце чипа (kBankTableOffset): хранилище
@@ -49,7 +48,9 @@ void banks_open(const uint8_t* flash_blob, uint32_t flash_bytes) {
         const uint32_t left = (soundsinth::memory::psram_sample_page_count(psram) + psram.track.pages) * soundsinth::memory::kPsramPageBytes;
         debug_logf("boot: track storage %" PRIu32 " KB below bank tables at %" PRIu32 " KB%s\n", left / 1024u, soundsinth::memory::kBankTableOffset / 1024u,
                    psram.alloc.kept_lost != 0 ? ", PERMANENT BLOCK LOST" : "");
-    } else if (soundsinth::midi::bank::bank_open(flash_blob, flash_bytes, state::g_bank, &bank_err)) {
+    } else if (state::g_flash_bank.valid()) {
+        // Тот же флеш-банк, уже проверенный: вид из указателей, копия дешёвая.
+        state::g_bank = state::g_flash_bank;
         load::session_loader_set_bank(&state::g_bank);
         debug_logf("boot: bank %s, instruments %u, samples %u\n", state::g_bank.header->name, static_cast<unsigned>(state::g_bank.header->instrument_count),
                    static_cast<unsigned>(state::g_bank.header->sample_count));

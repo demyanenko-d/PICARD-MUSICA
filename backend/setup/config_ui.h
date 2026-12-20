@@ -11,6 +11,7 @@
 
 #include "player/config/config.h"
 #include "player/config/config_page.h"
+#include "setup/pages/menu.h"
 #include "setup/ui/config_term.h"
 #include "setup/ui/file_dialog.h"
 #include "setup/ui/tool_screen.h"
@@ -53,6 +54,9 @@ private:
     friend class ui::KeyDialog;
 
     static constexpr uint32_t kDepthMax = 4;
+    bool divmmc_rom_                    = false; // ПЗУ DivMMC во флеше годно, считается в start
+    uint64_t active_mask_               = 0;     // settings_active_mask(shown_), при каждой смене shown_
+    uint8_t fields_[pages::kMenuItemsMax];       // номера полей пунктов menu_, ставит open_menu
 
     void open_menu(uint8_t m);
     void first_sel();

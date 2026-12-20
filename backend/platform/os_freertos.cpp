@@ -46,59 +46,19 @@ Queue* as_queue(QueueHandle_t h) {
 }
 } // namespace
 
-// Место семафоров и очередей - статический пул, а не куча: число их
-// известно и невелико, а на плате кучи нет вовсе. Слот ищется линейно -
-// заводят их считанные разы за трек, не в горячем пути.
-//
-// Пул кончился - остановка на configASSERT прямо на заведении: молча
-// вернуть nullptr значило бы отказ звука где-то дальше и без причины.
-namespace {
+// Место служебной записи - у владельца: на плате кучи нет, а общий пул
+// ломался бы на первом треке, когда потребителей станет больше его.
+static_assert(sizeof(StaticSemaphore_t) <= kOsObjectBytes && sizeof(StaticQueue_t) <= kOsObjectBytes, "a FreeRTOS object fits OsObjectPlace");
+static_assert(alignof(StaticSemaphore_t) <= alignof(OsObjectPlace) && alignof(StaticQueue_t) <= alignof(OsObjectPlace), "OsObjectPlace is aligned enough");
 
-// Размеры пула - ключами: прошивка берёт 9 семафоров (3 у RenderTask, 5 у
-// SequencerTask, 1 у BufferPool) и 3 очереди (BufferPool), ПК - больше (по семафору на
-// вывод звука). Новый потребитель на плате упрётся в configASSERT на первом треке.
-#ifndef SOUNDSINTH_OS_SEM_SLOTS
-#define SOUNDSINTH_OS_SEM_SLOTS 12u
-#endif
-#ifndef SOUNDSINTH_OS_QUEUE_SLOTS
-#define SOUNDSINTH_OS_QUEUE_SLOTS 4u
-#endif
-
-constexpr uint32_t kSemSlots = SOUNDSINTH_OS_SEM_SLOTS;
-StaticSemaphore_t s_sem_slots[kSemSlots];
-bool s_sem_busy[kSemSlots];
-
-constexpr uint32_t kQueueSlots = SOUNDSINTH_OS_QUEUE_SLOTS;
-// Потолок ёмкости: очереди пула буферов - kBufferCount и глубина готовых.
-constexpr uint32_t kQueueCapacity = 8;
-StaticQueue_t s_queue_slots[kQueueSlots];
-void* s_queue_items[kQueueSlots][kQueueCapacity];
-bool s_queue_busy[kQueueSlots];
-
-} // namespace
-
-Semaphore* os_sem_create(uint32_t initial_count, uint32_t max_count) {
-    uint32_t slot = 0;
-    while (slot < kSemSlots && s_sem_busy[slot]) {
-        ++slot;
-    }
-    configASSERT(slot < kSemSlots);
-    const SemaphoreHandle_t h = xSemaphoreCreateCountingStatic(max_count, initial_count, &s_sem_slots[slot]);
+Semaphore* os_sem_create(OsObjectPlace& place, uint32_t initial_count, uint32_t max_count) {
+    const SemaphoreHandle_t h = xSemaphoreCreateCountingStatic(max_count, initial_count, reinterpret_cast<StaticSemaphore_t*>(place.bytes));
     configASSERT(h != nullptr);
-    s_sem_busy[slot] = true;
     return as_semaphore(h);
 }
 
 void os_sem_destroy(Semaphore* sem) {
-    const SemaphoreHandle_t h = handle(sem);
-    // Хэндл статического семафора - это и есть адрес его слота.
-    for (uint32_t i = 0; i < kSemSlots; ++i) {
-        if (reinterpret_cast<void*>(h) == static_cast<void*>(&s_sem_slots[i])) {
-            s_sem_busy[i] = false;
-            break;
-        }
-    }
-    vSemaphoreDelete(h);
+    vSemaphoreDelete(handle(sem));
 }
 
 void os_sem_wait(Semaphore* sem) {
@@ -175,28 +135,14 @@ void os_task_delete_self() {
     vTaskDelete(nullptr);
 }
 
-Queue* os_queue_create(uint32_t capacity) {
-    configASSERT(capacity <= kQueueCapacity);
-    uint32_t slot = 0;
-    while (slot < kQueueSlots && s_queue_busy[slot]) {
-        ++slot;
-    }
-    configASSERT(slot < kQueueSlots);
-    const QueueHandle_t h = xQueueCreateStatic(capacity, sizeof(void*), reinterpret_cast<uint8_t*>(s_queue_items[slot]), &s_queue_slots[slot]);
+Queue* os_queue_create(OsObjectPlace& place, void** items, uint32_t capacity) {
+    const QueueHandle_t h = xQueueCreateStatic(capacity, sizeof(void*), reinterpret_cast<uint8_t*>(items), reinterpret_cast<StaticQueue_t*>(place.bytes));
     configASSERT(h != nullptr);
-    s_queue_busy[slot] = true;
     return as_queue(h);
 }
 
 void os_queue_destroy(Queue* q) {
-    const QueueHandle_t h = handle(q);
-    for (uint32_t i = 0; i < kQueueSlots; ++i) {
-        if (reinterpret_cast<void*>(h) == static_cast<void*>(&s_queue_slots[i])) {
-            s_queue_busy[i] = false;
-            break;
-        }
-    }
-    vQueueDelete(h);
+    vQueueDelete(handle(q));
 }
 
 void os_queue_send(Queue* q, void* item) {

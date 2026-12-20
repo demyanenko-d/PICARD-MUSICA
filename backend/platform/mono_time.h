@@ -40,4 +40,17 @@ uint32_t mono_ms();
 void busy_wait(uint32_t us);
 #endif
 
+// Настал ли срок at. Единица - любая, лишь бы одна у now и at; разность со
+// знаком переживает заворот счёта.
+inline bool due(uint32_t now, uint32_t at) {
+    return static_cast<int32_t>(now - at) >= 0;
+}
+
+// Прошёл ли период с отметки last; прошёл - отметка переносится на now.
+inline bool period_elapsed(uint32_t& last, uint32_t now, uint32_t period) {
+    if (now - last < period) return false;
+    last = now;
+    return true;
+}
+
 } // namespace platform

@@ -71,6 +71,7 @@ void run_bdi_media_tests();
 void test_fdc_vs_vg93w();
 void test_fdc_head_limit();
 void test_fdc_swap_mid_read();
+void test_track_build_index();
 void run_config_term_tests();
 void run_fat_check_tests();
 void run_zxart_tests();
@@ -148,6 +149,7 @@ int main() {
     test_fdc_vs_vg93w();
     test_fdc_head_limit();
     test_fdc_swap_mid_read();
+    test_track_build_index();
     run_config_term_tests();
     run_fat_check_tests();
     run_zxart_tests();

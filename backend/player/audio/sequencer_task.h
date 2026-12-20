@@ -20,8 +20,8 @@ namespace player::audio {
 
 class SequencerTask {
 public:
+    // Разрушать - только после stop().
     explicit SequencerTask(soundsinth::engine::TrackerEngine& engine);
-    ~SequencerTask();
 
     SequencerTask(const SequencerTask&)            = delete;
     SequencerTask& operator=(const SequencerTask&) = delete;
@@ -33,7 +33,7 @@ public:
     // Блокирует вызывающего до полной остановки задачи. Звать после остановки
     // рендера: иначе он повиснет в ожидании тика, которого уже никто не
     // сделает.
-    void stop(StopWaitFn on_slow = nullptr);
+    void stop();
 
     // Тиков выполнено задачей - сверять с числом тиков трека.
     uint32_t ticks() const { return ticks_; }
@@ -44,7 +44,6 @@ private:
 
     soundsinth::engine::TrackerEngine& engine_;
     uint32_t ticks_ = 0;
-    bool stopped_   = false;
 };
 
 } // namespace player::audio

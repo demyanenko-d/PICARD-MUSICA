@@ -237,6 +237,8 @@ void Sap::frame(const CmdSink& sink) {
             }
         }
     }
+    s0_  = base_ * vgm::fmt::kLogRate / clock();
+    lim_ = period_samples();
     // PLAYER - каждый период, вернулся прошлый вызов или нет (как у ASAP):
     // проигрыватели под VBI ОС выходят через ПЗУ ОС, которого нет.
     cpu_.call(type_ == 'C' ? static_cast<uint16_t>(player_ + kCmcPlay) : player_);
@@ -252,7 +254,7 @@ void Sap::emit(uint32_t chip, uint8_t reg, uint8_t v) {
     regs_[chip][reg] = v;
     if (!primed_ || sink_ == nullptr) return;
     const uint8_t b[3] = {kCmdPokey, static_cast<uint8_t>(reg | chip << 7), v};
-    sink_->write(sink_->self, sample_in_period(base_, period_, now(), clock()), b, 3);
+    sink_->write(sink_->self, sample_in_period(now(), clock(), s0_, lim_), b, 3);
 }
 
 uint8_t Sap::read(void* self, uint16_t addr) {

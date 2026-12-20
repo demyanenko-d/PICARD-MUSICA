@@ -45,6 +45,13 @@ public:
     bool audible() const;
     uint32_t first_song() const { return first_song_; }
     uint8_t chips() const { return used_; } // Chip, в которые писали
+    // Песню выбрал open_auto: chips() | flagged() этой песни после kProbeFrames
+    // кадров - снимок подбора (тот же прогон с открытия); иначе false.
+    bool probed(uint8_t& chips_out) const {
+        chips_out = probe_chips_;
+        return probe_ready_;
+    }
+    static constexpr uint32_t kProbeFrames = 150;
     // Chip по флагам заголовка: AY и Y8950 у MSX, SN у Sega, FM; SCC - только
     // по записям.
     uint8_t flagged() const;
@@ -89,6 +96,8 @@ private:
     cpu::Z80 cpu_;
     const CmdSink* sink_ = nullptr;
     uint8_t used_        = 0;
+    uint8_t probe_chips_ = 0;
+    bool probe_ready_    = false;
     uint8_t ay_reg_      = 0;
     uint8_t ay_[16]      = {};
     uint8_t opll_reg_    = 0;

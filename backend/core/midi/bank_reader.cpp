@@ -15,6 +15,66 @@ inline uint32_t load_le32(const uint8_t* p) {
     return v;
 }
 
+// Входной буфер распаковщика. Сэмплы банка распаковывает только Core1,
+// по одному.
+uint8_t s_input[kBankInputBufferBytes];
+
+// Общая часть обеих веток: цепочка страниц набивается распаковщиком,
+// откуда бы он ни брал байты.
+// Цепочка сэмпла; kPageChainEnd - не влез или отказ чтения.
+struct Pages {
+    uint16_t first            = memory::kPageChainEnd;
+    uint16_t checkpoint_first = memory::kPageChainEnd; // kPageChainEnd - точек нет
+    bool read_failed          = false;
+};
+
+// Не встраивается: иначе цикл распаковки встаёт копией в обе ветки.
+SOUNDSINTH_NOINLINE Pages fill_pages(const Bank& b, const BankSample& s, BankUnpacker& unpacker, memory::PsramStore& psram) {
+    const uint32_t total = s.pcm_bytes;
+    // Контрольные точки лежат с новой страницы, их первая страница
+    // вычисляется арифметикой. Без точек индекс пришёлся бы на хвост тела.
+    const bool has_checkpoints           = s.checkpoint_count != 0;
+    const uint32_t body_padded           = total - static_cast<uint32_t>(s.checkpoint_count) * static_cast<uint32_t>(sizeof(codec::dpcm8::Dpcm8Checkpoint));
+    const uint32_t checkpoint_page_index = body_padded / memory::kPsramPageBytes;
+
+    Pages out;
+    uint16_t first   = memory::kPageChainEnd;
+    uint16_t prev    = memory::kPageChainEnd;
+    uint32_t done    = 0;
+    uint32_t page_no = 0;
+    while (done < total) {
+        if (b.serve) b.serve(b.serve_user);
+        const uint16_t page = memory::psram_take_page(psram);
+        if (page == memory::kPageChainEnd) {
+            // Не влезло - вернуть занятое, половина сэмпла не нужна.
+            if (first != memory::kPageChainEnd) memory::psram_free_chain(psram, first);
+            return Pages{};
+        }
+        if (first == memory::kPageChainEnd) {
+            first = page;
+        } else {
+            memory::psram_set_next(psram, prev, page);
+        }
+        memory::psram_set_next(psram, page, memory::kPageChainEnd);
+
+        const uint32_t chunk = total - done < memory::kPsramPageBytes ? total - done : memory::kPsramPageBytes;
+        // Страница новая, её никто не читает: запись мимо кэша.
+        unpacker.decode(platform::psram_write_alias(memory::psram_page_ptr(psram, page), memory::kPsramPageBytes), chunk);
+        if (unpacker.failed()) {
+            // Отказ чтения: распакованное из нулей - не звук, сэмпл молчит.
+            memory::psram_free_chain(psram, first);
+            out.read_failed = true;
+            return out;
+        }
+        if (has_checkpoints && page_no == checkpoint_page_index) out.checkpoint_first = page;
+        prev  = page;
+        done += chunk;
+        ++page_no;
+    }
+    out.first = first;
+    return out;
+}
+
 } // namespace
 
 // Дочитывание без ветвлений: слово кладётся над непрочитанными битами,
@@ -31,19 +91,21 @@ uint32_t SOUNDSINTH_HOT_PATH(bank_decode_block)(const BankDecodeTable& t, const 
     static_assert(2u * kModelStateBits <= 24u, "two symbols per refill");
     const uint32_t* entry = t.entry;
     const uint8_t* p      = p_io;
-    uint32_t x = st.x, bits = st.bits, cnt = st.cnt;
-    auto refill = [&]() {
+    uint32_t x            = st.x;
+    uint32_t bits         = st.bits;
+    uint32_t cnt          = st.cnt;
+    auto refill           = [&]() {
         bits |= load_le32(p) << cnt;
         p    += (31u - cnt) >> 3;
         cnt  |= 24u;
     };
     auto step = [&]() {
         const uint32_t e    = entry[x];
-        const uint32_t nb   = (e >> 8) & 0xfu;
-        x                   = (e >> 16) + (bits & ((1u << nb) - 1u));
+        const uint32_t nb   = (e >> kEntryBitsShift) & kEntryBitsMask;
+        x                   = (e >> kEntryBaseShift) + (bits & ((1u << nb) - 1u));
         bits              >>= nb;
         cnt                -= nb;
-        return e & 0xffu;
+        return e & kEntrySymbolMask;
     };
     uint32_t i = 0;
     for (; i + 4 <= n && limit - p >= 6; i += 4) {
@@ -64,14 +126,6 @@ uint32_t SOUNDSINTH_HOT_PATH(bank_decode_block)(const BankDecodeTable& t, const 
     p_io = p;
     return i;
 }
-
-namespace {
-
-// Входной буфер распаковщика. Сэмплы банка распаковывает только Core1,
-// по одному.
-uint8_t s_input[kBankInputBufferBytes];
-
-} // namespace
 
 bool bank_open(const uint8_t* blob, uint32_t bytes, Bank& out, const char** error_out, bool tables_only) {
     auto fail = [&](const char* why) {
@@ -129,66 +183,6 @@ bool bank_open(const uint8_t* blob, uint32_t bytes, Bank& out, const char** erro
     if (error_out) *error_out = nullptr;
     return true;
 }
-
-// Общая часть обеих веток: цепочка страниц набивается распаковщиком,
-// откуда бы он ни брал байты.
-namespace {
-
-// Цепочка сэмпла; kPageChainEnd - не влез или отказ чтения.
-struct Pages {
-    uint16_t first            = memory::kPageChainEnd;
-    uint16_t checkpoint_first = memory::kPageChainEnd; // kPageChainEnd - точек нет
-    bool read_failed          = false;
-};
-
-// Не встраивается: иначе цикл распаковки встаёт копией в обе ветки.
-SOUNDSINTH_NOINLINE Pages fill_pages(const Bank& b, const BankSample& s, BankUnpacker& unpacker, memory::PsramStore& psram) {
-    const uint32_t total = s.pcm_bytes;
-    // Контрольные точки лежат с новой страницы, их первая страница
-    // вычисляется арифметикой. Без точек индекс пришёлся бы на хвост тела.
-    const bool has_checkpoints           = s.checkpoint_count != 0;
-    const uint32_t body_padded           = total - static_cast<uint32_t>(s.checkpoint_count) * static_cast<uint32_t>(sizeof(codec::dpcm8::Dpcm8Checkpoint));
-    const uint32_t checkpoint_page_index = body_padded / memory::kPsramPageBytes;
-
-    Pages out;
-    uint16_t first   = memory::kPageChainEnd;
-    uint16_t prev    = memory::kPageChainEnd;
-    uint32_t done    = 0;
-    uint32_t page_no = 0;
-    while (done < total) {
-        if (b.serve) b.serve(b.serve_user);
-        const uint16_t page = memory::psram_take_page(psram);
-        if (page == memory::kPageChainEnd) {
-            // Не влезло - вернуть занятое, половина сэмпла не нужна.
-            if (first != memory::kPageChainEnd) memory::psram_free_chain(psram, first);
-            return Pages{};
-        }
-        if (first == memory::kPageChainEnd) {
-            first = page;
-        } else {
-            memory::psram_set_next(psram, prev, page);
-        }
-        memory::psram_set_next(psram, page, memory::kPageChainEnd);
-
-        const uint32_t chunk = total - done < memory::kPsramPageBytes ? total - done : memory::kPsramPageBytes;
-        // Страница новая, её никто не читает: запись мимо кэша.
-        unpacker.decode(platform::psram_write_alias(memory::psram_page_ptr(psram, page), memory::kPsramPageBytes), chunk);
-        if (unpacker.failed()) {
-            // Отказ чтения: распакованное из нулей - не звук, сэмпл молчит.
-            memory::psram_free_chain(psram, first);
-            out.read_failed = true;
-            return out;
-        }
-        if (has_checkpoints && page_no == checkpoint_page_index) out.checkpoint_first = page;
-        prev  = page;
-        done += chunk;
-        ++page_no;
-    }
-    out.first = first;
-    return out;
-}
-
-} // namespace
 
 uint16_t bank_make_resident(const Bank& b, const BankDecodeTable* table, uint16_t sample_index, memory::PsramStore& psram, uint16_t* checkpoint_first_page_out,
                             bool* read_failed_out) {

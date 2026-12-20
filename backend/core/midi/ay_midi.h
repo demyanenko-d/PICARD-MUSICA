@@ -26,7 +26,10 @@ namespace soundsinth::midi {
 class SerialBits {
 public:
     // Кадр посреди байта забыт; счётчик ошибок остаётся.
-    void reset() { count_ = 0, shift_ = 0; }
+    void reset() {
+        count_ = 0;
+        shift_ = 0;
+    }
 
     // Бит линии. true - получен байт (в out).
     bool feed(bool line, uint8_t& out) {
@@ -90,22 +93,13 @@ private:
 
 // --- Сообщения MIDI ---
 
-enum class MidiKind : uint8_t {
-    NoteOff,
-    NoteOn, // скорость 0 превращается в NoteOff
-    PolyPressure,
-    Control,
-    Program,
-    ChannelPressure,
-    PitchBend, // value - 14 бит, 8192 - середина
-};
-
+// Сообщение канала как есть: статус с каналом и два байта данных (у
+// программы и давления канала d2 = 0). NoteOn со скоростью 0 остаётся NoteOn:
+// конвертер и упреждение понимают его как снятие.
 struct MidiEvent {
-    MidiKind kind;
-    uint8_t channel; // 0..15
-    uint8_t a;       // нота, контроллер, программа, давление
-    uint8_t b;       // скорость, значение контроллера
-    uint16_t value;  // PitchBend
+    uint8_t status;
+    uint8_t d1;
+    uint8_t d2;
 };
 
 // Сколько байт тела SysEx держим: не меньше kSysexPrefix, остальное
@@ -113,7 +107,7 @@ struct MidiEvent {
 inline constexpr uint32_t kSysexKeep = 8;
 
 // Разбор байтов в сообщения каналов. Running status, реального времени
-// (0xF8..0xFF) внутри сообщения не мешает, системные общие пропускаются.
+// (0xf8..0xff) внутри сообщения не мешает, системные общие пропускаются.
 // Тело SysEx собирается началом: по нему узнают ударный канал и общую
 // громкость.
 class MidiParser {
@@ -131,7 +125,13 @@ public:
 
     // Running status, недособранное сообщение и SysEx забыты; счётчик
     // пропущенных остаётся.
-    void reset() { status_ = 0, have_ = 0, in_sysex_ = false, sysex_ready_ = false, sysex_len_ = 0; }
+    void reset() {
+        status_      = 0;
+        have_        = 0;
+        in_sysex_    = false;
+        sysex_ready_ = false;
+        sysex_len_   = 0;
+    }
 
 private:
     uint8_t status_            = 0; // running status, 0 - нет
@@ -143,21 +143,6 @@ private:
     uint32_t sysex_len_        = 0; // всего байт тела, а не сохранённых
     uint32_t skipped_          = 0;
 };
-
-// Сообщение обратно в байты канала: статус со старшим полубайтом и каналом,
-// два байта данных. Питч-бенд - младшие семь бит, потом старшие.
-inline void midi_event_bytes(const MidiEvent& e, uint8_t& status, uint8_t& d1, uint8_t& d2) {
-    static constexpr uint8_t kHi[] = {kStatusNoteOff, kStatusNoteOn,          kStatusPolyPressure, kStatusControl,
-                                      kStatusProgram, kStatusChannelPressure, kStatusPitchBend};
-    status                         = static_cast<uint8_t>(kHi[static_cast<uint8_t>(e.kind)] | e.channel);
-    if (e.kind == MidiKind::PitchBend) {
-        d1 = static_cast<uint8_t>(e.value & kDataMask);
-        d2 = static_cast<uint8_t>((e.value >> 7) & kDataMask);
-    } else {
-        d1 = e.a;
-        d2 = e.b;
-    }
-}
 
 // Весь путь: записи в порты AY -> сообщения MIDI.
 class AyMidiInput {

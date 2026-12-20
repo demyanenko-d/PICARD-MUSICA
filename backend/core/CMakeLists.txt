@@ -84,6 +84,7 @@ set_source_files_properties(sequencer/effect_dispatch.cpp PROPERTIES COMPILE_OPT
     "$<$<CXX_COMPILER_ID:GNU>:-fno-unswitch-loops>")
 
 soundsinth_core_module(soundsinth_tracker
+    tracker/effect_decode.cpp
     tracker/pack_file_pcm.cpp
     tracker/mod.cpp
     tracker/s3m.cpp
@@ -98,6 +99,7 @@ soundsinth_core_module(soundsinth_midi
     midi/midi.cpp
     midi/midi_convert.cpp
     midi/midi_live.cpp
+    midi/midi_sysex.cpp
     midi/ay_midi.cpp
 )
 target_link_libraries(soundsinth_midi PUBLIC soundsinth_core_common)

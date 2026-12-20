@@ -301,6 +301,8 @@ uint32_t unpack(const uint8_t* p, uint32_t avail, uint8_t* out, const char** nam
         uint32_t (*fn)(const uint8_t*, uint32_t, uint8_t*);
     };
     static constexpr Packer kPackers[] = {{"Hrust 1", hrust1}, {"MicroSpace", msp}, {"ASC LZS", lzs}};
+    // Первые байты распаковщиков: 'H' (HR), 'M' (MsPk), 0xCD (CALL в LZS).
+    if (avail == 0 || (p[0] != 'H' && p[0] != 'M' && p[0] != 0xcd)) return 0;
     for (const Packer& k : kPackers) {
         const uint32_t n = k.fn(p, avail, out);
         if (n == 0) continue;

@@ -200,9 +200,18 @@ int32_t AyChip::level(uint32_t c) const {
 // разрядом, перепад тона закрытого канала) её не считает.
 void AyChip::emit(uint64_t t) {
     int32_t y[kChannels];
+    if (single_output()) {
+        // st_level() сводит все три канала в первый.
+        y[0] = st_level();
+        y[1] = 0;
+        y[2] = 0;
+    } else {
+        for (uint32_t c = 0; c < kChannels; ++c) {
+            y[c] = level(c);
+        }
+    }
     bool changed = false;
     for (uint32_t c = 0; c < kChannels; ++c) {
-        y[c]     = st_scale_ != 0 ? (c == 0 ? st_level() : 0) : level(c);
         changed |= y[c] != out_.level(c);
     }
     if (!changed) return;

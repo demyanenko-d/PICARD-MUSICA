@@ -190,12 +190,12 @@ void out_rate_skew_follows_output() {
     constexpr uint64_t kSpan = 1800u * kBusHz;
     const uint64_t now       = kSpan; // привязка: шина 0 - такт 0
     for (const uint32_t div : {kDiv, kDiv - 1u}) {
-        const uint64_t actual_mhz = uint64_t{kSys} * 4000u / div;
-        machine::live::live_clock_set_out_rate(actual_mhz, kRate);
+        const uint64_t actual_millihz = uint64_t{kSys} * 4000u / div;
+        machine::live::live_clock_set_out_rate(actual_millihz, kRate);
         CHECK(div == kDiv ? machine::live::g_live_out_skew_q32 < 0 : machine::live::g_live_out_skew_q32 > 0);
         const uint64_t tick = c.tick_of(static_cast<uint32_t>(now), now, kRate, kBusHz);
-        const double want   = 1800.0 * static_cast<double>(actual_mhz) / 1000.0;
-        std::printf("  out %.3f Hz: tick after 30 min %llu (want %.0f, nominal %u)\n", actual_mhz / 1000.0, static_cast<unsigned long long>(tick), want,
+        const double want   = 1800.0 * static_cast<double>(actual_millihz) / 1000.0;
+        std::printf("  out %.3f Hz: tick after 30 min %llu (want %.0f, nominal %u)\n", actual_millihz / 1000.0, static_cast<unsigned long long>(tick), want,
                     1800u * kRate);
         CHECK(std::abs(static_cast<double>(tick) - want) < 2.0);
     }

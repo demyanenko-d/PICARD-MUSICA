@@ -37,6 +37,10 @@ public:
 
     // buf - need() байт (nullptr при need() == 0), work - для -lh5-.
     bool open(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap, Lh5Work* work);
+    // MYM, уже опознанный sniff_mym: буфер - mym_need() байт, без повторных
+    // проверочных разборов потока.
+    static uint32_t mym_need(const uint8_t* d, uint32_t size);
+    bool open_mym_known(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap);
 
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }

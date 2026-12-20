@@ -29,7 +29,7 @@ void term_page_init(uint8_t* page) {
 }
 
 bool term_publish(uint8_t* page, const TermGrid& g) {
-    volatile TermHeader& h = head(page);
+    TermHeader& h = head(page);
     if (h.shown != h.upd) return false;
     uint8_t* const ch     = page + kTermCharsAt;
     uint8_t* const at     = page + kTermAttrsAt;
@@ -89,11 +89,11 @@ bool term_publish(uint8_t* page, const TermGrid& g) {
 }
 
 void term_resend(uint8_t* page) {
-    static_cast<volatile TermHeader&>(head(page)).full = 1;
+    head(page).full = 1;
 }
 
 bool term_key(uint8_t* page, uint8_t& k) {
-    volatile TermHeader& h = head(page);
+    TermHeader& h = head(page);
     if (h.ack == h.req) return false;
     k     = h.keys[h.ack % kTermKeySlots];
     h.ack = static_cast<uint8_t>(h.ack + 1u);

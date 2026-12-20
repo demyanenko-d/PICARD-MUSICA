@@ -67,11 +67,10 @@ void NesApu::make_tables() {
     }
 }
 
-void NesApu::init(uint32_t clock, bool fds, ReadFn read, void* ctx) {
+void NesApu::init(uint32_t clock, bool fds, RomRead rom) {
     *this = NesApu{};
     make_tables();
-    read_    = read;
-    ctx_     = ctx;
+    rom_     = rom;
     has_fds_ = fds;
     pal_     = (clock > kPalClockHz ? clock - kPalClockHz : kPalClockHz - clock) <= 1000u;
     // Отсчёт - вход / 4; время в тактах чипа, Q24, как у NSFPlay.
@@ -117,33 +116,17 @@ void NesApu::sweep(int32_t i) {
 // Шаг кадрового счётчика: огибающие, длины, свип, линейный счётчик.
 void NesApu::frame(int32_t step) {
     if (step > 3) return;
-    for (int32_t i = 0; i < 2; i++) {
-        Pulse& p     = sq_[i];
-        bool divider = false;
-        if (p.env_write) {
-            p.env_write = false;
-            p.env       = 15;
-            p.env_div   = 0;
-        } else if (++p.env_div > p.env_period) {
-            divider   = true;
-            p.env_div = 0;
-        }
-        if (divider) {
-            if (p.env_loop && p.env == 0) {
-                p.env = 15;
-            } else if (p.env > 0) {
-                --p.env;
-            }
-        }
+    for (Pulse& p : sq_) {
+        p.env.clock();
     }
     if ((step & 1) == 0) {
         for (int32_t i = 0; i < 2; i++) {
             Pulse& p = sq_[i];
-            if (!p.env_loop && p.length > 0) --p.length;
+            if (!p.env.loop && p.length > 0) --p.length;
             if (!p.sweep_on) continue;
             if (--p.sweep_div <= 0) {
                 sweep(i);
-                if (p.freq >= 8 && p.sfreq < 0x800 && p.sweep_shift > 0) {
+                if (!sweep_muted(p) && p.sweep_shift > 0) {
                     p.freq = p.sfreq < 0 ? 0 : p.sfreq;
                     if (p.counter > p.freq) p.counter = p.freq;
                 }
@@ -155,31 +138,16 @@ void NesApu::frame(int32_t step) {
             }
         }
     }
-    bool divider = false;
     if (lin_halt_) {
         lin_ = lin_reload_;
     } else if (lin_ > 0) {
         --lin_;
     }
     if (!lin_control_) lin_halt_ = false;
-    if (nenv_write_) {
-        nenv_write_ = false;
-        nenv_       = 15;
-        nenv_div_   = 0;
-    } else if (++nenv_div_ > nenv_period_) {
-        divider   = true;
-        nenv_div_ = 0;
-    }
-    if (divider) {
-        if (nenv_loop_ && nenv_ == 0) {
-            nenv_ = 15;
-        } else if (nenv_ > 0) {
-            --nenv_;
-        }
-    }
+    noise_env_.clock();
     if ((step & 1) == 0) {
         if (!lin_control_ && tri_length_ > 0) --tri_length_;
-        if (!nenv_loop_ && noise_length_ > 0) --noise_length_;
+        if (!noise_env_.loop && noise_length_ > 0) --noise_length_;
     }
 }
 
@@ -190,9 +158,8 @@ int32_t NesApu::pulse(int32_t i, uint32_t clocks) {
         p.phase    = (p.phase + 1) & 15;
         p.counter -= p.freq + 1;
     }
-    if (p.length > 0 && p.freq >= 8 && p.sfreq < 0x800) {
-        const int32_t v = p.env_off ? p.volume : p.env;
-        return kDuty[p.duty][p.phase] != 0 ? v : 0;
+    if (p.length > 0 && !sweep_muted(p)) {
+        return kDuty[p.duty][p.phase] != 0 ? p.env.volume() : 0;
     }
     return 0;
 }
@@ -210,7 +177,7 @@ uint32_t NesApu::triangle(uint32_t clocks) {
 
 // Шум: смена значения внутри отсчёта сглаживается средним по времени.
 uint32_t NesApu::noise(uint32_t clocks) {
-    uint32_t env = nenv_off_ ? static_cast<uint32_t>(noise_volume_) : static_cast<uint32_t>(nenv_);
+    uint32_t env = static_cast<uint32_t>(noise_env_.volume());
     if (noise_length_ < 1) env = 0;
     uint32_t last = (noise_ & 0x4000u) != 0 ? env : 0;
     if (clocks < 1) return last;
@@ -242,7 +209,7 @@ uint32_t NesApu::dmc(uint32_t clocks) {
             dmc_data_ >>= 1;
         }
         if (dmc_data_ == kDmcShiftEmpty && dmc_active_) {
-            dmc_data_  = read_(ctx_, dmc_addr_);
+            dmc_data_  = rom_(dmc_addr_);
             dmc_data_ |= kDmcShiftLoaded;
             if (dmc_len_ > 0) {
                 dmc_addr_ = ((dmc_addr_ + 1u) & 0xffffu) | 0x8000u;
@@ -276,66 +243,84 @@ int32_t NesApu::tnd_mix(uint32_t t, uint32_t n, uint32_t d) {
     return tnd_val_ = (m0 + m1 - m2) * 4;
 }
 
-int32_t NesApu::fds_tick(uint32_t clocks) {
+// Огибающие FDS (модулятор и волна): шаг раз в (скорость + 1) * master_speed * 8 тактов.
+void NesApu::fds_envelopes(uint32_t clocks) {
     Fds& f = fds_;
-    if (!f.env_halt && !f.wav_halt && f.master_speed != 0) {
-        for (int32_t i = 0; i < 2; i++) {
-            if (f.env_off[i]) continue;
-            f.env_timer[i]        += clocks;
-            const uint32_t period  = ((f.env_speed[i] + 1u) * f.master_speed) << 3;
-            while (f.env_timer[i] >= period) {
-                if (f.env_mode[i]) {
-                    if (f.env_out[i] < 32) ++f.env_out[i];
-                } else if (f.env_out[i] > 0) {
-                    --f.env_out[i];
-                }
-                f.env_timer[i] -= period;
+    if (f.env_halt || f.wav_halt || f.master_speed == 0) return;
+    for (int32_t i = 0; i < 2; i++) {
+        if (f.env_off[i]) continue;
+        f.env_timer[i]        += clocks;
+        const uint32_t period  = ((f.env_speed[i] + 1u) * f.master_speed) << 3;
+        while (f.env_timer[i] >= period) {
+            if (f.env_mode[i]) {
+                if (f.env_out[i] < 32) ++f.env_out[i];
+            } else if (f.env_out[i] > 0) {
+                --f.env_out[i];
             }
+            f.env_timer[i] -= period;
         }
     }
-    if (!f.mod_halt) {
-        const uint32_t start  = f.phase[kMod] >> 16;
-        f.phase[kMod]        += clocks * f.freq[kMod];
-        const uint32_t end    = f.phase[kMod] >> 16;
-        f.phase[kMod]        &= 0x3fffff;
-        for (uint32_t p = start; p < end; ++p) {
-            const uint32_t wv = f.mod[p & 0x3f];
-            if (wv == 4) {
-                f.mod_pos = 0;
-            } else {
-                f.mod_pos = static_cast<uint32_t>(static_cast<int32_t>(f.mod_pos) + kFdsBias[wv & 7]) & 0x7f;
-            }
+}
+
+// Модулятор: шаги таблицы mod, пройденные за clocks, сдвигают позицию mod_pos.
+void NesApu::fds_mod_run(uint32_t clocks) {
+    Fds& f = fds_;
+    if (f.mod_halt) return;
+    const uint32_t start  = f.phase[kMod] >> 16;
+    f.phase[kMod]        += clocks * f.freq[kMod];
+    const uint32_t end    = f.phase[kMod] >> 16;
+    f.phase[kMod]        &= 0x3fffff;
+    for (uint32_t p = start; p < end; ++p) {
+        const uint32_t wv = f.mod[p & 0x3fu];
+        if (wv == 4) {
+            f.mod_pos = 0;
+        } else {
+            f.mod_pos = static_cast<uint32_t>(static_cast<int32_t>(f.mod_pos) + kFdsBias[wv & 7]) & 0x7fu;
         }
     }
-    if (!f.wav_halt) {
-        // Сдвиг частоты волны модулятором: арифметика и округление чипа FDS, как у NSFPlay.
-        int32_t mod = 0;
-        if (f.env_out[kMod] != 0) {
-            const int32_t pos   = f.mod_pos < 64 ? static_cast<int32_t>(f.mod_pos) : static_cast<int32_t>(f.mod_pos) - 128;
-            int32_t temp        = pos * static_cast<int32_t>(f.env_out[kMod]);
-            int32_t rem         = temp & 0x0f;
-            temp              >>= 4;
-            if (rem > 0 && (temp & 0x80) == 0) temp += pos < 0 ? -1 : 2;
-            while (temp >= 192) {
-                temp -= 256;
-            }
-            while (temp < -64) {
-                temp += 256;
-            }
-            temp   = static_cast<int32_t>(f.freq[kWave]) * temp;
-            rem    = temp & 0x3f;
-            temp >>= 6;
-            if (rem >= 32) temp += 1;
-            mod = temp;
-        }
-        const int32_t fr = static_cast<int32_t>(f.freq[kWave]) + mod;
-        f.phase[kWave]   = (f.phase[kWave] + clocks * static_cast<uint32_t>(fr)) & 0x3fffff;
+}
+
+// Сдвиг частоты волны модулятором: арифметика и округление чипа FDS, как у NSFPlay.
+int32_t NesApu::fds_mod_offset() const {
+    const Fds& f = fds_;
+    if (f.env_out[kMod] == 0) return 0;
+    const int32_t pos   = f.mod_pos < 64 ? static_cast<int32_t>(f.mod_pos) : static_cast<int32_t>(f.mod_pos) - 128;
+    int32_t temp        = pos * static_cast<int32_t>(f.env_out[kMod]);
+    int32_t rem         = temp & 0x0fu;
+    temp              >>= 4;
+    if (rem > 0 && (temp & 0x80u) == 0) temp += pos < 0 ? -1 : 2;
+    while (temp >= 192) {
+        temp -= 256;
     }
+    while (temp < -64) {
+        temp += 256;
+    }
+    temp   = static_cast<int32_t>(f.freq[kWave]) * temp;
+    rem    = temp & 0x3fu;
+    temp >>= 6;
+    if (rem >= 32) temp += 1;
+    return temp;
+}
+
+// Отсчёт волны с громкостью огибающей, мастер-громкость и RC-фильтр выхода.
+int32_t NesApu::fds_output() {
+    Fds& f             = fds_;
     const uint32_t vol = f.env_out[kWave] > 32 ? 32u : f.env_out[kWave];
-    if (!f.wav_write) f.out = static_cast<int32_t>(f.wave[(f.phase[kWave] >> 16) & 0x3f] * vol);
+    if (!f.wav_write) f.out = static_cast<int32_t>(f.wave[(f.phase[kWave] >> 16) & 0x3fu] * vol);
     const int32_t v = f.out * fds_master_[f.master_vol] >> 8;
     f.rc            = (f.rc * f.rc_k + v * f.rc_l) >> 12;
     return f.rc * 4;
+}
+
+int32_t NesApu::fds_tick(uint32_t clocks) {
+    Fds& f = fds_;
+    fds_envelopes(clocks);
+    fds_mod_run(clocks);
+    if (!f.wav_halt) {
+        const int32_t fr = static_cast<int32_t>(f.freq[kWave]) + fds_mod_offset();
+        f.phase[kWave]   = (f.phase[kWave] + clocks * static_cast<uint32_t>(fr)) & 0x3fffffu;
+    }
+    return fds_output();
 }
 
 void NesApu::generate(int16_t* out, uint32_t n) {
@@ -367,13 +352,13 @@ void NesApu::fds_write(uint32_t adr, uint8_t data) {
     }
     if (!f.io || adr < 0x4040 || adr > 0x408a) return;
     if (adr < 0x4080) {
-        if (f.wav_write) f.wave[adr - 0x4040] = data & 0x3f;
+        if (f.wav_write) f.wave[adr - 0x4040] = data & 0x3fu;
         return;
     }
-    switch (adr & 0xff) {
+    switch (adr & 0xffu) {
         case 0x80:
         case 0x84: {
-            const int32_t i = (adr & 0xff) == 0x80 ? 1 : 0;
+            const int32_t i = (adr & 0xffu) == 0x80 ? 1 : 0;
             f.env_off[i]    = (data & 0x80u) != 0;
             f.env_mode[i]   = (data & 0x40u) != 0;
             f.env_timer[i]  = 0;
@@ -405,8 +390,8 @@ void NesApu::fds_write(uint32_t adr, uint8_t data) {
         case 0x88:
             if (f.mod_halt) {
                 for (int32_t k = 0; k < 2; k++) {
-                    f.mod[(f.phase[kMod] >> 16) & 0x3f] = data & 0x7fu;
-                    f.phase[kMod]                       = (f.phase[kMod] + 0x10000u) & 0x3fffff;
+                    f.mod[(f.phase[kMod] >> 16) & 0x3fu] = data & 0x7fu;
+                    f.phase[kMod]                        = (f.phase[kMod] + 0x10000u) & 0x3fffffu;
                 }
             }
             break;
@@ -437,11 +422,8 @@ void NesApu::write(uint8_t reg, uint8_t data) {
         Pulse& p         = sq_[ch];
         switch (reg & 3) {
             case 0: // SQx_VOL
-                p.volume     = data & 15;
-                p.env_off    = ((data >> 4) & 1) != 0;
-                p.env_loop   = ((data >> 5) & 1) != 0;
-                p.env_period = data & 15;
-                p.duty       = (data >> 6) & 3;
+                p.env.load(data);
+                p.duty = (data >> 6) & 3;
                 break;
             case 1: // SQx_SWEEP
                 p.sweep_on     = ((data >> 7) & 1) != 0;
@@ -452,15 +434,15 @@ void NesApu::write(uint8_t reg, uint8_t data) {
                 sweep(ch);
                 break;
             case 2: // SQx_LO
-                p.freq = data | (p.freq & 0x700);
+                p.freq = data | (p.freq & 0x700u);
                 sweep(ch);
                 if (p.counter > p.freq) p.counter = p.freq;
                 break;
             default:
-                p.freq      = (p.freq & 0xff) | ((data & 7) << 8);
-                p.phase     = 0;
-                p.env_write = true;
-                if (p.enable) p.length = kLength[(data >> 3) & 0x1f];
+                p.freq        = (p.freq & 0xffu) | ((data & 7) << 8);
+                p.phase       = 0;
+                p.env.restart = true;
+                if (p.enable) p.length = kLength[(data >> 3) & 0x1fu];
                 sweep(ch);
                 if (p.counter > p.freq) p.counter = p.freq;
                 break;
@@ -470,7 +452,7 @@ void NesApu::write(uint8_t reg, uint8_t data) {
     switch (reg) {
         case 0x08: // TRI_LINEAR
             lin_control_ = ((data >> 7) & 1) != 0;
-            lin_reload_  = data & 0x7f;
+            lin_reload_  = data & 0x7fu;
             break;
         case 0x0a: // TRI_LO
             tri_freq_ = data | (tri_freq_ & 0x700u);
@@ -480,13 +462,10 @@ void NesApu::write(uint8_t reg, uint8_t data) {
             tri_freq_ = (tri_freq_ & 0xffu) | ((data & 7u) << 8);
             if (tri_counter_ > tri_freq_) tri_counter_ = tri_freq_;
             lin_halt_ = true;
-            if (enable_[0]) tri_length_ = kLength[(data >> 3) & 0x1f];
+            if (enable_[0]) tri_length_ = kLength[(data >> 3) & 0x1fu];
             break;
         case 0x0c: // NOISE_VOL
-            noise_volume_ = data & 15;
-            nenv_period_  = data & 15;
-            nenv_off_     = ((data >> 4) & 1) != 0;
-            nenv_loop_    = ((data >> 5) & 1) != 0;
+            noise_env_.load(data);
             break;
         case 0x0e: // NOISE_LO
             noise_tap_  = (data & 0x80u) != 0 ? (1u << 6) : (1u << 1);
@@ -494,8 +473,8 @@ void NesApu::write(uint8_t reg, uint8_t data) {
             if (noise_counter_ > noise_freq_) noise_counter_ = noise_freq_;
             break;
         case 0x0f: // NOISE_HI
-            if (enable_[1]) noise_length_ = kLength[(data >> 3) & 0x1f];
-            nenv_write_ = true;
+            if (enable_[1]) noise_length_ = kLength[(data >> 3) & 0x1fu];
+            noise_env_.restart = true;
             break;
         case 0x10: // DMC_FREQ
             dmc_mode_ = (data >> 6) & 3;
@@ -503,7 +482,7 @@ void NesApu::write(uint8_t reg, uint8_t data) {
             if (dmc_counter_ > dmc_freq_) dmc_counter_ = dmc_freq_;
             break;
         case 0x11: // DMC_RAW
-            damp_    = (data >> 1) & 0x3f;
+            damp_    = (data >> 1) & 0x3fu;
             dac_lsb_ = data & 1;
             break;
         case 0x12: // DMC_START
@@ -549,10 +528,10 @@ void NesApu::write(uint8_t reg, uint8_t data) {
 uint32_t NesApu::heard() const {
     uint32_t n = 0;
     for (const Pulse& p : sq_) {
-        n += p.length > 0 && p.freq >= 8 && (p.env_off ? p.volume : p.env) != 0 ? 1u : 0u;
+        n += p.length > 0 && p.freq >= 8 && p.env.volume() != 0 ? 1u : 0u;
     }
     n += lin_ > 0 && tri_length_ > 0 && tri_freq_ > 0 ? 1u : 0u;
-    n += noise_length_ > 0 && (nenv_off_ ? noise_volume_ : nenv_) != 0 ? 1u : 0u;
+    n += noise_length_ > 0 && noise_env_.volume() != 0 ? 1u : 0u;
     n += dmc_active_ ? 1u : 0u;
     n += has_fds_ && !fds_.wav_halt && fds_.env_out[kWave] != 0 ? 1u : 0u;
     return n;

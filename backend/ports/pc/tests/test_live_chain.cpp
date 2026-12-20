@@ -288,9 +288,7 @@ void test_live_chain_matches_direct_events() {
                 midi::MidiEvent ev{};
                 for (uint16_t w : wires[next].writes) {
                     if (!input.feed(w, ev)) continue;
-                    uint8_t status = 0, d1 = 0, d2 = 0;
-                    midi::midi_event_bytes(ev, status, d1, d2);
-                    stream.push(wires[next].done_ms, status, d1, d2);
+                    stream.push(wires[next].done_ms, ev.status, ev.d1, ev.d2);
                 }
                 ++next;
             }
@@ -426,9 +424,7 @@ void test_live_chain_sysex_drum_channel() {
             const bool message = input.feed(w, ev);
             if (input.sysex_ready()) sysex.apply(input.sysex(), input.sysex_len(), 0, stream);
             if (!message) continue;
-            uint8_t status = 0, d1 = 0, d2 = 0;
-            midi::midi_event_bytes(ev, status, d1, d2);
-            stream.push(0, status, d1, d2);
+            stream.push(0, ev.status, ev.d1, ev.d2);
         }
         CHECK_EQ(sysex.drum_changes(), pass == 0 ? 1u : 0u);
         CHECK(sysex.drum_channel(kChannel) == (pass == 0));
@@ -740,9 +736,7 @@ void test_live_chain_board_model() {
                 midi::MidiEvent ev{};
                 for (uint16_t w : (*c->wires)[c->next].writes) {
                     if (!c->input->feed(w, ev)) continue;
-                    uint8_t status = 0, d1 = 0, d2 = 0;
-                    midi::midi_event_bytes(ev, status, d1, d2);
-                    if (!c->stream->push(now_ms, status, d1, d2)) ++c->lost;
+                    if (!c->stream->push(now_ms, ev.status, ev.d1, ev.d2)) ++c->lost;
                 }
                 ++c->next;
             }

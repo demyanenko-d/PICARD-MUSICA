@@ -3,12 +3,12 @@
 
 #include <array>
 #include <cstring>
-
-#include "platform/hot_path.h"
-
 #if defined(__ARM_FEATURE_SIMD32)
 #include <arm_acle.h>
 #endif
+
+#include "platform/hot_path.h"
+#include "util/saturate.h"
 
 namespace soundsinth::audio {
 
@@ -17,14 +17,21 @@ namespace {
 constexpr uint32_t kN       = Meter::kFft;
 constexpr uint32_t kHalf    = kN / 2;
 constexpr uint32_t kQuarter = kN / 4;
+// log2(kHalf): разрядов в номере отсчёта БПФ на kHalf точек.
+constexpr uint32_t kLog2Half = 8;
+static_assert((1u << kLog2Half) == kHalf, "the bit reversal is written for an FFT of 2^kLog2Half points");
+// Атака: пик буфера выше прошлого в kOnsetRatioNum / kOnsetRatioDen раза.
+constexpr uint32_t kOnsetRatioNum = 3;
+constexpr uint32_t kOnsetRatioDen = 2;
 
 // Четверть периода синуса в Q15: sin(pi/2 * i / kQuarter), рядом Тейлора.
 constexpr std::array<int16_t, kQuarter + 1> kSine = [] {
     std::array<int16_t, kQuarter + 1> t{};
     for (uint32_t i = 0; i <= kQuarter; i++) {
-        const double x = 1.5707963267948966 * i / kQuarter, x2 = x * x;
-        const double s = x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
-        t[i]           = static_cast<int16_t>(s * 32767.0 + 0.5);
+        const double x  = 1.5707963267948966 * i / kQuarter;
+        const double x2 = x * x;
+        const double s  = x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
+        t[i]            = static_cast<int16_t>(s * 32767.0 + 0.5);
     }
     return t;
 }();
@@ -67,7 +74,7 @@ inline uint32_t half_sub(uint32_t a, uint32_t b) {
     return static_cast<uint32_t>(__shsub16(static_cast<int16x2_t>(a), static_cast<int16x2_t>(b)));
 }
 inline uint32_t rev8(uint32_t i) {
-    return __rbit(i) >> 24;
+    return __rbit(i) >> (32 - kLog2Half);
 }
 #else
 inline int32_t mul_re(uint32_t w, uint32_t b) {
@@ -84,7 +91,7 @@ inline uint32_t half_sub(uint32_t a, uint32_t b) {
 }
 inline uint32_t rev8(uint32_t i) {
     uint32_t r = 0;
-    for (uint32_t b = 0; b < 8; b++) {
+    for (uint32_t b = 0; b < kLog2Half; b++) {
         r = (r << 1) | ((i >> b) & 1u);
     }
     return r;
@@ -117,11 +124,13 @@ constexpr uint8_t kEdge[kSpectrumBands + 1] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 
 // синус в полную шкалу после окна Ханна и деления БПФ на длину
 // (8192^2 * 1.5 по трём отсчётам главного лепестка).
 constexpr int32_t kPeakFull = 30 * 16;
-constexpr int32_t kBandFull = 425;
+constexpr int32_t kBandFull = 26 * 16 + 9; // log2(8192^2) = 26, log2(1.5) * 16 = 9.4
 
 uint8_t level_of_power(uint32_t power, int32_t full) {
     const int32_t v = 255 + log2_fixed(power, 4) - full;
-    return power == 0 || v < 0 ? uint8_t{0} : v > 255 ? uint8_t{255} : static_cast<uint8_t>(v);
+    if (power == 0 || v < 0) return 0;
+    if (v > 255) return 255;
+    return static_cast<uint8_t>(v);
 }
 
 } // namespace
@@ -143,30 +152,36 @@ uint8_t level_of(uint32_t amplitude) {
 }
 
 void Meter::feed(const int16_t* interleaved, uint32_t n_frames) {
-    uint32_t pl = peak_l_, pr = peak_r_, bp = 0, w = written_;
-    const bool ring = !hold_.load(std::memory_order_acquire);
+    constexpr uint32_t kMax = static_cast<uint32_t>(util::kInt16Max);
+    uint32_t peak_l         = peak_l_;
+    uint32_t peak_r         = peak_r_;
+    uint32_t buf_peak       = 0;
+    uint32_t w              = written_;
+    const bool ring         = !hold_.load(std::memory_order_acquire);
     for (uint32_t i = 0; i < n_frames; i++) {
-        const int32_t l = interleaved[2 * i], r = interleaved[2 * i + 1];
-        const uint32_t al = static_cast<uint32_t>(l < 0 ? -l : l), ar = static_cast<uint32_t>(r < 0 ? -r : r);
-        if (al > pl) pl = al;
-        if (ar > pr) pr = ar;
-        if (al > bp) bp = al;
-        if (ar > bp) bp = ar;
+        const int32_t l   = interleaved[2 * i];
+        const int32_t r   = interleaved[2 * i + 1];
+        const uint32_t al = static_cast<uint32_t>(l < 0 ? -l : l);
+        const uint32_t ar = static_cast<uint32_t>(r < 0 ? -r : r);
+        if (al > peak_l) peak_l = al;
+        if (ar > peak_r) peak_r = ar;
+        if (al > buf_peak) buf_peak = al;
+        if (ar > buf_peak) buf_peak = ar;
         if (ring) ring_[w++ & (kRing - 1u)] = static_cast<int16_t>((l + r) / 2);
     }
-    peak_l_ = static_cast<uint16_t>(pl > 32767u ? 32767u : pl);
-    peak_r_ = static_cast<uint16_t>(pr > 32767u ? 32767u : pr);
+    peak_l_ = static_cast<uint16_t>(peak_l > kMax ? kMax : peak_l);
+    peak_r_ = static_cast<uint16_t>(peak_r > kMax ? kMax : peak_r);
     if (ring) {
         // Атака: пик буфера в полтора раза выше прошлого и не тише kOnsetFloor.
         // Отметка - середина буфера: по ней счёт возьмёт окно с атакой в
         // центре, где окно Ханна её не гасит.
-        if (!onset_pending_ && bp > kOnsetFloor && 2u * bp > 3u * last_peak_) {
+        if (!onset_pending_ && buf_peak > kOnsetFloor && kOnsetRatioDen * buf_peak > kOnsetRatioNum * last_peak_) {
             onset_at_      = written_ + n_frames / 2u;
             onset_pending_ = true;
         }
         written_ = w;
     }
-    last_peak_ = static_cast<uint16_t>(bp > 0xffffu ? 0xffffu : bp);
+    last_peak_ = static_cast<uint16_t>(buf_peak > 0xffffu ? 0xffffu : buf_peak);
 }
 
 void Meter::take_vu(uint8_t& left, uint8_t& right) {
@@ -229,12 +244,14 @@ void Meter::count(uint32_t end) {
     // Первые два прохода без умножений: поворот 1, во втором ещё -i, а
     // (-i)(re + i im) = im - i re.
     for (uint32_t i = 0; i < kHalf; i += 2) {
-        const uint32_t a = at(i), b = at(i + 1);
+        const uint32_t a = at(i);
+        const uint32_t b = at(i + 1);
         put(i, half_add(a, b));
         put(i + 1, half_sub(a, b));
     }
     for (uint32_t i = 0; i < kHalf; i += 4) {
-        uint32_t a = at(i), b = at(i + 2);
+        uint32_t a = at(i);
+        uint32_t b = at(i + 2);
         put(i, half_add(a, b));
         put(i + 2, half_sub(a, b));
         a                = at(i + 1);
@@ -248,7 +265,8 @@ void Meter::count(uint32_t end) {
         for (uint32_t j = 0; j < half; j++) {
             const uint32_t w = kTwiddle[j * step];
             for (uint32_t i = j; i < kHalf; i += 2 * half) {
-                const uint32_t a = at(i), b = at(i + half);
+                const uint32_t a = at(i);
+                const uint32_t b = at(i + half);
                 const uint32_t t = pack(mul_re(w, b) >> 15, mul_im(w, b) >> 15);
                 put(i, half_add(a, t));
                 put(i + half, half_sub(a, t));
@@ -260,9 +278,13 @@ void Meter::count(uint32_t end) {
     for (uint32_t b = 0; b < kSpectrumBands; b++) {
         uint32_t power = 0;
         for (uint32_t k = kEdge[b]; k < kEdge[b + 1]; k++) {
-            const uint32_t z = at(k), c = at(kHalf - k), w = kTwiddle[k];
-            const int32_t er = lo(z) + lo(c), ei = hi(z) - hi(c);
-            const int32_t dr = lo(z) - lo(c), di = hi(z) + hi(c);
+            const uint32_t z  = at(k);
+            const uint32_t c  = at(kHalf - k);
+            const uint32_t w  = kTwiddle[k];
+            const int32_t er  = lo(z) + lo(c);
+            const int32_t ei  = hi(z) - hi(c);
+            const int32_t dr  = lo(z) - lo(c);
+            const int32_t di  = hi(z) + hi(c);
             const int32_t xr  = (er + ((lo(w) * di + hi(w) * dr) >> 15)) >> 1;
             const int32_t xi  = (ei + ((hi(w) * di - lo(w) * dr) >> 15)) >> 1;
             power            += static_cast<uint32_t>(xr * xr + xi * xi);

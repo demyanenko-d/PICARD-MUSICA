@@ -109,6 +109,8 @@ int parse_args(int argc, char** argv, AppArgs& args) {
             args.hermite_interp = true;
         } else if (std::strcmp(argv[i], "--voice-cull") == 0) {
             args.voice_cull = true;
+        } else if (std::strcmp(argv[i], "--trace-rows") == 0) {
+            args.trace_rows = true;
         } else if (std::strcmp(argv[i], "--prefetch-positions") == 0 && i + 1 < argc) {
             args.prefetch_positions = static_cast<uint16_t>(std::strtoul(argv[++i], nullptr, 10));
             args.progressive        = true;

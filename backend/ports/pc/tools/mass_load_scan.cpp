@@ -131,8 +131,8 @@ struct Stats {
     uint64_t per_format_attempted[5] = {};
     uint64_t per_format_ok[5]        = {};
     // Рекордсмены по буферам загрузчика: размер и файл.
-    uint32_t pattern_bytes = 0, dict_bytes = 0, rows_bytes = 0;
-    std::string pattern_file, dict_file, rows_file;
+    uint32_t pattern_bytes = 0, dict_bytes = 0, rows_bytes = 0, pack_bytes = 0;
+    std::string pattern_file, dict_file, rows_file, pack_file;
 
     // Арена метаданных и пик суммы "арена + буфер сценариев": по нему
     // выбирается размер общего пула, если их объединять. Сумма берётся с
@@ -196,6 +196,7 @@ struct ScanState {
         record(codec::g_max_pattern_bytes, stats->pattern_bytes, stats->pattern_file);
         record(codec::g_max_dict_bytes, stats->dict_bytes, stats->dict_file);
         record(codec::g_max_rows_bytes, stats->rows_bytes, stats->rows_file);
+        record(codec::g_max_pack_bytes, stats->pack_bytes, stats->pack_file);
         record(arena_now, stats->arena_bytes, stats->arena_file);
         record(sum_now, stats->sum_bytes, stats->sum_file);
         if (stats->per_file != nullptr) {
@@ -386,6 +387,8 @@ int main(int argc, char** argv) {
     std::printf("Total: %llu\n", static_cast<unsigned long long>(stats.attempted));
     std::printf("pattern buffer: block %u B (%s), dictionary %u B (%s), rows %u B (%s)\n", stats.pattern_bytes, stats.pattern_file.c_str(), stats.dict_bytes,
                 stats.dict_file.c_str(), stats.rows_bytes, stats.rows_file.c_str());
+    std::printf("pattern buffer: packing peak %u B of %u (%s)\n", stats.pack_bytes, static_cast<unsigned>(memory::kPatternPackBufferBytes),
+                stats.pack_file.c_str());
 
     // Арена и пик суммы: по ним выбирается размер общего пула, если арену и
     // буфер сценариев объединять. Печатаются процентили, а не только

@@ -24,6 +24,13 @@ bool gzip(const uint8_t* head) {
     return head[0] == 0x1f && head[1] == 0x8b;
 }
 
+// Длина журнала из хвоста gzip (ISIZE) правдоподобна: не короче заголовка
+// VGM и не больше, чем deflate даёт из файла len (предел сжатия 1032:1).
+// Иначе хвост испорчен, и выделять память по нему нельзя.
+bool isize_plausible(uint32_t size, uint32_t len) {
+    return size >= 0x40u && size <= static_cast<uint64_t>(len) * 1032u;
+}
+
 bool render_add(void* self, int32_t* l, int32_t* r, uint32_t n) {
     return static_cast<Player*>(self)->render_add(l, r, n);
 }
@@ -62,7 +69,42 @@ bool sniff(const uint8_t* head, uint32_t bytes) {
     return bytes >= 4 && (std::memcmp(head, "Vgm ", 4) == 0 || gzip(head));
 }
 
-Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** error, util::ServiceFn service, void* user, RhythmRomFn rhythm_rom) {
+namespace {
+
+// Хвост загрузки после разбора заголовка: ОЗУ сэмплов RF5C68/RF5C164 в PSRAM
+// рядом с журналом (данные трека - до заморозки зоны), заморозка зоны (у
+// .vgz временный сжатый файл уходит вместе с хвостом блока), окно сменного
+// кода под обвязку YM2151, память чипов и Player в арене; open(play, chips,
+// need) открывает плеер. nullptr - отказ, причина в error.
+template <class Open>
+Player* make_player(memory::TrackMemory& mem, const Info& info, const char** error, Open&& open) {
+    auto fail = [error](const char* why) -> Player* {
+        *error = why;
+        return nullptr;
+    };
+    uint8_t* ram           = nullptr;
+    const size_t ram_bytes = Player::ram_need(info);
+    if (ram_bytes != 0) {
+        ram = memory::psram_resident_new<uint8_t>(mem.psram, static_cast<uint32_t>(ram_bytes));
+        if (ram == nullptr) return fail("no PSRAM for the sample memory of the VGM chips");
+    }
+    memory::psram_freeze_track_data(mem.psram);
+    for (uint32_t i = 0; i < info.count; i++) {
+        if (info.chips[i].kind != Chip::Ym2151) continue;
+        if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
+        break;
+    }
+    const size_t need  = Player::memory_need(info);
+    void* const chips  = memory::arena_alloc(mem.resident, need, 8);
+    Player* const play = memory::arena_new<Player>(mem.resident);
+    if (play != nullptr) play->set_chip_ram(ram, ram_bytes);
+    if (chips == nullptr || play == nullptr || !open(*play, chips, need)) return fail("no memory for the chips of the VGM file");
+    return play;
+}
+
+} // namespace
+
+Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** error, util::ServiceFn service, void* user) {
     auto fail = [error](const char* why) -> Player* {
         *error = why;
         return nullptr;
@@ -81,6 +123,7 @@ Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** er
     if (packed) {
         size_t at = 0;
         if (!util::gzip_parse(file, len, at, size)) return fail("the gzip header is damaged");
+        if (!isize_plausible(size, len)) return fail("the gzip tail is damaged");
         uint8_t* const out = memory::psram_resident_new<uint8_t>(mem.psram, size);
         if (out == nullptr) return fail("the unpacked VGM log does not fit PSRAM");
         auto* const work = reinterpret_cast<util::InflateWork*>(memory::scratch_take(mem.scratch, memory::Scratch::Unpack, sizeof(util::InflateWork)));
@@ -93,38 +136,9 @@ Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** er
     Info info;
     if (!parse(log, size, info)) return fail("not a VGM file");
     if (info.count == 0) return fail("the VGM file has no chips the player knows");
-    // ОЗУ сэмплов RF5C68/RF5C164 - в PSRAM, рядом с журналом: данные трека
-    // выделяются до заморозки зоны.
-    uint8_t* ram           = nullptr;
-    const size_t ram_bytes = Player::ram_need(info);
-    if (ram_bytes != 0) {
-        ram = memory::psram_resident_new<uint8_t>(mem.psram, static_cast<uint32_t>(ram_bytes));
-        if (ram == nullptr) return fail("no PSRAM for the sample memory of the VGM chips");
-    }
-    // Сжатый файл больше не нужен: временное уходит вместе с хвостом блока.
-    memory::psram_freeze_track_data(mem.psram);
-    if (rhythm_rom != nullptr) {
-        for (uint32_t i = 0; i < info.count; i++) {
-            if (info.chips[i].kind != Chip::Ym2608) continue;
-            set_rhythm_rom(rhythm_rom(mem));
-            break;
-        }
-    }
-    // Обвязка YM2151 исполняется из окна сменного кода.
-    for (uint32_t i = 0; i < info.count; i++) {
-        if (info.chips[i].kind != Chip::Ym2151) continue;
-        if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
-        break;
-    }
-    const size_t need  = Player::memory_need(info);
-    void* const chips  = memory::arena_alloc(mem.resident, need, 8);
-    Player* const play = memory::arena_new<Player>(mem.resident);
-    if (play != nullptr) play->set_chip_ram(ram, ram_bytes);
     // Петля журнала идёт без конца: трек кончает кадр конца с затуханием.
-    if (chips == nullptr || play == nullptr || !play->open(log, size, chips, need, looped(info) ? 0 : 1, service, user)) {
-        return fail("no memory for the chips of the VGM file");
-    }
-    return play;
+    return make_player(mem, info, error,
+                       [&](Player& play, void* chips, size_t need) { return play.open(log, size, chips, need, looped(info) ? 0 : 1, service, user); });
 }
 
 struct Loading {
@@ -135,16 +149,21 @@ struct Loading {
     uint32_t file_size = 0, file_got = 0;
     uint32_t deflate_at = 0, deflate_end = 0; // поток deflate в файле
     bool done = false, bad = false;
-    util::Inflater z{};
-    util::InflateWork work{};
+    // Распаковка .vgz - своим куском арены, только у .vgz (1062 Б).
+    struct Gzip {
+        util::Inflater z{};
+        util::InflateWork work{};
+    };
+    Gzip* gz = nullptr;
 };
 
 namespace {
 
-// Конец блоков данных (0x67) подряд с начала журнала; 0 - их конец ещё не готов.
-uint32_t leading_blocks_end(const Loading& l, uint32_t data_start) {
+// Конец блоков данных (0x67) подряд с начала журнала; 0 - их конец ещё не
+// готов. at - докуда блоки уже пройдены (сначала начало данных): шаг
+// загрузки продолжает с него, а не обходит блоки заново.
+uint32_t leading_blocks_end(const Loading& l, uint32_t& at) {
     const uint32_t ready = l.ready.load(std::memory_order_relaxed);
-    uint32_t at          = data_start;
     while (at + fmt::kDataBlockHeadBytes <= ready && l.log[at] == fmt::kCmdDataBlock) {
         at += fmt::kDataBlockHeadBytes + (le32(l.log + at + 3) & fmt::kDataBlockSizeMask);
     }
@@ -153,8 +172,7 @@ uint32_t leading_blocks_end(const Loading& l, uint32_t data_start) {
 
 } // namespace
 
-Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading** loading, const char** error, util::ServiceFn service, void* user,
-                           RhythmRomFn rhythm_rom) {
+Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading** loading, const char** error, util::ServiceFn service, void* user) {
     auto fail = [error](const char* why) -> Player* {
         *error = why;
         return nullptr;
@@ -170,11 +188,14 @@ Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading
         // Длина журнала - из хвоста gzip: одно чтение с конца до начала загрузки.
         uint8_t tail[4];
         if (!src.seek(src.self, len - 4u) || src.read(src.self, tail, sizeof(tail)) != sizeof(tail)) return fail("the gzip tail was not read");
-        l->size   = le32(tail);
+        l->size = le32(tail);
+        if (!isize_plausible(l->size, len)) return fail("the gzip tail is damaged");
+        l->gz = memory::arena_new<Loading::Gzip>(mem.resident);
+        if (l->gz == nullptr) return fail("no arena for the VGM loading");
         l->packed = memory::psram_resident_new<uint8_t>(mem.psram, len);
         l->log    = memory::psram_resident_new<uint8_t>(mem.psram, l->size);
         if (l->packed == nullptr || l->log == nullptr) return fail("the VGM file does not fit PSRAM");
-        util::inflater_init(l->z, l->log, l->size, l->work);
+        util::inflater_init(l->gz->z, l->log, l->size, l->gz->work);
         // Заголовок gzip - до 64 КБ с именем и комментарием: читается кусками.
         size_t at = 0;
         while (!util::gzip_header(l->packed, l->file_got, at)) {
@@ -211,9 +232,10 @@ Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading
         }
     }
     // Старт: блоки данных перед первой командой и запас журнала.
+    uint32_t blocks_at = info.data_start;
     for (;;) {
         const uint32_t ready  = l->ready.load(std::memory_order_relaxed);
-        const uint32_t blocks = leading_blocks_end(*l, info.data_start);
+        const uint32_t blocks = leading_blocks_end(*l, blocks_at);
         const uint32_t start  = info.data_start + kLoadingStartBytes;
         if (l->done || (!whole && blocks != 0 && ready >= blocks && ready >= (start < l->size ? start : l->size))) break;
         loading_step(*l, src);
@@ -221,34 +243,9 @@ Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading
     }
     if (l->bad) return fail("the VGM file was not read to the end or the gzip stream is damaged");
     if (whole && !parse(l->log, l->size, info)) return fail("not a VGM file");
-    uint8_t* ram           = nullptr;
-    const size_t ram_bytes = Player::ram_need(info);
-    if (ram_bytes != 0) {
-        ram = memory::psram_resident_new<uint8_t>(mem.psram, static_cast<uint32_t>(ram_bytes));
-        if (ram == nullptr) return fail("no PSRAM for the sample memory of the VGM chips");
-    }
-    memory::psram_freeze_track_data(mem.psram);
-    if (rhythm_rom != nullptr) {
-        for (uint32_t i = 0; i < info.count; i++) {
-            if (info.chips[i].kind != Chip::Ym2608) continue;
-            set_rhythm_rom(rhythm_rom(mem));
-            break;
-        }
-    }
-    // Обвязка YM2151 исполняется из окна сменного кода.
-    for (uint32_t i = 0; i < info.count; i++) {
-        if (info.chips[i].kind != Chip::Ym2151) continue;
-        if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
-        break;
-    }
-    const size_t need  = Player::memory_need(info);
-    void* const chips  = memory::arena_alloc(mem.resident, need, 8);
-    Player* const play = memory::arena_new<Player>(mem.resident);
-    if (play != nullptr) play->set_chip_ram(ram, ram_bytes);
-    if (chips == nullptr || play == nullptr || !play->open_loading(l->log, l->size, &l->ready, chips, need, looped(info) ? 0 : 1)) {
-        return fail("no memory for the chips of the VGM file");
-    }
-    *loading = l;
+    Player* const play = make_player(
+        mem, info, error, [&](Player& p, void* chips, size_t need) { return p.open_loading(l->log, l->size, &l->ready, chips, need, looped(info) ? 0 : 1); });
+    if (play != nullptr) *loading = l;
     return play;
 }
 
@@ -266,10 +263,10 @@ bool loading_step(Loading& l, io::ByteSource src) {
         return !l.done;
     }
     const uint32_t have          = l.file_got < l.deflate_end ? l.file_got : l.deflate_end;
-    const util::InflateStatus st = util::inflate_run(l.z, l.packed + l.deflate_at, have - l.deflate_at);
-    l.ready.store(static_cast<uint32_t>(l.z.out), std::memory_order_release);
+    const util::InflateStatus st = util::inflate_run(l.gz->z, l.packed + l.deflate_at, have - l.deflate_at);
+    l.ready.store(static_cast<uint32_t>(l.gz->z.out), std::memory_order_release);
     l.done = st != util::InflateStatus::More || got == 0;
-    l.bad  = st == util::InflateStatus::Bad || (st == util::InflateStatus::Done && l.z.out != l.size) || (st == util::InflateStatus::More && got == 0);
+    l.bad  = st == util::InflateStatus::Bad || (st == util::InflateStatus::Done && l.gz->z.out != l.size) || (st == util::InflateStatus::More && got == 0);
     return !l.done;
 }
 

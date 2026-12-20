@@ -23,26 +23,32 @@
 .define public PENTAGON_Z80_WR_N_GPIO 4
 .define public PENTAGON_Z80_RD_N_GPIO 5
 .define public PENTAGON_Z80_MREQ_N_GPIO 7
-.define public IRQ_DOS 5
+.define public PENTAGON_A0_GPIO 8
+.define public PENTAGON_D0_GPIO 24
+.define public PENTAGON_IRQ_DOS 5
 .define public PENTAGON_IRQ_ROM48 7
 ; Подтверждение начала цикла: без него ложный цикл
 ; кладёт лишний адрес в очередь rom_serve.
 .define MREQ_CONFIRM 1
+; Задержка перед DOS - запас против dos_enter: на выборке из 0x3Dxx флаг
+; DOS он ставит к девятому такту после спада RD, и этот же цикл должен уйти
+; уже со страницы TR-DOS.
+.define DOS_LAG 3
 
 ; --- Отдача байта ---
 ;
 ;   IN_BASE = A0 (GPIO 8): mov osr, pins кладёт A0 в разряд 0, M1_N (GPIO 3)
 ;             - в разряд 27
 ;   JMP_PIN = RD_N
-;   STATUS  = флаг IRQ_DOS: все единицы - DOS включён
+;   STATUS  = флаг PENTAGON_IRQ_DOS: все единицы - DOS включён
 ;   X       = (база >> 15) | бит 4, слово из очереди, пустая очередь - прежнее
 .program pentagon_rom
 high:
     ; Выше 0x3FFF - не наше. Выборка команды там гасит DOS.
-    out null, 11                ; до M1_N
+    out null, (PENTAGON_Z80_M1_N_GPIO + 32 - PENTAGON_A0_GPIO - 16) ; до M1_N: 16 разрядов сняты
     out y, 1
     jmp y--, done               ; чтение данных: DOS прежний
-    irq clear IRQ_DOS
+    irq clear PENTAGON_IRQ_DOS
 .wrap_target
 done:
     wait 1 gpio PENTAGON_Z80_MREQ_N_GPIO ; конец цикла
@@ -59,10 +65,7 @@ confirm:
     out null, 14                ; A0..A13
     out y, 2                    ; A14, A15
     jmp y--, high
-    ; Задержка - запас против dos_enter: на выборке из 0x3Dxx флаг DOS он
-    ; ставит к девятому такту после спада RD, и этот же цикл должен уйти
-    ; уже со страницы TR-DOS.
-    in x, 17 [3]                ; база и бит 4
+    in x, 17 [DOS_LAG]          ; база и бит 4
     mov y, status
     in y, 1                     ; DOS
     in pins, 14                 ; A0..A13, 32-й разряд - автопуш
@@ -87,7 +90,7 @@ confirm:
     out null, 8
     out x, 8                    ; A8..A15
     jmp x != y, skip
-    irq set IRQ_DOS
+    irq set PENTAGON_IRQ_DOS
 skip:
     wait 1 gpio PENTAGON_Z80_M1_N_GPIO   ; конец выборки
 .wrap
@@ -103,13 +106,13 @@ skip:
 .wrap_target
 top:
     pull block
-    out null, 9
+    out null, (PENTAGON_A0_GPIO + 1) ; до A1
     out y, 1                    ; A1
     jmp y--, top
-    out null, 13
+    out null, (15 - 2)          ; A2..A14
     out y, 1                    ; A15
     jmp y--, top
-    out null, 4                 ; разряд 0 OSR - D4
+    out null, (PENTAGON_D0_GPIO + 4 - PENTAGON_A0_GPIO - 16) ; от A15 до D4: разряд 0 OSR - D4
     in x, 31
     in osr, 1                   ; автопуш: слово базы
     ; Сначала снять, потом поставить: флаг на миг ноль посреди записи в
@@ -122,7 +125,7 @@ top:
 
 ; --- Вывод DOS_N ---
 ;
-; Блок звука, окно выводов 16..47. STATUS - флаг IRQ_DOS блока pio0: чтение
+; Блок звука, окно выводов 16..47. STATUS - флаг PENTAGON_IRQ_DOS блока pio0: чтение
 ; флага его не гасит.
 .program dos_drive
 .wrap_target
@@ -131,20 +134,16 @@ top:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
+#include "pio_preload.h"
 static inline void pentagon_rom_program_init(PIO pio, uint sm, uint offset, uint pin_a0, uint pin_rd_n, uint32_t base_word) {
     pio_sm_config c = pentagon_rom_program_get_default_config(offset);
     sm_config_set_in_pins(&c, pin_a0);
     sm_config_set_jmp_pin(&c, pin_rd_n);
-    sm_config_set_mov_status(&c, STATUS_IRQ_SET, IRQ_DOS);
+    sm_config_set_mov_status(&c, STATUS_IRQ_SET, PENTAGON_IRQ_DOS);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset + pentagon_rom_offset_poll, &c);
-    pio_sm_put_blocking(pio, sm, base_word);
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, base_word);
 }
 
 static inline void dos_enter_program_init(PIO pio, uint sm, uint offset, uint pin_a0, uint pin_m1_n, uint8_t window_hi) {
@@ -153,11 +152,8 @@ static inline void dos_enter_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_jmp_pin(&c, pin_m1_n);
     sm_config_set_mov_status(&c, STATUS_IRQ_SET, PENTAGON_IRQ_ROM48);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
-    pio_sm_put_blocking(pio, sm, window_hi);
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_y, pio_osr));
+    sm_preload(pio, sm, pio_y, window_hi);
 }
 
 // X = база >> 16: слово базы - X << 1 | D4.
@@ -165,11 +161,8 @@ static inline void paging_filter_program_init(PIO pio, uint sm, uint offset, uin
     pio_sm_config c = paging_filter_program_get_default_config(offset);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
-    pio_sm_put_blocking(pio, sm, base_hi);
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, base_hi);
 }
 
 // Пин передаётся автомату уже в неактивном уровне: сперва выходной регистр
@@ -179,8 +172,7 @@ static inline void dos_drive_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_out_pins(&c, pin_dos_n, 1);
     sm_config_set_set_pins(&c, pin_dos_n, 1);
     // Флаг следующего блока по кругу: для pio2 это pio0.
-    sm_config_set_mov_status(&c, STATUS_IRQ_SET, PIO_SM0_EXECCTRL_STATUS_N_VALUE_IRQ_NEXTPIO | IRQ_DOS);
-    sm_config_set_clkdiv(&c, 1.0f);
+    sm_config_set_mov_status(&c, STATUS_IRQ_SET, PIO_SM0_EXECCTRL_STATUS_N_VALUE_IRQ_NEXTPIO | PENTAGON_IRQ_DOS);
     pio_sm_init(pio, sm, offset, &c);
     pio_sm_exec(pio, sm, pio_encode_set(pio_pins, 1));
     pio_sm_set_consecutive_pindirs(pio, sm, pin_dos_n, 1, true);

@@ -299,7 +299,7 @@ public:
     // --- Диагностика ---
     enum class DebugEventKind : uint8_t {
         Reset,
-        SessionStart, // arg0=флаги, arg1=размер сектора | порядок загрузки << 12, arg2=длина файла
+        SessionStart, // arg0=флаги, arg1=размер сектора | порядок загрузки << kSessionOrderShift, arg2=длина файла
         SessionReady,
         Nak,             // arg0=код команды, arg1=сколько подряд
         NakGiveup,       // arg0=код команды
@@ -314,6 +314,10 @@ public:
         uint16_t arg1;
         uint32_t arg2;
     };
+    // arg1 события SessionStart: сектор не больше 1024 - младшие 12 бит,
+    // порядок загрузки - старшие 4.
+    static constexpr unsigned kSessionOrderShift = 12;
+    static constexpr unsigned kSessionSectorMask = (1u << kSessionOrderShift) - 1u;
     static constexpr uint8_t kDebugEventCapacity = 32;
     // Индексы кольца - свободно бегущие uint8_t, ячейка - индекс по модулю
     // ёмкости: верно, только если ёмкость делит 256.

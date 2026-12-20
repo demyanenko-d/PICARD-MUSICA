@@ -77,16 +77,16 @@ bool Stp::sniff(const uint8_t* data, uint32_t size) {
     return have != kUndefined && need <= have && (have - need) % 2 == 0;
 }
 
-bool Stp::service(uint32_t at, uint32_t bytes) {
-    if (!ranges_.add(at, bytes, size_)) return false;
+bool Stp::service(ServiceRanges& ranges, uint32_t at, uint32_t bytes) {
+    if (!ranges.add(at, bytes, size_)) return false;
     extend_end(end_, at + bytes);
     return true;
 }
 
 // Сэмпл или орнамент index по слову таблицы (адрес с поправкой delta_):
 // петля и длина (байты со знаком), затем строки; данные обязаны уместиться.
-bool Stp::object(uint32_t table, uint32_t index, uint32_t line_bytes, Object& out) {
-    if (!service(table + 2u * index, 2)) return false;
+bool Stp::object(ServiceRanges& ranges, uint32_t table, uint32_t index, uint32_t line_bytes, Object& out) {
+    if (!service(ranges, table + 2u * index, 2)) return false;
     const uint32_t at = (le16(data_ + table + 2u * index) - delta_) & 0xffffu;
     if (at + 2u > size_) return false;
     const int8_t loop = static_cast<int8_t>(data_[at]), size = static_cast<int8_t>(data_[at + 1]);
@@ -195,12 +195,13 @@ int32_t Stp::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
 }
 
 bool Stp::open(const uint8_t* data, uint32_t size) {
+    ServiceRanges ranges;
     if (!sniff(data, size)) return false;
     data_              = data;
     const uint32_t n   = size < kMaxSize ? size : kMaxSize;
     const uint32_t smp = le16(data + kSamplesAt);
     size_              = n < smp + 30u ? n : smp + 30u;
-    if (!service(0, kHeader) || kHeader + kId > size_ || !service(le16(data + kPatternsAt), 6)) return false;
+    if (!service(ranges, 0, kHeader) || kHeader + kId > size_ || !service(ranges, le16(data + kPatternsAt), 6)) return false;
     end_ = end_ > kHeader + kId ? end_ : kHeader + kId;
     // Поправка адресов: поток A паттерна 0 начинается сразу за заголовком.
     const bool id        = has_id(data, size_);
@@ -208,10 +209,10 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
     const uint32_t first = le16(data + le16(data + kPatternsAt));
     if (data[9] != 0 ? first != header_ : first < header_) return false;
     delta_ = first - header_;
-    if (id && !service(kHeader, kId)) return false;
+    if (id && !service(ranges, kHeader, kId)) return false;
 
     const uint32_t pos = le16(data + kPositionsAt), len = data[pos];
-    if (pos + 4u > size_ || len == 0 || !service(pos, 4u + 2u * (len - 1u))) return false;
+    if (pos + 4u > size_ || len == 0 || !service(ranges, pos, 4u + 2u * (len - 1u))) return false;
     uint32_t used = 0;
     for (uint32_t i = 0; i < len; ++i) {
         const uint32_t off = data[pos + 2 + 2 * i];
@@ -222,19 +223,19 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
     bool any = false;
     for (uint32_t p = 0; p < 32; ++p) {
         if ((used & (1u << p)) == 0) continue;
-        if (!service(le16(data + kPatternsAt) + 6u * p, 6)) return false;
+        if (!service(ranges, le16(data + kPatternsAt) + 6u * p, 6)) return false;
         const int32_t lines = scan(p, rows_, &use);
         if (lines < 0) return false;
         any = any || lines >= static_cast<int32_t>(kMinRows);
     }
     if (!any) return false;
     for (uint32_t i = 0; i < 15; ++i) {
-        if ((use.samples & (1u << i)) != 0 && !object(smp, i, 4, samples_[i])) return false;
+        if ((use.samples & (1u << i)) != 0 && !object(ranges, smp, i, 4, samples_[i])) return false;
     }
     const uint32_t table = smp + 30u < size_ ? smp + 30u : size_;
     extend_end(end_, table);
     for (uint32_t i = 0; i < 16; ++i) {
-        if ((use.orns & (1u << i)) != 0 && !object(le16(data + kOrnsAt), i, 1, orns_[i])) return false;
+        if ((use.orns & (1u << i)) != 0 && !object(ranges, le16(data + kOrnsAt), i, 1, orns_[i])) return false;
     }
     if (end_ < kMinSize || end_ + delta_ > 0x10000) return false;
     enter(0);

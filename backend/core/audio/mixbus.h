@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Шина: сложение источников трека, машины и живых, ФВЧ, уровень, лимитер,
+// затухание и вывод в int16.
+
 #include <cstdint>
+
+#include "util/saturate.h"
 
 #include "core/config.h"
 #include "core/audio/meter.h"
@@ -25,6 +30,17 @@ public:
 
     // Порог мягкого насыщения по умолчанию - 0.75 шкалы, выбран на слух.
     static constexpr int32_t kSoftKneeDefault = 24576;
+    // Срез ФВЧ у каждого трека: 5 Гц убирают постоянную составляющую и не
+    // слышны; у ProTracker 2.3D (pt2-clone) свой около 5.1 Гц, поэтому и у
+    // MOD 5.
+    static constexpr uint32_t kHighpassHz = 5;
+    // Длина затухания - время, а не длина буфера вывода: буфер укорачивают
+    // ради задержки живого MIDI. 224 кадра - 5.1 мс при 44100; 224 = 2^5 * 7,
+    // куб делится на 2^15 нацело, кривая целочисленная.
+    static constexpr uint32_t kFadeFrames = 224;
+    // Порог разрыва потока (jumps): законный скачок .mid на GeneralUser GS -
+    // до 15709, на SGM - до 35402.
+    static constexpr int32_t kJumpThreshold = 24576;
 
     bool add_source(SoundSource* source);
     void remove_source(SoundSource* source);
@@ -84,10 +100,6 @@ public:
     // канал - фильтр линейный, на сумме то же, что на каждом голосе. 0 Гц -
     // выключен. Ставится на границе трека, вместе с start_track().
     void set_highpass_hz(uint32_t hz, uint32_t sample_rate_hz);
-    // Срез у каждого трека: 5 Гц убирают постоянную составляющую и не
-    // слышны; у ProTracker 2.3D (pt2-clone) свой около 5.1 Гц, поэтому и у
-    // MOD 5.
-    static constexpr uint32_t kHighpassHz = 5;
 
     // Кадр конца трека (0 - нет): за буфер до него выход гаснет, дальше -
     // нули. Начало второго прохода песни не звучит.
@@ -173,10 +185,6 @@ public:
     // Одного изменения довольно: рендер один, проходы идут по очереди, и
     // пока пауза стоит, следующий уйдёт туда же.
     uint32_t silent_renders() const { return silent_renders_; }
-    // Длина затухания - время, а не длина буфера вывода: буфер укорачивают
-    // ради задержки живого MIDI. 224 кадра - 5.1 мс при 44100; 224 = 2^5 * 7,
-    // куб делится на 2^15 нацело, кривая целочисленная.
-    static constexpr uint32_t kFadeFrames = 224;
 
     // Сколько кадров трека упёрлись в шкалу хотя бы одним каналом (до
     // мягкого насыщения), и самая длинная полка подряд. Отличает перегруз от
@@ -185,10 +193,8 @@ public:
     uint32_t longest_clip_run() const { return longest_run_; }
 
     // Разрывы потока: кадры со скачком больше kJumpThreshold и самый большой
-    // скачок. Законный скачок .mid на GeneralUser GS - до 15709, на SGM - до
-    // 35402: счёт сверяется с рендером того же файла и банка на ПК. Молчит
+    // скачок. Счёт сверяется с рендером того же файла и банка на ПК. Молчит
     // при слышимых щелчках - порча после шины: DMA, PIO, провода, ЦАП.
-    static constexpr int32_t kJumpThreshold = 24576;
     uint32_t jumps() const { return jumps_; }
     uint32_t max_jump() const { return max_jump_; }
 
@@ -219,7 +225,8 @@ public:
     uint32_t min_gain_q15() const { return min_gain_; }
 
 private:
-    static constexpr int32_t kUnityGain = 32768; // Q15
+    static constexpr uint32_t kQ15Shift = 15;
+    static constexpr int32_t kUnityGain = 1 << kQ15Shift; // Q15
     static constexpr uint32_t kFadeOff  = 0xffffffffu;
     // Цель авторегулировки - средний квадрат в единицах int16: -20 дБ от
     // полной шкалы.
@@ -229,7 +236,12 @@ private:
     void apply_limiter(uint32_t n_frames);
     // Состояние ФВЧ: прошлый вход и выход, Q24.8, остаток округления - доли Q30.
     struct Highpass {
-        int32_t x_l = 0, x_r = 0, y_l = 0, y_r = 0, e_l = 0, e_r = 0;
+        int32_t x_l = 0;
+        int32_t x_r = 0;
+        int32_t y_l = 0;
+        int32_t y_r = 0;
+        int32_t e_l = 0;
+        int32_t e_r = 0;
     };
     void apply_highpass(Highpass& hp, int32_t* l, int32_t* r, uint32_t n_frames);
     void apply_fade(int16_t* dst_interleaved, uint32_t n_frames, uint32_t& pos, int8_t& dir);
@@ -244,34 +256,37 @@ private:
     }
     void add_machine(int16_t* dst_interleaved, uint32_t n_frames);
     int32_t soft_clip(int32_t x) const;
-    // Итоговый проход: kRound - округлить Q24.8 здесь же (без лимитера),
-    // kSoft - мягкое насыщение вместо полки.
-    template <bool kRound, bool kSoft>
+    // Итоговый проход: Round::kHere - округлить Q24.8 здесь же (без
+    // лимитера), Clip::kSoft - мягкое насыщение вместо полки.
+    enum class Round : bool { kDone, kHere };
+    enum class Clip : bool { kHard, kSoft };
+    template <Round kRound, Clip kClip>
     void write_frames(int16_t* dst_interleaved, uint32_t n_frames);
     void count_jump(int32_t dl, int32_t dr);
     void soft_clip_frame(int32_t l, int32_t r, int32_t& out_l, int32_t& out_r);
 
-    SoundSource* sources_[kMaxSources]             = {};
-    uint32_t source_count_                         = 0;
-    SoundSource* machine_[kMaxMachineSources]      = {};
-    uint32_t machine_count_                        = 0;
-    uint32_t rendered_frames_                      = 0;
-    uint32_t end_frame_                            = 0;
-    uint32_t end_fade_                             = 0;
-    bool auto_volume_                              = false;
-    uint32_t level_ms_                             = 0; // сглаженный средний квадрат входа; 0 - звука ещё не было
-    int32_t auto_log_                              = 0; // усиление, 1/65536 октавы
-    int32_t level_lp_l_                            = 0; // ФНЧ 1.5 кГц меры уровня, единицы int16
-    int32_t level_lp_r_                            = 0;
-    Meter* meter_                                  = nullptr;
-    uint32_t fade_pos_                             = kFadeOff; // кадр затухания; kFadeFrames и больше - нули
-    int8_t fade_dir_                               = +1;       // +1 гасим, -1 возвращаем из паузы
-    bool paused_                                   = false;
-    bool finished_                                 = false;
-    bool muted_                                    = false;
-    uint32_t mute_pos_                             = kFadeOff; // затухание set_muted, как fade_pos_
-    int8_t mute_dir_                               = +1;
-    uint32_t silent_renders_                       = 0;
+    SoundSource* sources_[kMaxSources]        = {};
+    uint32_t source_count_                    = 0;
+    SoundSource* machine_[kMaxMachineSources] = {};
+    uint32_t machine_count_                   = 0;
+    uint32_t rendered_frames_                 = 0;
+    uint32_t end_frame_                       = 0;
+    uint32_t end_fade_                        = 0;
+    bool auto_volume_                         = false;
+    uint32_t level_ms_                        = 0; // сглаженный средний квадрат входа; 0 - звука ещё не было
+    int32_t auto_log_                         = 0; // усиление, 1/65536 октавы
+    int32_t level_lp_l_                       = 0; // ФНЧ 1.5 кГц меры уровня, единицы int16
+    int32_t level_lp_r_                       = 0;
+    Meter* meter_                             = nullptr;
+    uint32_t fade_pos_                        = kFadeOff; // кадр затухания; kFadeFrames и больше - нули
+    int8_t fade_dir_                          = +1;       // +1 гасим, -1 возвращаем из паузы
+    bool paused_                              = false;
+    bool finished_                            = false;
+    bool muted_                               = false;
+    uint32_t mute_pos_                        = kFadeOff; // затухание set_muted, как fade_pos_
+    int8_t mute_dir_                          = +1;
+    uint32_t silent_renders_                  = 0;
+
     int32_t mix_l_[SOUNDSINTH_AUDIO_BUFFER_FRAMES] = {};
     int32_t mix_r_[SOUNDSINTH_AUDIO_BUFFER_FRAMES] = {};
     uint32_t clipped_                              = 0;
@@ -285,7 +300,7 @@ private:
     bool soft_clip_                                = false;
     uint32_t soft_clipped_                         = 0;
     int32_t soft_knee_                             = kSoftKneeDefault;
-    uint32_t soft_span_sq_                         = static_cast<uint32_t>(32767 - kSoftKneeDefault) * (32767 - kSoftKneeDefault);
+    uint32_t soft_span_sq_                         = static_cast<uint32_t>(util::kInt16Max - kSoftKneeDefault) * (util::kInt16Max - kSoftKneeDefault);
     int32_t comp_threshold_                        = SOUNDSINTH_MIDI_COMPRESSOR_THRESHOLD;
     int32_t comp_amount_                           = SOUNDSINTH_MIDI_COMPRESSOR_AMOUNT;
     int32_t gain_                                  = kUnityGain;

@@ -38,7 +38,7 @@ constexpr uint32_t kRomSink = 65536;
 constexpr uint32_t kSccBase       = 0x9800;
 constexpr uint32_t kSccMirrorMask = 0xdfff;
 // Подбор песни: звучит ли она в кадрах kProbeFrom..kProbeTo.
-constexpr uint32_t kProbeFrom = 150;
+constexpr uint32_t kProbeFrom = Kss::kProbeFrames;
 constexpr uint32_t kProbeTo   = 180;
 using namespace vgm::fmt;
 
@@ -273,10 +273,17 @@ bool Kss::open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::Service
     for (uint32_t k = 0; k < kTries; ++k) {
         const uint32_t song = song_order(k, preferred);
         if (song > 255 || !open(d, size, mem, song)) break;
+        uint8_t at_probe = 0;
         for (uint32_t f = 0; f < kProbeTo; ++f) {
             if (service != nullptr) service(user);
             frame(kDiscard);
-            if (f >= kProbeFrom && audible()) return reopen(d, size, mem, song);
+            if (f + 1u == kProbeFrames) at_probe = static_cast<uint8_t>(used_ | flagged());
+            if (f >= kProbeFrom && audible()) {
+                if (!reopen(d, size, mem, song)) return false;
+                probe_chips_ = at_probe;
+                probe_ready_ = true;
+                return true;
+            }
         }
     }
     return reopen(d, size, mem, preferred);

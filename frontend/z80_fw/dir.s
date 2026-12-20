@@ -59,6 +59,7 @@ fd_len:         .ds     2       ; длина записи: 9 и имя с нул
 ;;
 ;; Каталог должен быть уже открыт (_fat_dir_open). Выход: CY=0;
 ;; _fat_dir_count - сколько записей, _fat_dir_full = 1 - влезло не всё.
+;; Портит _fat_clus, _fat_lba.
 _fat_dir_load::
         xor     a
         ld      (_fat_dir_full), a

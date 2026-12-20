@@ -37,9 +37,9 @@ void Okim6258::next(int32_t& l, int32_t& r) {
     }
     if (shift_ == 0) {
         if (empty_ == 0) {
-            data_in_ = buf_[buf_pos_ >> 4];
-            buf_pos_ = static_cast<uint8_t>((buf_pos_ + 0x10u) & 0x7fu);
-            if ((buf_pos_ >> 4) == (buf_pos_ & 0x0fu)) empty_++;
+            data_in_ = buf_[rd_];
+            rd_      = (rd_ + 1u) & 7u;
+            if (rd_ == wr_) empty_++;
         } else if (empty_ < 0x80) {
             empty_++;
         }
@@ -77,7 +77,8 @@ void Okim6258::write(uint8_t reg, uint8_t data) {
                     step_    = 0;
                     shift_   = 0;
                     buf_[0]  = data;
-                    buf_pos_ = 0x01;
+                    rd_      = 0;
+                    wr_      = 1;
                     empty_   = 0;
                 }
                 step_  = 0;
@@ -87,11 +88,11 @@ void Okim6258::write(uint8_t reg, uint8_t data) {
             }
             break;
         case 0x01:
-            if (empty_ >= 2) buf_pos_ = 0;
-            buf_[buf_pos_ & 0x0fu] = data;
-            buf_pos_               = static_cast<uint8_t>((buf_pos_ + 1u) & 0xf7u);
+            if (empty_ >= 2) rd_ = wr_ = 0;
+            buf_[wr_] = data;
+            wr_       = (wr_ + 1u) & 7u;
             // Очередь полна: следующий байт перепишет этот.
-            if ((buf_pos_ >> 4) == (buf_pos_ & 0x0fu)) buf_pos_ = static_cast<uint8_t>((buf_pos_ & 0xf0u) | ((buf_pos_ - 1u) & 7u));
+            if (rd_ == wr_) wr_ = (wr_ - 1u) & 7u;
             empty_ = 0;
             break;
         case 0x02:

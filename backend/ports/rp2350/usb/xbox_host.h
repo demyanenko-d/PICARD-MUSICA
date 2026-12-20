@@ -15,9 +15,8 @@ namespace rp2350::usb {
 
 // Драйвер зовёт хост: роль геймпада и отчёт. take - false,
 // когда геймпады выключены настройкой; slot - слот геймпада, у третьего
-// геймпада kPadNoSlot.
+// геймпада kPadNoSlot. Отпускает роль pad_drop (usb_internal.h).
 bool xbox_pad_take(uint8_t dev_addr, uint8_t& slot);
-void xbox_pad_drop(uint8_t slot);
 void xbox_pad_report(uint8_t slot, const uint8_t* report, uint16_t len);
 
 // Драйвер класса TinyUSB: массив драйверов приложения собирает ядро хоста.

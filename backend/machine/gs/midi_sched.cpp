@@ -56,6 +56,15 @@ bool MidiSched::read_body(uint32_t& pos, uint32_t end, uint8_t status, uint8_t& 
     return read_varlen(pos, end, len);
 }
 
+bool MidiSched::read_event_head(uint32_t& pos, uint32_t end, uint8_t& running, uint8_t& status, uint8_t& type, uint32_t& len) const {
+    status = read_status(pos, end, running);
+    if (status == 0) return false;
+    type = 0;
+    if (has_body(status)) return read_body(pos, end, status, type, len);
+    len = channel_data_bytes(status);
+    return true;
+}
+
 void MidiSched::arm(Track& t) {
     uint32_t delta = 0;
     if (t.pos >= t.end || !read_varlen(t.pos, t.end, delta)) {
@@ -76,16 +85,10 @@ void MidiSched::scan_name(const Track& t, uint8_t* dst) const {
     uint8_t running = 0;
     for (uint8_t step = 0; step < 32 && pos < t.end; ++step) {
         uint32_t delta = 0;
-        if (!read_varlen(pos, t.end, delta)) return;
-        const uint8_t status = read_status(pos, t.end, running);
-        if (status == 0) return;
-        if (!has_body(status)) {
-            pos += channel_data_bytes(status);
-            continue;
-        }
-        uint8_t type = 0;
-        uint32_t n   = 0;
-        if (!read_body(pos, t.end, status, type, n)) return;
+        uint8_t status = 0;
+        uint8_t type   = 0;
+        uint32_t n     = 0;
+        if (!read_varlen(pos, t.end, delta) || !read_event_head(pos, t.end, running, status, type, n)) return;
         if (status == kMeta && type == kMetaTrackName) {
             const uint32_t take = n < kMidiNameChars ? n : kMidiNameChars;
             for (uint32_t i = 0; i < take && pos + i < t.end; ++i) {
@@ -109,18 +112,13 @@ uint32_t MidiSched::scan_total_ticks() {
         uint32_t tick      = tracks_[i].tick; // первая задержка уже учтена
         uint8_t running    = 0;
         while (pos < end) {
-            const uint8_t status = read_status(pos, end, running);
-            if (status == 0) break;
-            if (has_body(status)) {
-                uint8_t type = 0;
-                uint32_t len = 0;
-                if (!read_body(pos, end, status, type, len)) break;
-                if (status == kMeta && type == kMetaEndOfTrack) break;
-                pos += len;
-            } else {
-                pos += channel_data_bytes(status);
-            }
-            uint32_t delta = 0;
+            uint8_t status = 0;
+            uint8_t type   = 0;
+            uint32_t len   = 0;
+            if (!read_event_head(pos, end, running, status, type, len)) break;
+            if (status == kMeta && type == kMetaEndOfTrack) break;
+            pos            += len;
+            uint32_t delta  = 0;
             if (pos >= end || !read_varlen(pos, end, delta)) break;
             tick += delta;
         }
@@ -256,78 +254,75 @@ void MidiSched::draw_keys() {
     }
 }
 
-bool MidiSched::emit(Track& t, uint16_t& n) {
-    uint8_t* out      = work_ + kMidiFrameAt + static_cast<uint32_t>(frame_slot_) * kMidiFrameMax;
-    const uint32_t at = t.pos; // начало события: сюда откат, если не влезло
-    // Дорожка кончилась или вместо события мусор - дальше её не читаем.
-    const uint8_t status = read_status(t.pos, t.end, t.running);
-    if (status == 0) {
+// Мета-событие: смена темпа переставляет опору времени, конец дорожки -
+// конец; в линию мета-события не идут.
+bool MidiSched::emit_meta(Track& t) {
+    uint8_t type = 0;
+    uint32_t len = 0;
+    if (!read_body(t.pos, t.end, kMeta, type, len)) {
         t.done = true;
         return true;
     }
+    if (type == kMetaTempo && len == 3 && t.pos + 3 <= t.end) {
+        const uint32_t v = be24(file_ + t.pos);
+        if (v != 0 && v != tempo_us_) {
+            // Опора времени переставляется сюда: дальше счёт идёт уже
+            // новым темпом, а пройденное не пересчитывается.
+            tick_base_q16_ = now_q16_;
+            us_since_base_ = 0;
+            tempo_us_      = v;
+        }
+    }
+    if (type == kMetaEndOfTrack) {
+        t.done = true;
+        return true;
+    }
+    t.pos += len;
+    arm(t);
+    return true;
+}
+
+// Дамп #F0/#F7: байт статуса и тело. at - начало события для отката.
+bool MidiSched::emit_sysex(Track& t, uint8_t status, uint32_t at, uint16_t& n) {
+    // Статус #F0..#F7 running-статусом не становится, поэтому курсор
+    // двигать нельзя, пока событие не пошло в линию: иначе в следующем
+    // кадре тело дампа прочтётся как события и уйдёт нотами.
+    if (n >= kMidiFrameData) {
+        t.pos = at;
+        return false;
+    }
     uint8_t type = 0;
     uint32_t len = 0;
-
-    if (status == kMeta) {
-        if (!read_body(t.pos, t.end, status, type, len)) {
-            t.done = true;
-            return true;
-        }
-        if (type == kMetaTempo && len == 3 && t.pos + 3 <= t.end) {
-            const uint32_t v = be24(file_ + t.pos);
-            if (v != 0 && v != tempo_us_) {
-                // Опора времени переставляется сюда: дальше счёт идёт уже
-                // новым темпом, а пройденное не пересчитывается.
-                tick_base_q16_ = now_q16_;
-                us_since_base_ = 0;
-                tempo_us_      = v;
-            }
-        }
-        if (type == kMetaEndOfTrack) {
-            t.done = true;
-            return true;
-        }
-        t.pos += len;
-        arm(t);
+    if (!read_body(t.pos, t.end, status, type, len)) {
+        t.done = true;
         return true;
     }
-
-    if (has_body(status)) {
-        // Статус #F0..#F7 running-статусом не становится, поэтому курсор
-        // двигать нельзя, пока событие не пошло в линию: иначе в следующем
-        // кадре тело дампа прочтётся как события и уйдёт нотами.
-        if (n >= kMidiFrameData) {
-            t.pos = at;
-            return false;
-        }
-        if (!read_body(t.pos, t.end, status, type, len)) {
-            t.done = true;
-            return true;
-        }
-        // Длина из файла не больше остатка дорожки: испорченная (до 2^28)
-        // отдавала бы нули кадрами и держала выбор дорожек до часов.
-        if (len > t.end - t.pos) len = t.end - t.pos;
-        // Байт статуса и тело: плеер пропускает #F0..#F7 в линию как есть.
-        // Дамп длиннее порции режется между кадрами - байты идут подряд, и
-        // получателю разрез не виден. Молча бросить его нельзя: в дампах
-        // лежит настройка инструментов на всю песню.
-        out[n++]      = status;
-        uint32_t take = len;
-        if (n + take > kMidiFrameData) take = kMidiFrameData - n;
-        for (uint32_t i = 0; i < take; ++i) {
-            out[n++] = t.pos < t.end ? file_[t.pos] : 0u;
-            ++t.pos;
-        }
-        ++events_;
-        if (take < len) {
-            sysex_track_ = static_cast<uint8_t>(&t - tracks_);
-            sysex_left_  = len - take;
-            return false;
-        }
-        arm(t);
-        return true;
+    // Длина из файла не больше остатка дорожки: испорченная (до 2^28)
+    // отдавала бы нули кадрами и держала выбор дорожек до часов.
+    if (len > t.end - t.pos) len = t.end - t.pos;
+    // Байт статуса и тело: плеер пропускает #F0..#F7 в линию как есть.
+    // Дамп длиннее порции режется между кадрами - байты идут подряд, и
+    // получателю разрез не виден. Молча бросить его нельзя: в дампах
+    // лежит настройка инструментов на всю песню.
+    uint8_t* const out = frame_out();
+    out[n++]           = status;
+    uint32_t take      = len;
+    if (n + take > kMidiFrameData) take = kMidiFrameData - n;
+    for (uint32_t i = 0; i < take; ++i) {
+        out[n++] = take_byte(t);
     }
+    ++events_;
+    if (take < len) {
+        sysex_track_ = track_index(t);
+        sysex_left_  = len - take;
+        return false;
+    }
+    arm(t);
+    return true;
+}
 
+// Канальное или системное событие с данными. at - начало события для отката.
+bool MidiSched::emit_channel(Track& t, uint8_t status, uint32_t at, uint16_t& n) {
     // Статус занимает байт порции: плеер на 52-м байте уходит в ветку
     // перегрузки. Не влезло - в следующий кадр: канальный статус помнит
     // running, системный #F1..#F6 явный всегда - курсор назад на него.
@@ -338,11 +333,11 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
     }
     // Статус пишем всегда, даже если в файле он опущен: плеер только
     // выталкивает байты в линию и состояния не ведёт.
+    uint8_t* const out     = frame_out();
     out[n++]               = status;
     const uint16_t data_at = n;
     for (uint8_t i = 0; i < nd; ++i) {
-        out[n++] = t.pos < t.end ? file_[t.pos] : 0u;
-        ++t.pos;
+        out[n++] = take_byte(t);
     }
     // Счёт звучащих клавиш для картинки нот; note on со скоростью 0 - снятие.
     const uint8_t hi = status & kKindMask;
@@ -350,8 +345,7 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
         key_change(out[data_at], out[data_at + 1] != 0);
         // Строка дорожки загорается на несколько кадров.
         if (out[data_at + 1] != 0) {
-            const uint8_t idx = static_cast<uint8_t>(&t - tracks_);
-            if (idx < kMidiTracksMax) blink_[idx] = kMidiBlinkFrames;
+            blink_[track_index(t)] = kMidiBlinkFrames;
             // Столбик ноты: его высота - скорость, делённая пополам. Берём
             // громчайшую за кадр, а не последнюю: тихая нота поверх громкой
             // срезала бы столбик на ровном месте.
@@ -367,64 +361,59 @@ bool MidiSched::emit(Track& t, uint16_t& n) {
     return true;
 }
 
-uint16_t MidiSched::next_frame() {
-    // Собираем в свободную порцию: ту, что отдана плееру, трогать нельзя.
-    frame_slot_  = static_cast<uint8_t>((frame_slot_ + 1u) % kMidiFrameSlots);
-    uint8_t* out = work_ + kMidiFrameAt + static_cast<uint32_t>(frame_slot_) * kMidiFrameMax;
-    uint16_t n   = 0;
-    if (!ready_) {
-        out[0] = kFrameEnd;
-        return 1;
+bool MidiSched::emit(Track& t, uint16_t& n) {
+    const uint32_t at = t.pos; // начало события: сюда откат, если не влезло
+    // Дорожка кончилась или вместо события мусор - дальше её не читаем.
+    const uint8_t status = read_status(t.pos, t.end, t.running);
+    if (status == 0) {
+        t.done = true;
+        return true;
     }
+    if (status == kMeta) return emit_meta(t);
+    if (has_body(status)) return emit_sysex(t, status, at, n);
+    return emit_channel(t, status, at, n);
+}
 
-    // Положение - от опоры, а не накоплением: число тиков на кадр почти никогда
-    // не целое, и накопленное усечение сдвигало бы события на кадр назад.
+// Положение - от опоры, а не накоплением: число тиков на кадр почти никогда
+// не целое, и накопленное усечение сдвигало бы события на кадр назад.
+void MidiSched::advance_clock() {
     us_since_base_ += kMidiFrameUs;
     now_q16_        = tick_base_q16_ + ((us_since_base_ * division_ << 16) / tempo_us_);
+}
 
-    // Хвост дампа с прошлого кадра - прежде всего: событие не кончилось, и
-    // ничего другого до него в линию попасть не должно.
-    if (sysex_track_ != kMidiTracksMax) {
-        Track& t = tracks_[sysex_track_];
-        while (sysex_left_ != 0 && n < kMidiFrameData) {
-            out[n++] = t.pos < t.end ? file_[t.pos] : 0u;
-            ++t.pos;
-            --sysex_left_;
-        }
-        if (sysex_left_ == 0) {
-            sysex_track_ = kMidiTracksMax;
-            arm(t);
+// Хвост дампа с прошлого кадра - прежде всего: событие не кончилось, и
+// ничего другого до него в линию попасть не должно.
+void MidiSched::send_sysex_tail(uint8_t* out, uint16_t& n) {
+    if (sysex_track_ == kMidiTracksMax) return;
+    Track& t = tracks_[sysex_track_];
+    while (sysex_left_ != 0 && n < kMidiFrameData) {
+        out[n++] = take_byte(t);
+        --sysex_left_;
+    }
+    if (sysex_left_ == 0) {
+        sysex_track_ = kMidiTracksMax;
+        arm(t);
+    }
+}
+
+// Дорожка с самым ранним событием; при равных тиках - с меньшим номером.
+// kMidiTracksMax - играющих дорожек нет.
+uint8_t MidiSched::earliest_track(uint32_t& tick) const {
+    uint8_t pick = kMidiTracksMax;
+    for (uint8_t i = 0; i < track_count_; ++i) {
+        if (tracks_[i].done) continue;
+        if (pick == kMidiTracksMax || tracks_[i].tick < tick) {
+            pick = i;
+            tick = tracks_[i].tick;
         }
     }
+    return pick;
+}
 
-    // Пока хвост дампа не отдан, выбор не зовётся: дорожка дампа стоит на
-    // том же тике и выбралась бы первой, а байт данных дампа - не событие.
-    // Признак "играть" падает кадром позже последних событий: по нулю плеер
-    // уходит, не забрав порцию, где они лежат.
-    const bool was_finished = finished_;
-    while (sysex_left_ == 0) {
-        uint8_t pick    = kMidiTracksMax;
-        uint32_t lowest = 0;
-        for (uint8_t i = 0; i < track_count_; ++i) {
-            if (tracks_[i].done) continue;
-            if (pick == kMidiTracksMax || tracks_[i].tick < lowest) {
-                pick   = i;
-                lowest = tracks_[i].tick;
-            }
-        }
-        if (pick == kMidiTracksMax) {
-            finished_ = true;
-            break;
-        }
-        if ((static_cast<uint64_t>(lowest) << 16) > now_q16_) break;
-        if (!emit(tracks_[pick], n)) break; // порция полна, остальное в следующий кадр
-    }
-
-    out[n++]    = kFrameEnd;
-    bytes_out_ += n;
-    // Признак "продолжать играть" держится здесь: конец расписания плеер
-    // узнаёт только по нему.
-    state_[kMidiStatePlaying] = finished_ && (was_finished || n == 1u) ? 0u : 1u;
+// Блок состояния кадра: признак игры, положение, клавиши, столбики, огни
+// дорожек.
+void MidiSched::fill_state(bool stop) {
+    state_[kMidiStatePlaying] = stop ? 0u : 1u;
     // Положение в тиках MIDI: его плеер печатает строкой Ticks. Старшим байтом
     // вперёд, как складывает блок сама карта.
     const uint32_t pos        = position_ticks();
@@ -439,6 +428,41 @@ uint16_t MidiSched::next_frame() {
     for (uint8_t i = 0; i < track_count_; ++i) {
         if (blink_[i] != 0) --blink_[i];
     }
+}
+
+uint16_t MidiSched::next_frame() {
+    // Собираем в свободную порцию: ту, что отдана плееру, трогать нельзя.
+    frame_slot_        = static_cast<uint8_t>((frame_slot_ + 1u) % kMidiFrameSlots);
+    uint8_t* const out = frame_out();
+    uint16_t n         = 0;
+    if (!ready_) {
+        out[0] = kFrameEnd;
+        return 1;
+    }
+    advance_clock();
+    send_sysex_tail(out, n);
+
+    // Пока хвост дампа не отдан, выбор не зовётся: дорожка дампа стоит на
+    // том же тике и выбралась бы первой, а байт данных дампа - не событие.
+    const bool was_finished = finished_;
+    while (sysex_left_ == 0) {
+        uint32_t lowest    = 0;
+        const uint8_t pick = earliest_track(lowest);
+        if (pick == kMidiTracksMax) {
+            finished_ = true;
+            break;
+        }
+        if ((static_cast<uint64_t>(lowest) << 16) > now_q16_) break;
+        if (!emit(tracks_[pick], n)) break; // порция полна, остальное в следующий кадр
+    }
+
+    out[n++]    = kFrameEnd;
+    bytes_out_ += n;
+    // Признак "играть" падает кадром позже последних событий: по нулю плеер
+    // уходит, не забрав порцию, где они лежат. Конец расписания плеер узнаёт
+    // только по нему.
+    const bool stop = finished_ && (was_finished || n == 1u);
+    fill_state(stop);
     return n;
 }
 

@@ -9,4 +9,11 @@ namespace util {
 
 using ServiceFn = void (*)(void* user);
 
+// Обслуживание долгой работы ядра: проход длительности трека (раз на позицию
+// order) и перекодировка сэмпла (раз на кусок в 4096 отсчётов). Без него
+// такая работа держит цикл Core1 секундами, и заказ сектора от esxDOS ждёт
+// её конца. Ставит сеанс машины; на ПК не ставится - вызов пустой.
+void set_long_work_service(ServiceFn fn, void* user);
+void serve_long_work();
+
 } // namespace util

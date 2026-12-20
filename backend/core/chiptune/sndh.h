@@ -10,6 +10,7 @@
 
 #include <cstdint>
 
+#include "util/service.h"
 #include "core/chiptune/cmd_sink.h"
 #include "core/cpu/m68k.h"
 
@@ -29,8 +30,9 @@ public:
     // файл не поместится.
     static uint32_t ram_need(uint32_t size);
     // ram - ram_need(size) байт. sub < 1 - подпесня по умолчанию. false - не
-    // SNDH, упакован или INIT не вернулся.
-    bool open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub = 0);
+    // SNDH, упакован или INIT не вернулся. service - между кусками заливки
+    // ОЗУ: 1 МБ PSRAM пишется 75 мс.
+    bool open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub = 0, util::ServiceFn service = nullptr, void* user = nullptr);
     // Кусок игры длиной в период PLAY (сам PLAY зовёт прерывание): записи
     // YM в sink; начальное состояние - в первом куске.
     void frame(const CmdSink& sink);
@@ -155,6 +157,7 @@ private:
     uint64_t dma_next_    = 0; // следующий отсчёт: такт от начала, Q16
     uint32_t dma_f0_      = 0; // доля отсчёта выхода в начале периода, 1/32
     uint32_t dma_lim_     = 0; // отсчётов выхода в периоде
+    uint64_t s0_          = 0; // отсчёт выхода начала периода
     int8_t dma_fifo_[8]   = {};
     uint8_t dma_fifo_at_  = 0;
     uint8_t dma_fifo_n_   = 0;

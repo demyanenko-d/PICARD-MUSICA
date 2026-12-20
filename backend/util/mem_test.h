@@ -193,14 +193,14 @@ void item(MemTest& t, M& m, uint32_t i) {
             if (t.verify) {
                 check(t, i, value(t, i), m.rd(i));
             } else {
-                m.wr8(i, static_cast<uint8_t>(value(t, i / 4u) >> (8u * (i % 4u)))); // i - номер байта
+                m.wr8(i, static_cast<uint8_t>(mix32(i + t.seed))); // байт i слова value(t, i / 4)
             }
             return;
         case MemStep::Halves:
             if (t.verify) {
                 check(t, i, value(t, i), m.rd(i));
             } else {
-                m.wr16(i, static_cast<uint16_t>(value(t, i / 2u) >> (16u * (i % 2u)))); // i - номер полуслова
+                m.wr16(i, static_cast<uint16_t>(mix32(i + t.seed))); // полуслово i слова value(t, i / 2)
             }
             return;
         case MemStep::CachedWrite:

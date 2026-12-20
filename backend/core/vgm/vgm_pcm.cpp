@@ -18,24 +18,23 @@ constexpr uint8_t kGa20Rom  = 0x93;
 constexpr uint8_t kK260Rom  = 0x8e;
 constexpr uint8_t kSpcmRom  = 0x80;
 
-uint8_t oki_read(void* ctx, uint32_t addr) {
+uint8_t pcm_rom_read(void* ctx, uint32_t addr) {
     return static_cast<PcmRom*>(ctx)->byte(addr);
 }
 
-uint32_t rom_size(void* ctx) {
+uint32_t pcm_rom_size(void* ctx) {
     return static_cast<PcmRom*>(ctx)->extent();
 }
 
-uint8_t masked_read(void* ctx, uint32_t addr) {
+uint8_t pcm_rom_masked_read(void* ctx, uint32_t addr) {
     return static_cast<PcmRom*>(ctx)->masked(addr);
 }
 
 } // namespace
 
 Okim6295Unit::Okim6295Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kOkiRom, u.spec.second} {
-    // Разряд 31 частоты - вывод 7; он же разряд 31 в ChipSpec::clock не
-    // доходит, поэтому - через ym.
-    chip.init(spec.clock | (spec.ym ? 0x80000000u : 0u), &oki_read, &rom);
+    const bool pin7 = spec.variant; // разряд 31 частоты в заголовке
+    chip.init(spec.clock, pin7, {&pcm_rom_read, &rom});
 }
 
 void Okim6295Unit::run(int32_t* l, int32_t* r, uint32_t n) {
@@ -48,8 +47,10 @@ void Okim6295Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 // Делитель - разряды 0-1 байта 0x94 заголовка.
+constexpr uint32_t kOki6258DividerMask = 0x03u;
+
 Okim6258Unit::Okim6258Unit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
-    chip.init(spec.clock, spec.flags & 3u);
+    chip.init(spec.clock, spec.flags & kOki6258DividerMask);
 }
 
 void Okim6258Unit::stream_cmd(uint32_t at, const uint8_t* p) {
@@ -68,10 +69,8 @@ void Okim6258Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 K054539Unit::K054539Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK539Rom, u.spec.second} {
-    chip.init(spec.clock, spec.flags, &masked_read, &rom);
-    // Частота ниже 1 МГц в заголовке - это частота отсчётов: вход - в 384 раза
-    // выше.
-    if (spec.clock < 1000000u) spec.clock *= 384u;
+    spec.clock = chips::k054539_input_clock(spec.clock);
+    chip.init(spec.clock, spec.flags, {&pcm_rom_masked_read, &rom});
     set_span(*this, 384);
 }
 
@@ -80,7 +79,7 @@ void K054539Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 C140Unit::C140Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC140Rom, u.spec.second} {
-    chip.init(spec.clock, spec.flags, &oki_read, &rom);
+    chip.init(spec.clock, spec.flags, {&pcm_rom_read, &rom});
 }
 
 void C140Unit::run(int32_t* l, int32_t* r, uint32_t n) {
@@ -88,7 +87,7 @@ void C140Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 X1010Unit::X1010Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSetaRom, u.spec.second} {
-    chip.init(spec.clock, &oki_read, &rom);
+    chip.init(spec.clock, {&pcm_rom_read, &rom});
 }
 
 void X1010Unit::run(int32_t* l, int32_t* r, uint32_t n) {
@@ -96,7 +95,7 @@ void X1010Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 Ga20Unit::Ga20Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kGa20Rom, u.spec.second} {
-    chip.init(&oki_read, &rom);
+    chip.init({&pcm_rom_read, &rom});
     set_span(*this, 4);
 }
 
@@ -105,7 +104,7 @@ void Ga20Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 K053260Unit::K053260Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kK260Rom, u.spec.second} {
-    chip.init(spec.clock, &oki_read, &rom_size, &rom);
+    chip.init(spec.clock, {&pcm_rom_read, &rom}, &pcm_rom_size);
     set_span(*this, 32);
 }
 
@@ -184,7 +183,7 @@ template struct Rf5cUnit<Rf5c164>;
 SegaPcmUnit::SegaPcmUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kSpcmRom, u.spec.second} {
     rom.fill    = 0x80;
     rom.outside = 0x80;
-    chip.init(spec.flags, &oki_read, &rom_size, &rom);
+    chip.init(spec.flags, {&pcm_rom_read, &rom}, &pcm_rom_size);
 }
 
 void SegaPcmUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) {
@@ -197,8 +196,11 @@ void SegaPcmUnit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 C352Unit::C352Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC352Rom, u.spec.second} {
-    chip.init(spec.ym, &masked_read, &rom);
-    set_span(*this, spec.flags != 0 ? spec.flags * 4u : 288u);
+    const bool mute_rear = spec.variant;
+    chip.init(mute_rear, {&pcm_rom_masked_read, &rom});
+    // Делитель частоты из заголовка (байт 0xD6) - в четвёрках, 0 - 288.
+    const uint32_t divider = spec.flags != 0 ? spec.flags * 4u : 288u;
+    set_span(*this, divider);
 }
 
 void C352Unit::long_cmd(uint32_t at, const uint8_t* p) {
@@ -211,7 +213,7 @@ void C352Unit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 MultiPcmUnit::MultiPcmUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kMultiRom, u.spec.second} {
-    chip.init(spec.clock, &oki_read, &masked_read, &rom);
+    chip.init(spec.clock, {&pcm_rom_read, &rom}, &pcm_rom_masked_read);
     set_span(*this, 180);
 }
 
@@ -229,7 +231,7 @@ void MultiPcmUnit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 Ymz280bUnit::Ymz280bUnit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kYmzRom, u.spec.second} {
-    chip.init(spec.clock, &oki_read, &rom);
+    chip.init(spec.clock, {&pcm_rom_read, &rom});
     set_span(*this, 192);
 }
 

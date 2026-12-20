@@ -14,10 +14,8 @@
 ;; Метки: 1 - начало построения отрезков, 2 - конец.
 
         .module test_ext
-        .globl  _sd_init
-        .globl  _fat_mount
+        .globl  tc_open_root
         .globl  _fat_dir_open
-        .globl  _fat_dir_open_root
         .globl  _fat_dir_next
         .globl  _fat_ent_attr
         .globl  _fat_ent_clus
@@ -27,9 +25,7 @@
         .globl  _fat_ext_overflow
         .globl  _fat_clus
         .globl  _fat_page_set
-        .globl  _fat_page_check
         .globl  _fat_page_work
-        .globl  _fat_page_dir
         .globl  _fat_port_shadow
         .globl  start
 
@@ -56,35 +52,10 @@ start::
         ld      (te_has_sub), a
 
         ;; Страницы называет вызывающий.
-        ;; В тени 0x7FFD бит ПЗУ (0x10): затрёт его библиотека - на железе
-        ;; сменится ПЗУ.
-        ld      a, #0x10
-        ld      (_fat_port_shadow), a
         ld      a, #1
-        ld      (_fat_page_work), a
-        ld      a, #4
-        ld      (_fat_page_dir), a
-        call    _fat_page_check
-        jr      nc, te_pages_ok
-        ld      a, #3
-        jp      te_fail
-te_pages_ok:
-
-        call    _sd_init
-        jr      nc, te_init_ok
-        ld      a, #1
-        jp      te_fail
-te_init_ok:
-        call    _fat_mount
-        jr      nc, te_mount_ok
-        ld      a, #2
-        jp      te_fail
-te_mount_ok:
-
-        call    _fat_dir_open_root
-        jr      nc, te_scan
-        ld      a, #4
-        jp      te_fail
+        ld      b, #4
+        call    tc_open_root
+        jp      c, te_fail
 
 ;; -- Собрать первые кластеры файлов --
 te_scan:

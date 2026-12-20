@@ -695,7 +695,7 @@ ROM=SLOT1
 
 | Параметр | Значения | По умолчанию | Что делает |
 |---|---|---|---|
-| `KEYBOARD_LAYOUT` | `PICARD`, `NONE` | `NONE` | раскладка; `NONE` выключает клавиатуру |
+| `KEYBOARD_LAYOUT` | `PICARD`, `NONE` | `PICARD` | раскладка; `NONE` выключает клавиатуру |
 | `MOD_RIGHT_SHIFT` | `CAPS`, `SYMBOL`, `NONE` | `CAPS` | чем становится правый Shift |
 | `MOD_LEFT_CTRL` | `CAPS`, `SYMBOL`, `NONE` | `SYMBOL` | чем становится левый Ctrl |
 | `MOD_RIGHT_CTRL` | `CAPS`, `SYMBOL`, `NONE` | `SYMBOL` | чем становится правый Ctrl |

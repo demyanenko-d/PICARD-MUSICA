@@ -49,7 +49,7 @@ void wide2_run(Unit& u, Box<2>& box, GenW gen, void* chip, int32_t* l, int32_t* 
         return v > (1 << 18) ? (1 << 18) : v < -(1 << 18) ? -(1 << 18) : v;
     };
     for (uint32_t i = 0; i < n;) {
-        const uint32_t m     = n - i < box_room(u.span) ? n - i : box_room(u.span);
+        const uint32_t m     = box_piece(u.span, n - i);
         const uint32_t fresh = box.fresh(m, u.span);
         if (fresh != 0) gen(chip, u.sc->wide[0], u.sc->wide[1], fresh);
         uint32_t k = 0;

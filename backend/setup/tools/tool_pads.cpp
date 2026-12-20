@@ -486,6 +486,17 @@ uint8_t PadEditor::entry_for_edit(const PadLive& p) {
 // группе органы по порядку; событие с модификатором - во второй колонке той
 // же строки.
 uint32_t PadEditor::rows(const PadLive& p, uint8_t* out) const {
+    static_assert(kMaxRows <= kRowsCap, "the profile rows fit the editor cache");
+    if (rows_n_ == 0 || rows_present_ != p.present || rows_kind_ != p.kind) {
+        rows_n_       = static_cast<uint8_t>(build_rows(p, rows_));
+        rows_present_ = p.present;
+        rows_kind_    = p.kind;
+    }
+    std::memcpy(out, rows_, rows_n_);
+    return rows_n_;
+}
+
+uint32_t PadEditor::build_rows(const PadLive& p, uint8_t* out) const {
     uint16_t at[kPadControls];
     uint8_t ctl[kPadControls];
     uint32_t n = 0;

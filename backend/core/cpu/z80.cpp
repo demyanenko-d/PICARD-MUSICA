@@ -1337,6 +1337,10 @@ void Z80::exec_cb(uint16_t addr, bool indexed, uint8_t op) {
     t += indexed ? 19u : z == 6 ? 15u : 8u;
 }
 
+uint8_t Z80::io_block_flags(uint8_t v, uint32_t k) const {
+    return static_cast<uint8_t>(kT.szxy[b] | ((v & 0x80) != 0 ? kN : 0) | (k > 0xff ? kH | kC : 0) | (kT.szxyp[static_cast<uint8_t>((k & 7u) ^ b)] & kP));
+}
+
 void Z80::block(uint8_t op) {
     const bool dec     = (op & 0x08) != 0;
     const bool repeat  = (op & 0x10) != 0;
@@ -1348,59 +1352,45 @@ void Z80::block(uint8_t op) {
     t += 16;
     switch (op & 3u) {
         case 0: { // LDI LDD LDIR LDDR
-            const uint8_t v   = rb(hl0);
-            const uint16_t de = static_cast<uint16_t>(d << 8 | e), bc = static_cast<uint16_t>((b << 8 | c) - 1);
-            wb(de, v);
+            const uint8_t v    = rb(hl0);
+            const uint16_t de0 = de(), bc1 = static_cast<uint16_t>(bc() - 1);
+            wb(de0, v);
             set_hl(static_cast<uint16_t>(hl0 + step));
-            set_pair(kDe, kHl, static_cast<uint16_t>(de + step));
-            set_pair(kBc, kHl, bc);
+            set_pair(kDe, kHl, static_cast<uint16_t>(de0 + step));
+            set_pair(kBc, kHl, bc1);
             const uint8_t n = static_cast<uint8_t>(v + a);
-            f               = static_cast<uint8_t>((f & (kS | kZ | kC)) | (bc != 0 ? kP : 0) | (n & kX) | ((n << 4) & kY));
-            if (repeat && bc != 0) {
-                pc  = static_cast<uint16_t>(pc - 2);
-                t  += 5;
-            }
+            f               = static_cast<uint8_t>((f & (kS | kZ | kC)) | (bc1 != 0 ? kP : 0) | (n & kX) | ((n << 4) & kY));
+            repeat_if(repeat && bc1 != 0);
             return;
         }
         case 1: { // CPI CPD CPIR CPDR
-            const uint8_t v   = rb(hl0);
-            const uint8_t res = static_cast<uint8_t>(a - v);
-            const uint16_t bc = static_cast<uint16_t>((b << 8 | c) - 1);
+            const uint8_t v    = rb(hl0);
+            const uint8_t res  = static_cast<uint8_t>(a - v);
+            const uint16_t bc1 = static_cast<uint16_t>(bc() - 1);
             set_hl(static_cast<uint16_t>(hl0 + step));
-            set_pair(kBc, kHl, bc);
+            set_pair(kBc, kHl, bc1);
             const uint8_t half = (a ^ v ^ res) & kH;
             const uint8_t n    = static_cast<uint8_t>(res - (half != 0 ? 1 : 0));
-            f                  = static_cast<uint8_t>((f & kC) | (kT.szxy[res] & (kS | kZ)) | half | (bc != 0 ? kP : 0) | kN | (n & kX) | ((n << 4) & kY));
-            if (repeat && bc != 0 && res != 0) {
-                pc  = static_cast<uint16_t>(pc - 2);
-                t  += 5;
-            }
+            f                  = static_cast<uint8_t>((f & kC) | (kT.szxy[res] & (kS | kZ)) | half | (bc1 != 0 ? kP : 0) | kN | (n & kX) | ((n << 4) & kY));
+            repeat_if(repeat && bc1 != 0 && res != 0);
             return;
         }
         case 2: { // INI IND INIR INDR
-            const uint8_t v = bus.in(bus.self, static_cast<uint16_t>(b << 8 | c));
+            const uint8_t v = bus.in(bus.self, bc());
             wb(hl0, v);
             set_hl(static_cast<uint16_t>(hl0 + step));
             --b;
-            const uint32_t k = v + static_cast<uint8_t>(c + (dec ? -1 : 1));
-            f = static_cast<uint8_t>(kT.szxy[b] | ((v & 0x80) != 0 ? kN : 0) | (k > 0xff ? kH | kC : 0) | (kT.szxyp[static_cast<uint8_t>((k & 7u) ^ b)] & kP));
-            if (repeat && b != 0) {
-                pc  = static_cast<uint16_t>(pc - 2);
-                t  += 5;
-            }
+            f = io_block_flags(v, v + static_cast<uint8_t>(c + (dec ? -1 : 1)));
+            repeat_if(repeat && b != 0);
             return;
         }
         default: { // OUTI OUTD OTIR OTDR
             const uint8_t v = rb(hl0);
             --b;
-            bus.out(bus.self, static_cast<uint16_t>(b << 8 | c), v);
+            bus.out(bus.self, bc(), v);
             set_hl(static_cast<uint16_t>(hl0 + step));
-            const uint32_t k = v + l;
-            f = static_cast<uint8_t>(kT.szxy[b] | ((v & 0x80) != 0 ? kN : 0) | (k > 0xff ? kH | kC : 0) | (kT.szxyp[static_cast<uint8_t>((k & 7u) ^ b)] & kP));
-            if (repeat && b != 0) {
-                pc  = static_cast<uint16_t>(pc - 2);
-                t  += 5;
-            }
+            f = io_block_flags(v, static_cast<uint32_t>(v) + l);
+            repeat_if(repeat && b != 0);
             return;
         }
     }

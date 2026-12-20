@@ -10,14 +10,15 @@
 
 #include "core/chips/blep.h"
 #include "core/config.h"
-#include "core/sample_rate.h"
 #include "core/memory/arena.h"
+#include "core/sample_rate.h"
+
 #include "machine/live/live_clock.h"
+#include "machine/live/live_keep.h"
 
 namespace machine::live {
 
-static_assert(kDacRing * 1000u / kDacWritesPerSec >=
-                  kLiveDelayHalves * 1000u / kLiveBusHz + 4u * SOUNDSINTH_AUDIO_BUFFER_FRAMES * 1000u / soundsinth::kSampleRateHz,
+static_assert(kDacRing * 1000u / kDacWritesPerSec >= kLiveDelayMs + 4u * SOUNDSINTH_AUDIO_BUFFER_FRAMES * 1000u / soundsinth::kSampleRateHz,
               "the DAC ring is shorter than a write lives in it");
 
 TapRing<kDacRing> g_dac_ring;
@@ -31,7 +32,7 @@ using soundsinth::chips::kBlepPhases;
 using soundsinth::chips::kBlepTaps;
 
 constexpr uint32_t kBatch   = 256;
-constexpr uint32_t kSources = 6; // по DacPort
+constexpr uint32_t kSources = static_cast<uint32_t>(DacPort::Count);
 // Байт ЦАП - отсчёт int16: 0x80 - ноль, шаг 64, размах 16384 - как у
 // полного уровня канала AY.
 constexpr int32_t kDacStep = 64;
@@ -46,7 +47,10 @@ constexpr uint32_t kLeakShift = 10;
 constexpr int32_t kQuiet = 1024;
 
 // Стороны, куда звучит источник: разряд 0 - слева, 1 - справа.
-constexpr uint8_t kSides[kSources] = {3, 1, 1, 2, 2, 3};
+constexpr uint8_t kSideLeft        = 1;
+constexpr uint8_t kSideRight       = 2;
+constexpr uint8_t kSideBoth        = kSideLeft | kSideRight;
+constexpr uint8_t kSides[kSources] = {kSideBoth, kSideLeft, kSideLeft, kSideRight, kSideRight, kSideBoth};
 
 // Строки разностей двух сторон - в начале арены трека.
 // Хвост ступенек, kBlepTaps отсчётов, переезжает в начало строки.
@@ -67,13 +71,13 @@ uint32_t s_late           = 0;
 soundsinth::audio::SoundSource s_source;
 
 int32_t level_of(DacPort port, uint8_t data) {
-    if (port == DacPort::Beeper) return kBeeperLevel[(data >> 3) & 3u];
+    if (port == DacPort::Beeper) return kBeeperLevel[(data >> kDacBeeperLevelLsb) & 3u];
     return (static_cast<int32_t>(data) - 0x80) * kDacStep;
 }
 
 // Записи с тиком внутри батча из n отсчётов - ступеньками в строки.
 // stale - записи до простоя рендера: все на начало батча.
-void drain(uint64_t now, uint32_t n, bool stale = false) {
+void drain(uint64_t now, uint32_t n, bool stale) {
     const uint64_t end = s_pos + static_cast<uint64_t>(n) * kBlepPhases;
     uint32_t e         = 0;
     while (g_dac_ring.peek(s_tap, e)) {
@@ -143,12 +147,9 @@ void dac_live_configure(bool covox, bool soundrive, uint8_t beeper, soundsinth::
     g_dac_on = 0;
     if (!covox && !soundrive && beeper == 0u) return;
     if (s_unit == nullptr) {
-        void* const p = soundsinth::memory::arena_keep(arena, sizeof(Unit), alignof(Unit));
-        if (p == nullptr) {
-            debug_log("dac: no room at the start of the track arena, the machine DACs are off\n");
-            return;
-        }
-        s_unit = new (p) Unit();
+        Unit* const u = keep_units<Unit>(arena, 1, "dac");
+        if (u == nullptr) return;
+        s_unit = new (u) Unit();
     }
     std::memset(s_unit, 0, sizeof(Unit));
     std::memset(s_level, 0, sizeof(s_level));
@@ -160,7 +161,7 @@ void dac_live_configure(bool covox, bool soundrive, uint8_t beeper, soundsinth::
     std::atomic_thread_fence(std::memory_order_release); // флаг - после состояния
     g_dac_on = (covox ? kDacCovox : 0u) | (soundrive ? kDacSoundrive : 0u) | beep;
     debug_logf("dac: covox %u, soundrive %u, beeper %u, delay %u ms\n", covox ? 1u : 0u, soundrive ? 1u : 0u, static_cast<unsigned>(beeper),
-               static_cast<unsigned>(kLiveDelayHalves * 1000u / kLiveBusHz));
+               static_cast<unsigned>(kLiveDelayMs));
 }
 
 soundsinth::audio::SoundSource* dac_live_source() {

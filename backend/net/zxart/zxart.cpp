@@ -729,27 +729,23 @@ void put_file(const Node& n) {
     ++s_c.file_head;
 }
 
-bool cached(uint32_t prod) {
-    for (uint32_t i = s_c.chunk_head; i != s_c.chunk_tail; --i) {
-        if (get_chunk(i - 1u).prod == prod) return true;
-    }
-    return false;
-}
-
-// Каталог программы из кэша. false - программы в кэше нет.
+// Каталог программы из кэша, один проход по кольцу: записи добавляются по
+// ходу, у отсутствующей программы их нет. false - программы в кэше нет.
 bool cache_listing(uint32_t prod) {
-    if (s_c.mem == nullptr || !cached(prod)) return false;
+    if (s_c.mem == nullptr) return false;
+    bool found = false;
     for (uint32_t i = s_c.chunk_tail; i != s_c.chunk_head; ++i) {
         const Chunk c = get_chunk(i);
         if (c.prod != prod) continue;
+        found = true;
         for (uint32_t k = 0; k < c.count; ++k) {
             CachedFile f;
             std::memcpy(&f, s_c.mem + kFileOff + ((c.first + k) % kCacheFiles) * sizeof(CachedFile), sizeof(CachedFile));
             add_entry(file_key(f.release, f.node), f.name, false, f.size);
         }
     }
-    ++s_stats.cache_hits;
-    return true;
+    if (found) ++s_stats.cache_hits;
+    return found;
 }
 
 // Новый список программ - в конец очереди, пачки - с него. Прежние
@@ -788,19 +784,35 @@ void queue_done(uint32_t i) {
 }
 
 // Следующая пачка: из очереди от курсора по кругу, без тех, что уже в
-// кэше. false - брать нечего.
+// кэше. Кандидаты набираются на свободные места пачки, затем один проход по
+// кольцу кэша отмечает закэшированные - им готово, места снова свободны.
+// false - брать нечего.
 bool next_batch() {
     s_c.batch_n = 0;
     if (s_c.queued == 0u) return false;
-    for (uint32_t n = 0; n < s_c.queue_n && s_c.batch_n < kPrefetchBatch; ++n) {
-        const uint32_t i = (s_c.queue_cursor + n) % s_c.queue_n;
-        if (queue_state(i) != QueueState::Queued) continue;
-        const uint32_t id = queue_id(i);
-        if (cached(id)) {
-            queue_done(i);
-            continue;
+    uint32_t n = 0;
+    while (n < s_c.queue_n && s_c.batch_n < kPrefetchBatch) {
+        const uint32_t from = s_c.batch_n;
+        for (; n < s_c.queue_n && s_c.batch_n < kPrefetchBatch; ++n) {
+            const uint32_t i = (s_c.queue_cursor + n) % s_c.queue_n;
+            if (queue_state(i) == QueueState::Queued) s_z->batch[s_c.batch_n++] = BatchProd{queue_id(i), i, false};
         }
-        s_z->batch[s_c.batch_n++] = BatchProd{id, i, false};
+        bool in_cache[kPrefetchBatch] = {};
+        for (uint32_t c = s_c.chunk_tail; c != s_c.chunk_head; ++c) {
+            const uint32_t prod = get_chunk(c).prod;
+            for (uint32_t k = from; k < s_c.batch_n; ++k) {
+                if (s_z->batch[k].id == prod) in_cache[k] = true;
+            }
+        }
+        uint32_t kept = from;
+        for (uint32_t k = from; k < s_c.batch_n; ++k) {
+            if (in_cache[k]) {
+                queue_done(s_z->batch[k].slot);
+            } else {
+                s_z->batch[kept++] = s_z->batch[k];
+            }
+        }
+        s_c.batch_n = kept;
     }
     return s_c.batch_n != 0u;
 }

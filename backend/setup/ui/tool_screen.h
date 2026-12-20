@@ -98,13 +98,15 @@ inline constexpr uint8_t kToolGreen  = 0x0c;
 inline constexpr uint8_t kToolBar    = 0x32; // выбранная строка: красный по жёлтому
 inline constexpr uint8_t kToolAlert  = 0x17; // белый по красному
 
+// volatile - поля, которые читает другая сторона обмена (меню на другом
+// ядре); порядок с остальными полями держат барьеры у писателей.
 struct ToolArea {
-    uint8_t req;     // меню: сколько нажатий положено, по модулю 256
-    uint8_t ack;     // плата: сколько взято
-    uint8_t tool;    // меню: ToolId открытого экрана
-    uint8_t state;   // плата: ToolState
-    uint8_t upd;     // плата: растёт после записи текста
-    uint8_t cur_row; // плата: курсор, kToolNoCursor - нет
+    volatile uint8_t req;   // меню: сколько нажатий положено, по модулю 256
+    volatile uint8_t ack;   // плата: сколько взято
+    uint8_t tool;           // меню: ToolId открытого экрана
+    volatile uint8_t state; // плата: ToolState
+    volatile uint8_t upd;   // плата: растёт после записи текста
+    uint8_t cur_row;        // плата: курсор, kToolNoCursor - нет
     uint8_t cur_col;
     uint8_t cur_len; // плата: клеток курсора, 0 - одна
     uint8_t keys[kToolKeySlots];
@@ -115,9 +117,9 @@ struct ToolArea {
     uint8_t box_top;
     uint8_t box_rows;
     uint8_t box_sel;
-    uint8_t file_op;     // инструмент: ToolFile, меню гасит по закрытии диалога
-    uint8_t file_kind;   // инструмент: вид файла (у геймпадов - вид и номер профиля)
-    uint8_t file_result; // меню: 1 - записан или прочитан, 0 - отмена
+    volatile uint8_t file_op;     // инструмент: ToolFile, меню гасит по закрытии диалога
+    uint8_t file_kind;            // инструмент: вид файла (у геймпадов - вид и номер профиля)
+    volatile uint8_t file_result; // меню: 1 - записан или прочитан, 0 - отмена
     uint8_t _pad0;
     char text[kToolLines][kToolCols]; // без нулей, добито пробелами
     char title[kToolTitleMax];        // инструмент: заголовок рамки, пусто - имя пункта

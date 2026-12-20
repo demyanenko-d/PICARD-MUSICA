@@ -127,7 +127,7 @@ public:
     // длину вместе с замыкающим #FF.
     uint16_t next_frame();
     // Последняя собранная порция. Зовётся после next_frame().
-    const uint8_t* frame() const { return work_ + kMidiFrameAt + static_cast<uint32_t>(frame_slot_) * kMidiFrameMax; }
+    const uint8_t* frame() const { return frame_out(); }
 
     bool ready() const { return ready_; }
     bool finished() const { return finished_; }
@@ -164,10 +164,30 @@ private:
     // Тип мета-события (у дампа его нет) и длина тела. false - вышли за
     // дорожку.
     bool read_body(uint32_t& pos, uint32_t end, uint8_t status, uint8_t& type, uint32_t& len) const;
+    // Статус и заголовок тела события: pos - на теле, len - его длина (у
+    // канального - байты данных). false - события нет или вышли за дорожку.
+    bool read_event_head(uint32_t& pos, uint32_t end, uint8_t& running, uint8_t& status, uint8_t& type, uint32_t& len) const;
+    // Байт дорожки по курсору (за концом - ноль), курсор вперёд.
+    uint8_t take_byte(Track& t) const {
+        const uint8_t b = t.pos < t.end ? file_[t.pos] : 0u;
+        ++t.pos;
+        return b;
+    }
+    uint8_t track_index(const Track& t) const { return static_cast<uint8_t>(&t - tracks_); }
+    // Порция текущего кадра.
+    uint8_t* frame_out() const { return work_ + kMidiFrameAt + static_cast<uint32_t>(frame_slot_) * kMidiFrameMax; }
     // Поставить дорожку на следующее событие, прочитав дельту.
     void arm(Track& t);
     // Выдать событие дорожки в порцию. Возвращает false, если не поместилось.
     bool emit(Track& t, uint16_t& n);
+    bool emit_meta(Track& t);
+    bool emit_sysex(Track& t, uint8_t status, uint32_t at, uint16_t& n);
+    bool emit_channel(Track& t, uint8_t status, uint32_t at, uint16_t& n);
+    // Шаги кадра: время, хвост дампа, выбор дорожки, блок состояния.
+    void advance_clock();
+    void send_sysex_tail(uint8_t* out, uint16_t& n);
+    uint8_t earliest_track(uint32_t& tick) const;
+    void fill_state(bool stop);
     void scan_name(const Track& t, uint8_t* dst) const;
     // Нота взята или снята: держим счёт по клавишам, как это делает карта.
     void key_change(uint8_t note, bool on);

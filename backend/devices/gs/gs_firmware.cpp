@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Прошивка карты: память карты (#13..#1D) и остальной набор команд.
-#include "util/crc32.h"
-
 #include "devices/gs/gs_commands.h"
 
 namespace devices::gs {
@@ -28,14 +26,10 @@ Event GsDevice::card_memory_command(uint8_t value) {
                 blob_.midi_loaded = true;
                 midi_.active      = true;
                 midi_.ready       = false;
-                stream_           = Stream::Midi;
-                stream_bytes_     = 0;
-                event             = Event::StreamBegin;
+                event             = open_stream(Stream::Midi);
             } else if (blob_.is_loader) {
                 blob_.is_loader = false;
-                stream_         = Stream::Module;
-                stream_bytes_   = 0;
-                event           = Event::StreamBegin;
+                event           = open_stream(Stream::Module);
             }
             break;
         case kCmdPoke20: // SD ADR.L / SC / WC / SD Byte
@@ -58,46 +52,9 @@ Event GsDevice::card_memory_command(uint8_t value) {
             ex_.tail_word = ex_.arg;
             ex_.tail_left = kBlockTailBytes;
             break;
-        case kCmdPokeDe: { // SD Byte / SC
-            // Байт заливаемой программы. Сам он нам не нужен, но по трём
-            // подряд видно, зовёт ли программа приёмник потока из ПЗУ
-            // карты: `call #0C09` это CD 09 0C.
-            blob_.window = ((blob_.window << 8) | ex_.arg) & 0xffffffu;
-            if (blob_.window == kBlobLoaderCall) blob_.is_loader = true;
-            // Правимое место входит в сумму нулём. Смещения возрастают, так
-            // что хватает указателя на ближайшее.
-            uint8_t counted = ex_.arg;
-            if (blob_.skip_at < kMidiPatchCount && blob_.len == kMidiPatchOffsets[blob_.skip_at]) {
-                // Байты, которые плеер подставляет под файл.
-                switch (blob_.skip_at) {
-                    case 0: // #62D - разрешение, младший
-                        blob_.facts.division = static_cast<uint16_t>((blob_.facts.division & 0xff00u) | ex_.arg);
-                        break;
-                    case 1: // #62E - разрешение, старший
-                        blob_.facts.division = static_cast<uint16_t>((blob_.facts.division & 0x00ffu) | (ex_.arg << 8));
-                        break;
-                    case 2: // #63C - что это, не выяснено; плеер кладёт #FF
-                        break;
-                    case 3: // #76B - смещение первой дорожки
-                        blob_.facts.first_track = ex_.arg;
-                        break;
-                    case 4: // #7BC - число дорожек
-                        blob_.facts.track_count = ex_.arg;
-                        break;
-                    case 5: // #853 - длина файла, младший
-                        blob_.facts.file_length = static_cast<uint16_t>((blob_.facts.file_length & 0xff00u) | ex_.arg);
-                        break;
-                    default: // #854 - длина файла, старший
-                        blob_.facts.file_length = static_cast<uint16_t>((blob_.facts.file_length & 0x00ffu) | (ex_.arg << 8));
-                        break;
-                }
-                ++blob_.skip_at;
-                counted = 0;
-            }
-            blob_.crc = util::crc32_update(blob_.crc, &counted, 1);
-            ++blob_.len;
+        case kCmdPokeDe: // SD Byte / SC
+            blob_take_byte(ex_.arg);
             break;
-        }
         case kCmdIncDe: // SC
             ++ex_.de;
             break;
@@ -206,10 +163,8 @@ Event GsDevice::firmware_command(uint8_t value) {
 
         case kCmdLoadModule:
             // SC #30 / WC / GD handle, затем #D1. Номер модуля всегда 1.
-            stream_       = Stream::Module;
-            stream_bytes_ = 0;
+            event = open_stream(Stream::Module);
             respond_u8(1);
-            event = Event::StreamBegin;
             break;
 
         // --- Обратная связь плееру ---

@@ -19,7 +19,7 @@
         .globl  _sd_dev
         .globl  _sd_read_sector
         .globl  _sd_read_sector_to_port
-        .globl  _sd_type
+        .globl  _sd_types
         .globl  _sd_read_multi_to_port
         .globl  _sd_multi_count
 
@@ -27,7 +27,7 @@ SD_DEVS .equ    3
 
         .include "fw_ports.inc"
 
-;; _sd_type после _sd_init: 0 - карта не поднята; CT_BLOCK - аргумент чтения
+;; Тип карты устройства (_sd_types) после _sd_init: 0 - карта не поднята; CT_BLOCK - аргумент чтения
 ;; номер сектора; SDSC (байтовая адресация) - поднята, но читать её
 ;; sd_cmd_lba не умеет.
 CT_BLOCK .equ   0x08
@@ -57,8 +57,6 @@ SD_DEV_ROW      .equ    4
 ;; Z-Controller.
 _sd_dev::
         .ds     1
-_sd_type::
-        .ds     1
 ;; Порты и выбор устройства _sd_dev - копия строки sd_devs.
 sd_dat:
         .ds     1
@@ -68,8 +66,8 @@ sd_sel:
         .ds     1
 sd_desel:
         .ds     1
-;; _sd_type каждого устройства, пока работают с другим.
-sd_types:
+;; Тип карты каждого устройства: поднятая раньше остаётся поднятой.
+_sd_types::
         .ds     SD_DEVS
 sd_arg:                         ; аргумент команды, старший байт первым
         .ds     4
@@ -91,31 +89,16 @@ sd_devs:
 ;; -- Устройство --
 ;;
 ;; Вход: A = устройство (0..2), чужой номер - Z-Controller. Карта
-;; устройства, поднятая раньше, остаётся поднятой: _sd_type у каждого свой.
-;; Портит HL, DE, BC.
+;; устройства, поднятая раньше, остаётся поднятой: тип у каждого свой.
+;; Портит A, HL, DE, BC.
 _sd_use::
         cp      #SD_DEVS
         jr      c, sd_use_dev
         xor     a
 sd_use_dev:
+        ld      (_sd_dev), a
         ld      c, a
         ld      b, #0
-        ld      a, (_sd_dev)
-        cp      #SD_DEVS        ; память не обнулена - прежнего нет
-        jr      nc, sd_use_load
-        ld      hl, #sd_types
-        ld      e, a
-        ld      d, b
-        add     hl, de
-        ld      a, (_sd_type)
-        ld      (hl), a         ; запомнить тип прежнего
-sd_use_load:
-        ld      a, c
-        ld      (_sd_dev), a
-        ld      hl, #sd_types
-        add     hl, bc
-        ld      a, (hl)
-        ld      (_sd_type), a
         ld      hl, #sd_devs
         add     hl, bc
         add     hl, bc
@@ -130,6 +113,16 @@ sd_use_load:
 sd_port:
         ld      a, (sd_dat)
         ld      c, a
+        ret
+
+;; HL = адрес типа карты устройства _sd_dev. Портит A.
+sd_type_ptr:
+        ld      a, (_sd_dev)
+        add     a, #<_sd_types
+        ld      l, a
+        adc     a, #>_sd_types
+        sub     l
+        ld      h, a
         ret
 
 ;; -- Примитивы --
@@ -231,14 +224,14 @@ sd_arg_zero:
 
 ;; -- Инициализация --
 ;;
-;; Карта устройства _sd_dev. Выход: CY=0 успех, _sd_type заполнен; CY=1
+;; Карта устройства _sd_dev. Выход: CY=0 успех, тип в _sd_types; CY=1
 ;; карта не поднялась.
 _sd_init::
         ld      a, (_sd_dev)
         call    _sd_use         ; порты устройства: после запуска их ещё нет
         call    sd_port
-        xor     a
-        ld      (_sd_type), a
+        call    sd_type_ptr
+        ld      (hl), #0
 
         ld      a, (sd_desel)   ; снять выбор
         call    sd_ctl_out
@@ -317,7 +310,9 @@ sd_init_ready:
         jr      nz, sd_init_type
         ld      a, #CT_BYTE
 sd_init_type:
-        ld      (_sd_type), a
+        ld      b, a
+        call    sd_type_ptr
+        ld      (hl), b
         in      a, (c)          ; дочитать OCR
         in      a, (c)
         in      a, (c)
@@ -330,8 +325,8 @@ sd_init_fail_pop:
         pop     hl
 sd_init_fail:
         call    sd_release
-        xor     a
-        ld      (_sd_type), a
+        call    sd_type_ptr
+        ld      (hl), #0
         scf
         ret
 
@@ -351,7 +346,8 @@ sd_cmd_lba:
         ld      (sd_arg+3), a
         ld      e, c
         call    sd_port
-        ld      a, (_sd_type)
+        call    sd_type_ptr
+        ld      a, (hl)
         and     #CT_BLOCK
         scf
         ret     z
@@ -370,9 +366,9 @@ sd_token_loop:
         in      a, (c)
         cp      #0xFE
         ret     z
-        inc     a
+        cp      #0xFF
         scf
-        ret     nz
+        ret     nz              ; не 0xFF и не токен - карта отказала
         dec     de
         ld      a, d
         or      e

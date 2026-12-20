@@ -54,6 +54,11 @@ private:
     bool wave_crash_           = false;
     bool honey_                = false;
     double resample_           = 0; // вход / частота выхода
+    // Шаги фаз под LFO и частоты, по которым они посчитаны; 0 - не считались.
+    int32_t lfo_f0_     = 0;
+    uint32_t lfo_f1_    = 0;
+    uint32_t lfo_step0_ = 0;
+    uint32_t lfo_step1_ = 0;
     // Биты шума, 4 КБ: в объекте (в арене трека), считает init().
     uint8_t noise_[4096] = {};
 };

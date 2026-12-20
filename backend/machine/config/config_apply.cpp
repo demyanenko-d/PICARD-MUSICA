@@ -6,20 +6,23 @@
 #include "platform/boot_mode.h"
 #include "platform/usb_host.h"
 
-#include "devices/sd/card_protocol.h"
-#include "devices/sd/spi_emu.h"
-#include "devices/storage/storage.h"
 #include "devices/hid/joystick.h"
 #include "devices/hid/mouse.h"
 #include "devices/hid/pad_profile.h"
 #include "devices/hid/usb_map.h"
+#include "devices/sd/card_protocol.h"
+#include "devices/sd/spi_emu.h"
+#include "devices/storage/storage.h"
 
 #include "player/config/config_service.h"
 #include "player/config/config_store.h"
 
 namespace machine::config {
 
-using namespace devices;
+namespace hal     = devices::hal;
+namespace hid     = devices::hid;
+namespace sd      = devices::sd;
+namespace storage = devices::storage;
 
 // Запись геймпадов в странице настроек - PadStore байт в байт.
 static_assert(player::config::kPadStoreEntries == hid::kPadEntries && player::config::kPadStoreProfiles == hid::kPadProfiles,
@@ -64,9 +67,10 @@ void config_apply(const player::config::Settings& s) {
     // Геймпад USB на порту Kempston - по настройке: у машины порт бывает
     // свой. Стрелки клавиатуры (Win+F2) от неё не зависят. В конфигураторе
     // геймпад берётся всегда: его видят редактор геймпадов и USB HID TEST.
-    hid::joystick_set_allowed(s.usb_gamepad != 0 || platform::config_rom_active());
-    hid::mouse_set_allowed(s.usb_mouse != 0 || platform::config_rom_active());
-    platform::usb_host_expect(player::config::keyboard_enabled(s), !platform::config_rom_active() && player::config::usb_medium_needed(s));
+    const bool in_setup = platform::config_rom_active();
+    hid::joystick_set_allowed(s.usb_gamepad != 0 || in_setup);
+    hid::mouse_set_allowed(s.usb_mouse != 0 || in_setup);
+    platform::usb_host_expect(player::config::keyboard_enabled(s), !in_setup && player::config::usb_medium_needed(s));
     hid::joystick_set_wide(s.joy_8bit != 0);
     uint32_t pad_bytes        = 0;
     const uint8_t* const pads = player::config::pads_stored(&pad_bytes);
@@ -77,9 +81,9 @@ void config_apply(const player::config::Settings& s) {
     // физически - эмулятор скажет машине, что карты нет. Выключенное
     // устройство портов не занимает, его носитель не важен.
     const auto medium = [](uint8_t v) { return v == static_cast<uint8_t>(player::config::Media::Usb) ? hal::Medium::Usb : hal::Medium::Card; };
-    storage::storage_set_emulator_medium(sd::SdOwner::DivMmc, medium(s.divmmc_card1));
-    storage::storage_set_emulator_medium(sd::SdOwner::ZController, medium(s.zcontroller));
-    storage::storage_set_emulator_medium(sd::SdOwner::DivMmc2, medium(s.divmmc_card2));
+    storage::storage_set_emulator_medium(storage::SdOwner::DivMmc, medium(s.divmmc_card1));
+    storage::storage_set_emulator_medium(storage::SdOwner::ZController, medium(s.zcontroller));
+    storage::storage_set_emulator_medium(storage::SdOwner::DivMmc2, medium(s.divmmc_card2));
 
     // Частота карты: до запуска Core1, сам он к карте ещё не обращается.
     (void)sd::sd_card_set_speed(player::config::kSdSpeedHz[s.sd_speed]);

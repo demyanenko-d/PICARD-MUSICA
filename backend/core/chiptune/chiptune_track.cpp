@@ -43,6 +43,8 @@ namespace {
 constexpr uint32_t kMaxSeconds = 30u * 60u; // 30 минут
 // Перевод в журнал отдаёт время обслуживанию раз в столько кадров.
 constexpr uint32_t kServiceEveryFrames = 256;
+// Шина при поиске модуля в файле - раз на столько смещений (степень двойки).
+constexpr uint32_t kSearchServeEvery = 512;
 static_assert(Kss::kFrameSamples == vgm::kRate / 60, "KSS plays at 60 Hz");
 
 using namespace vgm::fmt;
@@ -62,7 +64,7 @@ bool ts_footer(const uint8_t* tail, uint32_t size, uint32_t& s1, uint32_t& s2) {
     s1                = static_cast<uint32_t>(tail[4] | tail[5] << 8);
     s2                = static_cast<uint32_t>(tail[10] | tail[11] << 8);
     const uint32_t at = size - kTailBytes;
-    return at == s1 + s2 && at >= 256u && at <= 65534u;
+    return at == s1 + s2 && at >= 256u && size <= kTsFileMax;
 }
 
 // Пара TurboSound двумя файлами TR-DOS (X1 и X2 подряд, Ugly Player отдаёт
@@ -89,25 +91,30 @@ bool ts_split(const uint8_t* file, uint32_t size, uint32_t& s1) {
 struct Modules {
     enum class Kind : uint8_t { Pt3, Pt3Pair, Pt2, Stc, Asc, Stp, Psm, Gtr, Pt1, Sqt, Psc, Ftc, ETracker, Tfd, Tfc, Tfe, Dump, AyEmul, Kss, Sap, Sndh };
     Kind kind = Kind::Pt3;
-    Pt3 pt3[2];
-    Pt2 pt2;
-    Stc stc;
-    Asc asc;
-    Stp stp;
-    Psm psm;
-    Gtr gtr;
-    Pt1 pt1;
-    Sqt sqt;
-    Psc psc;
-    Ftc ftc;
-    ETracker etr;
-    Tfd tfd;
-    Tfc tfc;
-    Tfe tfe;
-    Dump dump;
-    AyEmul ayemul;
-    Kss kss;
-    Sap sap;
+    // Проигрыватель вида kind - живёт только он; каждую попытку открытия
+    // начинает fresh (пара 02TS - оба pt3).
+    union {
+        Pt3 pt3[2];
+        Pt2 pt2;
+        Stc stc;
+        Asc asc;
+        Stp stp;
+        Psm psm;
+        Gtr gtr;
+        Pt1 pt1;
+        Sqt sqt;
+        Psc psc;
+        Ftc ftc;
+        ETracker etr;
+        Tfd tfd;
+        Tfc tfc;
+        Tfe tfe;
+        Dump dump;
+        AyEmul ayemul;
+        Kss kss;
+        Sap sap;
+    };
+    Modules() {}
     uint8_t prev[2][kSaaRegs] = {};      // записанное в журнал - для записи изменений
     uint8_t* image            = nullptr; // Stc::kImageMax байт под образ ST1/ST3, берётся при первом ST1/ST3
     // Буфер из временного PSRAM: у TF0/TFE заголовок и используемые
@@ -267,6 +274,12 @@ struct Modules {
 static_assert(std::is_trivially_destructible_v<Modules>, "Modules is dropped without a destructor");
 static_assert(sizeof(Modules) <= memory::kAyModuleScratchBytes, "the module players fit their scratch");
 
+// Проигрыватель заново на месте члена объединения перед попыткой открытия.
+template <typename T>
+T& fresh(T& slot) {
+    return *new (&slot) T();
+}
+
 // Буфер растёт по нужде и переживает renew: второй проход открывает модуль
 // в нём же. false - места нет.
 bool grow(Modules& m, uint32_t need) {
@@ -292,21 +305,21 @@ bool open_tfe(Modules& m, const uint8_t* file, uint32_t size) {
     const uint32_t need = Tfe::need(file, size);
     if (need == 0 || !grow(m, need)) return false;
     m.kind = Modules::Kind::Tfe;
-    return m.tfe.open(file, size, m.big, m.big_cap);
+    return fresh(m.tfe).open(file, size, m.big, m.big_cap);
 }
 
 // .ay: память Z80 в буфере.
 bool open_ayemul(Modules& m, const uint8_t* file, uint32_t size) {
     if (!AyEmul::sniff(file, size) || !grow(m, AyEmul::kMemBytes)) return false;
     m.kind = Modules::Kind::AyEmul;
-    return m.ayemul.open(file, size, m.big);
+    return fresh(m.ayemul).open(file, size, m.big);
 }
 
 // KSS: память Z80 и страница записей в ПЗУ банка в буфере; песня - подбором.
 bool open_kss(Modules& m, const uint8_t* file, uint32_t size) {
     if (!Kss::sniff(file, size) || !grow(m, Kss::kMemBytes)) return false;
     m.kind = Modules::Kind::Kss;
-    return m.kss.open_auto(file, size, m.big, m.service, m.user);
+    return fresh(m.kss).open_auto(file, size, m.big, m.service, m.user);
 }
 
 // SNDH: только опознать - ОЗУ машины (от 1 МБ) берётся один раз, уже в
@@ -321,7 +334,7 @@ bool open_sndh(Modules& m, uint32_t size) {
 bool open_sap(Modules& m, const uint8_t* file, uint32_t size) {
     if (!grow(m, Sap::kMemBytes)) return false;
     m.kind = Modules::Kind::Sap;
-    return m.sap.open(file, size, m.big);
+    return fresh(m.sap).open(file, size, m.big);
 }
 
 // Машина по частоте AY/YM из файла (до 0.5%: MSX и ZX - 0.9%): Atari ST 2 МГц,
@@ -348,17 +361,26 @@ bool open_dump_known(Modules& m, const uint8_t* file, uint32_t size) {
     const uint32_t need      = Dump::need(file, size);
     if (need != 0 && !grow(m, kWork + need)) return false;
     m.kind = Modules::Kind::Dump;
-    if (need == 0) return m.dump.open(file, size, nullptr, 0, nullptr);
-    return m.dump.open(file, size, m.big + kWork, need, reinterpret_cast<Lh5Work*>(m.big));
+    if (need == 0) return fresh(m.dump).open(file, size, nullptr, 0, nullptr);
+    return fresh(m.dump).open(file, size, m.big + kWork, need, reinterpret_cast<Lh5Work*>(m.big));
 }
 
 bool open_dump(Modules& m, const uint8_t* file, uint32_t size) {
     return Dump::sniff(file, size, size) && open_dump_known(m, file, size);
 }
 
-// MYM без подписи - разбором всего потока.
+// MYM, уже опознанный: только распаковка потока (буфер - из числа кадров).
+bool open_mym_known(Modules& m, const uint8_t* file, uint32_t size) {
+    constexpr uint32_t kWork = memory::align_up(sizeof(Lh5Work), 8u);
+    const uint32_t need      = Dump::mym_need(file, size);
+    if (!grow(m, kWork + need)) return false;
+    m.kind = Modules::Kind::Dump;
+    return fresh(m.dump).open_mym_known(file, size, m.big + kWork, need);
+}
+
+// MYM без подписи - разбором всего потока, затем распаковка.
 bool open_mym(Modules& m, const uint8_t* file, uint32_t size) {
-    return Dump::sniff_mym(file, size) && open_dump_known(m, file, size);
+    return Dump::sniff_mym(file, size) && open_mym_known(m, file, size);
 }
 
 // Модули без подписи - в порядке списка плагинов ZXTune; вид ставится только
@@ -370,22 +392,22 @@ bool open_unsigned(Modules& m, const uint8_t* file, uint32_t size) {
         bool (*open)(Modules& m, const uint8_t* file, uint32_t size);
     };
     static constexpr Opener kOpeners[] = {
-        {Kind::Pt2, [](Modules& m, const uint8_t* f, uint32_t n) { return m.pt2.open(f, n); }},
+        {Kind::Pt2, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.pt2).open(f, n); }},
         {Kind::Stc,
          [](Modules& m, const uint8_t* f, uint32_t n) {
-             if (m.stc.open(f, n)) return true;
+             if (fresh(m.stc).open(f, n)) return true;
              if (!Stc::sniff_st1(f, n) && !Stc::sniff_st3(f, n)) return false;
              uint8_t* const image = st_image(m);
              return image != nullptr && (m.stc.open_st1(f, n, image) || m.stc.open_st3(f, n, image));
          }},
-        {Kind::Asc, [](Modules& m, const uint8_t* f, uint32_t n) { return m.asc.open(f, n); }},
-        {Kind::Stp, [](Modules& m, const uint8_t* f, uint32_t n) { return m.stp.open(f, n); }},
-        {Kind::Psm, [](Modules& m, const uint8_t* f, uint32_t n) { return m.psm.open(f, n); }},
-        {Kind::Gtr, [](Modules& m, const uint8_t* f, uint32_t n) { return m.gtr.open(f, n); }},
-        {Kind::Pt1, [](Modules& m, const uint8_t* f, uint32_t n) { return m.pt1.open(f, n); }},
-        {Kind::Sqt, [](Modules& m, const uint8_t* f, uint32_t n) { return m.sqt.open(f, n); }},
-        {Kind::Psc, [](Modules& m, const uint8_t* f, uint32_t n) { return m.psc.open(f, n); }},
-        {Kind::Ftc, [](Modules& m, const uint8_t* f, uint32_t n) { return m.ftc.open(f, n); }},
+        {Kind::Asc, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.asc).open(f, n); }},
+        {Kind::Stp, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.stp).open(f, n); }},
+        {Kind::Psm, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.psm).open(f, n); }},
+        {Kind::Gtr, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.gtr).open(f, n); }},
+        {Kind::Pt1, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.pt1).open(f, n); }},
+        {Kind::Sqt, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.sqt).open(f, n); }},
+        {Kind::Psc, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.psc).open(f, n); }},
+        {Kind::Ftc, [](Modules& m, const uint8_t* f, uint32_t n) { return fresh(m.ftc).open(f, n); }},
     };
     for (const Opener& o : kOpeners) {
         if (o.open(m, file, size)) {
@@ -402,29 +424,29 @@ const char* open_modules(Modules& m, const uint8_t* file, uint32_t size) {
     if (Sndh::sniff(file, size)) return open_sndh(m, size) ? nullptr : "the SNDH file needs more than 4 MB of Atari ST memory";
     if (Tfd::sniff(file, size)) {
         m.kind = Modules::Kind::Tfd;
-        return m.tfd.open(file, size) ? nullptr : "the TFD stream is damaged";
+        return fresh(m.tfd).open(file, size) ? nullptr : "the TFD stream is damaged";
     }
     if (Tfc::sniff(file, size)) {
         m.kind = Modules::Kind::Tfc;
-        return m.tfc.open(file, size) ? nullptr : "the TFC stream is damaged";
+        return fresh(m.tfc).open(file, size) ? nullptr : "the TFC stream is damaged";
     }
     const int32_t etr = ETracker::sniff(file, size, size);
     if (etr >= 0) {
         m.kind = Modules::Kind::ETracker;
-        return m.etr.open(file + etr, size - static_cast<uint32_t>(etr)) ? nullptr : "the E-Tracker module is damaged";
+        return fresh(m.etr).open(file + etr, size - static_cast<uint32_t>(etr)) ? nullptr : "the E-Tracker module is damaged";
     }
     uint32_t s1 = size, s2 = 0;
     m.kind = size >= kTailBytes && ts_footer(file + size - kTailBytes, size, s1, s2) ? Modules::Kind::Pt3Pair : Modules::Kind::Pt3;
-    if (!m.pt3[0].open(file, s1)) {
+    if (!fresh(m.pt3[0]).open(file, s1)) {
         if (m.kind == Modules::Kind::Pt3Pair) return "not a PT3 module";
         return open_unsigned(m, file, size) ? nullptr : "not a chiptune module";
     }
     if (m.kind == Modules::Kind::Pt3) {
         if (m.pt3[0].chips() != 1 || !ts_split(file, size, s1)) return nullptr;
-        if (m.pt3[1].open(file + s1, size - s1) && m.pt3[1].chips() == 1) m.kind = Modules::Kind::Pt3Pair;
+        if (fresh(m.pt3[1]).open(file + s1, size - s1) && m.pt3[1].chips() == 1) m.kind = Modules::Kind::Pt3Pair;
         return nullptr;
     }
-    if (!m.pt3[1].open(file + s1, s2)) return "the second module of the 02TS pair is not PT3";
+    if (!fresh(m.pt3[1]).open(file + s1, s2)) return "the second module of the 02TS pair is not PT3";
     if (m.pt3[0].chips() != 1 || m.pt3[1].chips() != 1) return "a TurboSound module inside the 02TS pair";
     return nullptr;
 }
@@ -446,6 +468,11 @@ void renew(Modules& m) {
     m.user    = user;
 }
 
+// Шина между смещениями поиска: 64 КБ без неё - сотни миллисекунд.
+void serve_search(const Modules& m, uint32_t at) {
+    if ((at & (kSearchServeEvery - 1u)) == 0 && m.service != nullptr) m.service(m.user);
+}
+
 // Начало модуля внутри файла: первая подпись, с которой модуль открылся;
 // size - не нашёлся. У PT3 подпись - текст в начале модуля, у E-Tracker
 // она за 10 байтами смещений.
@@ -456,7 +483,10 @@ uint32_t find_signed(Modules& m, const uint8_t* file, uint32_t size) {
     };
     static constexpr Sign kSigns[] = {{"ProTracker 3.", 0}, {"Vortex Tracker II", 0}, {"TFMcom", 0}, {"TFMD", 0}, {"ETracker", 10}, {"TFMfmtV2", 0}};
     for (uint32_t at = 0; at < size; ++at) {
+        serve_search(m, at);
         for (const Sign& s : kSigns) {
+            // Первый байт - до сравнения целиком: почти все смещения отсеиваются им.
+            if (file[at] != static_cast<uint8_t>(s.text[0])) continue;
             const uint32_t n = static_cast<uint32_t>(std::strlen(s.text));
             if (at < s.at || n > size - at || std::memcmp(file + at, s.text, n) != 0) continue;
             const uint32_t start = at - s.at;
@@ -476,6 +506,7 @@ uint32_t find_any(Modules& m, const uint8_t* file, uint32_t size) {
     renew(m);
     if (open_mym(m, file, size)) return 0;
     for (uint32_t at = 0; at < size; ++at) {
+        serve_search(m, at);
         const uint8_t* p = file + at;
         const uint32_t n = size - at;
         if (!Pt2::sniff(p, n) && !Stc::sniff(p, n) && !Stc::sniff_st1(p, n) && !Stc::sniff_st3(p, n) && Asc::sniff(p, n) < 0 && !Stp::sniff(p, n) &&
@@ -503,6 +534,7 @@ bool find_module(Modules& m, uint8_t*& file, uint32_t& len, Track& out) {
     uint8_t* const unpacked = memory::psram_temp_new<uint8_t>(*m.psram, kUnpackMax);
     if (unpacked == nullptr) return false;
     for (at = 0; at < len; ++at) {
+        serve_search(m, at);
         const char* packer = nullptr;
         const uint32_t n   = unpack(file + at, len - at, unpacked, &packer);
         if (n == 0) continue;
@@ -721,7 +753,7 @@ bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bo
     if (kind == Modules::Kind::AyEmul || kind == Modules::Kind::Kss || kind == Modules::Kind::Sap || kind == Modules::Kind::Sndh) {
         Probe probe = probe_emulated(*m, out);
         leave();
-        return load_emulated(probe, file, len, mem, layout, ym, out, error);
+        return load_emulated(probe, file, len, mem, layout, ym, out, error, service, user);
     }
     char title[kTextBytes] = {}, author[kTextBytes] = {};
     const char* system = "ZX Spectrum";
@@ -837,25 +869,11 @@ bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bo
         case Modules::Kind::Sndh:
             break; // описаны в probe_emulated, сюда не доходят
     }
-    // Два прохода: длина журнала, затем сам журнал; проигрыватели между
-    // ними открываются заново.
-    Writer count;
-    count.at = kLogHeader;
-    render(*m, count);
-    const uint32_t gd3_at = count.at;
-    gd3(count, title, system, author);
+    // Один проход: журнал пишется прямо в данные трека до временной зоны
+    // (там проигрыватели), занимается ровно записанное.
     Writer log;
-    log.out = memory::psram_resident_new<uint8_t>(mem.psram, count.at);
-    log.cap = log.out != nullptr ? count.at : 0u;
-    // MYM без подписи общий открыватель не опознаёт: второй проход - так же, как первый.
-    const bool mym = kind == Modules::Kind::Dump && m->dump.kind() == Dump::Kind::Mym;
-    renew(*m);
-    if (mym) {
-        open_mym(*m, file, len);
-    } else {
-        open_modules(*m, file, len);
-    }
-    if (log.out == nullptr) {
+    log.out = memory::psram_track_open(mem.psram, &log.cap);
+    if (log.cap < kLogHeader) {
         leave();
         return fail(error, "the module log does not fit PSRAM");
     }
@@ -867,8 +885,12 @@ bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bo
     // Частота и тип чипа записи регистров: m после leave() не читать.
     const uint32_t dump_clock = kind == Modules::Kind::Dump ? m->dump.clock() : 0u;
     const Dump::ChipType chip = kind == Modules::Kind::Dump ? m->dump.chip_type() : Dump::ChipType::BySetting;
+    const bool mym            = kind == Modules::Kind::Dump && m->dump.kind() == Dump::Kind::Mym;
     leave();
+    const uint32_t gd3_at = log.at;
     gd3(log, title, system, author);
+    if (log.at > log.cap) return fail(error, "the module log does not fit PSRAM");
+    memory::psram_track_close(mem.psram, log.at);
     // Модуль больше не нужен: временное уходит вместе с хвостом блока.
     memory::psram_freeze_track_data(mem.psram);
 

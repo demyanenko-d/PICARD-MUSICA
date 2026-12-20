@@ -33,7 +33,6 @@ bool track_memory_granted() {
 uint32_t silent_ms(uint32_t) {
     return 0;
 }
-void feed_stream_before_session(uint32_t) {}
 bool serve_requests() {
     return false;
 }

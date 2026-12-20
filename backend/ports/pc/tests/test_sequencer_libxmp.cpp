@@ -124,7 +124,7 @@ void test_setvolume_volumeslide_matches_libxmp() {
         }
 
         const bool our_ok = engine::sequencer_tick(song, mem.psram, ps, diag_row_callback, &ctx);
-        engine::apply_continuous_effects(ps, channels.data(), song.channel_count, song.quirks, song.frequency_model, engine::kQ8One, ps.tick_in_row != 0);
+        engine::apply_continuous_effects(ps, channels.data(), song.channel_count, song, engine::kQ8One, ps.tick_in_row != 0);
         const int xmp_rc = xmp_play_frame(xmp);
         xmp_get_frame_info(xmp, &info);
 
@@ -186,14 +186,15 @@ void test_period_matches_libxmp() {
                 const bool vibrato                 = fx == soundsinth::model::Effect::Vibrato && ps.tick_in_row != 0;
                 if (!porta && !vibrato) continue;
                 ++(porta ? porta_ticks : vibrato_ticks);
-                const double ours   = double(int32_t(cs.period) + cs.pitch_offset);
+                // Наш период - в 1/64 периода Paula (единица OpenMPT * 16).
+                const double ours   = double(int32_t(cs.period) + cs.pitch_offset) / (4.0 * soundsinth::model::kPeriodOne);
                 const double theirs = double(ci.period) / 4096.0;
                 if (ours - theirs > 2.5 || theirs - ours > 2.5) {
                     if (++mismatches <= 5) std::printf("  tick %d channel %u: ours %.0f libxmp %.2f\n", t, ch, ours, theirs);
                 }
             }
             if (!engine::sequencer_tick(song, mem.psram, ps, diag_row_callback, &ctx)) break;
-            engine::apply_continuous_effects(ps, channels.data(), song.channel_count, song.quirks, song.frequency_model, engine::kQ8One, ps.tick_in_row != 0);
+            engine::apply_continuous_effects(ps, channels.data(), song.channel_count, song, engine::kQ8One, ps.tick_in_row != 0);
             if (xmp_play_frame(xmp) != 0) break;
             xmp_get_frame_info(xmp, &info);
             if (info.loop_count > 0) break;

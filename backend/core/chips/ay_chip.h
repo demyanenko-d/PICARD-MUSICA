@@ -130,6 +130,7 @@ private:
     void update_activity();
     int32_t level(uint32_t c) const;
     int32_t st_level() const;
+    bool single_output() const { return st_scale_ != 0; }
     // Множитель уровня одного выхода: канал на уровне 31 - full.
     static float st_scale(uint16_t full);
     void set_noise_period();

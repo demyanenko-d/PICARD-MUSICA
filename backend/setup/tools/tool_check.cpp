@@ -16,6 +16,7 @@ namespace storage = devices::storage;
 namespace {
 
 constexpr uint32_t kCheckRun = 4; // секторов FAT за оборот цикла
+static_assert(sizeof(ToolBufs::run) >= 2u * storage::kFatCheckBatch * devices::hal::kSectorBytes, "both FAT copies of a batch fit the run buffer");
 
 } // namespace
 
@@ -43,7 +44,7 @@ void CheckTool::step(ToolScreen& scr) {
     CheckView& v = view_;
     if (v.phase != CheckPhase::Scan) return;
     const hal::SectorIo io = storage::storage_tool_io(medium_);
-    const bool more        = v.vol.fat_bits != 12 && storage::fat_check_step(io, v.vol, v.c, b_.buf, kCheckRun);
+    const bool more        = v.vol.fat_bits != 12 && storage::fat_check_step(io, v.vol, v.c, b_.run, kCheckRun);
     const uint32_t now     = platform::mono_ms();
     if (!more) {
         v.phase   = CheckPhase::Done;

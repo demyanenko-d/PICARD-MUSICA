@@ -8,16 +8,10 @@
 namespace player::config {
 namespace {
 
-// Незнакомый носитель (его писала прошивка новее) - устройство выключено:
-// отвечать машине с чужого носителя хуже, чем молчать.
 // Значение за концом перечисления: его писала прошивка новее.
 template <class E>
 bool unknown(uint8_t v) {
     return v >= static_cast<uint8_t>(E::Count);
-}
-
-void clamp_media(uint8_t& v) {
-    if (unknown<Media>(v)) v = static_cast<uint8_t>(Media::None);
 }
 
 // Незнакомая роль - лучше никакая: чужой модификатор, вставший в CAPS
@@ -64,31 +58,38 @@ void settings_preset(Settings& s, Preset p) {
 }
 
 void settings_clamp(Settings& s) {
-    // Флаги и числа - в пределы таблицы ключей: новый ключ приводится сам.
+    // Флаги и числа - в пределы таблицы ключей, перечисления - значение не
+    // из таблицы имён становится умолчанием: новый ключ приводится сам.
+    // Модификаторы и раскладка - ниже: у них запасное значение своё.
     for (const KeyDesc& k : kKeys) {
         uint8_t& v = s.*k.field;
-        if (k.kind != Kind::Flag && k.kind != Kind::Number) continue;
-        if (v < k.min) v = k.min;
-        if (v > k.max) v = k.max;
+        if (k.kind == Kind::Flag || k.kind == Kind::Number) {
+            if (v < k.min) v = k.min;
+            if (v > k.max) v = k.max;
+            continue;
+        }
+        if (k.kind == Kind::Mod || k.kind == Kind::Layout) continue;
+        const NameTable t = names_of(k.kind);
+        bool named        = t.items == nullptr;
+        for (uint32_t i = 0; i < t.count && !named; ++i) {
+            named = t.items[i].value == v;
+        }
+        if (!named) v = kSettingsDefaults.*k.field;
     }
     clamp_text(s.wifi_ssid);
     clamp_text(s.wifi_pass);
 
-    // Незнакомая дисковая система - ни одной: подставлять чужую значит
-    // отдать машине память или ПЗУ не тем способом.
-    if (unknown<DiskSys>(s.disksys)) s.disksys = static_cast<uint8_t>(DiskSys::None);
-    // Незнакомая область - ПЗУ машины: чужой образ машину не запустит.
-    if (unknown<RomSource>(s.rom)) s.rom = static_cast<uint8_t>(RomSource::Board);
+    // Запасные значения перечислений - умолчания, и они безопасны: дисковой
+    // системы нет (чужая отдала бы машине память или ПЗУ не тем способом),
+    // ПЗУ машины (чужой образ машину не запустит), носителей нет (отвечать
+    // машине с чужого носителя хуже, чем молчать).
+    static_assert(kSettingsDefaults.disksys == static_cast<uint8_t>(DiskSys::None), "an unknown disk system falls back to none");
+    static_assert(kSettingsDefaults.rom == static_cast<uint8_t>(RomSource::Board), "an unknown ROM source falls back to the machine ROM");
+    static_assert(kSettingsDefaults.divmmc_card1 == static_cast<uint8_t>(Media::None), "an unknown medium falls back to none");
 
-    if (s.sd_speed >= kSdSpeedCount) s.sd_speed = kSdSpeedDefault;
+    // Частота и задержка PSRAM - не в таблице ключей файла.
     if (s.psram_clock >= kPsramClockCount) s.psram_clock = kPsramClockDefault;
     if (s.psram_rxdelay > kPsramRxMax) s.psram_rxdelay = kPsramRxDefault;
-    if (unknown<AyEmulation>(s.ay_emulation)) s.ay_emulation = static_cast<uint8_t>(AyEmulation::None);
-    if (unknown<AyStereo>(s.ay_stereo)) s.ay_stereo = static_cast<uint8_t>(AyStereo::Acb);
-    if (unknown<Dac>(s.dac)) s.dac = static_cast<uint8_t>(Dac::None);
-    clamp_media(s.divmmc_card1);
-    clamp_media(s.divmmc_card2);
-    clamp_media(s.zcontroller);
 
     clamp_mod(s.mod_right_shift);
     clamp_mod(s.mod_left_ctrl);

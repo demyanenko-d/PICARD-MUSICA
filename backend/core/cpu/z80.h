@@ -65,6 +65,15 @@ private:
     void exec(uint8_t op, uint32_t idx);
     void exec_cb(uint16_t addr, bool indexed, uint8_t op);
     void exec_ed(uint8_t op);
+    void block(uint8_t op);
+    // Повтор блочной команды (LDIR, CPIR, INIR, OTIR): снова она же, +5 тактов.
+    void repeat_if(bool again) {
+        if (!again) return;
+        pc  = static_cast<uint16_t>(pc - 2);
+        t  += 5;
+    }
+    // Флаги INI/OUTI и их повторов: v - байт, k - сумма для H, C и P.
+    uint8_t io_block_flags(uint8_t v, uint32_t k) const;
     uint8_t& reg8(uint32_t n, uint32_t idx);
     // Индексный регистр команды (префикс DD - IX, FD - IY) и пара по полю
     // команды: 2 - HL или индексный.
@@ -72,6 +81,8 @@ private:
     enum Pair : uint32_t { kBc, kDe, kHlPair, kSp };
     uint16_t& index(uint32_t idx) { return idx == kIx ? ix : iy; }
     uint16_t hl() const { return static_cast<uint16_t>(h << 8 | l); }
+    uint16_t bc() const { return static_cast<uint16_t>(b << 8 | c); }
+    uint16_t de() const { return static_cast<uint16_t>(d << 8 | e); }
     uint16_t pair(uint32_t n, uint32_t idx) const;
     void set_pair(uint32_t n, uint32_t idx, uint16_t v);
     // Операция АЛУ по разрядам 5-3 команды: ADD ADC SUB SBC AND XOR OR CP.
@@ -84,7 +95,6 @@ private:
     uint16_t add16(uint16_t x, uint16_t y);
     void adc16(uint16_t v);
     void sbc16(uint16_t v);
-    void block(uint8_t op);
 
     bool ei_delay_ = false; // команда после EI идёт без прерывания
     // Циклов M1 с последней записи R: R = (r & 0x80) | ((r + m1_) & 0x7F).

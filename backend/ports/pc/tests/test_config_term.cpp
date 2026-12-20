@@ -248,7 +248,7 @@ const Screen kScreens[] = {
     {"02_machine",               "E", 0xcf6db7fcu},
     {"03_disk_system",           "EE", 0x323a79a9u},
     {"04_machine_rom",           "EDDE", 0x085e6142u},
-    {"05_rom_file_media",        "EDDDE", 0x98aff511u},
+    {"05_rom_file_media",        "EDDDE", 0x2eb01a67u},
     {"05f_rom_file_dialog_keys", "EDDDEEDDDDD", 0xe6af7285u},
     {"06_storage",               "DE", 0x8e8a5be8u},
     {"07_storage_sd_speed",      "DEDDDDDDDE", 0x30b45393u},

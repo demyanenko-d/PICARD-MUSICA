@@ -16,10 +16,13 @@ inline constexpr uint32_t kSectorBytes = 512;
 // Сектор kSectorBytes по LBA через контекст user: карта, флешка, образ на ПК.
 using SectorReadFn  = bool (*)(void* user, uint32_t lba, uint8_t* dst);
 using SectorWriteFn = bool (*)(void* user, uint32_t lba, const uint8_t* src);
+// count секторов подряд с lba одной командой носителю.
+using SectorRunFn = bool (*)(void* user, uint32_t lba, uint32_t count, uint8_t* dst);
 struct SectorIo {
     SectorReadFn read;
     SectorWriteFn write;
     void* user;
+    SectorRunFn read_run = nullptr; // nullptr - только по сектору
 };
 
 // Участок файла - подряд идущие сектора носителя.

@@ -9,10 +9,10 @@
 namespace player::audio {
 
 BufferPool::BufferPool()
-    : free_queue_(platform::os_queue_create(kBufferCount))
-    , rendered_queue_(platform::os_queue_create(SOUNDSINTH_RENDERED_QUEUE_DEPTH))
-    , final_queue_(platform::os_queue_create(1))
-    , slot_free_(platform::os_sem_create(1, 1)) {
+    : free_queue_(platform::os_queue_create(free_place_, free_items_, kBufferCount))
+    , rendered_queue_(platform::os_queue_create(rendered_place_, rendered_items_, SOUNDSINTH_RENDERED_QUEUE_DEPTH))
+    , live_slot_queue_(platform::os_queue_create(live_slot_place_, live_slot_items_, 1))
+    , slot_free_(platform::os_sem_create(slot_free_place_, 1, 1)) {
     for (uint32_t i = 0; i < kBufferCount; ++i) {
         platform::os_queue_send(free_queue_, &storage_[i * kFramesPerBuffer * 2]);
     }
@@ -26,7 +26,7 @@ BufferPool::BufferPool()
 BufferPool::~BufferPool() {
     platform::os_queue_destroy(free_queue_);
     platform::os_queue_destroy(rendered_queue_);
-    platform::os_queue_destroy(final_queue_);
+    platform::os_queue_destroy(live_slot_queue_);
     platform::os_sem_destroy(slot_free_);
 }
 
@@ -43,19 +43,19 @@ void BufferPool::drain_rendered() {
     while (platform::os_queue_try_receive(rendered_queue_, &item)) {
         platform::os_queue_send(free_queue_, item);
     }
-    if (platform::os_queue_try_receive(final_queue_, &item)) {
+    if (platform::os_queue_try_receive(live_slot_queue_, &item)) {
         platform::os_queue_send(free_queue_, item);
         platform::os_sem_post(slot_free_);
     }
 }
 
-void BufferPool::start_finish(Finish fn, void* user) {
-    finish_user_ = user;
-    finish_      = fn;
-    platform::os_task_create_static(platform::TaskRole::Live, &finish_task, this, "live_task", SOUNDSINTH_RENDER_TASK_PRIORITY + 1u);
+void BufferPool::start_live_mix(LiveMixFn fn, void* user) {
+    live_mix_user_ = user;
+    live_mix_      = fn;
+    platform::os_task_create_static(platform::TaskRole::Live, &live_mix_task, this, "live_task", SOUNDSINTH_RENDER_TASK_PRIORITY + 1u);
 }
 
-void BufferPool::finish_task(void* arg) {
+void BufferPool::live_mix_task(void* arg) {
     BufferPool& p = *static_cast<BufferPool*>(arg);
     uint32_t seen = 0;
     for (;;) {
@@ -69,33 +69,33 @@ void BufferPool::finish_task(void* arg) {
         const uint32_t missed = p.missed_.load(std::memory_order_relaxed);
         if (missed != seen) {
             seen = missed;
-            p.finish_(p.finish_user_, nullptr, kFramesPerBuffer);
+            p.live_mix_(p.live_mix_user_, nullptr, kFramesPerBuffer);
         }
-        p.finish_(p.finish_user_, buf, kFramesPerBuffer);
-        platform::os_queue_send(p.final_queue_, buf);
+        p.live_mix_(p.live_mix_user_, buf, kFramesPerBuffer);
+        platform::os_queue_send(p.live_slot_queue_, buf);
         p.holding_.store(false, std::memory_order_seq_cst);
     }
 }
 
 const int16_t* SOUNDSINTH_HOT_PATH(BufferPool::try_begin_read_from_isr)() {
     void* item = nullptr;
-    if (platform::os_queue_try_receive_from_isr(final_queue_, &item)) {
+    if (platform::os_queue_try_receive_from_isr(live_slot_queue_, &item)) {
         platform::os_sem_post_from_isr(slot_free_);
         return static_cast<const int16_t*>(item);
     }
     // Слот пуст. Задача живых источников держит буфер - ждать её; не держит,
     // а готовый есть - её не пускали на ядро: буфер уходит без живых
     // источников.
-    if (finish_ != nullptr && holding_.load(std::memory_order_seq_cst)) return nullptr;
+    if (live_mix_ != nullptr && holding_.load(std::memory_order_seq_cst)) return nullptr;
     if (!platform::os_queue_try_receive_from_isr(rendered_queue_, &item)) {
         return nullptr;
     }
-    if (finish_ != nullptr) util::single_writer_add(missed_, 1u);
+    if (live_mix_ != nullptr) util::single_writer_add(missed_, 1u);
     return static_cast<const int16_t*>(item);
 }
 
 uint32_t SOUNDSINTH_HOT_PATH(BufferPool::rendered_count_from_isr)() const {
-    return platform::os_queue_count_from_isr(rendered_queue_) + platform::os_queue_count_from_isr(final_queue_);
+    return platform::os_queue_count_from_isr(rendered_queue_) + platform::os_queue_count_from_isr(live_slot_queue_);
 }
 
 void SOUNDSINTH_HOT_PATH(BufferPool::end_read_from_isr)(const int16_t* buf) {

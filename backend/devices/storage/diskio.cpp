@@ -32,13 +32,12 @@ bool present(BYTE pdrv) {
 }
 
 bool read_raw(BYTE pdrv, uint32_t lba, BYTE* dst) {
-    if (pdrv == st::kVolumeUsb) return st::storage_tool_read(Medium::Usb, lba, dst);
     // Фоновый клиент: заказы хоста арбитр пропускает вперёд сам.
-    if (!st::storage_read_background(lba, dst)) return false;
-    // Заказанный блок читается тут же, а не ждёт прохода цикла Core1:
+    if (!st::storage_tool_read(medium(pdrv), lba, dst)) return false;
+    // Заказанный блок карты читается тут же, а не ждёт прохода цикла Core1:
     // таблицы банка читаются при загрузке, когда цикла ещё нет, и без этого
     // каждый сектор идёт к карте в одиночку.
-    st::storage_prefetch_step_board();
+    if (medium(pdrv) == Medium::Card) st::storage_prefetch_step_board();
     return true;
 }
 
@@ -85,7 +84,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buff, LBA_t sector, UINT count) {
     for (UINT i = 0; i < count; ++i) {
         const uint32_t lba = s_base[pdrv] + static_cast<uint32_t>(sector) + i;
         const BYTE* src    = buff + i * devices::hal::kSectorBytes;
-        if (!(pdrv == st::kVolumeCard ? st::storage_write_board(lba, src) : st::storage_tool_write(medium(pdrv), lba, src))) return RES_ERROR;
+        if (!st::storage_tool_write(medium(pdrv), lba, src)) return RES_ERROR;
     }
     return RES_OK;
 }

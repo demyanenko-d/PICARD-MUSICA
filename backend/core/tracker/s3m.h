@@ -14,13 +14,8 @@ namespace soundsinth::tracker::s3m {
 // При false out непригоден, mem сбросить перед следующей попыткой; reason_out
 // - причина.
 // metadata_only = true: разобрать заголовки, паттерны и дескрипторы, но
-// не читать PCM сэмплов - их вытянет load_sample_pcm() по одному, в
+// не читать PCM сэмплов - их вытянет tracker::load_sample_pcm() по одному, в
 // порядке воспроизведения. По умолчанию false: полная загрузка.
 bool load(io::ByteSource src, memory::TrackMemory& mem, model::Song& out, const char** reason_out = nullptr, bool metadata_only = false);
-
-// Распаковать PCM одного сэмпла в PSRAM и опубликовать в каталоге. Повторный
-// вызов займёт вторую цепочку страниц; false - сэмпл остался нерезидентным,
-// трек играет дальше.
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out = nullptr);
 
 } // namespace soundsinth::tracker::s3m

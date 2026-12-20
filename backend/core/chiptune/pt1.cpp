@@ -52,15 +52,15 @@ bool Pt1::sniff(const uint8_t* data, uint32_t size) {
     for (uint32_t i = 0; i < 32; ++i) {
         if (data[4 + 2 * i] > 0x28) return false; // старшие байты смещений сэмплов и орнаментов
     }
-    // Позиции 0..31 до 0xFF; заголовок - позиции и 0xFF, за ним сразу
-    // таблица паттернов, и она в данных.
-    uint32_t at = kPositions;
-    while (at < size && data[at] != 0xff) {
-        if (data[at] >= kMaxPatterns) return false;
-        ++at;
+    // Позиции 0..31 до 0xFF; заголовок - позиции и 0xFF, его длина - слово
+    // таблицы паттернов (она в данных): позиции проверяются до неё, первый
+    // 0xFF - ровно на её конце.
+    const uint32_t header = le16(data + kPatternsAt);
+    if (header < kPositions + 2u || header > kPositions + 256u || header >= size || data[header - 1u] != 0xff) return false;
+    for (uint32_t at = kPositions; at + 1u < header; ++at) {
+        if (data[at] >= kMaxPatterns) return false; // и не 0xFF
     }
-    const uint32_t header = at + 1u;
-    return at < size && header >= kPositions + 2u && header <= kPositions + 256u && le16(data + kPatternsAt) == header && header < size;
+    return true;
 }
 
 // Ячейка с байта at; возвращает начало следующей.

@@ -60,14 +60,15 @@
 
 // --- Сброс голосов при перегрузке ---
 
-// Пороги с гистерезисом, в процентах загрузки рендера. 95: при 100% кольцо
-// и два заряженных канала DMA дают 17-23 мс нагнать, при 90 голоса режутся
-// зря. 70: при 85 бюджет всё время растёт к потолку и снова режет.
+// Пороги с гистерезисом, в процентах загрузки рендера. Верхний: при 95 IT с
+// частыми нотами NNA (filt_ace-light.it) срывал буфер 20 раз за трек -
+// сглаженная загрузка отстаёт от всплеска на строке; при 90 срывов 0.
+// Нижний: при 85 бюджет всё время растёт к потолку и снова режет.
 #ifndef SOUNDSINTH_VOICE_CULL_HIGH_PCT
-#define SOUNDSINTH_VOICE_CULL_HIGH_PCT 95u
+#define SOUNDSINTH_VOICE_CULL_HIGH_PCT 92u
 #endif
 #ifndef SOUNDSINTH_VOICE_CULL_LOW_PCT
-#define SOUNDSINTH_VOICE_CULL_LOW_PCT 70u
+#define SOUNDSINTH_VOICE_CULL_LOW_PCT 75u
 #endif
 // Нижняя граница бюджета - защита от ошибочного замера, который загасил
 // бы музыку целиком.
@@ -202,4 +203,12 @@
 // не продлевается - за её концом идёт её же начало.
 #ifndef SOUNDSINTH_END_FADE_SECONDS
 #define SOUNDSINTH_END_FADE_SECONDS 4u
+#endif
+
+// --- Прогон на ПК ---
+
+// Счётчики прогона (упаковщик паттернов, хранилище PSRAM) для отчётов ПК:
+// 1 ставит сборка ПК (ports/pc/CMakeLists.txt), на плате их нет.
+#ifndef SOUNDSINTH_TEST_COUNTERS
+#define SOUNDSINTH_TEST_COUNTERS 0
 #endif

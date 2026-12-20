@@ -44,11 +44,8 @@ kbd_tail:       .ds     1       ; откуда брать
 ;; Нулевой код - повторять нечего.
 kbd_rep_code:   .ds     1
 kbd_rep_row:    .ds     1
-kbd_rep_bit:    .ds     1
+kbd_rep_mask:   .ds     1       ; бит клавиши в полуряде
 kbd_rep_timer:  .ds     1
-
-kbd_caps:       .ds     1       ; CAPS SHIFT нажат прямо сейчас
-kbd_sym:        .ds     1       ; SYMBOL SHIFT нажат прямо сейчас
 
         .area   _CODE
 
@@ -82,17 +79,6 @@ kbd_row:
         ld      hl, #_fw_kbd_matrix
         and     (hl)
         ld      (hl), a
-
-        ;; Модификаторы: CAPS SHIFT - полуряд 0 бит 0, SYMBOL SHIFT -
-        ;; полуряд 7 бит 1.
-        ld      a, (_fw_kbd_matrix+0)
-        cpl
-        and     #0x01
-        ld      (kbd_caps), a
-        ld      a, (_fw_kbd_matrix+7)
-        cpl
-        and     #0x02
-        ld      (kbd_sym), a
 
         ;; Перебрать все сорок позиций и найти те, которых в прошлый раз
         ;; не было.
@@ -133,18 +119,9 @@ kbd_scan_next:
         ld      h, #0
         ld      de, #_fw_kbd_matrix
         add     hl, de
-        ld      a, (kbd_rep_bit)
-        ld      b, a
-        ld      a, (hl)
-        inc     b
-kbd_rep_test:
-        dec     b
-        jr      z, kbd_rep_ready
-        rrca
-        jr      kbd_rep_test
-kbd_rep_ready:
-        rrca                    ; нужный бит ушёл в перенос
-        jr      c, kbd_rep_off  ; единица - клавишу отпустили
+        ld      a, (kbd_rep_mask)
+        and     (hl)
+        jr      nz, kbd_rep_off ; единица - клавишу отпустили
         ld      hl, #kbd_rep_timer
         dec     (hl)
         ret     nz
@@ -164,7 +141,7 @@ kbd_rep_off:
 
 ;; Разобрать свежие нажатия одного полуряда: B - номер полуряда, C - маска.
 kbd_emit_row:
-        ld      d, #0           ; номер бита
+        ld      de, #0x0001     ; D - номер бита, E - его маска
 kbd_emit_bit:
         srl     c
         jr      nc, kbd_emit_skip
@@ -172,11 +149,11 @@ kbd_emit_bit:
         ;; Код клавиши лежит в таблице по смещению полуряд*5 + бит.
         push    bc
         push    de
-        ;; Место в матрице - до таблицы: её адрес занимает D.
+        ;; Место в матрице - до таблицы: её адрес занимает DE.
         ld      a, b
         ld      (kbd_rep_row), a
-        ld      a, d
-        ld      (kbd_rep_bit), a
+        ld      a, e
+        ld      (kbd_rep_mask), a
         ld      a, b
         add     a, a
         add     a, a
@@ -184,23 +161,23 @@ kbd_emit_bit:
         add     a, d
         ld      l, a
         ld      h, #0
-        ;; С SYMBOL SHIFT - знак из своей таблицы, CAPS SHIFT тогда не
-        ;; учитывается.
-        ld      de, #kbd_table
-        ld      a, (kbd_sym)
-        or      a
-        jr      z, kbd_emit_plain
+        ;; SYMBOL SHIFT (полуряд 7 бит 1) - знак из своей таблицы, CAPS
+        ;; SHIFT тогда не учитывается.
+        ld      a, (_fw_kbd_matrix+7)
+        and     #0x02           ; ноль - нажат
         ld      de, #kbd_sym_table
-kbd_emit_plain:
+        jr      z, kbd_emit_sym
+        ld      de, #kbd_table
         add     hl, de
         ld      a, (hl)
+        call    kbd_apply_caps
+        jr      kbd_emit_have
+kbd_emit_sym:
+        add     hl, de
+        ld      a, (hl)
+kbd_emit_have:
         or      a
         jr      z, kbd_emit_shift       ; шифты и клавиши без знака не в счёт
-        ld      b, a
-        ld      a, (kbd_sym)
-        or      a
-        ld      a, b
-        call    z, kbd_apply_caps
         call    kbd_arm_repeat
         call    kbd_push
 kbd_emit_done:
@@ -208,6 +185,7 @@ kbd_emit_done:
         pop     bc
 
 kbd_emit_skip:
+        sla     e
         inc     d
         ld      a, d
         cp      #5
@@ -242,13 +220,13 @@ kbd_arm_code:
 ;; Учесть CAPS SHIFT: стрелки, Esc, забой и заглавные буквы.
 ;;
 ;; Стрелок на клавиатуре нет физически: все программы читают их как
-;; CAPS SHIFT с цифрами. Портит B, C, HL.
+;; CAPS SHIFT с цифрами. Ноль проходит как есть. Портит B, C, HL.
 kbd_apply_caps:
         ld      c, a
-        ld      a, (kbd_caps)
-        or      a
+        ld      a, (_fw_kbd_matrix+0)
+        rrca                    ; бит 0 - CAPS SHIFT, ноль - нажат
         ld      a, c
-        ret     z
+        ret     c
 
         ld      hl, #kbd_caps_table
         ld      b, #(kbd_caps_end - kbd_caps_table) / 2

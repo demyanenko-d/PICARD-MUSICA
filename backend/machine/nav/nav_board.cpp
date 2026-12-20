@@ -177,7 +177,7 @@ bool nav_reserve(bdi::PsramTakeFn take) {
 }
 
 void nav_poll() {
-    if (bdi::g_bdi_host == nullptr || s_state == nullptr) return;
+    if (!bdi::bdi_up() || s_state == nullptr) return;
     if (uint8_t* const page = hal::z80_nav_page(); page != nullptr) {
         serve(s_state->nav, s_state->picked, page, hal::z80_port_7ffd(), kBoard);
     }

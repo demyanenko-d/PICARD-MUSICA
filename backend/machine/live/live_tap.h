@@ -28,18 +28,41 @@ enum class TapPort : uint8_t {
 // Ёмкость кольца. Задаёт живой MIDI: до ~3100 байт/с, по 10 записей на
 // байт - 2048 записей переживают 66 мс плотного потока без читателя; по
 // журналам платы за один разбор копится до 340.
-inline constexpr uint32_t kTapRing            = 2048; // степень двойки
-inline constexpr uint32_t kTapStampBits       = 20;
-inline constexpr uint32_t kTapStampMask       = (1u << kTapStampBits) - 1u;
+// Управление MultiSound: запись 1111xxxx в #FFFD. Разряд 0 - чип (единица -
+// первый), разряд 1 в нуле - читать состояние YM2203, разряд 2 в нуле - звук
+// FM, разряд 3 в нуле - такт SAA1099.
+inline constexpr uint8_t kMsControlMask    = 0xf0u;
+inline constexpr uint8_t kMsControlValue   = 0xf0u;
+inline constexpr uint8_t kMsChipFirstBit   = 0x01u;
+inline constexpr uint8_t kMsYmStatusOffBit = 0x02u;
+inline constexpr uint8_t kMsFmOffBit       = 0x04u;
+inline constexpr uint8_t kMsSaaClockOffBit = 0x08u;
+constexpr bool ms_is_control(uint8_t data) {
+    return (data & kMsControlMask) == kMsControlValue;
+}
+// Номер чипа TurboSound из управляющего байта: первый - 0.
+constexpr uint8_t ms_chip_of(uint8_t data) {
+    return (data & kMsChipFirstBit) != 0 ? 0 : 1;
+}
+
+inline constexpr uint32_t kTapRing      = 2048; // степень двойки
+inline constexpr uint32_t kTapStampBits = 20;
+inline constexpr uint32_t kTapStampMask = (1u << kTapStampBits) - 1u;
+// Запись: штамп с разряда kTapStampLsb, порт - 4 разряда с kTapPortLsb, байт - младший.
+inline constexpr uint32_t kTapPortLsb  = 8;
+inline constexpr uint32_t kTapPortMask = 0x0fu;
+inline constexpr uint32_t kTapStampLsb = 12;
+static_assert(kTapStampLsb + kTapStampBits == 32 && kTapPortLsb + 4u == kTapStampLsb, "the tap record fills 32 bits");
 inline constexpr uint32_t kTapMidiBytesPerSec = 3100;
 inline constexpr uint32_t kTapWritesPerByte   = 10;
 inline constexpr uint32_t kTapSpanMs          = kTapRing * 1000u / (kTapMidiBytesPerSec * kTapWritesPerByte);
 
 inline uint32_t tap_stamp(uint32_t e) {
-    return e >> 12;
+    return e >> kTapStampLsb;
 }
-inline TapPort tap_port(uint32_t e) {
-    return static_cast<TapPort>((e >> 8) & 0x0fu);
+// Номер порта записи; чей он (TapPort, DacPort) - знает читатель кольца.
+inline uint8_t tap_port(uint32_t e) {
+    return static_cast<uint8_t>((e >> kTapPortLsb) & kTapPortMask);
 }
 inline uint8_t tap_data(uint32_t e) {
     return static_cast<uint8_t>(e);
@@ -61,7 +84,7 @@ struct TapRing {
     // Из обработчика записи шины: встраивается в него, во флеш не ходит.
     SOUNDSINTH_ALWAYS_INLINE void push(uint32_t stamp, uint8_t port, uint8_t data) {
         const uint32_t h  = head.load(std::memory_order_relaxed);
-        buf[h & (N - 1u)] = ((stamp & kTapStampMask) << 12) | (static_cast<uint32_t>(port) << 8) | data;
+        buf[h & (N - 1u)] = ((stamp & kTapStampMask) << kTapStampLsb) | (static_cast<uint32_t>(port) << kTapPortLsb) | data;
         head.store(h + 1u, std::memory_order_release);
     }
     // Отставший на круг читатель перескакивает на самое старое, что ещё

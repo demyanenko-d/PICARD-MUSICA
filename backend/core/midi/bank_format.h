@@ -28,6 +28,7 @@ inline constexpr uint16_t kVersion = 5;
 // Таблица пресетов плоская: presets[bank * 128 + program].
 inline constexpr uint32_t kBankCount    = 129;
 inline constexpr uint32_t kProgramCount = 128;
+inline constexpr uint8_t kDrumBank      = 128; // синтетический банк ударных
 inline constexpr uint32_t kPresetSlots  = kBankCount * kProgramCount;
 
 // Максимум точек огибающей - как у движка, иначе перенос с потерей.
@@ -133,7 +134,7 @@ struct BankInstrument {
     int8_t velocity_to_cutoff; // сдвиг среза на (velocity-64), в делениях той же шкалы; 0 - не зависит
     uint8_t exclusive_class;   // 0 - нет. Движку не нужен: обрыв выписывает конвертер
 
-    uint8_t nna;               // soundsinth::model::NewNoteAction
+    uint8_t nna;               // model::NewNoteAction
     uint8_t dct;               // DuplicateCheckType
     uint8_t dca;               // DuplicateCheckAction
     int8_t instrument_panning; // -1 - своей нет, иначе 0..64
@@ -171,7 +172,7 @@ inline constexpr uint8_t kEnvLoopBit    = 0x04u;
 inline constexpr uint8_t kEnvCarryBit   = 0x08u;
 
 // --- Диапазон keymap: нота -> сэмпл ---
-// По смыслу как soundsinth::model::KeymapRange, но sample_index - индекс в
+// По смыслу как model::KeymapRange, но sample_index - индекс в
 // samples[] банка; конвертер перенумеровывает его в индекс сэмпла песни.
 //
 // note_offset выражает и scaleTuning=0 (высота не зависит от клавиши):
@@ -204,7 +205,7 @@ struct BankSample {
     uint32_t c5_speed; // сюда сложены root key, coarse/fine tune и поправка сэмпла
 
     uint16_t checkpoint_count;
-    uint8_t resident_encoding; // soundsinth::model::ResidentEncoding
+    uint8_t resident_encoding; // model::ResidentEncoding
     uint8_t flags;             // kSampleLoopBit, kSamplePackedBit
 
     uint8_t default_volume; // 0..64

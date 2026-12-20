@@ -112,9 +112,8 @@ int32_t Asc::sniff(const uint8_t* data, uint32_t size) {
     return -1;
 }
 
-// Служебная область; учитывается и в конце задействованных данных.
-bool Asc::service(uint32_t at, uint32_t bytes) {
-    if (!ranges_.add(at, bytes, size_)) return false;
+bool Asc::service(ServiceRanges& ranges, uint32_t at, uint32_t bytes) {
+    if (!ranges.add(at, bytes, size_)) return false;
     extend_end(end_, at + bytes);
     return true;
 }
@@ -274,6 +273,7 @@ int32_t Asc::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
 }
 
 bool Asc::open(const uint8_t* data, uint32_t size) {
+    ServiceRanges ranges;
     const int32_t v = sniff(data, size);
     if (v < 0) return false;
     const Layout& l = kLayout[v];
@@ -282,9 +282,9 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
     version_        = static_cast<uint32_t>(v);
     pat_off_        = le16(data + l.pat_off);
     header_         = l.len_off + 1u + data[l.len_off];
-    if (!service(0, header_) || header_ + kId > size_) return false;
+    if (!service(ranges, 0, header_) || header_ + kId > size_) return false;
     end_ = header_ + kId;
-    if (std::memcmp(data + header_, kIdText, sizeof(kIdText) - 1) == 0 && !service(header_, kId)) return false;
+    if (std::memcmp(data + header_, kIdText, sizeof(kIdText) - 1) == 0 && !service(ranges, header_, kId)) return false;
     uint32_t used = 0;
     for (uint32_t i = 0; i < data[l.len_off]; ++i) {
         used |= 1u << data[l.len_off + 1 + i];
@@ -293,7 +293,7 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
     bool any = false;
     for (uint32_t p = 0; p < 32; ++p) {
         if ((used & (1u << p)) == 0) continue;
-        if (!service(pat_off_ + 6u * p, 6)) return false;
+        if (!service(ranges, pat_off_ + 6u * p, 6)) return false;
         const int32_t lines = scan(p, rows_, &use);
         if (lines < 0) return false;
         any = any || lines >= 1;
@@ -304,7 +304,7 @@ bool Asc::open(const uint8_t* data, uint32_t size) {
     const uint32_t smp = le16(data + l.pat_off + 2), orn = le16(data + l.pat_off + 4);
     for (uint32_t k = 0; k < 2; ++k) {
         const uint32_t base = k == 0 ? smp : orn, line = k == 0 ? 3u : 2u, mask = k == 0 ? use.samples : use.orns;
-        if (!service(base, kList)) return false;
+        if (!service(ranges, base, kList)) return false;
         uint32_t prev = le16(data + base) - line;
         for (uint32_t i = 0; i < 32; ++i) {
             if ((mask & (1u << i)) == 0) continue;

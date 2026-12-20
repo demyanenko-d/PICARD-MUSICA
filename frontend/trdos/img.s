@@ -48,8 +48,8 @@ ATTR_PAIR_BIT .equ 6
 ;; Кластер и размер файла образа - подряд, как _fat_ent_clus и _fat_ent_size.
 img_clus:       .ds     4
 img_size:       .ds     4
-img_base:       .ds     4       ; начало играющего в открытом файле
-_img_odd::      .ds     1       ; не 0 - img_base не на границе сектора карты
+_img_base::     .ds     4       ; начало играющего в открытом файле
+_img_odd::      .ds     1       ; не 0 - _img_base не на границе сектора карты
 img_sec:        .ds     1       ; какой сектор кластера в _fat_sec_buf
 img_bad:        .ds     1       ; 1 - каталог не прочитался
 img_tab:        .ds     2       ; куда ляжет следующая запись таблицы
@@ -61,8 +61,8 @@ prev_secs:      .ds     1
 prev_end:       .ds     4       ; конец: начало + секторы * 256
 prev_rec:       .ds     2       ; она в таблице
         ;; img_load копирует кластер и размер одним LDIR, img_play чистит
-        ;; img_base и _img_odd одним LDIR.
-        .ifne   (img_size - img_clus - 4) | (_img_odd - img_base - 4)
+        ;; _img_base и _img_odd одним LDIR.
+        .ifne   (img_size - img_clus - 4) | (_img_odd - _img_base - 4)
         .error  1
         .endif
 
@@ -215,30 +215,39 @@ il_done:
 il_scl: .ascii  "SINCLAIR"
 
 ;; B байт каталога образа с HL в img_ent. Чужой кластеру сектор или сбой
-;; карты - img_bad.
+;; карты - img_bad. Запрос внутри сектора карты (записи TRD) - одна проверка
+;; сектора и LDIR; через границу 512 (записи SCL) - по байту.
 img_read:
+        ld      a, h
+        and     #1
+        ld      d, a
+        ld      e, l            ; DE - смещение в секторе
+        ld      a, b
+        dec     a
+        add     a, e
+        ld      a, d
+        adc     a, #0
+        cp      #2              ; последний байт за сектором
+        jr      nc, ir_slow
+        push    bc
+        push    de
+        call    ir_sector
+        pop     hl
+        ld      de, #_fat_sec_buf
+        add     hl, de
+        pop     bc
+        ld      c, b
+        ld      b, #0
+        ld      de, #img_ent
+        ldir
+        ret
+ir_slow:
         ld      de, #img_ent
 ir_next:
         push    bc
         push    de
         push    hl
-        ld      a, h
-        srl     a
-        ld      hl, #img_sec
-        cp      (hl)
-        jr      z, ir_have
-        ld      (hl), a
-        ld      hl, #_fat_spc
-        cp      (hl)
-        jr      nc, ir_bad
-        ld      de, #_fat_sec_buf
-        call    _fw_clus_read
-        or      a
-        jr      z, ir_have
-ir_bad:
-        ld      a, #1
-        ld      (img_bad), a
-ir_have:
+        call    ir_sector
         pop     hl
         push    hl
         ld      a, h
@@ -254,6 +263,27 @@ ir_have:
         inc     hl
         pop     bc
         djnz    ir_next
+        ret
+
+;; Сектор карты с байтом H:L образа - в _fat_sec_buf, чтение только при
+;; смене. Портит A, DE, HL и всё, что портит _fw_clus_read.
+ir_sector:
+        ld      a, h
+        srl     a
+        ld      hl, #img_sec
+        cp      (hl)
+        ret     z
+        ld      (hl), a
+        ld      hl, #_fat_spc
+        cp      (hl)
+        jr      nc, ir_bad
+        ld      de, #_fat_sec_buf
+        call    _fw_clus_read
+        or      a
+        ret     z
+ir_bad:
+        ld      a, #1
+        ld      (img_bad), a
         ret
 
 ;; Пара TurboSound двумя файлами: X1 и X2 типа m или p подряд в образе,
@@ -532,10 +562,10 @@ tp_end:
         ret
 
 ;; void img_play(bool_t in_img) - запись в _fat_ent_* к открытию на игру.
-;; Вход: A = 1 - запись из каталога образа: её начало уходит в img_base, в
-;; _fat_ent_* встаёт сам образ. A = 0 - обычный файл, img_base = 0.
+;; Вход: A = 1 - запись из каталога образа: её начало уходит в _img_base, в
+;; _fat_ent_* встаёт сам образ. A = 0 - обычный файл, _img_base = 0.
 _img_play::
-        ld      de, #img_base
+        ld      de, #_img_base
         or      a
         jr      nz, ip_img
         ld      h, d
@@ -543,7 +573,7 @@ _img_play::
         ld      (hl), a
         inc     de
         ld      bc, #4
-        ldir                    ; img_base и _img_odd - нули
+        ldir                    ; _img_base и _img_odd - нули
         ret
 ip_img:
         ld      hl, #_fat_ent_clus
@@ -553,22 +583,22 @@ ip_img:
         ld      de, #_fat_ent_clus
         ld      bc, #8
         ldir
-        ld      a, (img_base + 1)
+        ld      a, (_img_base + 1)
         and     #1
-        ld      hl, #img_base
+        ld      hl, #_img_base
         or      (hl)
         ld      (_img_odd), a
         ret
 
-;; void img_seek(u32 off) - fw_seek(img_base + off). SDCC: HL старшее
+;; void img_seek(u32 off) - fw_seek(_img_base + off). SDCC: HL старшее
 ;; слово, DE младшее.
 _img_seek::
         push    hl
-        ld      hl, (img_base)
+        ld      hl, (_img_base)
         add     hl, de
         ex      de, hl
         pop     hl
-        ld      bc, (img_base + 2)
+        ld      bc, (_img_base + 2)
         adc     hl, bc
         jp      _fw_seek
 

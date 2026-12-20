@@ -9,6 +9,7 @@
 
 #include "core/model/song.h"
 #include "core/tracker/s3m.h"
+#include "core/tracker/pack_file_pcm.h"
 #include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
@@ -379,7 +380,7 @@ void test_header_fields() {
         f[0x32]                = 20; // tempo
         S3mLoaded a(f);
         CHECK_EQ(a.song.default_speed, static_cast<uint16_t>(6));
-        CHECK_EQ(a.song.default_tempo, static_cast<uint16_t>(125));
+        CHECK_EQ(a.song.default_tempo, static_cast<uint16_t>(32)); // не ST3 по приметам: темп ниже 33 - 32, как у OpenMPT
         f[0x31] = 3;
         f[0x32] = 150;
         S3mLoaded b(f);
@@ -577,15 +578,19 @@ void test_channel_panning_table() {
 }
 
 // Настоящий ST3, как у OpenMPT: отпечаток заголовка и адреса GUS у сэмплов
-// (без них - не ST3, кроме 3.00) - Kxy/Lxy без тонкого варианта.
+// (без них - не ST3, кроме 3.00) - Kxy/Lxy без тонкого варианта. Подмена
+// сэмпла номером без ноты - ST3 с SoundBlaster (адресов GUS не больше
+// одного) и Impulse Tracker (cwtv 0x3xxx).
 void test_st3_combined_fine_slides_quirk() {
     std::printf("test_s3m_st3_combined_fine_slides_quirk\n");
     struct Case {
         uint16_t cwtv;
         uint16_t gus;
         bool want;
+        bool want_swap;
     };
-    const Case cases[] = {{0x1301, 1, true}, {0x1301, 0, false}, {0x1300, 0, true}, {0x1320, 1, false}};
+    const Case cases[] = {{0x1301, 1, true, true},   {0x1301, 0, false, false}, {0x1300, 0, true, true},
+                          {0x1320, 1, false, false}, {0x1301, 2, true, false},  {0x3216, 0, false, true}};
     for (const Case& c : cases) {
         std::vector<uint8_t> f = build_synthetic_s3m();
         f[0x28]                = static_cast<uint8_t>(c.cwtv & 0xff);
@@ -596,6 +601,7 @@ void test_st3_combined_fine_slides_quirk() {
         S3mLoaded m(f);
         CHECK(m.ok);
         CHECK_EQ((m.song.quirks & soundsinth::model::kQuirkS3mIgnoreCombinedFineSlides) != 0, c.want);
+        CHECK_EQ((m.song.quirks & soundsinth::model::kQuirkLoneInstrumentSwap) != 0, c.want_swap);
     }
 }
 
@@ -657,7 +663,7 @@ void test_adpcm_sample_reason() {
     CHECK(memory::sample_cache_find(m.mem.sample_cache, 0) == nullptr);
     io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     const char* reason = nullptr;
-    CHECK(!tracker::s3m::load_sample_pcm(src.as_byte_source(), m.mem, m.song, 0, &reason));
+    CHECK(!tracker::load_sample_pcm(src.as_byte_source(), m.mem, m.song, 0, &reason));
     CHECK(reason != nullptr && std::strcmp(reason, "S3M ADPCM is not supported") == 0);
 }
 

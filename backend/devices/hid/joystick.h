@@ -22,7 +22,10 @@ inline constexpr uint8_t kJoyFire  = 0x10;
 inline constexpr uint8_t kJoyFire2 = 0x20;
 inline constexpr uint8_t kJoyFire3 = 0x40;
 inline constexpr uint8_t kJoyFire4 = 0x80;
+// Пятиразрядный Kempston: четыре направления и одна кнопка.
+inline constexpr uint8_t kJoyFiveBitMask = kJoyRight | kJoyLeft | kJoyDown | kJoyUp | kJoyFire;
 
+// Всё отпущено: источники и порт - в ноль.
 void joystick_reset();
 
 // Источники складываются: два гнезда геймпадов и клавиатура в режиме
@@ -33,6 +36,7 @@ inline constexpr uint8_t kJoyPadSources = 2;
 void joystick_set_pad(uint8_t slot, uint8_t bits);
 void joystick_set_keys(uint8_t bits);
 
+// Разряды kJoy* на порту сейчас.
 uint8_t joystick_state();
 
 // Порт держится, пока его держит хоть один источник: геймпад подключён

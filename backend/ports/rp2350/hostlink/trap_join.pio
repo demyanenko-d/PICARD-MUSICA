@@ -70,7 +70,7 @@ thru:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
+#include "pio_preload.h"
 static inline void trap_join_program_init(PIO pio, uint sm, uint offset, uint pin_a8, uint pin_a13,
                                           uintptr_t lo_map, uintptr_t page_map) {
     pio_sm_config c = trap_join_program_get_default_config(offset);
@@ -78,16 +78,11 @@ static inline void trap_join_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_jmp_pin(&c, pin_a13);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
     // Базы карт - в X и Y до запуска. Сдвиги те же, что в склейке: первый
     // уровень 8 бит индекса + 2 масштаба, страницы 5 + 2.
-    pio_sm_put_blocking(pio, sm, (uint32_t)(lo_map >> TRAP_LO_BASE_SHIFT));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
-    pio_sm_put_blocking(pio, sm, (uint32_t)(page_map >> TRAP_SUB_BASE_SHIFT));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_y, pio_osr));
+    sm_preload(pio, sm, pio_x, (uint32_t)(lo_map >> TRAP_LO_BASE_SHIFT));
+    sm_preload(pio, sm, pio_y, (uint32_t)(page_map >> TRAP_SUB_BASE_SHIFT));
 }
 
 static inline void trap_route_program_init(PIO pio, uint sm, uint offset, uint pin_a8) {
@@ -95,7 +90,6 @@ static inline void trap_route_program_init(PIO pio, uint sm, uint offset, uint p
     sm_config_set_in_pins(&c, pin_a8);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 %}

@@ -31,18 +31,28 @@
 
 namespace devices::bdi {
 
-BdiFile g_bdi_files[kDrives];
-BdiHost* g_bdi_host = nullptr;
-
 // --- Поток ---
 
 namespace {
 
+// Ядро поднятого Beta Disk, иначе nullptr. Живёт в банках BDI.
+BdiHost* s_host = nullptr;
+
+// Дисковод: блок PSRAM (образ, сторож, буферы образа) берётся при загрузке
+// и переиспользуется при каждой вставке; образ лежит в начале блока.
+struct DriveSlot {
+    uint8_t* block;
+    bool loaded;
+    char name[16];
+    MediaDisk* image() const { return loaded ? std::launder(reinterpret_cast<MediaDisk*>(block)) : nullptr; }
+};
+DriveSlot s_drive[kDrives] = {};
+
 // DRQ снят: разряд в #FF и в статусе (разряд 1) - у команд II/III DRQ и
 // есть этот разряд.
 inline void drop_drq(uint8_t* cells) {
-    cells[4] = static_cast<uint8_t>(cells[4] & ~kSysDrqBit);
-    cells[0] = static_cast<uint8_t>(cells[0] & ~kStDrqBit);
+    cells[kRegSys]    &= static_cast<uint8_t>(~kSysDrqBit);
+    cells[kRegStatus] &= static_cast<uint8_t>(~kStDrqBit);
 }
 
 } // namespace
@@ -86,8 +96,8 @@ SOUNDSINTH_BDI_CODE("bdi_push") void BdiHost::push(uint8_t port, uint8_t v, uint
 }
 
 SOUNDSINTH_BDI_CODE("bdi_bus_write") void BdiHost::bus_write(uint8_t port, uint8_t v, uint32_t stamp) {
-    if (port == kPortCmd) cells_[4] = static_cast<uint8_t>(cells_[4] & ~kSysIntrqBit);
-    if (port == kPortData && (cells_[4] & kSysDrqBit) != 0) drop_drq(cells_);
+    if (port == kPortCmd) cells_[kRegSys] &= static_cast<uint8_t>(~kSysIntrqBit);
+    if (port == kPortData && (cells_[kRegSys] & kSysDrqBit) != 0) drop_drq(cells_);
     push(port, v, stamp);
 }
 
@@ -95,24 +105,24 @@ SOUNDSINTH_BDI_CODE("bdi_bus_read_done") void BdiHost::bus_read_done(uint8_t por
     rd_.port[slot(port)]++;
     if (port == kPortCmd) {
         rd_.polls++;
-        if ((cells_[0] & kStIndexBit) != 0) rd_.index++;
-        if ((cells_[0] & kStNotReadyBit) != 0) rd_.not_ready++;
+        if ((cells_[kRegStatus] & kStIndexBit) != 0) rd_.index++;
+        if ((cells_[kRegStatus] & kStNotReadyBit) != 0) rd_.not_ready++;
     }
-    if (port == kPortCmd && (cells_[4] & kSysIntrqBit) != 0) {
-        cells_[4] = static_cast<uint8_t>(cells_[4] & ~kSysIntrqBit);
+    if (port == kPortCmd && (cells_[kRegSys] & kSysIntrqBit) != 0) {
+        cells_[kRegSys] &= static_cast<uint8_t>(~kSysIntrqBit);
         push(kReadStatus, 0, stamp, false);
-    } else if (port == kPortData && (cells_[4] & kSysDrqBit) != 0) {
+    } else if (port == kPortData && (cells_[kRegSys] & kSysDrqBit) != 0) {
         drop_drq(cells_);
         push(kReadData, 0, stamp, false);
     }
 }
 
 SOUNDSINTH_BDI_CODE("bdi_publish") void BdiHost::publish(uint64_t t) {
-    cells_[0] = vg93_.status(t);
-    cells_[1] = vg93_.reg(1);
-    cells_[2] = vg93_.reg(2);
-    cells_[3] = vg93_.reg(3);
-    cells_[4] = vg93_.sys();
+    cells_[kRegStatus] = vg93_.status(t);
+    cells_[kRegTrack]  = vg93_.reg(kRegTrack);
+    cells_[kRegSector] = vg93_.reg(kRegSector);
+    cells_[kRegData]   = vg93_.reg(kRegData);
+    cells_[kRegSys]    = vg93_.sys();
 }
 
 // Обращение - в момент диска по метке, но не раньше прошлого и не позже
@@ -140,10 +150,10 @@ SOUNDSINTH_BDI_CODE("bdi_apply") void BdiHost::apply(const Ev& e, uint64_t now) 
             inserted_.fetch_add(1, std::memory_order_release);
             break;
         case kReadStatus:
-            vg93_.read(0, t);
+            vg93_.read(kRegStatus, t);
             break;
         case kReadData:
-            vg93_.read(3, t);
+            vg93_.read(kRegData, t);
             reads_++;
             break;
         default:
@@ -158,16 +168,16 @@ SOUNDSINTH_BDI_CODE("bdi_apply") void BdiHost::apply(const Ev& e, uint64_t now) 
 
 SOUNDSINTH_BDI_CODE("bdi_end_trace") void BdiHost::end_trace() {
     const bool busy = (vg93_.status(last_) & kStBusyBit) != 0;
-    if (busy_ && !busy && (vg93_.command() & 0xf0) != 0xd0) {
-        trace_[trace_n_++ % kTrace] = Trace{vg93_.command(), vg93_.status(last_), vg93_.reg(1), vg93_.reg(2), reads_, sys_w_};
+    if (busy_ && !busy && !is_force(vg93_.command())) {
+        trace_[trace_n_++ % kTrace] = Trace{vg93_.command(), vg93_.status(last_), vg93_.reg(kRegTrack), vg93_.reg(kRegSector), reads_, sys_w_};
     }
     busy_ = busy;
 }
 
-SOUNDSINTH_BDI_CODE("bdi_service") uint64_t BdiHost::service(uint64_t now) {
+SOUNDSINTH_BDI_CODE("bdi_service") uint64_t BdiHost::service() {
     st_.runs++;
     for (;;) {
-        if (clock_ != nullptr) now = clock_();
+        const uint64_t now = clock_();
         // Обращения до публикации - раньше смены.
         for (Ev* e; (e = &ring_[tail_ % kRing])->ready != 0;) {
             std::atomic_signal_fence(std::memory_order_acquire);
@@ -178,12 +188,9 @@ SOUNDSINTH_BDI_CODE("bdi_service") uint64_t BdiHost::service(uint64_t now) {
         }
         // Под секцией - не пришло ли обращение за время разбора. Публикация
         // поверх него вернула бы DRQ, который обработчик чтения уже снял, и
-        // Z80 прочитал бы байт дважды: разбор - раньше, с новым now. Без часов
-        // now не растёт, обращение с меткой позже now - следующим заходом: поток
-        // уже разбужен при записи в кольцо.
+        // Z80 прочитал бы байт дважды: разбор - раньше, с новым now.
         const uint32_t lock = hal::bus_worker_lock();
-        const Ev& e         = ring_[tail_ % kRing];
-        if (e.ready != 0 && (clock_ != nullptr || static_cast<int32_t>(static_cast<uint32_t>(now) - e.stamp) >= 0)) {
+        if (ring_[tail_ % kRing].ready != 0) {
             hal::bus_worker_unlock(lock);
             continue;
         }
@@ -244,33 +251,37 @@ SOUNDSINTH_BDI_CODE("bdi_route") void route() {
     // Номера портов счётом: таблица kBdiPorts во флеше.
     for (unsigned i = 0; i < 4u; i++) {
         const auto p = static_cast<uint8_t>(kPortCmd + (i << 5));
-        hal::z80_port_dos_route(p, on ? g_bdi_host->cell(p) : nullptr);
+        hal::z80_port_dos_route(p, on ? s_host->cell(p) : nullptr);
     }
-    hal::z80_port_dos_route(kPortSystem, on ? g_bdi_host->cell(kPortSystem) : nullptr);
+    hal::z80_port_dos_route(kPortSystem, on ? s_host->cell(kPortSystem) : nullptr);
 }
 
 SOUNDSINTH_BDI_CODE("bdi_on_write") void on_write(uint8_t port, uint8_t v) {
     if (!s_on) return;
     if (!hal::z80_dos_active()) {
-        g_bdi_host->note_outside();
+        s_host->note_outside();
         return;
     }
     if (port == kPortSystem) s_sel = static_cast<uint8_t>(v & kSysDriveMask);
-    g_bdi_host->bus_write(port, v, hal::bus_clock_stamp());
+    s_host->bus_write(port, v, hal::bus_clock_stamp());
 }
 
 SOUNDSINTH_BDI_CODE("bdi_on_read_done") void on_read_done(uint8_t port) {
-    g_bdi_host->bus_read_done(port, hal::bus_clock_stamp());
+    s_host->bus_read_done(port, hal::bus_clock_stamp());
 }
 
 SOUNDSINTH_BDI_CODE("bdi_worker") void worker() {
     const uint64_t now  = hal::bus_clock_now();
-    const uint64_t next = g_bdi_host->service(now);
-    g_bdi_host->note_busy(hal::bus_clock_now() - now);
+    const uint64_t next = s_host->service();
+    s_host->note_busy(hal::bus_clock_now() - now);
     hal::bus_worker_alarm(next);
 }
 
 } // namespace
+
+bool bdi_up() {
+    return s_host != nullptr;
+}
 
 void bdi_set_ext(bool on) {
     s_ext = on;
@@ -300,8 +311,8 @@ void bdi_emulator_request(bool on) {
         return;
     }
     s_want = -1;
-    if (g_bdi_host == nullptr || s_on) return;
-    g_bdi_host->machine_reset(hal::bus_clock_stamp());
+    if (s_host == nullptr || s_on) return;
+    s_host->machine_reset(hal::bus_clock_stamp());
     s_on                = true;
     const uint32_t lock = hal::bus_worker_lock();
     route();
@@ -314,18 +325,18 @@ SOUNDSINTH_INIT_CODE bool bdi_start(uint8_t* mem, size_t bytes) {
         platform::debug_logf("bdi: banks %u B, need %u\n", static_cast<unsigned>(bytes), static_cast<unsigned>(sizeof(BdiHost)));
         return false;
     }
-    g_bdi_host = new (mem) BdiHost;
-    g_bdi_host->init(hal::bus_clock_now(), &hal::bus_clock_now);
-    g_bdi_host->use_pause(&hal::z80_nav_open);
+    s_host = new (mem) BdiHost;
+    s_host->init(hal::bus_clock_now(), hal::bus_clock_now);
+    s_host->use_pause(hal::z80_nav_open);
     // Всё или ничего: без ячейки хоть на одном порту ядра нет, поставленные
     // снимаются - иначе при DOS отвечала бы мёртвая ячейка.
     for (uint32_t i = 0; i < std::size(kBdiPorts); i++) {
         const uint8_t p = kBdiPorts[i];
-        if (!hal::z80_port_dos_cell(p, g_bdi_host->cell(p))) {
+        if (!hal::z80_port_dos_cell(p, s_host->cell(p))) {
             for (uint32_t k = 0; k < i; k++) {
                 hal::z80_port_dos_cell(kBdiPorts[k], nullptr);
             }
-            g_bdi_host = nullptr;
+            s_host = nullptr;
             platform::debug_logf("bdi: port 0x%02X has no cell, Beta Disk off\n", p);
             return false;
         }
@@ -334,9 +345,9 @@ SOUNDSINTH_INIT_CODE bool bdi_start(uint8_t* mem, size_t bytes) {
     // раньше обращений Z80.
     hal::bus_worker_init(worker);
     for (int d = 0; d < kDrives; d++) {
-        const BdiFile& f = g_bdi_files[d];
-        if (f.image == nullptr) continue;
-        g_bdi_host->insert(d, f.image, hal::bus_clock_stamp());
+        const DriveSlot& f = s_drive[d];
+        if (!f.loaded) continue;
+        s_host->insert(d, f.image(), hal::bus_clock_stamp());
         platform::debug_logf("bdi: %c: %s\n", 'A' + d, f.name);
     }
     s_answers = true;
@@ -355,8 +366,7 @@ SOUNDSINTH_INIT_CODE bool bdi_start(uint8_t* mem, size_t bytes) {
 namespace {
 
 // Буферы образа на носителе (цилиндр и его дорожки, очередь записи, сектора
-// и дорожки без места в файле); блок на дисковод берётся при загрузке и
-// переиспользуется при каждой вставке.
+// и дорожки без места в файле).
 constexpr uint32_t kImageArena = MediaDisk::kArenaBytes;
 constexpr uint32_t kImageBytes = util::align_up(sizeof(MediaDisk), 8u);
 
@@ -376,15 +386,18 @@ struct Guard {
     char path[260];
 };
 constexpr uint32_t kGuardBytes = util::align_up(sizeof(Guard), 8u);
+// Блок дисковода: образ, сторож, буферы образа.
+constexpr uint32_t kGuardAt    = kImageBytes;
+constexpr uint32_t kArenaAt    = kGuardAt + kGuardBytes;
+constexpr uint32_t kBlockBytes = kArenaAt + kImageArena;
 
 // Карта кластеров и участки файла - в PSRAM, не на стеке.
 struct Work {
     storage::FileMapWord map[storage::file_map_words(MediaDisk::kMaxExtents)];
-    MediaExtent ext[MediaDisk::kMaxExtents];
+    hal::MediaExtent ext[MediaDisk::kMaxExtents];
 };
 
-uint8_t* s_block[kDrives] = {};
-Work* s_work              = nullptr;
+Work* s_work = nullptr;
 
 // Диск из файлов в сборке (bdi_set_*).
 struct SetBuild {
@@ -408,55 +421,60 @@ const char* base_name(const char* path) {
     return s != nullptr ? s + 1 : path;
 }
 
-// Чистый образ в блоке дисковода drive, arena - под его буферы. Новый образ
-// ложится на место прежнего без деструктора.
+// Чистый образ в блоке дисковода drive. Новый образ ложится на место
+// прежнего без деструктора.
 static_assert(std::is_trivially_destructible_v<MediaDisk>, "the drive block is reused without destroying the old image");
-MediaDisk* fresh(int drive, Arena& arena) {
-    arena = Arena{s_block[drive] + kImageBytes + kGuardBytes, kImageArena, 0};
-    return new (s_block[drive]) MediaDisk;
+MediaDisk* fresh(int drive) {
+    return new (s_drive[drive].block) MediaDisk;
+}
+
+// Буферы образа в блоке дисковода drive.
+uint8_t* image_bufs(int drive) {
+    return s_drive[drive].block + kArenaAt;
 }
 
 // Образ img (nullptr - пусто) - ядру ВГ93 в дисковод drive; ставит его
 // поток, inserted() растёт.
 void plug(int drive, MediaDisk* img) {
-    if (g_bdi_host == nullptr) return;
-    g_bdi_host->insert(drive, img, hal::bus_clock_stamp());
+    if (s_host == nullptr) return;
+    s_host->insert(drive, img, hal::bus_clock_stamp());
 }
 
-// Образ - в таблицу дисководов и ядру ВГ93.
-void put(int drive, MediaDisk* img, const char* name) {
-    BdiFile& f = g_bdi_files[drive];
-    f.image    = img;
+// Образ из блока дисковода (после fresh) - вставлен, ядру ВГ93.
+void put(int drive, const char* name) {
+    DriveSlot& f = s_drive[drive];
+    f.loaded     = true;
     std::snprintf(f.name, sizeof(f.name), "%s", name);
-    plug(drive, img);
+    plug(drive, f.image());
 }
 
 // Участки файла full тома vol в s_work->ext.
-int file_extents(uint8_t vol, const char* full, uint32_t& size, uint8_t* head) {
-    return storage::file_extents(vol, full, s_work->ext, MediaDisk::kMaxExtents, s_work->map, size, head, kHobetaHead);
+int file_extents(uint8_t vol, const char* full, uint32_t* size_out, uint8_t* head) {
+    return storage::file_extents(vol, full, s_work->ext, MediaDisk::kMaxExtents, s_work->map, size_out, head, kHobetaHead);
 }
 
 uint32_t extents_sum(int n, uint32_t size) {
     using util::fnv1a;
-    const uint32_t h = fnv1a(util::kFnvSeed, reinterpret_cast<const uint8_t*>(s_work->ext), sizeof(MediaExtent) * static_cast<size_t>(n));
+    const uint32_t h = fnv1a(util::kFnvSeed, reinterpret_cast<const uint8_t*>(s_work->ext), sizeof(hal::MediaExtent) * static_cast<size_t>(n));
     return fnv1a(h, reinterpret_cast<const uint8_t*>(&size), sizeof(size));
 }
 
 Guard& guard_of(int drive) {
-    return *reinterpret_cast<Guard*>(s_block[drive] + kImageBytes);
+    return *reinterpret_cast<Guard*>(s_drive[drive].block + kGuardAt);
 }
 
 // Образ на прежнем месте: носитель тот же, и файлы на нём не двигали либо
 // участки файла по тому же пути совпали со вставкой.
-bool image_in_place(Guard& g) {
+bool recheck_image_place(Guard& g) {
     if (g.refused) return false;
     const hal::MediaState& st = hal::media_state(g.medium);
     const uint32_t now        = storage::storage_changes(g.medium);
-    if (st.serial == g.serial && st.sectors == g.sectors) {
-        if (now == g.since) return true;
+    const bool same_medium    = st.serial == g.serial && st.sectors == g.sectors;
+    if (same_medium && now == g.since) return true;
+    if (same_medium && !g.set && storage::volume_refresh(g.vol)) {
         uint32_t size = 0;
-        int n         = 0;
-        if (!g.set && storage::volume_refresh(g.vol) && (n = file_extents(g.vol, g.path, size, nullptr)) > 0 && extents_sum(n, size) == g.sum) {
+        const int n   = file_extents(g.vol, g.path, &size, nullptr);
+        if (n > 0 && extents_sum(n, size) == g.sum) {
             g.since = now;
             return true;
         }
@@ -472,7 +490,7 @@ bool image_rd(void* user, uint32_t lba, uint8_t* dst) {
 
 bool image_wr(void* user, uint32_t lba, const uint8_t* src) {
     Guard& g = *static_cast<Guard*>(user);
-    return image_in_place(g) && storage::storage_image_write(g.medium, lba, src);
+    return recheck_image_place(g) && storage::storage_image_write(g.medium, lba, src);
 }
 
 // Сторож дисковода drive для образа тома vol. path nullptr или длиннее
@@ -498,30 +516,35 @@ bool bdi_image_name(const char* name) {
     return format_of(name) != ImageFormat::Unknown;
 }
 
+// Сколько ждать, пока ядро возьмёт извлечение диска.
+constexpr uint32_t kEjectWaitUs = 50000;
+
 // Дисковод пуст: поток снимает источник, очередь записи дописывается в файл.
-// Поток не снял источник за 50 мс (событие потеряно на полном кольце) -
+// Поток не снял источник за kEjectWaitUs (событие потеряно на полном кольце) -
 // образ остаётся вставленным: поток держит указатель на блок, и новый образ
 // поверх него переписал бы объект под работающим ядром ВГ93.
 bool bdi_eject(int drive) {
-    MediaDisk* const old = g_bdi_files[drive].image;
+    MediaDisk* const old = s_drive[drive].image();
     if (old == nullptr) return true;
     bool taken = true;
-    if (g_bdi_host != nullptr) {
-        const uint32_t was = g_bdi_host->inserted();
+    if (s_host != nullptr) {
+        const uint32_t was = s_host->inserted();
         plug(drive, nullptr);
         const uint32_t t0 = platform::mono_us();
-        while (g_bdi_host->inserted() == was && platform::mono_us() - t0 < 50000u) {
+        while (s_host->inserted() == was && platform::mono_us() - t0 < kEjectWaitUs) {
         }
-        taken = g_bdi_host->inserted() != was;
+        taken = s_host->inserted() != was;
     }
     while (!old->idle()) {
         old->service();
     }
     if (!taken) {
-        platform::debug_logf("bdi: %c: eject not taken in 50 ms, events lost %" PRIu32 ", the image stays\n", 'A' + drive, g_bdi_host->stats().lost);
+        platform::debug_logf("bdi: %c: eject not taken in %" PRIu32 " ms, events lost %" PRIu32 ", the image stays\n", 'A' + drive, kEjectWaitUs / 1000u,
+                             s_host->stats().lost);
         return false;
     }
-    g_bdi_files[drive] = BdiFile{};
+    s_drive[drive].loaded  = false;
+    s_drive[drive].name[0] = 0;
     return true;
 }
 
@@ -530,38 +553,36 @@ bool bdi_mount(int drive, uint8_t vol, const char* full, bool read_only) {
     const ImageFormat fmt  = format_of(full);
     const hal::SectorIo io = guard_open(drive, vol, full);
     uint32_t size          = 0;
-    const int n            = fmt != ImageFormat::Unknown ? file_extents(vol, full, size, nullptr) : 0;
+    const int n            = fmt != ImageFormat::Unknown ? file_extents(vol, full, &size, nullptr) : storage::kExtentsNoFile;
     if (n <= 0) {
         platform::debug_logf("bdi: %s - not a TRD/SCL, not opened or more than %d fragments\n", full, MediaDisk::kMaxExtents);
         return false;
     }
-    guard_of(drive).sum = extents_sum(n, size);
-    Arena arena;
-    MediaDisk* const img = fresh(drive, arena);
-    if (!img->open(fmt, io, s_work->ext, n, size, read_only, arena)) {
+    guard_of(drive).sum  = extents_sum(n, size);
+    MediaDisk* const img = fresh(drive);
+    if (!img->open(fmt, io, s_work->ext, n, size, read_only, image_bufs(drive))) {
         platform::debug_logf("bdi: %s - not an image\n", full);
         return false;
     }
-    put(drive, img, base_name(full));
+    put(drive, base_name(full));
     platform::debug_logf("bdi: %c: %s%s\n", 'A' + drive, full, read_only ? " (read only)" : "");
     return true;
 }
 
 const char* bdi_drive_name(int drive) {
-    return g_bdi_files[drive].name;
+    return s_drive[drive].name;
 }
 
 bool bdi_drive_writable(int drive) {
-    const MediaDisk* const img = g_bdi_files[drive].image;
+    const MediaDisk* const img = s_drive[drive].image();
     return img != nullptr && !img->write_protect();
 }
 
 bool bdi_set_begin(int drive, uint8_t vol) {
     s_set = {};
     if (!bdi_eject(drive)) return false;
-    Arena arena;
-    MediaDisk* const img = fresh(drive, arena);
-    if (!img->open_set(guard_open(drive, vol, nullptr), arena)) return false;
+    MediaDisk* const img = fresh(drive);
+    if (!img->open_set(guard_open(drive, vol, nullptr), image_bufs(drive))) return false;
     s_set = SetBuild{img, drive, vol, 0};
     return true;
 }
@@ -571,10 +592,11 @@ bool bdi_set_begin(int drive, uint8_t vol) {
 SetAdd bdi_set_add(const char* full, const char* name, uint32_t size) {
     uint8_t head[kHobetaHead];
     const bool hob = hobeta(name, size);
-    const int n    = file_extents(s_set.vol, full, size, hob ? head : nullptr);
+    const int n    = file_extents(s_set.vol, full, &size, hob ? head : nullptr);
     if (n <= 0 || !s_set.img->add(name, size, hob ? head : nullptr, s_work->ext, n)) {
-        platform::debug_logf("bdi: set: %s - %s\n", name, n == 0 ? "not opened" : "too fragmented");
-        return n == 0 ? SetAdd::NoFile : SetAdd::Fragments;
+        const bool no_file = n == storage::kExtentsNoFile;
+        platform::debug_logf("bdi: set: %s - %s\n", name, no_file ? "not opened" : "too fragmented");
+        return no_file ? SetAdd::NoFile : SetAdd::Fragments;
     }
     s_set.files++;
     return SetAdd::Ok;
@@ -582,46 +604,42 @@ SetAdd bdi_set_add(const char* full, const char* name, uint32_t size) {
 
 void bdi_set_end(const char* where) {
     s_set.img->seal();
-    char name[sizeof(BdiFile::name)];
+    char name[sizeof(DriveSlot::name)];
     std::snprintf(name, sizeof(name), "FILES: %u", s_set.files);
-    put(s_set.drive, s_set.img, name);
+    put(s_set.drive, name);
     platform::debug_logf("bdi: %c: %u files of %s as a TR-DOS disk, %d cylinders\n", 'A' + s_set.drive, s_set.files, where, s_set.img->cylinders());
 }
 
 // Блоки PSRAM дисководов - навсегда, при загрузке. Образы вставляет
 // навигатор.
 bool bdi_reserve(PsramTakeFn take) {
-    for (uint8_t*& b : s_block) {
-        b = take(kImageBytes + kGuardBytes + kImageArena);
+    for (DriveSlot& d : s_drive) {
+        d.block = take(kBlockBytes);
     }
     s_work = reinterpret_cast<Work*>(take(util::align_up(sizeof(Work), 8u)));
-    return s_block[kDrives - 1] != nullptr && s_work != nullptr;
+    return s_drive[kDrives - 1].block != nullptr && s_work != nullptr;
 }
 
 void bdi_poll() {
-    if (g_bdi_host == nullptr) return;
+    if (s_host == nullptr) return;
     for (int d = 0; d < kDrives; d++) {
-        MediaDisk* const img = g_bdi_files[d].image;
+        MediaDisk* const img = s_drive[d].image();
         if (img != nullptr && img->service()) {
-            g_bdi_host->source_ready(d, hal::bus_clock_stamp());
+            s_host->source_ready(d, hal::bus_clock_stamp());
         }
     }
 }
 
 void bdi_swap_ab() {
-    if (g_bdi_host == nullptr || g_bdi_files[0].image == nullptr || g_bdi_files[1].image == nullptr) return;
-    const BdiFile t = g_bdi_files[0];
-    g_bdi_files[0]  = g_bdi_files[1];
-    g_bdi_files[1]  = t;
-    // Образ живёт в блоке своего дисковода: блоки меняются вместе с образами,
-    // иначе fresh() следующего Mount ляжет поверх образа другого дисковода.
-    std::swap(s_block[0], s_block[1]);
-    g_bdi_host->swap_ab(hal::bus_clock_stamp());
-    platform::debug_logf("bdi: A <-> B: A %s, B %s\n", g_bdi_files[0].name, g_bdi_files[1].name);
+    if (s_host == nullptr || !s_drive[0].loaded || !s_drive[1].loaded) return;
+    // Образ живёт в блоке своего дисковода: запись меняется целиком, с блоком.
+    std::swap(s_drive[0], s_drive[1]);
+    s_host->swap_ab(hal::bus_clock_stamp());
+    platform::debug_logf("bdi: A <-> B: A %s, B %s\n", s_drive[0].name, s_drive[1].name);
 }
 
 void bdi_machine_reset() {
-    if (g_bdi_host == nullptr) return;
+    if (s_host == nullptr) return;
     if (const int8_t want = s_want; want >= 0) {
         s_want              = -1;
         s_on                = want != 0;
@@ -630,70 +648,99 @@ void bdi_machine_reset() {
         hal::bus_worker_unlock(lock);
         platform::debug_logf("bdi: the emulator is %s\n", s_on ? "on" : "off");
     }
-    g_bdi_host->machine_reset(hal::bus_clock_stamp());
+    s_host->machine_reset(hal::bus_clock_stamp());
 }
 
-// Обращения, опоздания потока, концы команд с ошибками, ожидания цилиндра,
-// дальше след концов команд с прошлого вывода. Без них "TR-DOS не видит
-// диск" не отличить от "к портам не обращались".
-bool bdi_log_line(int line, char* out, size_t cap) {
-    if (g_bdi_host == nullptr) return false;
-    const BdiHost& h        = *g_bdi_host;
+namespace {
+
+// Строки журнала bdi_log_line.
+void log_events(const BdiHost& h, char* out, size_t cap) {
+    const BdiHost::Stats& s = h.stats();
+    std::snprintf(out, cap,
+                  "bdi: events %" PRIu32 " runs %" PRIu32 " lost %" PRIu32 " outside %" PRIu32 " | late max %" PRIu32 " us, over 16 us %" PRIu32
+                  ", disk stopped %" PRIu32 " ms | busy max %" PRIu32 " us\n",
+                  s.events, s.runs, s.lost, s.outside, s.late_max / kHalfPerUs, s.late16, static_cast<uint32_t>(s.stretch / (1000u * kHalfPerUs)),
+                  s.busy_max / kHalfPerUs);
+}
+
+void log_ends(const BdiHost& h, char* out, size_t cap) {
     const BdiHost::Stats& s = h.stats();
     const Vg93::Stats& f    = h.vg93().stats();
-    if (line == 0) {
-        std::snprintf(out, cap,
-                      "bdi: events %" PRIu32 " runs %" PRIu32 " lost %" PRIu32 " outside %" PRIu32 " | late max %" PRIu32 " us, over 16 us %" PRIu32
-                      ", disk stopped %" PRIu32 " ms | busy max %" PRIu32 " us\n",
-                      s.events, s.runs, s.lost, s.outside, s.late_max / kHalfPerUs, s.late16, static_cast<uint32_t>(s.stretch / (1000u * kHalfPerUs)),
-                      s.busy_max / kHalfPerUs);
-        return true;
-    }
-    if (line == 1) {
-        std::snprintf(out, cap,
-                      "bdi: ends %" PRIu32 " lost %" PRIu32 " crc %" PRIu32 " rnf %" PRIu32 " | source waits %" PRIu32 " max %" PRIu32
-                      " ms | cmd %02X cyl %d head %d | nav pauses %" PRIu32 ", %" PRIu32 " ms\n",
-                      f.ends, f.lost, f.crc, f.rnf, f.waits, f.wait_max / (1000u * kHalfPerUs), h.vg93().command(), h.vg93().cylinder(),
-                      static_cast<int>(h.vg93().hld()), s.pauses, static_cast<uint32_t>(s.paused / (1000u * kHalfPerUs)));
-        return true;
-    }
-    if (line == 2) {
-        // Сбои носителя: непрочитанный сектор машина получает с ошибкой CRC;
-        // незаписанный теряется.
-        uint32_t rd[kDrives] = {}, wr[kDrives] = {};
-        for (int d = 0; d < kDrives; d++) {
-            if (const MediaDisk* const m = g_bdi_files[d].image) {
-                rd[d] = m->read_errors();
-                wr[d] = m->write_errors();
-            }
+    std::snprintf(out, cap,
+                  "bdi: ends %" PRIu32 " lost %" PRIu32 " crc %" PRIu32 " rnf %" PRIu32 " | source waits %" PRIu32 " max %" PRIu32
+                  " ms | cmd %02X cyl %d head %d | nav pauses %" PRIu32 ", %" PRIu32 " ms\n",
+                  f.ends, f.lost, f.crc, f.rnf, f.waits, f.wait_max / (1000u * kHalfPerUs), h.vg93().command(), h.vg93().cylinder(),
+                  static_cast<int>(h.vg93().hld()), s.pauses, static_cast<uint32_t>(s.paused / (1000u * kHalfPerUs)));
+}
+
+void log_media(char* out, size_t cap) {
+    // Сбои носителя: непрочитанный сектор машина получает с ошибкой CRC;
+    // незаписанный теряется.
+    uint32_t rd[kDrives] = {}, wr[kDrives] = {};
+    for (int d = 0; d < kDrives; d++) {
+        if (const MediaDisk* const m = s_drive[d].image()) {
+            rd[d] = m->read_errors();
+            wr[d] = m->write_errors();
         }
-        std::snprintf(out, cap, "bdi: media A read errors %" PRIu32 " write errors %" PRIu32 " | B read errors %" PRIu32 " write errors %" PRIu32 "\n", rd[0],
-                      wr[0], rd[1], wr[1]);
-        return true;
     }
-    if (line == 3) {
-        // Чтения, на которые ответила плата, и опросы статуса после последней
-        // команды: "нет диска" у TR-DOS - по ним.
-        const BdiHost::Reads& r = h.reads();
-        const BdiHost::Reads c  = h.reads_since_command();
-        std::snprintf(out, cap,
-                      "bdi: sys %02X sel %u answers %u | reads cmd %" PRIu32 " trk %" PRIu32 " sec %" PRIu32 " data %" PRIu32 " sys %" PRIu32
-                      " | since cmd: polls %" PRIu32 " index %" PRIu32 " not ready %" PRIu32 ", status %02X\n",
-                      h.sys_written(), static_cast<unsigned>(s_sel), s_answers ? 1u : 0u, r.port[0], r.port[1], r.port[2], r.port[3], r.port[4], c.polls,
-                      c.index, c.not_ready, h.cell(kPortCmd)[0]);
-        return true;
-    }
-    // cmd trk:sec st reads /sys
-    static uint32_t s_trace_at = 0;
-    const uint32_t m           = h.trace_count();
-    if (m - s_trace_at > BdiHost::kTrace) s_trace_at = m - BdiHost::kTrace;
-    if (s_trace_at == m) return false;
-    int k = std::snprintf(out, cap, "bdi: trace %" PRIu32 ":", s_trace_at);
-    for (uint32_t i = 0; i < 7 && s_trace_at != m && k >= 0 && static_cast<size_t>(k) < cap; i++) {
-        const BdiHost::Trace& t  = h.trace(s_trace_at++);
+    std::snprintf(out, cap, "bdi: media A read errors %" PRIu32 " write errors %" PRIu32 " | B read errors %" PRIu32 " write errors %" PRIu32 "\n", rd[0],
+                  wr[0], rd[1], wr[1]);
+}
+
+void log_reads(const BdiHost& h, char* out, size_t cap) {
+    // Чтения, на которые ответила плата, и опросы статуса после последней
+    // команды: "нет диска" у TR-DOS - по ним.
+    const BdiHost::Reads& r = h.reads();
+    const BdiHost::Reads c  = h.reads_since_command();
+    std::snprintf(out, cap,
+                  "bdi: sys %02X sel %u answers %u | reads cmd %" PRIu32 " trk %" PRIu32 " sec %" PRIu32 " data %" PRIu32 " sys %" PRIu32
+                  " | since cmd: polls %" PRIu32 " index %" PRIu32 " not ready %" PRIu32 ", status %02X\n",
+                  h.sys_written(), static_cast<unsigned>(s_sel), s_answers ? 1u : 0u, r.port[0], r.port[1], r.port[2], r.port[3], r.port[4], c.polls, c.index,
+                  c.not_ready, h.cell(kPortCmd)[0]);
+}
+
+// След концов команд: сколько уже выведено, по kTracePerLine на строку.
+constexpr uint32_t kTracePerLine = 7;
+uint32_t s_trace_logged          = 0;
+
+// cmd trk:sec st reads /sys. false - нового следа нет.
+bool log_trace(const BdiHost& h, char* out, size_t cap) {
+    const uint32_t m = h.trace_count();
+    if (m - s_trace_logged > BdiHost::kTrace) s_trace_logged = m - BdiHost::kTrace;
+    if (s_trace_logged == m) return false;
+    int k = std::snprintf(out, cap, "bdi: trace %" PRIu32 ":", s_trace_logged);
+    for (uint32_t i = 0; i < kTracePerLine && s_trace_logged != m && k >= 0 && static_cast<size_t>(k) < cap; i++) {
+        const BdiHost::Trace& t  = h.trace(s_trace_logged++);
         k                       += std::snprintf(out + k, cap - static_cast<size_t>(k), " %02X %u:%u %02X %u/%02X", t.cmd, t.trk, t.sec, t.st, t.reads, t.sys);
     }
     if (k >= 0 && static_cast<size_t>(k) + 1u < cap) std::snprintf(out + k, cap - static_cast<size_t>(k), "\n");
     return true;
 }
+
+} // namespace
+
+// Обращения, опоздания потока, концы команд с ошибками, ожидания цилиндра,
+// дальше след концов команд с прошлого вывода. Без них "TR-DOS не видит
+// диск" не отличить от "к портам не обращались".
+bool bdi_log_line(int line, char* out, size_t cap) {
+    if (s_host == nullptr) return false;
+    const BdiHost& h = *s_host;
+    switch (line) {
+        case 0:
+            log_events(h, out, cap);
+            return true;
+        case 1:
+            log_ends(h, out, cap);
+            return true;
+        case 2:
+            log_media(out, cap);
+            return true;
+        case 3:
+            log_reads(h, out, cap);
+            return true;
+        default:
+            return log_trace(h, out, cap);
+    }
+}
+
 } // namespace devices::bdi

@@ -56,7 +56,16 @@ namespace {
 constexpr uint8_t kPortGsCom = 0xbbu; // запись - команда, чтение - состояние
 constexpr uint8_t kPortGsDat = 0xb3u; // данные в обе стороны
 
-void (*s_serve)(void*) = nullptr;
+util::ServiceFn s_serve = nullptr;
+
+// Где сейчас играет, для ответа карты: из общего состояния, которое
+// наполняет наблюдатель тиков движка; своего доступа к трекеру у моста нет.
+// Строка шире шести бит ответу не нужна: у MOD в паттерне 64.
+constexpr uint8_t kModRowMask = 0x3fu;
+SOUNDSINTH_ALWAYS_INLINE void engine_position(uint8_t& order, uint8_t& row) {
+    order = static_cast<uint8_t>(player::state::g_order_pos.load(std::memory_order_relaxed) & 0xffu);
+    row   = static_cast<uint8_t>(player::state::g_row_pos.load(std::memory_order_relaxed) & kModRowMask);
+}
 
 } // namespace
 
@@ -77,7 +86,7 @@ bool s_attached = false;
 // Бросить принятое просьбой: #F3 приходит и из serve_bus посреди разбора
 // модуля, а обнулённый s_rx.len сломал бы чтение. Просьбу (снимок головы
 // кольца) применяет apply_drop; байты после снимка - новый поток.
-SOUNDSINTH_ALWAYS_INLINE void request_drop() {
+SOUNDSINTH_ALWAYS_INLINE void abandon_receive() {
     s_rx.drop_head = s_rx.head;
     s_rx.drop_req  = true;
     // Разбор брошен вместе с принятым: снять его удержание здесь, иначе не
@@ -89,7 +98,7 @@ SOUNDSINTH_ALWAYS_INLINE void request_drop() {
     s_dev.set_module_image(nullptr, 0);
 }
 
-// Основной поток, как и request_drop.
+// Основной поток, как и abandon_receive.
 void apply_drop() {
     if (!s_rx.drop_req) return;
     s_rx.drop_req = false;
@@ -115,17 +124,17 @@ void want_receive_buffer(bool stream) {
         // список страниц - не мгновенно, а кольцо приёма 4 КБ, начало модуля
         // терять нельзя.
         s_dev.hold_reserve_begin();
-        s_mem.hold = true;
+        s_mem.reserve_hold = true;
     }
 }
 
 // Начат поток модуля или файла .mid; поток сэмпла эффекта сюда не идёт.
 void on_stream_begin() {
-    ++s_parse.streams_begun;
+    s_parse.streams_begun       = s_parse.streams_begun + 1u;
     s_rx.full_at_begin          = s_rx.full;
     s_stats.writes_dat_at_begin = s_stats.writes_dat;
     want_receive_buffer(true);
-    request_drop();
+    abandon_receive();
     // Пауза - состояние прежнего трека. Останется взведённой - новый
     // зазвучит в тишину, и причины на экране видно не будет.
     player::state::set_playback_paused(false);
@@ -163,13 +172,13 @@ void SOUNDSINTH_HOT_PATH(on_stream_byte)(uint8_t b) {
         }
         s_fxrx.ring[fx_head] = b;
         s_fxrx.head          = fx_next;
-        ++s_fxrx.received;
+        s_fxrx.received      = s_fxrx.received + 1u;
         return;
     }
     const uint32_t head = s_rx.head;
     const uint32_t next = (head + 1u) & kRingMask;
     if (next == s_rx.tail) { // кольцо полно, байт теряется
-        ++s_rx.full;
+        s_rx.full = s_rx.full + 1u;
         return;
     }
     s_rx.ring[head] = b;
@@ -195,6 +204,22 @@ namespace {
 
 void release_player_hold();
 
+// Снять запрет, если взят: загрузка трека окончена.
+void unlock_engine_build() {
+    if (!s_mem.engine_build_locked) return;
+    s_mem.engine_build_locked = false;
+    player::state::track_load_end();
+}
+
+// Трек снимается ради памяти GS: пока движок жив - просьба о сносе и false
+// (следующий опрос); снят - запрет сборки и прежний модуль GS не нужен.
+bool stop_track_for_gs() {
+    if (!player::state::try_stop_engine_for_load()) return false;
+    lock_engine_build();
+    drop_live();
+    return true;
+}
+
 // Резерва не будет: просьба памяти снимается, плеер отпускается, запрет
 // сборки движка - тоже. Иначе плеер висит на бите занятости, а движок и
 // живой MIDI стоят до загрузки трека с хоста; модуль потока отвергается
@@ -202,18 +227,17 @@ void release_player_hold();
 SOUNDSINTH_NOINLINE void give_up_reserve() {
     s_mem.wanted    = false;
     s_mem.rx_wanted = false;
-    if (s_mem.hold) release_player_hold();
-    if (s_mem.load_held) {
-        s_mem.load_held = false;
-        player::state::track_load_end();
-    }
+    if (s_mem.reserve_hold) release_player_hold();
+    unlock_engine_build();
 }
 
-SOUNDSINTH_NOINLINE void refuse(const char* why) {
+// Отказ в резерве. true - первый: его печатают, дальше опрос на каждом
+// витке Core1 идёт молча.
+SOUNDSINTH_NOINLINE bool refuse() {
     give_up_reserve();
-    if (s_mem.refused) return;
+    if (s_mem.refused) return false;
     s_mem.refused = true;
-    debug_logf("gs: %s NOT taken - no run of pages or the keep list is full\n", why);
+    return true;
 }
 
 // Во флеше: нужен раз на сеанс GS, а опрос в SRAM проверяет флаги сам.
@@ -222,27 +246,26 @@ SOUNDSINTH_NOINLINE bool try_reserve_receive_buffer() {
     // играет дальше.
     soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
     if (soundsinth::memory::psram_unkept_bytes(psram) < kFxAreaBytes + kRxBytes) {
-        if (!s_mem.refused) {
-            s_mem.refused = true;
+        if (refuse()) {
             debug_logf("gs: %" PRIu32 " B of PSRAM left for tracks, less than the receive buffer %" PRIu32 " B, no module can be received\n",
                        soundsinth::memory::psram_unkept_bytes(psram), kFxAreaBytes + kRxBytes);
         }
-        give_up_reserve();
         return false;
     }
     // Пока движок жив - просьба о сносе и следующий опрос; байты копятся в
     // кольце в SRAM, в PSRAM не пишется ни одного.
-    if (!player::state::try_stop_engine_for_load()) return false;
-    s_mem.load_held = true;
-    drop_live();
+    if (!stop_track_for_gs()) return false;
     s_mem.fx = soundsinth::memory::psram_take_kept(psram, kFxAreaBytes);
     if (!s_mem.rx.valid()) s_mem.rx = soundsinth::memory::psram_take_kept(psram, kRxBytes);
     if (!s_mem.fx.valid() || !s_mem.rx.valid()) {
         soundsinth::memory::psram_drop_kept(psram, s_mem.fx);
         soundsinth::memory::psram_drop_kept(psram, s_mem.rx);
-        refuse("receive buffer");
+        if (refuse()) debug_log("gs: receive buffer NOT taken - no run of pages or the keep list is full\n");
         return false;
     }
+    // Область эффектов - звуку, до отпускания плеера: запуск сэмпла придёт
+    // только после него.
+    fx_player().attach(fx_area(), &s_fxrx.ready);
     debug_logf("gs: memory taken, effects at page %u, receive at page %u\n", static_cast<unsigned>(s_mem.fx.first), static_cast<unsigned>(s_mem.rx.first));
     return true;
 }
@@ -253,13 +276,21 @@ SOUNDSINTH_NOINLINE bool take_rx_block() {
     soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
     s_mem.rx                              = soundsinth::memory::psram_take_kept_from_free(psram, kRxBytes);
     if (s_mem.rx.valid()) return true;
-    if (!player::state::try_stop_engine_for_load()) return false;
-    s_mem.load_held = true;
-    drop_live();
+    if (!stop_track_for_gs()) return false;
     s_mem.rx = soundsinth::memory::psram_take_kept(psram, kRxBytes);
     if (s_mem.rx.valid()) return true;
-    refuse("receive block");
+    if (refuse()) debug_log("gs: receive block NOT taken - no run of pages or the keep list is full\n");
     return false;
+}
+
+// Принятые байты сэмплов - выбросить. Готовность - последней: поток, видящий
+// ready, видит и остальное.
+void fx_forget_bytes() {
+    s_fxrx.handle = 0;
+    s_fxrx.alloc  = 0;
+    s_fxrx.write  = 0;
+    s_fxrx.tail   = s_fxrx.head;
+    s_fxrx.ready.store(0, std::memory_order_release);
 }
 
 // Автомат сброшен (команда сброса или сброс машины).
@@ -268,13 +299,9 @@ void card_reset() {
     // голос читал бы байты следующего сэмпла.
     fx_player().request_stop(devices::gs::kFxChannelMask);
     // Таблицу сэмплов автомат уже очистил - выбросить и байты.
-    s_fxrx.handle  = 0;
-    s_fxrx.alloc   = 0;
-    s_fxrx.write   = 0;
-    s_fxrx.tail    = s_fxrx.head;
+    fx_forget_bytes();
     s_parse.resets = s_parse.resets + 1u;
-    s_fxrx.ready.store(0, std::memory_order_release);
-    request_drop(); // принятое не нужно
+    abandon_receive(); // принятое не нужно
     // Модуль сброшенной карты не играет и #31 его не поднимет: карта
     // сбрасывается, как настоящая. Пауза - только своему треку: у трека
     // платы она остаётся.
@@ -291,6 +318,14 @@ SOUNDSINTH_ALWAYS_INLINE uint8_t busq_bits() {
     return static_cast<uint8_t>((s_busq.cmd_in != s_busq.cmd_out ? devices::gs::kCommandBit : 0u) |
                                 (s_busq.dat_in != s_busq.dat_out ? devices::gs::kDataBit : 0u));
 }
+// Клетка порта состояния: состояние автомата и разряды неразобранных записей.
+SOUNDSINTH_ALWAYS_INLINE uint8_t status_cell(uint8_t status) {
+    return static_cast<uint8_t>(status | busq_bits());
+}
+// Запись очереди - в регистр команд, а не данных.
+SOUNDSINTH_ALWAYS_INLINE bool is_command(uint16_t entry) {
+    return (entry & kBusCommand) != 0;
+}
 
 // Оба порта отвечают из таблицы, которую читает DMA: байт уходит на шину
 // раньше, чем обработчик узнает о чтении. Данные - раньше состояния: драйвер,
@@ -304,7 +339,7 @@ inline void SOUNDSINTH_HOT_PATH(publish)() {
         const uint8_t data   = s_dev.peek_data();
         s_busq.status_out    = status;
         devices::hal::z80_port_set_read(kPortGsDat, data);
-        devices::hal::z80_port_set_read(kPortGsCom, static_cast<uint8_t>(status | busq_bits()));
+        devices::hal::z80_port_set_read(kPortGsCom, status_cell(status));
     } while (seq != s_busq.pub_seq);
 }
 
@@ -318,13 +353,13 @@ SOUNDSINTH_ALWAYS_INLINE void busq_push(uint16_t entry) {
     }
     s_busq.entries[head & (kBusQueueLen - 1u)] = entry;
     s_busq.head                                = head + 1u;
-    if ((entry & kBusCommand) != 0) {
+    if (is_command(entry)) {
         s_busq.cmd_in = s_busq.cmd_in + 1u;
     } else {
         s_busq.dat_in = s_busq.dat_in + 1u;
     }
     s_busq.pub_seq = s_busq.pub_seq + 1u;
-    devices::hal::z80_port_set_read(kPortGsCom, static_cast<uint8_t>(s_busq.status_out | busq_bits()));
+    devices::hal::z80_port_set_read(kPortGsCom, status_cell(s_busq.status_out));
 }
 
 void SOUNDSINTH_HOT_PATH(gs_com_write)(uint8_t, uint8_t data) {
@@ -340,27 +375,76 @@ void fx_stream_abandon() {
     s_fxrx.alloc  = s_fxrx.at + s_fxrx.received;
 }
 
+// Конец потока сэмпла. Длину считает мост, автомат байтов не считает;
+// удержания у сэмпла нет. Место - на все принятые байты, даже у негодного
+// сэмпла: перенос в PSRAM пишет их подряд, иначе следующий сэмпл лёг бы со
+// сдвигом.
+void fx_stream_end() {
+    const uint32_t len = s_fxrx.received;
+    const bool ok      = !s_fxrx.torn && len != 0 && s_fxrx.at + len <= kFxAreaBytes;
+    s_dev.set_fx_length(s_fxrx.handle, s_fxrx.at, ok ? len : 0u);
+    s_fxrx.alloc = s_fxrx.at + len;
+    if (ok) {
+        ++s_fxrx.loaded;
+    } else {
+        ++s_fxrx.lost;
+    }
+    s_fxrx.handle = 0;
+}
+
+// Конец потока модуля или файла .mid: разбор - в основном потоке.
+void module_stream_end() {
+    if (!s_mem.rx.valid() && !s_mem.rx_wanted) {
+        // Резерва не было: разбирать нечего, плеер получает отказ.
+        s_parse.midi_stream  = false;
+        s_parse.module_ready = false;
+        ++s_stats.module_fails;
+        release_parse_hold();
+        return;
+    }
+    if (s_parse.midi_stream) {
+        s_parse.midi_stream  = false;
+        s_parse.midi_pending = true;
+        return;
+    }
+    s_parse.module_ready = false;
+    s_parse.load_pending = true;
+}
+
+// Телеметрия залитому резиденту: позиция, ноты и громкости каналов от
+// наблюдателя тиков движка. Блок читает выдача #EE/#EF внутри
+// write_command, поэтому собирается перед каждой командой, а не на каждом
+// обороте Core1.
+void publish_telemetry(uint8_t order, uint8_t row) {
+    uint8_t notes[player::state::kTelemetryChannels];
+    uint8_t levels[player::state::kTelemetryChannels];
+    for (uint8_t c = 0; c < player::state::kTelemetryChannels; ++c) {
+        notes[c]  = player::state::g_channel_note[c].load(std::memory_order_relaxed);
+        levels[c] = player::state::g_channel_volume[c].load(std::memory_order_relaxed);
+    }
+    s_dev.set_telemetry(order, row, notes, levels, player::state::g_speed.load(std::memory_order_relaxed), s_parse.module_ready);
+}
+
 // Команда из очереди, основной поток.
 void on_bus_command(uint8_t data) {
-    // Где сейчас играет, для #60/#61/#62: из общего состояния, которое
-    // наполняет наблюдатель тиков движка; своего доступа к трекеру у моста
-    // нет. Строка шире шести бит ответу не нужна: у MOD в паттерне 64.
-    const uint8_t order = static_cast<uint8_t>(player::state::g_order_pos.load(std::memory_order_relaxed) & 0xffu);
-    const uint8_t row   = static_cast<uint8_t>(player::state::g_row_pos.load(std::memory_order_relaxed) & 0x3fu);
+    // Где сейчас играет, для #60/#61/#62.
+    uint8_t order = 0;
+    uint8_t row   = 0;
+    engine_position(order, row);
     s_dev.set_position(order, row);
+    publish_telemetry(order, row);
     switch (const devices::gs::Event ev = s_dev.write_command(data); ev) {
         case devices::gs::Event::StreamBegin:
+            fx_stream_abandon();
             // Модуль и сэмпл различает только вид потока. Сэмпл приёмный буфер не
             // занимает: иначе он снимал бы играющий модуль.
             if (s_dev.stream() == devices::gs::Stream::Module || s_dev.stream() == devices::gs::Stream::Midi) {
                 // Файл .mid принимается тем же путём, что и модуль: это
                 // файл, и ложится он в тот же буфер. Разница - в разборе.
-                fx_stream_abandon();
                 s_parse.midi_stream = s_dev.stream() == devices::gs::Stream::Midi;
                 on_stream_begin();
             } else {
                 // Сэмплы ложатся в область подряд: начало нового - конец предыдущего.
-                fx_stream_abandon();
                 s_fxrx.handle   = s_dev.fx_loading();
                 s_fxrx.at       = s_fxrx.alloc;
                 s_fxrx.received = 0;
@@ -370,42 +454,10 @@ void on_bus_command(uint8_t data) {
             break;
         case devices::gs::Event::StreamEnd:
             if (s_fxrx.handle != 0) {
-                // Длину считает мост, автомат байтов не считает; удержания у сэмпла нет.
-                // Место - на все принятые байты, даже у негодного сэмпла: перенос в PSRAM
-                // пишет их подряд, иначе следующий сэмпл лёг бы со сдвигом.
-                const uint32_t len = s_fxrx.received;
-                const bool ok      = !s_fxrx.torn && len != 0 && s_fxrx.at + len <= kFxAreaBytes;
-                s_dev.set_fx_length(s_fxrx.handle, s_fxrx.at, ok ? len : 0u);
-                s_fxrx.alloc = s_fxrx.at + len;
-                if (ok) {
-                    ++s_fxrx.loaded;
-                } else {
-                    ++s_fxrx.lost;
-                }
-                s_fxrx.handle = 0;
-                break;
+                fx_stream_end();
+            } else {
+                module_stream_end();
             }
-            if (!s_mem.rx.valid() && !s_mem.rx_wanted) {
-                // Резерва не было: разбирать нечего, плеер получает отказ.
-                s_parse.midi_stream  = false;
-                s_parse.module_ready = false;
-                ++s_stats.module_fails;
-                release_parse_hold();
-                break;
-            }
-            if (s_parse.midi_stream) {
-                s_parse.midi_stream  = false;
-                s_parse.midi_pending = true; // разбирать в основном потоке
-                break;
-            }
-            s_parse.module_ready = false;
-            s_parse.load_pending = true; // разбирать в основном потоке
-            break;
-        case devices::gs::Event::FxPlay:
-        case devices::gs::Event::FxStop:
-        case devices::gs::Event::FxSetNote:
-        case devices::gs::Event::FxSetVolume:
-            apply_fx_event(ev);
             break;
         case devices::gs::Event::Reset:
             card_reset();
@@ -435,6 +487,7 @@ void on_bus_command(uint8_t data) {
             }
             break;
         default:
+            apply_fx_event(ev); // эффекты; прочее он пропускает
             break;
     }
 }
@@ -451,7 +504,7 @@ void on_bus_data(uint8_t data) {
 
 // Запись разобрана или отменена: снять её разряд и убрать из очереди.
 void busq_retire(uint32_t tail, uint16_t entry) {
-    if ((entry & kBusCommand) != 0) {
+    if (is_command(entry)) {
         s_busq.cmd_out = s_busq.cmd_out + 1u;
     } else {
         s_busq.dat_out = s_busq.dat_out + 1u;
@@ -464,7 +517,7 @@ SOUNDSINTH_NOINLINE void drain_bus_queue() {
     while (s_busq.tail != s_busq.head) {
         const uint32_t tail  = s_busq.tail;
         const uint16_t entry = s_busq.entries[tail & (kBusQueueLen - 1u)];
-        if ((entry & kBusCommand) != 0) {
+        if (is_command(entry)) {
             on_bus_command(static_cast<uint8_t>(entry));
         } else {
             on_bus_data(static_cast<uint8_t>(entry));
@@ -548,6 +601,23 @@ void SOUNDSINTH_HOT_PATH(drain_fx_ring)() {
     s_fxrx.ready.store(s_fxrx.write < kFxAreaBytes ? s_fxrx.write : kFxAreaBytes, std::memory_order_release);
 }
 
+// Счёт приёма для журнала: начало модуля, наибольший промежуток между
+// разборами кольца, пик заполнения.
+SOUNDSINTH_ALWAYS_INLINE void note_drain(uint32_t fill, uint32_t now) {
+    if (fill != 0) {
+        if (!s_stats.module_started) {
+            s_stats.module_started    = true;
+            s_stats.ring_peak         = 0;
+            s_stats.drain_gap_max_us  = 0;
+            s_stats.pio_lost_at_start = hal::bus_lost_port_writes();
+        } else if (now - s_stats.last_drain_us > s_stats.drain_gap_max_us) {
+            s_stats.drain_gap_max_us = now - s_stats.last_drain_us;
+        }
+        if (fill > s_stats.ring_peak) s_stats.ring_peak = fill;
+    }
+    s_stats.last_drain_us = now;
+}
+
 } // namespace
 
 // Во флеше: работа есть только при приёме, опрос в SRAM зовёт его по
@@ -560,21 +630,10 @@ SOUNDSINTH_NOINLINE void bridge::drain_ring() {
     const uint32_t head = s_rx.head;
     const uint32_t now  = platform::mono_us();
     const uint32_t fill = (head - tail) & kRingMask;
-    if (fill != 0) {
-        if (!s_stats.module_started) {
-            s_stats.module_started    = true;
-            s_stats.ring_peak         = 0;
-            s_stats.drain_gap_max_us  = 0;
-            s_stats.pio_lost_at_start = hal::bus_lost_port_writes();
-        } else if (now - s_stats.last_drain_us > s_stats.drain_gap_max_us) {
-            s_stats.drain_gap_max_us = now - s_stats.last_drain_us;
-        }
-        if (fill > s_stats.ring_peak) s_stats.ring_peak = fill;
-        // Перенос в PSRAM под звук отмечается как фоновая догрузка: заминки звука
-        // в это время отличимы от битых сэмплов.
-        player::state::set_background_loading(true);
-    }
-    s_stats.last_drain_us = now;
+    note_drain(fill, now);
+    // Перенос в PSRAM под звук отмечается как фоновая догрузка: заминки звука
+    // в это время отличимы от битых сэмплов.
+    if (fill != 0) player::state::set_background_loading(true);
     // Кусками memcpy, а не побайтно: без LTO побайтовый цикл перечитывает
     // s_rx.len и смещение на каждом байте (около 18 команд), это 270 мкс на
     // полное кольцо.
@@ -608,7 +667,7 @@ namespace {
 
 // Плеер придержан битом занятости до резерва: отпустить.
 SOUNDSINTH_ALWAYS_INLINE void release_player_hold() {
-    s_mem.hold = false;
+    s_mem.reserve_hold = false;
     s_dev.hold_reserve_done();
     publish();
 }
@@ -621,7 +680,7 @@ void bridge::release_parse_hold() {
     if (!s_parse.load_pending && !s_parse.midi_pending) s_dev.hold_parse_done();
 }
 
-void bridge_init(void (*serve)(void*)) {
+void bridge_init(util::ServiceFn serve) {
     s_serve = serve;
     s_dev.reset();
     s_dev.set_fx_end_source(fx_player().ended_seqs());
@@ -656,8 +715,8 @@ void bridge_machine_reset_light() {
     // Поток модуля или сэмпла оборван: принятое бросается, плеера больше нет.
     fx_stream_abandon();
     s_parse.midi_stream = false;
-    request_drop();
-    if (s_mem.hold) release_player_hold();
+    abandon_receive();
+    if (s_mem.reserve_hold) release_player_hold();
     publish();
 }
 
@@ -667,19 +726,19 @@ void bridge_release_buffer() {
     // PSRAM. Принятое и незаконченное бросается: память
     // уходит треку. Модуль в памяти трека будет переписан загрузкой, #31
     // запускать нечего.
-    request_drop();
+    abandon_receive();
     apply_drop();
     s_parse.module_ready = false;
     s_mem.wanted         = false;
     // Плеер ждал резерва, а его не будет: отпустить, иначе он встанет на
     // ожидании навсегда. Его модуль не примется (кольцо не разбирается без
     // резерва).
-    if (s_mem.hold) release_player_hold();
+    if (s_mem.reserve_hold) release_player_hold();
     // Область возвращается треку - приёма больше нет. Запрет сборки движка
     // теперь держит загрузка трека (зовёт отсюда), она его и снимет: снять
     // его здесь - открыть сборку посреди её разбора.
-    s_mem.load_held = false;
-    s_mem.rx_wanted = false;
+    s_mem.engine_build_locked = false;
+    s_mem.rx_wanted           = false;
     if (!s_mem.fx.valid()) return;
     drop_live();
     soundsinth::memory::psram_drop_kept(player::state::g_track_memory.psram, s_mem.rx);
@@ -688,16 +747,12 @@ void bridge_release_buffer() {
     // открытого потока. Стоп, а не reset(): рендер идёт на другом ядре, и
     // заявки, ждущие байтов, снимает счётчик стопов.
     fx_player().request_stop(devices::gs::kFxChannelMask);
-    fx_player().attach(nullptr, nullptr);
+    fx_player().attach(nullptr);
     // Расписание MIDI жило в отданных страницах: порция по старой просьбе
     // #00 легла бы в чужую память.
     s_midi.begin(nullptr, 0, s_dev.midi_facts(), nullptr, nullptr);
     s_dev.fx_forget_all();
-    s_fxrx.handle = 0;
-    s_fxrx.alloc  = 0;
-    s_fxrx.write  = 0;
-    s_fxrx.tail   = s_fxrx.head;
-    s_fxrx.ready.store(0, std::memory_order_release);
+    fx_forget_bytes();
     debug_log("gs: receive buffer returned to the track\n");
 }
 
@@ -715,44 +770,21 @@ uint16_t bridge_track_gain() {
 
 // В SRAM: цикл Core1 зовёт на каждом обороте, из флеша строка вытесняла бы из
 // кэша XIP код звука.
-SOUNDSINTH_HOT_PATH_ATTR("gs_wants")
-bool bridge_track_memory_requested() {
+bool SOUNDSINTH_HOT_PATH(bridge_track_memory_requested)() {
     return s_mem.wanted;
 }
-
-namespace {
-
-// Телеметрия залитому резиденту: позиция, ноты и громкости каналов от
-// наблюдателя тиков движка. Собирается потоком, а не обработчиком команды:
-// блок состояния нужен только на его запросе, а сборка - вызов во флеш.
-SOUNDSINTH_NOINLINE void publish_telemetry() {
-    const uint8_t order = static_cast<uint8_t>(player::state::g_order_pos.load(std::memory_order_relaxed) & 0xffu);
-    const uint8_t row   = static_cast<uint8_t>(player::state::g_row_pos.load(std::memory_order_relaxed) & 0x3fu);
-    uint8_t notes[player::state::kTelemetryChannels];
-    uint8_t levels[player::state::kTelemetryChannels];
-    for (uint8_t c = 0; c < player::state::kTelemetryChannels; ++c) {
-        notes[c]  = player::state::g_channel_note[c].load(std::memory_order_relaxed);
-        levels[c] = player::state::g_channel_volume[c].load(std::memory_order_relaxed);
-    }
-    s_dev.set_telemetry(order, row, notes, levels, player::state::g_speed.load(std::memory_order_relaxed), s_parse.module_ready);
-}
-
-} // namespace
 
 void SOUNDSINTH_HOT_PATH(bridge_poll)() {
     if (!s_attached) return;
     if (s_busq.tail != s_busq.head) drain_bus_queue();
-    publish_telemetry();
     if (!s_mem.fx.valid() && (!s_mem.wanted || !try_reserve_receive_buffer())) return;
     if (s_mem.rx_wanted && !s_mem.rx.valid() && !take_rx_block()) return;
-    if (s_mem.hold) release_player_hold();
+    if (s_mem.reserve_hold) release_player_hold();
     // Пока идёт приём - на каждом опросе: так меряется наибольший промежуток
     // между переносами.
     if (s_rx.head != s_rx.tail || s_rx.drop_req || s_stats.module_started) drain_ring();
     drain_fx_ring();
-    // Звук и автомат сверяются здесь: громкости #2B и #3D едут с шины, а
-    // занятость каналов решает, куда ляжет следующий сэмпл.
-    fx_player().attach(&s_dev, fx_area(), &s_fxrx.ready);
+    // Громкости #2B и #3D едут с шины: звук сверяется с автоматом здесь.
     fx_player().set_fx_volume(s_dev.fx_volume_effective());
     if (s_parse.load_pending) {
         s_parse.load_pending = false;
@@ -768,16 +800,15 @@ void SOUNDSINTH_HOT_PATH(bridge_poll)() {
     // следующий проход собрал бы порцию поверх не отданной и потерял до 51 байта
     // событий, в том числе note off.
     if (s_dev.midi_frame_wanted() && !s_dev.midi_frame_pending() && s_midi.ready()) {
-        s_dev.take_midi_frame_request();
+        s_dev.clear_midi_frame_request();
         const uint16_t n = s_midi.next_frame();
         s_dev.set_midi_frame(s_midi.frame(), n);
     }
     // Запрет снимается по концу приёма, а не в разборе: у сэмпла эффекта
     // разбора нет. Взведённый запрет не пускает живой MIDI: тот видит "идёт
     // загрузка" и закрывает сеанс.
-    if (s_mem.load_held && !s_parse.load_pending && !s_parse.midi_pending && s_fxrx.handle == 0 && s_dev.stream() == devices::gs::Stream::None) {
-        s_mem.load_held = false;
-        player::state::track_load_end();
+    if (s_mem.engine_build_locked && !s_parse.load_pending && !s_parse.midi_pending && s_fxrx.handle == 0 && s_dev.stream() == devices::gs::Stream::None) {
+        unlock_engine_build();
     }
 }
 

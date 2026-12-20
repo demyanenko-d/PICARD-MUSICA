@@ -42,15 +42,16 @@ struct TermSpan {
     uint8_t kind;
 };
 
+// volatile - поля, которые читает другая сторона обмена (ПЗУ на машине).
 struct TermHeader {
     uint32_t magic;
     uint16_t version;
-    uint8_t upd;   // плата: номер выложенного кадра
-    uint8_t shown; // ПЗУ: номер показанного
-    uint8_t req;   // ПЗУ: положено нажатий, по модулю 256
-    uint8_t ack;   // плата: взято
-    uint8_t count; // отрезков кадра, kTermAll - весь экран
-    uint8_t full;  // плата: следующий кадр целиком
+    volatile uint8_t upd;   // плата: номер выложенного кадра
+    volatile uint8_t shown; // ПЗУ: номер показанного
+    volatile uint8_t req;   // ПЗУ: положено нажатий, по модулю 256
+    volatile uint8_t ack;   // плата: взято
+    uint8_t count;          // отрезков кадра, kTermAll - весь экран
+    volatile uint8_t full;  // плата: следующий кадр целиком
     uint8_t keys[kTermKeySlots];
 };
 // Смещения полей TermHeader и начало отрезков - для ПЗУ (mkcdefs).

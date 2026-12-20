@@ -3,10 +3,9 @@
 
 namespace soundsinth::chips {
 
-void Ga20::init(ReadFn read, void* ctx) {
+void Ga20::init(RomRead rom) {
     *this = Ga20{};
-    read_ = read;
-    ctx_  = ctx;
+    rom_  = rom;
 }
 
 void Ga20::generate(int16_t* out, uint32_t n) {
@@ -14,7 +13,7 @@ void Ga20::generate(int16_t* out, uint32_t n) {
         int32_t s = 0;
         for (Channel& c : ch_) {
             if (!c.play) continue;
-            s      += (static_cast<int32_t>(read_(ctx_, c.pos)) - 0x80) * static_cast<int32_t>(c.volume);
+            s      += (static_cast<int32_t>(rom_(c.pos)) - 0x80) * static_cast<int32_t>(c.volume);
             c.frac += c.rate;
             c.pos  += c.frac >> 24;
             c.frac &= 0xffffffu;

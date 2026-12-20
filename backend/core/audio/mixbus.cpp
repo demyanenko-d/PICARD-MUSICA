@@ -10,6 +10,17 @@
 
 namespace soundsinth::audio {
 
+namespace {
+
+// Из Q24.8 в целые единицы int16 с округлением к ближайшему - один раз на
+// всю сумму. Сдвиг знакового вправо арифметический (GCC, MSVC): -1.5 -> -1,
+// 1.5 -> 2, смещения нуля нет.
+constexpr int32_t round_q24_8(int32_t x) {
+    return (x + (1 << (kMixFracBits - 1))) >> kMixFracBits;
+}
+
+} // namespace
+
 // Мягкое насыщение: до порога сигнал не трогается, выше
 // y = порог + запас * u/(1+u), u = (|x| - порог) / запас, запас = шкала -
 // порог; шкалу выход не переходит. Точно, одно деление UDIV на отсчёт выше
@@ -18,7 +29,7 @@ void MixBus::set_soft_knee(int32_t knee) {
     if (knee < 1) knee = 1;
     if (knee > 32000) knee = 32000;
     soft_knee_            = knee;
-    const uint32_t span_u = static_cast<uint32_t>(32767 - knee);
+    const uint32_t span_u = static_cast<uint32_t>(util::kInt16Max - knee);
     soft_span_sq_         = span_u * span_u; // до 32766^2, в uint32 влезает
 }
 
@@ -29,8 +40,8 @@ inline int32_t MixBus::soft_clip(int32_t x) const {
     // Частное усекается вниз, выход - вверх меньше чем на единицу; не выше
     // 32767: при частном 0 ровно порог + запас. С ростом входа частное не
     // растёт - монотонно.
-    const uint32_t span = static_cast<uint32_t>(32767 - soft_knee_);
-    const int32_t y     = 32767 - static_cast<int32_t>(soft_span_sq_ / (span + over));
+    const uint32_t span = static_cast<uint32_t>(util::kInt16Max - soft_knee_);
+    const int32_t y     = util::kInt16Max - static_cast<int32_t>(soft_span_sq_ / (span + over));
     return x < 0 ? -y : y;
 }
 
@@ -86,26 +97,26 @@ void MixBus::apply_limiter(uint32_t n_frames) {
         // Компрессор: поджимает всё громче порога на долю AMOUNT. Полку
         // не гарантирует, за это отвечает лимитер ниже.
         if (peak > comp_threshold_) {
-            const int32_t q      = static_cast<int32_t>((static_cast<uint32_t>(comp_threshold_) << 15) / static_cast<uint32_t>(peak));
-            const int32_t target = kUnityGain - (((kUnityGain - q) * comp_amount_) >> 15);
+            const int32_t q      = static_cast<int32_t>((static_cast<uint32_t>(comp_threshold_) << kQ15Shift) / static_cast<uint32_t>(peak));
+            const int32_t target = kUnityGain - (((kUnityGain - q) * comp_amount_) >> kQ15Shift);
             if (target < gain_) gain_ = target;
         }
         // Лимитер. Порог - сама шкала: на неклипующем материале лимитер не
         // срабатывает; при выключенном компрессоре выход не меняется.
         // Внешнее сравнение с порогом убирает умножение из обычного кадра.
         if (peak > SOUNDSINTH_MIDI_LIMITER_CEILING) {
-            const int32_t after = static_cast<int32_t>((static_cast<int64_t>(peak) * gain_) >> 15);
+            const int32_t after = static_cast<int32_t>((static_cast<int64_t>(peak) * gain_) >> kQ15Shift);
             if (after > SOUNDSINTH_MIDI_LIMITER_CEILING) {
                 // Деление 32-битное беззнаковое: потолок<<15 = 1073709056
                 // влезает в uint32. С int64 компилятор вызывает
                 // __aeabi_ldivmod вместо одной UDIV.
-                gain_ = static_cast<int32_t>((static_cast<uint32_t>(SOUNDSINTH_MIDI_LIMITER_CEILING) << 15) / static_cast<uint32_t>(peak));
+                gain_ = static_cast<int32_t>((static_cast<uint32_t>(SOUNDSINTH_MIDI_LIMITER_CEILING) << kQ15Shift) / static_cast<uint32_t>(peak));
             }
         }
 
         if (gain_ < kUnityGain) {
-            mix_l_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_l_[i]) * gain_) >> 15);
-            mix_r_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_r_[i]) * gain_) >> 15);
+            mix_l_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_l_[i]) * gain_) >> kQ15Shift);
+            mix_r_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_r_[i]) * gain_) >> kQ15Shift);
             ++limited_frames_;
             if (static_cast<uint32_t>(gain_) < min_gain_) min_gain_ = static_cast<uint32_t>(gain_);
 
@@ -118,13 +129,6 @@ void MixBus::apply_limiter(uint32_t n_frames) {
             gain_              += step > 0 ? step : 1;
         }
     }
-}
-
-// Из Q24.8 в целые единицы int16 с округлением к ближайшему - один раз на
-// всю сумму. Сдвиг знакового вправо арифметический (GCC, MSVC): -1.5 -> -1,
-// 1.5 -> 2, смещения нуля нет.
-constexpr int32_t round_q24_8(int32_t x) {
-    return (x + (1 << (kMixFracBits - 1))) >> kMixFracBits;
 }
 
 // Разрыв: скачок хотя бы одного канала больше kJumpThreshold. Редкая ветка.
@@ -146,7 +150,7 @@ SOUNDSINTH_NOINLINE void MixBus::soft_clip_frame(int32_t l, int32_t r, int32_t& 
 // Один проход по кадру: округление (если лимитера нет), насыщение, счёт
 // полки и разрывов, запись кадра. Прошлый кадр и серия полки - в локальных,
 // в члены - после цикла.
-template <bool kRound, bool kSoft>
+template <MixBus::Round kRound, MixBus::Clip kClip>
 void MixBus::write_frames(int16_t* dst_interleaved, uint32_t n_frames) {
     const uint32_t knee = static_cast<uint32_t>(soft_knee_);
     int32_t prev_l      = prev_l_;
@@ -155,14 +159,14 @@ void MixBus::write_frames(int16_t* dst_interleaved, uint32_t n_frames) {
     for (uint32_t i = 0; i < n_frames; ++i) {
         int32_t l = mix_l_[i];
         int32_t r = mix_r_[i];
-        if constexpr (kRound) {
+        if constexpr (kRound == Round::kHere) {
             l = round_q24_8(l);
             r = round_q24_8(r);
         }
         int32_t out_l;
         int32_t out_r;
         bool over;
-        if constexpr (kSoft) {
+        if constexpr (kClip == Clip::kSoft) {
             // Мягкое насыщение - вместо полки (set_soft_clip). Полка считается
             // до него: сколько раз сумма уходила за шкалу.
             over  = static_cast<uint32_t>(l + 32768) > 65535u || static_cast<uint32_t>(r + 32768) > 65535u;
@@ -247,29 +251,35 @@ void MixBus::apply_highpass(Highpass& hp, int32_t* l_io, int32_t* r_io, uint32_t
 // Усиление блока целиком: авторегулировка и длинное затухание перед концом
 // трека.
 void MixBus::apply_level(uint32_t n_frames) {
-    constexpr int32_t kUnity = 1 << 12;
     // 2^(i/16) в Q12.
     static constexpr uint16_t kExp[17] = {4096, 4277, 4467, 4664, 4871, 5087, 5312, 5547, 5793, 6049, 6317, 6597, 6889, 7194, 7512, 7845, 8192};
     // Тише -50 дБ от шкалы уровень не меряется: на паузе усиление стоит.
-    constexpr uint32_t kGateMs = 10737u;
+    constexpr uint32_t kGateMs = kAutoTargetMs / 1000u;
     // Сглаживание среднего квадрата - доля 1/2^сдвиг на блок: при блоке 256
     // кадров первые 3 с около 0.2 с, дальше около 3 с.
-    constexpr uint32_t kFastFrames = 3u * kSampleRateHz, kFastShift = 5, kSlowShift = 9;
-    constexpr int32_t kMinLog = -2 * 65536, kMaxLog = 3 * 65536; // -12 и +18 дБ
-    constexpr int32_t kUpPerFrame = 1, kDownPerFrame = 6;        // 4 и 24 дБ/с
+    constexpr uint32_t kFastFrames  = 3u * kSampleRateHz;
+    constexpr uint32_t kFastShift   = 5;
+    constexpr uint32_t kSlowShift   = 9;
+    constexpr int32_t kMinLog       = -2 * 65536; // -12 дБ
+    constexpr int32_t kMaxLog       = 3 * 65536;  // +18 дБ
+    constexpr int32_t kUpPerFrame   = 1;          // 4 дБ/с
+    constexpr int32_t kDownPerFrame = 6;          // 24 дБ/с
 
-    int64_t gain = kUnity;
+    int64_t gain = kTrackGainUnity;
     if (auto_volume_) {
         // Мера уровня: к сигналу прибавлено 37/64 того, что выше ФНЧ первого
         // порядка на 1.5 кГц (доля 3/16 на отсчёт) - верх тяжелее на 4 дБ.
         uint64_t sum = 0;
-        int32_t lpl = level_lp_l_, lpr = level_lp_r_;
+        int32_t lpl  = level_lp_l_;
+        int32_t lpr  = level_lp_r_;
         for (uint32_t i = 0; i < n_frames; ++i) {
-            const int32_t l = mix_l_[i] >> kMixFracBits, r = mix_r_[i] >> kMixFracBits;
+            const int32_t l   = mix_l_[i] >> kMixFracBits;
+            const int32_t r   = mix_r_[i] >> kMixFracBits;
             lpl              += ((l - lpl) * 3) >> 4;
             lpr              += ((r - lpr) * 3) >> 4;
-            const int64_t wl = l + (((l - lpl) * 37) >> 6), wr = r + (((r - lpr) * 37) >> 6);
-            sum += static_cast<uint64_t>(wl * wl + wr * wr);
+            const int64_t wl  = l + (((l - lpl) * 37) >> 6);
+            const int64_t wr  = r + (((r - lpr) * 37) >> 6);
+            sum              += static_cast<uint64_t>(wl * wl + wr * wr);
         }
         level_lp_l_       = lpl;
         level_lp_r_       = lpr;
@@ -281,9 +291,10 @@ void MixBus::apply_level(uint32_t n_frames) {
             const int64_t level = level_ms_ == 0 ? in : static_cast<int64_t>(level_ms_) + ((in - level_ms_) >> (fast ? kFastShift : kSlowShift));
             level_ms_           = static_cast<uint32_t>(level < 1 ? 1 : level);
             // Усиление - половина разности логарифмов квадратов.
-            int32_t want     = (log2_fixed(kAutoTargetMs, 8) - log2_fixed(level_ms_, 8)) * 128;
-            want             = want < kMinLog ? kMinLog : want > kMaxLog ? kMaxLog : want;
-            const int32_t up = kUpPerFrame * static_cast<int32_t>(n_frames), down = kDownPerFrame * static_cast<int32_t>(n_frames);
+            int32_t want       = (log2_fixed(kAutoTargetMs, 8) - log2_fixed(level_ms_, 8)) * 128;
+            want               = want < kMinLog ? kMinLog : want > kMaxLog ? kMaxLog : want;
+            const int32_t up   = kUpPerFrame * static_cast<int32_t>(n_frames);
+            const int32_t down = kDownPerFrame * static_cast<int32_t>(n_frames);
             if (fast) {
                 auto_log_ = want;
             } else {
@@ -291,24 +302,27 @@ void MixBus::apply_level(uint32_t n_frames) {
             }
         }
         // 2^(октавы): целая часть сдвигом, дробная - по таблице с шагом 1/16.
-        const int32_t oct = auto_log_ >> 16, frac = auto_log_ & 0xffff;
-        const int32_t i = frac >> 12, f = frac & 0xfff;
-        const int32_t m = kExp[i] + (((kExp[i + 1] - kExp[i]) * f) >> 12);
-        gain            = oct >= 0 ? static_cast<int64_t>(m) << oct : m >> -oct;
+        const int32_t oct  = auto_log_ >> 16;
+        const int32_t frac = auto_log_ & 0xffff;
+        const int32_t i    = frac >> 12;
+        const int32_t f    = frac & 0xfff;
+        const int32_t m    = kExp[i] + (((kExp[i + 1] - kExp[i]) * f) >> 12);
+        gain               = oct >= 0 ? static_cast<int64_t>(m) << oct : m >> -oct;
     }
     if (end_fade_ != 0 && end_frame_ != 0) {
         // rendered_frames_ уже включает этот блок.
-        const uint32_t at = rendered_frames_ - n_frames, left = end_frame_ > at ? end_frame_ - at : 0;
+        const uint32_t at   = rendered_frames_ - n_frames;
+        const uint32_t left = end_frame_ > at ? end_frame_ - at : 0;
         if (left < end_fade_) {
             const int64_t f = (static_cast<int64_t>(left) << 15) / end_fade_;
             gain            = (gain * ((f * f) >> 15)) >> 15;
         }
     }
     gain = (gain * track_gain_) >> kTrackGainShift;
-    if (gain == kUnity) return;
+    if (gain == kTrackGainUnity) return;
     for (uint32_t i = 0; i < n_frames; ++i) {
-        mix_l_[i] = static_cast<int32_t>((mix_l_[i] * gain) >> 12);
-        mix_r_[i] = static_cast<int32_t>((mix_r_[i] * gain) >> 12);
+        mix_l_[i] = static_cast<int32_t>((mix_l_[i] * gain) >> kTrackGainShift);
+        mix_r_[i] = static_cast<int32_t>((mix_r_[i] * gain) >> kTrackGainShift);
     }
 }
 
@@ -357,14 +371,14 @@ void MixBus::render(int16_t* dst_interleaved, uint32_t n_frames) {
         }
         apply_limiter(n_frames);
         if (soft_clip_) {
-            write_frames<false, true>(dst_interleaved, n_frames);
+            write_frames<Round::kDone, Clip::kSoft>(dst_interleaved, n_frames);
         } else {
-            write_frames<false, false>(dst_interleaved, n_frames);
+            write_frames<Round::kDone, Clip::kHard>(dst_interleaved, n_frames);
         }
     } else if (soft_clip_) {
-        write_frames<true, true>(dst_interleaved, n_frames);
+        write_frames<Round::kHere, Clip::kSoft>(dst_interleaved, n_frames);
     } else {
-        write_frames<true, false>(dst_interleaved, n_frames);
+        write_frames<Round::kHere, Clip::kHard>(dst_interleaved, n_frames);
     }
     if (fade_pos_ != kFadeOff) apply_fade(dst_interleaved, n_frames, fade_pos_, fade_dir_);
     if (machine_count_ != 0) add_machine(dst_interleaved, n_frames);
@@ -431,9 +445,13 @@ void MixBus::mix_live(int16_t* dst_interleaved, uint32_t n_frames) {
             dst_interleaved[i * 2 + 1] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 1] + r));
         }
     }
+    // Затухание не шагало по кадрам (тишина или нет выхода) - сдвиг на блок
+    // разом, с тем же насыщением, что у fade_step.
     if (p == live_mute_pos_ && p != kFadeOff) {
-        for (uint32_t i = 0; i < n_frames; ++i) {
-            fade_step(p, d);
+        if (d > 0) {
+            p = p + n_frames < kFadeFrames ? p + n_frames : kFadeFrames;
+        } else {
+            p = p > n_frames ? p - n_frames : 0u;
         }
     }
     // Нарастание дошло до полной громкости - затухания больше нет.

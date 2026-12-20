@@ -49,6 +49,13 @@
 ; отфильтровывается.
 .define IORQ_SETTLE 15
 
+; Выдержка после спада WR до снимка шины, около 103 нс: за неё IORQ у otir
+; успевает встать.
+.define WR_SETTLE 31
+
+; Флаг блока pio1: bus_wr_ports будит им ядро.
+.define public BUS_WR_IRQ 0
+
 ; ---
 .program port_detect
 
@@ -85,7 +92,7 @@ pconfirm:
 ; Слово уходит автопушем: в pio1 с TR-DOS рядом bus_wr с веткой памяти, и
 ; команды на счету.
 ;
-;   STATUS = флаг IRQ_DOS блока pio0: все единицы - DOS включён
+;   STATUS = флаг DOS блока pio0 (kPio0IrqDos): все единицы - DOS включён
 ;   X      = база пары таблиц >> 11
 .program port_detect_dos
 
@@ -108,6 +115,7 @@ dpconfirm:
 .wrap
 
 % c-sdk {
+#include "pio_preload.h"
 static inline void port_detect_program_init(PIO pio, uint sm, uint offset, uint pin_rd_n,
                                             uint pin_a0, uintptr_t table_base) {
     pio_sm_config c = port_detect_program_get_default_config(offset);
@@ -115,13 +123,10 @@ static inline void port_detect_program_init(PIO pio, uint sm, uint offset, uint 
     sm_config_set_jmp_pin(&c, pin_rd_n);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/false, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 
     // X = porttab_base >> PORT_TABLE_BASE_SHIFT, до запуска, вне основного цикла.
-    pio_sm_put_blocking(pio, sm, (uint32_t)(table_base >> PORT_TABLE_BASE_SHIFT));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, (uint32_t)(table_base >> PORT_TABLE_BASE_SHIFT));
 }
 
 static inline void port_detect_dos_program_init(PIO pio, uint sm, uint offset, uint pin_rd_n, uint pin_a0, uintptr_t pair_base,
@@ -132,11 +137,8 @@ static inline void port_detect_dos_program_init(PIO pio, uint sm, uint offset, u
     sm_config_set_mov_status(&c, STATUS_IRQ_SET, status_irq);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/false, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
-    pio_sm_put_blocking(pio, sm, (uint32_t)(pair_base >> (PORT_TABLE_BASE_SHIFT + 1)));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, (uint32_t)(pair_base >> (PORT_TABLE_BASE_SHIFT + 1)));
 }
 %}
 
@@ -187,7 +189,6 @@ static inline void port_join_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
     // Автоподхват: out ждёт запись сам, без отдельного pull.
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 %}
@@ -231,7 +232,6 @@ static inline void port_join_hold_program_init(PIO pio, uint sm, uint offset, ui
     sm_config_set_sideset_pins(&c, pin_wait_n);
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset + port_join_hold_offset_top, &c);
 }
 %}
@@ -266,7 +266,7 @@ static inline void port_join_hold_program_init(PIO pio, uint sm, uint offset, ui
     ;
     ; mov osr, pins снимает всё разом, IORQ берётся из того же слова, что
     ; адрес и данные.
-    wait 0 gpio Z80_WR_N_GPIO [31] ; WR_N низкий: идёт запись, и выдержка
+    wait 0 gpio Z80_WR_N_GPIO [WR_SETTLE] ; WR_N низкий: идёт запись, и выдержка
     mov osr, pins
     out null, Z80_IORQ_N_GPIO   ; до IORQ (IN_BASE = 0)
     out y, 1                    ; Y = IORQ_N
@@ -294,7 +294,6 @@ static inline void bus_wr_program_init(PIO pio, uint sm, uint offset) {
     // Приёмная очередь вдвое глубже: передающая не нужна, объединение
     // бесплатно и удваивает запас на задержку входа в обработчик.
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 %}
@@ -306,14 +305,14 @@ static inline void bus_wr_program_init(PIO pio, uint sm, uint offset) {
 .program bus_wr_ports
 
 .wrap_target
-    wait 0 gpio Z80_WR_N_GPIO [31]
+    wait 0 gpio Z80_WR_N_GPIO [WR_SETTLE]
     mov osr, pins
     out null, Z80_IORQ_N_GPIO
     out y, 1                    ; Y = IORQ_N
     jmp y--, wdone              ; единица: память
     in pins, 32
     push noblock
-    irq set 0
+    irq set BUS_WR_IRQ
 wdone:
     wait 1 gpio Z80_WR_N_GPIO
 .wrap
@@ -325,7 +324,6 @@ static inline void bus_wr_ports_program_init(PIO pio, uint sm, uint offset) {
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/false, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 %}
@@ -378,8 +376,6 @@ rd_high:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
 static inline void rom_serve_program_init(PIO pio, uint sm, uint offset, uint pin_oe_n,
                                           uint pin_rd_n, uint pin_d0) {
     pio_sm_config c = rom_serve_program_get_default_config(offset);
@@ -387,7 +383,6 @@ static inline void rom_serve_program_init(PIO pio, uint sm, uint offset, uint pi
     sm_config_set_sideset_pins(&c, pin_oe_n);
     sm_config_set_jmp_pin(&c, pin_rd_n);
     sm_config_set_out_shift(&c, /*shift_right=*/false, /*autopull=*/false, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     // Старт с pull, а не с первой команды программы: первая - отметка
     // опоздания, иначе при запуске она легла бы ложной.
     pio_sm_init(pio, sm, offset + rom_serve_wrap_target, &c);

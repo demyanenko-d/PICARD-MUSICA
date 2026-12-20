@@ -25,16 +25,10 @@ inline constexpr uint32_t kFadeFrames = SOUNDSINTH_END_FADE_SECONDS * kRate;
 // Первые байты файла: журнал VGM или обёртка gzip.
 bool sniff(const uint8_t* head, uint32_t bytes);
 
-// Образ ПЗУ ритма YM2608 для трека: kRhythmRomBytes в памяти трека или
-// nullptr - образа нет, ритм молчит.
-using RhythmRomFn = const uint8_t* (*)(memory::TrackMemory& mem);
-
 // Сбрасывает mem и кладёт в неё трек. nullptr - отказ, причина в error.
-// service (может быть nullptr) зовётся во время распаковки. rhythm_rom
-// зовётся только у файла с YM2608, до открытия чипов; nullptr - образ,
-// поставленный set_rhythm_rom, не меняется.
-Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** error, util::ServiceFn service = nullptr, void* user = nullptr,
-                   RhythmRomFn rhythm_rom = nullptr);
+// service (может быть nullptr) зовётся во время распаковки. Образ ударных
+// YM2608 - поставленный set_rhythm_rom до загрузки.
+Player* load_track(io::ByteSource src, memory::TrackMemory& mem, const char** error, util::ServiceFn service = nullptr, void* user = nullptr);
 
 // Загрузка журнала по ходу игры (Core1 пишет, плеер на Core0 читает границу).
 struct Loading;
@@ -49,7 +43,7 @@ inline constexpr uint32_t kLoadingStepBytes  = 4096;
 // трека. Тег GD3 у .vgm читается заранее, у .vgz он в конце потока и
 // появляется к концу загрузки. service - на время стартовой загрузки.
 Player* load_track_loading(io::ByteSource src, memory::TrackMemory& mem, Loading** loading, const char** error, util::ServiceFn service = nullptr,
-                           void* user = nullptr, RhythmRomFn rhythm_rom = nullptr);
+                           void* user = nullptr);
 // Следующий кусок файла (kLoadingStepBytes) и его распаковка; граница
 // готового - после. false - загрузка кончилась: файл весь или поток испорчен.
 bool loading_step(Loading& l, io::ByteSource src);

@@ -17,6 +17,7 @@ add_library(soundsinth_util STATIC
     inflate.cpp
     log_history.cpp
     lz_block.cpp
+    service.cpp
 )
 
 # Корень включений - backend/: пути вида "util/crc32.h".

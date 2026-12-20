@@ -56,26 +56,33 @@ struct ChannelState {
     // linear_pitch и linear_tone_porta_target. porta_memory, porta_active,
     // porta_delta и tone_porta_active общие: porta_delta - период (Amiga) или
     // 1/64 полутона (Linear) по Song::frequency_model, модель одна на песню.
-    uint16_t period = 0; // текущий Amiga-период, двигается портаменто тик за тиком
     // Память скорости PortaUp/PortaDown/TonePorta, 00 повторяет последний
-    // ненулевой; uint16_t, потому что Linear хранит param*4. Раздельная память
-    // FT2 (kQuirkXmFt2SeparatePortaMemory) не реализована.
+    // ненулевой, в единицах высоты: Amiga - param*64, Linear - param*4.
+    // Раздельная память FT2 (kQuirkXmFt2SeparatePortaMemory) не реализована.
     uint16_t porta_memory = 0;
-    int32_t linear_pitch  = 0; // аналог period в модели Linear: 1/64 полутона от опорной ноты
     // S3M/IT: сырой байт последнего PortaUp/PortaDown. Тонкий (xF?) и
     // сверхтонкий (xE?) вариант спрятан в параметре, и решается это уже после
     // памяти: E00 после EF3 - снова тонкий слайд.
     uint8_t porta_raw_memory = 0;
     bool porta_active = false; // портаменто активно на этой строке, сбрасывается на каждой новой строке
-    int16_t porta_delta = 0; // дельта period/linear_pitch за тик. Amiga: минус - PortaUp, плюс - PortaDown; Linear - наоборот
-    // Цель TonePorta (Amiga); построчно не сбрасывается, держится до новой ноты
-    // на строке с TonePorta.
-    uint16_t tone_porta_target = 0;
+    // Высота канала, двигается портаменто тик за тиком. Модель у песни одна,
+    // поле общее: Amiga - период в 1/64 периода Paula (единица OpenMPT * 16,
+    // model::kPeriodFracBits), Linear - 1/64 полутона от опорной ноты.
+    union {
+        uint32_t period = 0;
+        int32_t linear_pitch;
+    };
+    int16_t porta_delta    = 0; // дельта period/linear_pitch за тик. Amiga: минус - PortaUp, плюс - PortaDown; Linear - наоборот
     bool tone_porta_active = false; // TonePorta активно на этой строке, сбрасывается на каждой новой строке
     // GlissandoControl (MOD E3x, S3M/IT S1x): режим, построчно не
     // сбрасывается. С ним TonePorta звучит ступенями по полутонам.
-    bool glissando_enabled           = false;
-    int32_t linear_tone_porta_target = 0; // цель TonePorta (Linear), держится так же
+    bool glissando_enabled = false;
+    // Цель TonePorta в единицах высоты канала; построчно не сбрасывается,
+    // держится до новой ноты на строке с TonePorta.
+    union {
+        uint32_t tone_porta_target = 0;
+        int32_t linear_tone_porta_target;
+    };
     // На этой ноте было тон-портаменто: с ним и glissando_enabled движок
     // прижимает звучащую высоту к полутонам,
     // period/linear_pitch при этом едут плавно. Сбрасывается новой нотой.
@@ -123,12 +130,9 @@ struct ChannelState {
 
     // Arpeggio: нота по кругу из трёх тиков: база, +arpeggio_x, +arpeggio_y
     // полутонов. Пишет тот же pitch_offset, что Vibrato.
-    uint8_t arpeggio_x = 0;
-    uint8_t arpeggio_y = 0;
-    // Amiga: периоды нот +x и +y с finetune канала, считаются на строке.
-    uint16_t arpeggio_period_x = 0;
-    uint16_t arpeggio_period_y = 0;
-    bool arpeggio_active       = false; // сбрасывается на каждой новой строке
+    uint8_t arpeggio_x   = 0;
+    uint8_t arpeggio_y   = 0;
+    bool arpeggio_active = false; // сбрасывается на каждой новой строке
 
     // Tremolo и Tremor: временное отклонение громкости, как Vibrato у питча.
     // От frequency_model не зависят.
@@ -273,10 +277,17 @@ struct ChannelState {
     // ячейки нет: EDx с параметром 0 обрабатывается сразу.
     soundsinth::model::PatternCell delayed_cell;
     uint16_t delayed_cell_tick = 0;
+
+    // Номер сэмпла без ноты сменил сэмпл звучащего голоса (kQuirkLoneInstrumentSwap):
+    // голос продолжает с той же позиции новым сэмплом; swap_from_decimated -
+    // прежний сэмпл прорежен (позиция вдвое). Гасит TrackerEngine. Оба поля -
+    // в хвостовой дырке выравнивания.
+    bool sample_swap_pending = false;
+    bool swap_from_decimated = false;
 };
 // 96 слотов в SRAM, рост ловит static_assert. Поля упакованы без дыр;
 // размер проверяется только при 4-байтовом указателе.
-static_assert(sizeof(void*) != 4 || sizeof(ChannelState) == 164, "ChannelState has grown: 96 slots in SRAM");
+static_assert(sizeof(void*) != 4 || sizeof(ChannelState) == 156, "ChannelState has grown: 96 slots in SRAM");
 
 // Отпускание ноты: Note-Off, NNA Off, DCA Off. У IT (it_rules) снимает
 // удержание огибающих, а затухание включает сразу только без огибающей

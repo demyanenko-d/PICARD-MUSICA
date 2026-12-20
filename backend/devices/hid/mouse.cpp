@@ -17,51 +17,62 @@ uint8_t s_y = 0;
 
 // Кнопки и колесо делят байт, поэтому хранятся врозь и сводятся при
 // записи: иначе одно затирало бы другое.
-uint8_t s_buttons = kMouseButtonsIdle; // И по всем мышам
 uint8_t s_source_buttons[kMouseSources];
-uint8_t s_pad_buttons = 0; // от геймпадов, единица - нажата
-bool s_attached       = false;
+uint8_t s_pad_buttons = 0;               // от геймпадов, единица - нажата
+bool s_port_held      = false;           // порт мыши отвечает платой
 bool s_allowed        = false;           // настройка USB_MOUSE
 uint8_t s_wheel       = kMouseWheelMask; // до первого щелчка байт как неподведённая шина
 
+// Кнопки всех мышей - И по источникам: ноль в бите - нажата.
 void publish_buttons() {
-    s_page[kMouseHiButtons] = static_cast<uint8_t>((s_buttons & ~s_pad_buttons & ~kMouseWheelMask) | (s_wheel & kMouseWheelMask));
+    uint8_t all = kMouseButtonsIdle;
+    for (const uint8_t b : s_source_buttons) {
+        all &= b;
+    }
+    s_page[kMouseHiButtons] = static_cast<uint8_t>((all & ~s_pad_buttons & ~kMouseWheelMask) | (s_wheel & kMouseWheelMask));
 }
 
-} // namespace
-
-void mouse_reset() {
-    for (uint8_t& b : s_page) {
-        b = 0xff;
-    }
-    s_x       = 0;
-    s_y       = 0;
-    s_buttons = kMouseButtonsIdle;
+void reset_buttons() {
     for (uint8_t& b : s_source_buttons) {
         b = kMouseButtonsIdle;
     }
-    s_wheel           = kMouseWheelMask;
-    s_page[kMouseHiX] = s_x;
-    s_page[kMouseHiY] = s_y;
-    publish_buttons();
 }
 
-void mouse_move(int8_t dx, int8_t dy) {
-    s_x = static_cast<uint8_t>(s_x + static_cast<uint8_t>(dx));
-    s_y = static_cast<uint8_t>(s_y + static_cast<uint8_t>(dy));
+void publish_coords() {
     // Порядок не важен: счётчики независимы, а чтение берёт один байт.
     s_page[kMouseHiX] = s_x;
     s_page[kMouseHiY] = s_y;
 }
 
+// Страница с нуля: незанятые сочетания 0xFF, кнопки отпущены, колесо как
+// неподведённая шина, счётчики - нынешние.
+void reset_page() {
+    for (uint8_t& b : s_page) {
+        b = 0xff;
+    }
+    reset_buttons();
+    s_wheel = kMouseWheelMask;
+    publish_coords();
+    publish_buttons();
+}
+
+} // namespace
+
+void mouse_reset() {
+    s_x = 0;
+    s_y = 0;
+    reset_page();
+}
+
+void mouse_move(int8_t dx, int8_t dy) {
+    s_x = static_cast<uint8_t>(s_x + static_cast<uint8_t>(dx));
+    s_y = static_cast<uint8_t>(s_y + static_cast<uint8_t>(dy));
+    publish_coords();
+}
+
 void mouse_set_buttons(uint8_t mask, uint8_t source) {
     if (source >= kMouseSources) return;
     s_source_buttons[source] = mask;
-    uint8_t all              = kMouseButtonsIdle;
-    for (const uint8_t b : s_source_buttons) {
-        all &= b;
-    }
-    s_buttons = all;
     publish_buttons();
 }
 
@@ -85,16 +96,10 @@ const uint8_t* mouse_page() {
 // переподключением (сон приёмника): сброс дал бы программе скачок
 // координат. Сбрасываются кнопки и колесо.
 void mouse_attach() {
-    if (s_attached) return;
-    const uint8_t x = s_x;
-    const uint8_t y = s_y;
-    mouse_reset();
-    s_x               = x;
-    s_y               = y;
-    s_page[kMouseHiX] = s_x;
-    s_page[kMouseHiY] = s_y;
+    if (s_port_held) return;
+    reset_page();
     hal::z80_port_set_read_page(kMousePort, s_page);
-    s_attached = true;
+    s_port_held = true;
 }
 
 // Мышь ушла. С настройкой USB_MOUSE порт остаётся за платой и отвечает
@@ -102,20 +107,17 @@ void mouse_attach() {
 // нажатыми все кнопки. Без настройки порт отдаётся машине.
 void mouse_detach() {
     if (s_allowed) {
-        for (uint8_t& b : s_source_buttons) {
-            b = kMouseButtonsIdle;
-        }
-        s_buttons     = kMouseButtonsIdle;
+        reset_buttons();
         s_pad_buttons = 0;
         publish_buttons();
         return;
     }
     hal::z80_port_clear_read(kMousePort);
-    s_attached = false;
+    s_port_held = false;
 }
 
-bool mouse_attached() {
-    return s_attached;
+bool mouse_port_held() {
+    return s_port_held;
 }
 
 // Настройка включена - порт сразу за платой (покой до первой мыши).

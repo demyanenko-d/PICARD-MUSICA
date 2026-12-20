@@ -26,7 +26,7 @@ static u8 s_dev = DEV_NONE;     /* чей том смонтирован */
 static bool_t s_in_dev;         /* показан каталог устройства, а не их список */
 /* 1 - в корне устройства: первая строка - ".." к списку устройств, у
    корня FAT своей нет. Записи таблицы каталога сдвинуты на неё. */
-static u8 s_up;
+static u8 s_fake_updir;
 
 static u16 s_count;             /* сколько записей в текущем каталоге */
 static u16 s_cursor;            /* какая выбрана */
@@ -48,9 +48,9 @@ static u8 s_path_end[MAX_DEPTH];
 
 /* Первая показываемая запись: "." - ссылка каталога на самого себя,
    смотреть в ней нечего. Прошивка её отдаёт намеренно, решать нам. */
-static u16 s_first;
+static u16 s_first_shown;
 /* Первая запись, которую считает плашка: ".." - не каталог, а выход вверх. */
-static u16 s_pos0;
+static u16 s_first_counted;
 
 static char s_playing[32];      /* имя того, что играет */
 static u16  s_play_idx;         /* какая запись играет - для автоперехода */
@@ -108,8 +108,6 @@ static u8 s_hist_at, s_hist_n;
 /* Громкость, клавиша V: шаг 1..UI_VOL_MAX на плате; режим V - стрелки
    меняют громкость и AUTO VOLUME, пока клавиши жмут не реже VOL_FRAMES. */
 #define VOL_FRAMES 250
-static u8 s_vol = UI_VOL_MAX;
-static bool_t s_vol_auto;       /* AUTO на значке */
 static bool_t s_vol_mode;
 static u16 s_vol_end;
 
@@ -132,7 +130,7 @@ static bool_t ent_is_updir(void)
 /** Запись idx списка в fat_ent_*. */
 static void ent_get(u16 idx)
 {
-    if (idx < s_up) {
+    if (idx < s_fake_updir) {
         fat_ent_name[0] = '.';
         fat_ent_name[1] = '.';
         fat_ent_name[2] = 0;
@@ -140,7 +138,7 @@ static void ent_get(u16 idx)
         fat_ent_clus = 0;
         return;
     }
-    fw_dir_get(idx - s_up);
+    fw_dir_get(idx - s_fake_updir);
 }
 
 /** Кластер текущего каталога; у корня нулевой. */
@@ -164,6 +162,7 @@ void img_play(bool_t in_img);
 /** fw_seek на смещение в играющем файле. */
 void img_seek(u32 off);
 extern u8 img_odd;              /* играющее не на границе сектора карты */
+extern u8 img_base[4];          /* начало играющего в файле, младшим вперёд */
 
 static bool_t s_img;            /* показан каталог образа (уровень s_depth) */
 
@@ -178,14 +177,19 @@ static u8 s_chunk[512];
    просит. У файла образа к смещению прибавляется его начало. */
 static void plat_send_data(u32 offset, u16 len)
 {
-    u16 left = len, n;
+    u16 left = len;
+    /* Первая порция - до границы сектора карты, дальше каждая порция - ровно
+       сектор, а не кусок двух. Смещение кратно 512: границу задаёт только
+       начало играющего в файле. */
+    u16 n = 512u - ((img_base[0] | ((u16)img_base[1] << 8)) & 511u);
 
     img_seek(offset);
     while (left) {
-        n = left < sizeof(s_chunk) ? left : (u16)sizeof(s_chunk);
+        if (n > left) n = left;
         if (fw_read_bytes(s_chunk, n)) { bus_nak(); return; }
         bus_send(s_chunk, n);
         left -= n;
+        n = (u16)sizeof(s_chunk);
     }
     bus_sent_external(len);
     bus_done();
@@ -204,10 +208,7 @@ static void plat_send_data_fast(u32 offset)
     }
     img_seek(offset);
 
-    /* Сектора идут с карты прямо в порт платы, мимо памяти. */
-    fat_read_dest = FW_DEST_BUS;
-    err = fw_read_sectors(0, (u16)(BUS_WINDOW_BYTES / 512u));
-    fat_read_dest = FW_DEST_MEM;
+    err = fw_read_sectors_to_bus((u16)(BUS_WINDOW_BYTES / 512u));
     if (err) { bus_nak(); return; }
 
     bus_sent_external((u16)BUS_WINDOW_BYTES);
@@ -224,9 +225,11 @@ static void serve(u8 ev)
 
 /* Опрос платы изнутри долгой работы: чтение каталога, сортировка,
    отрисовка списка. Не чаще раза в кадр, без ожидания: что плата
-   выставила, то и разобрать, затем экран. reads == FALSE - карта занята
+   выставила, то и разобрать, затем экран. CARD_BUSY - карта занята
    каталогом, запрос чтения ждёт. Конец трека разбирает главный цикл:
    здесь карту под новый файл не открыть. */
+#define CARD_FREE TRUE
+#define CARD_BUSY FALSE
 static void bus_service(bool_t reads)
 {
     static u8 last;
@@ -245,14 +248,14 @@ static void bus_service(bool_t reads)
    переключает страницу, поэтому страница каталога включается заново. */
 void dir_sort_tick(void)
 {
-    bus_service(TRUE);
+    bus_service(CARD_FREE);
     fw_dir_page(fat_page_dir);
 }
 
 /* Вызов из цикла чтения каталога. */
 static void dir_load_tick(void)
 {
-    bus_service(FALSE);
+    bus_service(CARD_BUSY);
 }
 
 /* -- Список -- */
@@ -268,7 +271,7 @@ static u8 mark(u16 idx)
    нет. */
 static void plate_pos(void)
 {
-    ui_plate_pos(s_cursor >= s_pos0 && s_cursor < s_count ? s_cursor - s_pos0 + 1u : 0, s_count - s_pos0);
+    ui_plate_pos(s_cursor >= s_first_counted && s_cursor < s_count ? s_cursor - s_first_counted + 1u : 0, s_count - s_first_counted);
 }
 
 /* Видимая строка с записью idx; за концом каталога - пустая. */
@@ -298,9 +301,9 @@ static void list_draw(void)
     u16 idx;
     for (idx = s_top; idx < s_top + UI_LIST_ROWS; ++idx) {
         row_draw(idx);
-        bus_service(TRUE);
+        bus_service(CARD_FREE);
     }
-    ui_scrollbar(s_top - s_first, s_count - s_first);
+    ui_scrollbar(s_top - s_first_shown, s_count - s_first_shown);
     plate_pos();
 }
 
@@ -317,7 +320,7 @@ static void cursor_to(u16 idx)
     if (s_top == top + 1 || s_top + 1 == top) {
         ui_scroll_list((bool_t)(s_top > top));
         row_draw(s_top > top ? s_top + UI_LIST_ROWS - 1 : s_top);
-        ui_scrollbar(s_top - s_first, s_count - s_first);
+        ui_scrollbar(s_top - s_first_shown, s_count - s_first_shown);
     } else if (s_top != top) {
         list_draw();
         return;
@@ -334,7 +337,7 @@ static void page_move(bool_t down)
 {
     u16 c, t;
 
-    if (s_count <= s_first) return;
+    if (s_count <= s_first_shown) return;
     if (down) {
         c = s_cursor + UI_LIST_ROWS;
         if (c >= s_count) c = s_count - 1u;
@@ -342,8 +345,8 @@ static void page_move(bool_t down)
         else if (s_top + UI_LIST_ROWS * 2u > s_count) t = s_count - UI_LIST_ROWS;
         else t = s_top + UI_LIST_ROWS;
     } else {
-        c = s_cursor >= s_first + UI_LIST_ROWS ? s_cursor - UI_LIST_ROWS : s_first;
-        t = s_top >= s_first + UI_LIST_ROWS ? s_top - UI_LIST_ROWS : s_first;
+        c = s_cursor >= s_first_shown + UI_LIST_ROWS ? s_cursor - UI_LIST_ROWS : s_first_shown;
+        t = s_top >= s_first_shown + UI_LIST_ROWS ? s_top - UI_LIST_ROWS : s_first_shown;
     }
     if (t == s_top || c < t || c >= t + UI_LIST_ROWS) { cursor_to(c); return; }
     s_top = t;
@@ -374,7 +377,7 @@ static void dir_sort(void)
    двоичным поиском, около 10 чтений записи. "." не считается. */
 static void plate_counts(void)
 {
-    u16 lo = s_first, hi = s_count, mid;
+    u16 lo = s_first_shown, hi = s_count, mid;
     u16 dirs;
     while (lo < hi) {
         mid = lo + (u16)((hi - lo) >> 1);
@@ -382,13 +385,13 @@ static void plate_counts(void)
         if (!(fat_ent_attr & FW_ATTR_DIR)) hi = mid;
         else lo = (u16)(mid + 1u);
     }
-    dirs = lo - s_first;
-    s_pos0 = s_first;
+    dirs = lo - s_first_shown;
+    s_first_counted = s_first_shown;
     if (dirs) {
-        ent_get(s_first);
+        ent_get(s_first_shown);
         if (ent_is_updir()) {
             --dirs;
-            ++s_pos0;
+            ++s_first_counted;
         }
     }
     ui_plate_counts(dirs, s_count - lo);
@@ -405,18 +408,18 @@ static void list_reload(void)
     /* До любого fw_dir_get: он читает уже упорядоченный список. У образа
        порядок каталога TR-DOS. */
     if (!s_img) dir_sort();
-    s_up = (u8)(s_depth == 0);
-    s_count = fat_dir_count + s_up;
+    s_fake_updir = (u8)(s_depth == 0);
+    s_count = fat_dir_count + s_fake_updir;
 
     /* "." в FAT всегда первая, но проверяем явно, а не по порядку. Прятать
        её достаточно тем, что окно списка ниже неё не опускается. */
-    s_first = 0;
+    s_first_shown = 0;
     if (s_count) {
         ent_get(0);
-        if (fat_ent_name[0] == '.' && fat_ent_name[1] == 0) s_first = 1;
+        if (fat_ent_name[0] == '.' && fat_ent_name[1] == 0) s_first_shown = 1;
     }
-    s_cursor = s_first;
-    s_top = s_first;
+    s_cursor = s_first_shown;
+    s_top = s_first_shown;
     plate_counts();
     /* Играющее подсвечивается и очередь идёт только в своём каталоге:
        номер записи в чужом означает чужой файл. Ушли - автопереход
@@ -476,8 +479,8 @@ static void show_devices(u8 cur)
     s_play_active = FALSE;
     s_here = FALSE;
     s_count = FW_DEV_COUNT;
-    s_first = 0;
-    s_pos0 = 0;
+    s_first_shown = 0;
+    s_first_counted = 0;
     ui_plate_counts(0, 0);
     s_cursor = cur < FW_DEV_COUNT ? cur : 0;
     s_top = 0;
@@ -550,7 +553,7 @@ static void go_up(void)
     /* Курсор на тот каталог или образ, из которого вышли, а не в начало
        списка: по кластеру, а не по имени - имя в записи обрезано и в своём
        регистре, а первый кластер у каталога и файла свой. */
-    for (k = s_first; k < s_count; ++k) {
+    for (k = s_first_shown; k < s_count; ++k) {
         ent_get(k);
         if (fat_ent_clus == came_from) {
             cursor_to(k);
@@ -579,7 +582,7 @@ static void play_forget(void)
 }
 
 /**
- * Отдать плате запись idx, уже прочитанную в fat_ent_* (fw_dir_get).
+ * Отдать плате запись idx списка; она читается в fat_ent_* здесь же.
  *
  * Сброс перед стартом обязателен: только он останавливает то, что плата
  * играет сейчас, а память трека у неё одна.
@@ -587,7 +590,10 @@ static void play_forget(void)
 static void play_entry(u16 idx)
 {
     const u16 was = s_play_idx;
-    const u32 size = fat_ent_size;
+    u32 size;
+
+    ent_get(idx);
+    size = fat_ent_size;
 
     /* Подсветка X2 прежней пары гаснет; число чипов - заново от платы. */
     ui_chips = 0;
@@ -641,7 +647,7 @@ static void play_selected(void)
     play_entry(s_cursor);
 }
 
-/** Запись i - файл, а не каталог. Оставляет её в fat_ent_*. */
+/** Запись i - файл, а не каталог. Оставляет её в fat_ent_* (is_twin). */
 static bool_t is_file(u16 i)
 {
     ent_get(i);
@@ -651,7 +657,7 @@ static bool_t is_file(u16 i)
 /* Расширение .tfc или .tfd: с точки. */
 static bool_t is_tfm(const char *e)
 {
-    return (bool_t)((e[1] | 0x20) == 't' && (e[2] | 0x20) == 'f' && ((e[3] | 0x20) == 'c' || (e[3] | 0x20) == 'd') && !e[4]);
+    return (bool_t)(ASCII_FOLD(e[1]) == 't' && ASCII_FOLD(e[2]) == 'f' && (ASCII_FOLD(e[3]) == 'c' || ASCII_FOLD(e[3]) == 'd') && !e[4]);
 }
 
 /**
@@ -683,7 +689,8 @@ __sfr __at(0x1F) s_kempston;
 #define PAD_REP_EVERY 3
 
 static const u8 s_pad_keys[8] = {FW_KEY_RIGHT, FW_KEY_LEFT, FW_KEY_DOWN, FW_KEY_UP, FW_KEY_ENTER, FW_KEY_SPACE, 'f', 'm'};
-static u8 s_pad_prev, s_pad_rep;
+#define PAD_NO_REP 0xFF
+static u8 s_pad_prev, s_pad_rep = PAD_NO_REP; /* повторяемое направление: номер разряда */
 static u16 s_pad_time;
 
 /* Нажатое сейчас в разрядах Kempston: джойстик и QAOP - стандартное
@@ -708,21 +715,21 @@ static u8 pad_key(void)
     s_pad_prev = b;
     for (i = 0; i < 8; ++i) {
         if (fresh & (u8)(1u << i)) {
-            s_pad_rep = i < 4 ? (u8)(1u << i) : 0;
+            s_pad_rep = i < 4 ? i : PAD_NO_REP;
             s_pad_time = (u16)(fw_ticks + PAD_REP_DELAY);
             return s_pad_keys[i];
         }
     }
-    if (!(b & s_pad_rep) || !TICKS_REACHED16(s_pad_time)) return 0; /* срок не наступил */
+    if (s_pad_rep == PAD_NO_REP || !(b & (u8)(1u << s_pad_rep)) || !TICKS_REACHED16(s_pad_time)) return 0; /* срок не наступил */
     s_pad_time = (u16)(fw_ticks + PAD_REP_EVERY);
-    for (i = 0; !(s_pad_rep & (u8)(1u << i)); ++i) {}
-    return s_pad_keys[i];
+    return s_pad_keys[s_pad_rep];
 }
 
 /**
  * Enter на играющем треке (или на X2 его пары), пока он не доиграл, - пауза
  * и продолжение: плата гасит выход затуханием и перестаёт звать движок,
- * позиция стоит.
+ * позиция стоит. Пока трек грузится, Enter на нём ничего не делает: второй
+ * нажим (дребезг, автоповтор) иначе ставил ещё не начатый трек на паузу.
  */
 static bool_t on_playing(void)
 {
@@ -746,7 +753,7 @@ static u16 shuffle_next(void)
     for (n = 0; n < SHUFFLE_MAX_STEPS; ++n) {
         s_lfsr = (u16)((s_lfsr >> 1) ^ ((s_lfsr & 1u) ? s_lfsr_taps : 0u));
         idx = (u16)(s_lfsr - 1u);
-        if (idx < s_count && idx >= s_first && is_file(idx)) return idx;
+        if (idx < s_count && idx >= s_first_shown && is_file(idx)) return idx;
     }
     return s_count;
 }
@@ -770,7 +777,6 @@ static void play_prev(void)
     if (!s_play_active || !s_here) return;
     s_rejects = 0;
     if (bus_state == BUS_STATE_PLAYING && (bus_pos_min || bus_pos_sec >= RESTART_SEC)) {
-        ent_get(i);
         play_entry(i);
         return;
     }
@@ -782,8 +788,8 @@ static void play_prev(void)
         if (i < s_count && is_file(i)) play_entry(i);
         return;
     }
-    for (n = s_count - s_first; n; --n) {
-        if (i <= s_first) {
+    for (n = s_count - s_first_shown; n; --n) {
+        if (i <= s_first_shown) {
             if (s_repeat == REP_ONCE) return;
             i = s_count;
         }
@@ -834,48 +840,61 @@ static void jump_letter(char c)
     if (!s_in_dev) return;
     for (n = s_count; n; --n) {
         if (++i >= s_count) i = 0;
-        if (i < s_up) continue;
+        if (i < s_fake_updir) continue;
         ent_get(i);
         e = fat_ent_name[0];
-        if (e >= 'A' && e <= 'Z') e = (char)(e + 32);
+        e = (char)ASCII_LOWER(e);
         if (e == c) { cursor_to(i); return; }
     }
 }
 
-/** Плата умеет громкость: версия 0.60 и новее, по имени "PI-MUSICA V0.60". */
-static bool_t board_has_volume(void)
+const char *board_ver;
+static bool_t s_board_volume; /* плата умеет громкость: версия 0.60 и новее */
+
+/** Номер платы из имени "PI-MUSICA V0.60" - один раз, после bus_ping. */
+static void board_version_parse(void)
 {
     const char *p = bus_board_name;
     u8 major = 0, minor = 0;
-    if (!bus_board_found) return FALSE;
+    if (!bus_board_found) return;
     while (*p && *p != 'V') ++p;
-    if (!*p) return FALSE;
-    for (++p; *p >= '0' && *p <= '9'; ++p) major = (u8)(major * 10u + (u8)(*p - '0'));
-    if (*p++ != '.') return FALSE;
+    if (!*p) return;
+    board_ver = ++p;
+    for (; *p >= '0' && *p <= '9'; ++p) major = (u8)(major * 10u + (u8)(*p - '0'));
+    if (*p++ != '.') return;
     for (; *p >= '0' && *p <= '9'; ++p) minor = (u8)(minor * 10u + (u8)(*p - '0'));
-    return (bool_t)(major || minor >= 60);
+    s_board_volume = (bool_t)(major || minor >= 60);
+}
+
+/** Пункт show строки инфо; режим V держится ещё VOL_FRAMES. */
+static void vol_show(u8 show)
+{
+    ui_volume(show);
+    s_vol_end = (u16)(fw_ticks + VOL_FRAMES);
 }
 
 /** Громкость и AUTO - на плату и на экран; show - пункт строки инфо. */
 static void vol_set(u8 show)
 {
-    bus_transport((u8)(BUS_TRANS_VOLUME | (s_vol_auto ? BUS_VOLUME_AUTO : 0) | s_vol));
-    ui_volume(s_vol, s_vol_auto, show);
-    s_vol_end = (u16)(fw_ticks + VOL_FRAMES);
+    bus_transport((u8)(BUS_TRANS_VOLUME | (ui_vol_auto ? BUS_VOLUME_AUTO : 0) | ui_vol));
+    vol_show(show);
+}
+
+/** Режим V кончается, если клавиши не жали VOL_FRAMES кадров. */
+static void vol_mode_expire(void)
+{
+    if (s_vol_mode && TICKS_REACHED16(s_vol_end)) s_vol_mode = FALSE;
 }
 
 /** Клавиша в режиме V: TRUE - её съел режим. Вверх, вниз - громкость,
     влево, вправо - AUTO выключить, включить; прочее - выход из режима. */
 static bool_t vol_key(u8 key)
 {
-    if (s_vol_mode && TICKS_REACHED16(s_vol_end)) s_vol_mode = FALSE;
     if (!s_vol_mode || !key) return FALSE;
-    /* QAOP буквами - мимо: стрелками их следом отдаст pad_key. */
-    if ((key | 0x20) == 'q' || (key | 0x20) == 'a' || (key | 0x20) == 'o' || (key | 0x20) == 'p') return TRUE;
-    if (key == FW_KEY_UP && s_vol < UI_VOL_MAX) ++s_vol;
-    else if (key == FW_KEY_DOWN && s_vol > 1) --s_vol;
+    if (key == FW_KEY_UP && ui_vol < UI_VOL_MAX) ++ui_vol;
+    else if (key == FW_KEY_DOWN && ui_vol > 1) --ui_vol;
     else if (key == FW_KEY_LEFT || key == FW_KEY_RIGHT) {
-        s_vol_auto = (bool_t)(key == FW_KEY_RIGHT);
+        ui_vol_auto = (bool_t)(key == FW_KEY_RIGHT);
         vol_set(UI_SHOW_AUTO);
         return TRUE;
     } else if (key != FW_KEY_UP && key != FW_KEY_DOWN) {
@@ -885,6 +904,9 @@ static bool_t vol_key(u8 key)
     vol_set(UI_SHOW_VOLUME);
     return TRUE;
 }
+
+#define NEXT_AUTO FALSE /* трек доиграл: в режиме "один" - он же заново */
+#define NEXT_SKIP TRUE  /* пропуск: и в режиме "один" дальше по списку */
 
 /**
  * Трек доиграл или пропущен - следующий по режиму повтора, каталоги
@@ -902,10 +924,10 @@ static void play_next(bool_t skip)
     } else {
         /* Со следующей по кругу до играющей включительно; "один раз" - до
            конца каталога. */
-        for (n = s_count - s_first; n; --n) {
+        for (n = s_count - s_first_shown; n; --n) {
             if (++i >= s_count) {
                 if (s_repeat == REP_ONCE) break;
-                i = s_first;
+                i = s_first_shown;
             }
             if (is_file(i) && !is_twin(i)) { play_entry(i); return; }
         }
@@ -924,9 +946,129 @@ static void fatal(const char *text)
     while (fw_kbd_get() == 0) ui_update();
 }
 
+/** Клавиша с клавиатуры, иначе с джойстика и QAOP; 0 - нет. Буквы -
+    строчными (коды FW_KEY_* ниже 'A'); QAOP буквами не нужны: стрелками их
+    отдаст pad_key. */
+static u8 read_key(void)
+{
+    u8 key = fw_kbd_get();
+    key = (u8)ASCII_LOWER(key);
+    if (key == 'q' || key == 'a' || key == 'o' || key == 'p') key = 0;
+    return key ? key : pad_key();
+}
+
+/** AUTO на значке - как плата говорит в позиции трека (не в режиме V). */
+static void vol_auto_follow(void)
+{
+    if (!s_vol_mode && bus_session_started && bus_auto_volume != ui_vol_auto) {
+        ui_vol_auto = bus_auto_volume;
+        ui_volume(0);
+    }
+}
+
+/** Клавиша главного цикла. */
+static void on_key(u8 key)
+{
+    switch (key) {
+    case FW_KEY_UP:    if (s_cursor > s_first_shown) cursor_to(s_cursor - 1u); break;
+    case FW_KEY_DOWN:  cursor_to(s_cursor + 1u); break;
+    /* Влево/вправо - страница назад и вперёд: в длинном каталоге
+       построчно долго, а прыжок в начало или конец мало что даёт. */
+    case FW_KEY_LEFT:  page_move(FALSE); break;
+    case FW_KEY_RIGHT: page_move(TRUE); break;
+    case FW_KEY_ENTER:
+        if (!s_in_dev) open_dev((u8)s_cursor);
+        else if (on_playing()) {
+            if (bus_state == BUS_STATE_PLAYING) bus_transport(BUS_TRANS_PAUSE);
+        }
+        else if (s_count) { ent_get(s_cursor); play_selected(); }
+        break;
+    case FW_KEY_DEL:
+        go_up();
+        break;
+    case FW_KEY_SPACE:
+        /* Пропустить трек. Играет он или уже доиграл - неважно:
+           play_next просто идёт дальше по списку. */
+        if (s_play_active) {
+            s_rejects = 0;
+            play_next(NEXT_SKIP);
+        }
+        break;
+    case 'm':
+        s_repeat = (u8)((s_repeat + 1u) & 3u);
+        s_lfsr_taps = 0;
+        ui_set_repeat(s_repeat);
+        ui_flash(UI_FLASH_REPEAT);
+        break;
+    case 'h':
+        ui_help();
+        break;
+    case 'b':
+        play_prev();
+        break;
+    case 'v':
+        /* Старая плата команду громкости молча отбросит: режима нет. */
+        if (!bus_board_found || !s_board_volume) {
+            ui_volume(UI_SHOW_NONE);
+            break;
+        }
+        s_vol_mode = TRUE;
+        vol_show(UI_SHOW_VOLUME);
+        break;
+    case FW_KEY_ESC:
+        play_stop();
+        break;
+    case 'f':
+        /* Перемотка вперёд на шаг. Плата гасит выход, прогоняет тики и
+           возвращает звук; нажатия копятся. Назад движок не умеет. */
+        if (s_play_active && bus_board_found && bus_seek_ok) {
+            bus_transport(BUS_TRANS_FORWARD);
+            ui_flash(UI_FLASH_FORWARD);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/** Ответ платы, пара X1/X2, конец трека и отказ файла. */
+static void serve_board(void)
+{
+    const u8 ev = bus_poll();
+    serve(ev);
+    /* Пара X1 и X2 играет на двух чипах (строка чипов 0x1B) - X2
+       подсвечена как играющая. */
+    if ((bool_t)((s_play_attr & FW_ATTR_PAIR) && ui_chips >= 2) != s_pair_lit) {
+        s_pair_lit = (bool_t)!s_pair_lit;
+        row_attr((u16)(s_play_idx + 1u));
+    }
+    if (ev != BUS_EV_NONE || !s_play_active || bus_state != BUS_STATE_LOADING) s_quiet_from = fw_ticks;
+
+    if (s_play_active) {
+        if (bus_state == BUS_STATE_PLAYING) s_rejects = 0;
+        /* Трек доиграл. bus_state приходит с телеметрией позиции,
+           а bus_start сразу ставит его в "загрузку" - так что
+           второй раз на том же ENDED мы не сработаем. */
+        if (bus_state == BUS_STATE_ENDED) {
+            play_next(NEXT_AUTO);
+        } else if (bus_state == BUS_STATE_FAILED || (u16)(fw_ticks - s_quiet_from) > SESSION_FRAMES) {
+            /* Файл не принят: плата говорит это сама или молчит
+               на загрузке дольше SESSION_FRAMES кадров. */
+            if (++s_rejects < REJECT_MAX) {
+                ui_alarm("file rejected");
+                play_next(NEXT_SKIP);
+            } else {
+                ui_alarm(STR(REJECT_MAX) " files rejected in a row, stopped");
+                s_rejects = 0;
+                s_play_active = FALSE;
+            }
+        }
+    }
+}
+
 void main(void)
 {
-    u8 key, ev;
+    u8 key;
     char letter;
 
     /* Страницы под отрезки файла и таблицу каталога: банки 2 и 5 уже
@@ -945,126 +1087,25 @@ void main(void)
     /* Плата может и не отозваться - навигатор от этого работать не
        перестанет, просто играть будет нечему. */
     bus_ping();
+    board_version_parse();
     ui_update();
 
     show_devices(FW_DEV_ZC);
 
     for (;;) {
-        key = fw_kbd_get();
-        if (!key) key = pad_key();
+        key = read_key();
         letter = ss_letter();
         if (letter) jump_letter(letter);
+        vol_mode_expire();
         if (vol_key(key)) key = 0;
-        /* AUTO на значке - как плата говорит в позиции трека. */
-        if (!s_vol_mode && bus_session_started && bus_auto_volume != s_vol_auto) {
-            s_vol_auto = bus_auto_volume;
-            ui_volume(s_vol, s_vol_auto, 0);
-        }
-        switch (key) {
-        case FW_KEY_UP:    if (s_cursor > s_first) cursor_to(s_cursor - 1u); break;
-        case FW_KEY_DOWN:  cursor_to(s_cursor + 1u); break;
-        /* Влево/вправо - страница назад и вперёд: в длинном каталоге
-           построчно долго, а прыжок в начало или конец мало что даёт. */
-        case FW_KEY_LEFT:  page_move(FALSE); break;
-        case FW_KEY_RIGHT: page_move(TRUE); break;
-        case FW_KEY_ENTER:
-            if (!s_in_dev) open_dev((u8)s_cursor);
-            else if (on_playing()) bus_transport(BUS_TRANS_PAUSE);
-            else if (s_count) { ent_get(s_cursor); play_selected(); }
-            break;
-        /* QAOP идут через pad_key, буквами они не нужны. */
-        case 'q': case 'Q': case 'a': case 'A': case 'o': case 'O': case 'p': case 'P':
-            break;
-        case FW_KEY_DEL:
-            go_up();
-            break;
-        case FW_KEY_SPACE:
-            /* Пропустить трек. Играет он или уже доиграл - неважно:
-               play_next просто идёт дальше по списку. */
-            if (s_play_active) {
-                s_rejects = 0;
-                play_next(TRUE);
-            }
-            break;
-        case 'm':
-        case 'M':
-            s_repeat = (u8)((s_repeat + 1u) & 3u);
-            s_lfsr_taps = 0;
-            ui_set_repeat(s_repeat);
-            ui_flash(UI_FLASH_REPEAT);
-            break;
-        case 'h':
-        case 'H':
-            ui_help();
-            break;
-        case 'b':
-        case 'B':
-            play_prev();
-            break;
-        case 'v':
-        case 'V':
-            /* Старая плата команду громкости молча отбросит: режима нет. */
-            if (!board_has_volume()) {
-                ui_volume(s_vol, s_vol_auto, UI_SHOW_NONE);
-                break;
-            }
-            s_vol_mode = TRUE;
-            ui_volume(s_vol, s_vol_auto, UI_SHOW_VOLUME);
-            s_vol_end = (u16)(fw_ticks + VOL_FRAMES);
-            break;
-        case FW_KEY_ESC:
-            play_stop();
-            break;
-        case 'f':
-        case 'F':
-            /* Перемотка вперёд на шаг. Плата гасит выход, прогоняет тики и
-               возвращает звук; нажатия копятся. Назад движок не умеет. */
-            if (s_play_active && bus_board_found && bus_seek_ok) {
-                bus_transport(BUS_TRANS_FORWARD);
-                ui_flash(UI_FLASH_FORWARD);
-            }
-            break;
-        default:
-            break;
-        }
+        vol_auto_follow();
+        on_key(key);
 
         /* Обслужить плату. Это же и есть пауза главного цикла -
            клавиатуру опрашивает прерывание. Трек кончился или нет,
            навигатору всё равно: список остаётся живым. */
-        if (bus_board_found) {
-            ev = bus_poll();
-            serve(ev);
-            /* Пара X1 и X2 играет на двух чипах (строка чипов 0x1B) - X2
-               подсвечена как играющая. */
-            if ((bool_t)((s_play_attr & FW_ATTR_PAIR) && ui_chips >= 2) != s_pair_lit) {
-                s_pair_lit = (bool_t)!s_pair_lit;
-                row_attr((u16)(s_play_idx + 1u));
-            }
-            if (ev != BUS_EV_NONE || !s_play_active || bus_state != BUS_STATE_LOADING) s_quiet_from = fw_ticks;
-
-            if (s_play_active) {
-                if (bus_state == BUS_STATE_PLAYING) s_rejects = 0;
-                /* Трек доиграл. bus_state приходит с телеметрией позиции,
-                   а bus_start сразу ставит его в "загрузку" - так что
-                   второй раз на том же ENDED мы не сработаем. */
-                if (bus_state == BUS_STATE_ENDED) {
-                    play_next(FALSE);
-                } else if (bus_state == BUS_STATE_FAILED || (u16)(fw_ticks - s_quiet_from) > SESSION_FRAMES) {
-                    /* Файл не принят: плата говорит это сама или молчит
-                       на загрузке дольше SESSION_FRAMES кадров. */
-                    if (++s_rejects < REJECT_MAX) {
-                        ui_alarm("file rejected");
-                        play_next(TRUE);
-                    } else {
-                        ui_alarm(STR(REJECT_MAX) " files rejected in a row, stopped");
-                        s_rejects = 0;
-                        s_play_active = FALSE;
-                    }
-                }
-            }
-        } else {
-            fw_wait_frames(1);
-        }
+        if (bus_board_found) serve_board();
+        else fw_wait_frames(1);
         /* Анимация экрана; рисует не чаще раза в кадр. */
         ui_update();
     }

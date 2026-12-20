@@ -8,9 +8,11 @@
 #include "platform/log.h"
 
 #include "core/chips/saa_chip.h"
-#include "core/sample_rate.h"
 #include "core/memory/arena.h"
+#include "core/sample_rate.h"
+
 #include "machine/live/live_clock.h"
+#include "machine/live/live_keep.h"
 #include "machine/live/live_tap.h"
 
 namespace machine::live {
@@ -46,20 +48,20 @@ uint32_t s_heard = 0; // голосов слышно, пишет рендер
 bool is_write(TapPort port) {
     return port == TapPort::SaaAddr || port == TapPort::SaaData;
 }
-// Управление MultiSound: запись 1111xxxx в #FFFD.
+// Управление MultiSound (ms_is_control в live_tap.h).
 bool is_control(TapPort port, uint8_t data) {
-    return port == TapPort::AySelect && (data & 0xf0u) == 0xf0u;
+    return port == TapPort::AySelect && ms_is_control(data);
 }
 bool clock_enabled(uint8_t control) {
-    return (control & 0x08u) == 0;
+    return (control & kMsSaaClockOffBit) == 0;
 }
 
-// Такта нет: есть ли в отводе запись чипа или включение такта. Чужие записи
+// Такта нет: дойти до записи чипа или включения такта (true) - чужие записи
 // и управление без включения по пути забираются.
-bool wakes() {
+bool skip_to_wake() {
     uint32_t e = 0;
     while (tap_peek(s_tap, e)) {
-        const TapPort port = tap_port(e);
+        const auto port = static_cast<TapPort>(tap_port(e));
         if (is_write(port)) return true;
         if (is_control(port, tap_data(e)) && clock_enabled(tap_data(e))) return true;
         tap_next(s_tap);
@@ -69,11 +71,11 @@ bool wakes() {
 
 // Записи с тактом внутри батча, по порядку.
 // stale - записи до простоя рендера: все на такт привязки.
-void drain(uint64_t now, bool stale = false) {
+void drain(uint64_t now, bool stale) {
     SaaChip& chip = s_unit->chip;
     uint32_t e    = 0;
     while (tap_peek(s_tap, e)) {
-        const TapPort port = tap_port(e);
+        const auto port    = static_cast<TapPort>(tap_port(e));
         const uint8_t data = tap_data(e);
         const bool control = is_control(port, data);
         if (control || is_write(port)) {
@@ -113,7 +115,7 @@ void render_add(void*, int32_t* mix_l, int32_t* mix_r, uint32_t n) {
     machine_reset();
     // Без такта чип стоит: считать нечего, пока нет записи или включения.
     // Отсчёт времени после простоя - заново.
-    if (!s_clock_on && !wakes()) {
+    if (!s_clock_on && !skip_to_wake()) {
         s_time.anchored = false;
         s_heard         = 0;
         return;
@@ -156,12 +158,9 @@ void saa_live_configure(bool on, soundsinth::memory::Arena& arena) {
     g_saa_live_on = false;
     if (!on) return;
     if (s_unit == nullptr) {
-        void* const p = soundsinth::memory::arena_keep(arena, sizeof(Unit), alignof(Unit));
-        if (p == nullptr) {
-            debug_log("saa: no room at the start of the track arena, the live chip is off\n");
-            return;
-        }
-        s_unit = new (p) Unit();
+        Unit* const u = keep_units<Unit>(arena, 1, "saa");
+        if (u == nullptr) return;
+        s_unit = new (u) Unit();
     }
     s_unit->chip.init(kClockHz, soundsinth::kSampleRateHz);
     s_clock_on      = false;
@@ -172,7 +171,7 @@ void saa_live_configure(bool on, soundsinth::memory::Arena& arena) {
     // работающим рендером, по концу VGM).
     std::atomic_thread_fence(std::memory_order_release);
     g_saa_live_on = true;
-    debug_logf("saa: live SAA1099 at %" PRIu32 " Hz on ports #FF/#1FF, delay %u ms\n", kClockHz, static_cast<unsigned>(kLiveDelayHalves * 1000u / kLiveBusHz));
+    debug_logf("saa: live SAA1099 at %" PRIu32 " Hz on ports #FF/#1FF, delay %u ms\n", kClockHz, static_cast<unsigned>(kLiveDelayMs));
 }
 
 void saa_live_machine_reset() {

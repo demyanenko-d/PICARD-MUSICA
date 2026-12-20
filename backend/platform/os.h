@@ -9,9 +9,17 @@
 
 namespace platform {
 
+// Место служебной записи семафора или очереди у владельца (StaticSemaphore_t
+// и StaticQueue_t - один тип FreeRTOS). Размер сверяется в os_freertos.cpp;
+// кучи и общего пула нет, заводят столько, сколько владельцев.
+inline constexpr uint32_t kOsObjectBytes = 72;
+struct OsObjectPlace {
+    alignas(void*) uint8_t bytes[kOsObjectBytes];
+};
+
 struct Semaphore;
 
-Semaphore* os_sem_create(uint32_t initial_count, uint32_t max_count);
+Semaphore* os_sem_create(OsObjectPlace& place, uint32_t initial_count, uint32_t max_count);
 void os_sem_destroy(Semaphore* sem);
 void os_sem_wait(Semaphore* sem);
 // Ждать не дольше ms; false - срок вышел.
@@ -60,10 +68,11 @@ void os_task_delay_ms(uint32_t ms);
 // вызова больше не возвращается (задача снята с диспетчеризации).
 void os_task_delete_self();
 
-// Очередь указателей фиксированной ёмкости.
+// Очередь указателей фиксированной ёмкости; items - capacity мест у
+// владельца.
 struct Queue;
 
-Queue* os_queue_create(uint32_t capacity);
+Queue* os_queue_create(OsObjectPlace& place, void** items, uint32_t capacity);
 void os_queue_destroy(Queue* q);
 
 // Контекст задачи: блокируют вызывающего, если очередь полна или пуста.

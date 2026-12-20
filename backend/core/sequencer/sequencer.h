@@ -7,8 +7,8 @@
 // Fine Pattern Delay. Остальные эффекты строки уходят вызывающему через
 // on_new_row как есть.
 //
-// Тик - 110250/tempo отсчётов, округлён к ближайшему целому, дробь не
-// копится: так считают трекеры в классическом режиме темпа.
+// Тик - 110250/tempo отсчётов, дробь отбрасывается и не копится: так считает
+// OpenMPT в классическом режиме темпа (GetTickDuration, Util::muldiv).
 
 #include <cstdint>
 
@@ -44,11 +44,12 @@ struct PlayState {
     bool pending_position_jump    = false;
     uint16_t position_jump_target = 0; // order_pos
     bool pending_pattern_break    = false;
-    uint8_t pattern_break_row     = 0; // прижимается к row_count-1 целевого паттерна при применении
+    uint8_t pattern_break_row     = 0; // за концом целевого паттерна - строка 0, как у OpenMPT
     bool pending_pattern_loop     = false;
     uint8_t pattern_loop_channel  = 0; // какой канал вызвал прыжок - для чтения loop_start_row
 
     uint8_t pattern_delay_rows_left = 0; // Pattern Delay (SEx/EEx): повторить текущую строку N раз, не читая её заново
+    int8_t tempo_slide              = 0; // T0x/T1x строки (S3M, IT): шаг темпа на каждом тике, кроме первого
 
     // FinePatternDelay (S3M/IT S6x, MPT X6x): тики к строке, S6x разных
     // каналов одной строки суммируются; длина строки (speed + frame_delay) *
@@ -56,7 +57,9 @@ struct PlayState {
     uint16_t frame_delay = 0;
 
     bool song_ended = false; // не нашлось воспроизводимой позиции order, вызывающему остановиться
-    bool last_advance_was_loop = false; // текущая строка - цель сработавшего Pattern Loop
+    // kFlowFt2E60Restart: строка, с которой начнётся следующий паттерн при
+    // естественном конце этого; ставит повтор петли, снимают Dxx/Bxx.
+    uint16_t next_pattern_start_row = 0;
 
     // Pattern Loop (SBx/E6x): цель и счётчик на канал паттерна. При
     // Song::flow_mode & kFlowLoopGlobalTarget используется только индекс 0, с

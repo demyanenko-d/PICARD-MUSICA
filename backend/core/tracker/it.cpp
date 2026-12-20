@@ -10,8 +10,10 @@
 #include "util/le_bytes.h"
 
 #include "core/tracker/load_stats.h"
+#include "core/tracker/effect_decode.h"
 #include "core/codec/loop_unroll.h"
 #include "core/tracker/pack_file_pcm.h"
+#include "core/tracker/pattern_pack.h"
 #include "core/tracker/it_decompress.h"
 #include "core/tracker/binary_reader.h"
 #include "core/codec/pattern_packer.h"
@@ -124,10 +126,13 @@ constexpr uint8_t kItSampleLoop        = 0x10u;
 constexpr uint8_t kItSamplePingPong    = 0x40u;
 constexpr uint8_t kItSampleSusPingPong = 0x80u;
 // Биты flags заголовка файла (ITHeaderFlags).
-constexpr uint16_t kItFlagInstruments = 0x04u;
-constexpr uint16_t kItFlagLinear      = 0x08u;
-constexpr uint16_t kItFlagOldEffects  = 0x10u;
-constexpr uint16_t kItFlagCompatGxx   = 0x20u;
+constexpr uint16_t kItFlagInstruments     = 0x04u;
+constexpr uint16_t kItFlagLinear          = 0x08u;
+constexpr uint16_t kItFlagOldEffects      = 0x10u;
+constexpr uint16_t kItFlagCompatGxx       = 0x20u;
+constexpr uint8_t kCommandS               = static_cast<uint8_t>('S' - '@');
+constexpr uint8_t kCommandT               = static_cast<uint8_t>('T' - '@');
+constexpr uint32_t kOpenMptMaxPatternRows = 4096;
 
 // Фиксированный Zxx-макрос (Zxx >= 0x80) в один байт: kZxxNone - не
 // фильтровый, иначе бит 0x80 - резонанс (без него срез), младшие 7 бит -
@@ -139,173 +144,11 @@ constexpr uint32_t kMacroGlobal     = 9;  // служебные макросы �
 constexpr uint32_t kMacroEntryBytes = 32; // текст одного макроса в блоке файла
 
 // Буквы A-Z те же, что у S3M, кроме: Pattern Break не в BCD, Vxx/Wxy уже в
-// шкале 0..128. Из расширений OpenMPT 27-31 разбирается только 28
-// ('\' - как Zxx). zxx - разобранные фиксированные макросы, kZxxMacros байт.
+// шкале 0..128 - это общий разбор. Своё у IT - Zxx и из расширений OpenMPT
+// 27-31 только 28 ('\\' - как Zxx). zxx - разобранные фиксированные
+// макросы, kZxxMacros байт.
 void decode_effect(uint8_t command, uint8_t param, const uint8_t* zxx, model::EffectCommand& out) {
     switch (command + '@') {
-        case 'A':
-            out.type  = Effect::SetSpeed;
-            out.param = param;
-            break;
-        case 'B':
-            out.type  = Effect::PositionJump;
-            out.param = param;
-            break;
-        case 'C':
-            out.type  = Effect::PatternBreak;
-            out.param = param;
-            break; // IT: не BCD
-        case 'D':
-            out.type  = Effect::VolumeSlide;
-            out.param = param;
-            break;
-        case 'E':
-            out.type  = Effect::PortaDown;
-            out.param = param;
-            break;
-        case 'F':
-            out.type  = Effect::PortaUp;
-            out.param = param;
-            break;
-        case 'G':
-            out.type  = Effect::TonePorta;
-            out.param = param;
-            break;
-        case 'H':
-            out.type  = Effect::Vibrato;
-            out.param = param;
-            break;
-        case 'I':
-            out.type  = Effect::Tremor;
-            out.param = param;
-            break;
-        case 'J':
-            out.type  = Effect::Arpeggio;
-            out.param = param;
-            break;
-        case 'K':
-            out.type  = Effect::VibratoVolSlide;
-            out.param = param;
-            break;
-        case 'L':
-            out.type  = Effect::TonePortaVolSlide;
-            out.param = param;
-            break;
-        case 'M':
-            out.type  = Effect::SetChannelVolume;
-            out.param = param;
-            break;
-        case 'N':
-            out.type  = Effect::ChannelVolumeSlide;
-            out.param = param;
-            break;
-        case 'O':
-            out.type  = Effect::SampleOffset;
-            out.param = param;
-            break;
-        case 'P':
-            out.type  = Effect::PanningSlide;
-            out.param = param;
-            break;
-        case 'Q':
-            out.type  = Effect::Retrigger;
-            out.param = param;
-            break;
-        case 'R':
-            out.type  = Effect::Tremolo;
-            out.param = param;
-            break;
-        case 'S': { // расширенная Sxx-семья, как у S3M
-            const uint8_t sub       = param >> 4;
-            const uint8_t sub_param = param & 0x0fu;
-            switch (sub) {
-                case 0x1:
-                    out.type  = Effect::GlissandoControl;
-                    out.param = sub_param;
-                    break;
-                case 0x2:
-                    out.type  = Effect::SetFinetune;
-                    out.param = sub_param;
-                    break;
-                case 0x3:
-                    out.type  = Effect::SetVibratoWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x4:
-                    out.type  = Effect::SetTremoloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x5:
-                    out.type  = Effect::SetPanbrelloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x6:
-                    out.type  = Effect::FinePatternDelay;
-                    out.param = sub_param;
-                    break;
-                // S8x - панорама 4 битами (0..15), Effect::SetPanning4Bit.
-                case 0x8:
-                    out.type  = Effect::SetPanning4Bit;
-                    out.param = sub_param;
-                    break;
-                case 0x9:
-                    out.type  = Effect::SoundControl;
-                    out.param = sub_param;
-                    break;
-                case 0xa:
-                    out.type  = Effect::HighOffset;
-                    out.param = sub_param;
-                    break;
-                case 0xb:
-                    out.type  = Effect::PatternLoop;
-                    out.param = sub_param;
-                    break;
-                case 0xc:
-                    out.type  = Effect::NoteCut;
-                    out.param = sub_param;
-                    break;
-                case 0xd:
-                    out.type  = Effect::NoteDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xe:
-                    out.type  = Effect::PatternDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xf:
-                    out.type  = Effect::SetActiveMidiMacro;
-                    out.param = sub_param;
-                    break;
-                default:
-                    ++g_tracker_load_stats.effect_cells_dropped;
-                    break; // S0x, S7x не разбираются
-            }
-            break;
-        }
-        case 'T':
-            out.type  = Effect::SetTempo;
-            out.param = param;
-            break;
-        case 'U':
-            out.type  = Effect::FineVibrato;
-            out.param = param;
-            break;
-        case 'V':
-            out.type  = Effect::SetGlobalVolume;
-            out.param = param;
-            break;
-        case 'W':
-            out.type  = Effect::GlobalVolumeSlide;
-            out.param = param;
-            break;
-        case 'X':
-            out.type  = Effect::SetPanning;
-            out.param = param;
-            break;
-        case 'Y':
-            out.type  = Effect::Panbrello;
-            out.param = param;
-            break;
         case 'Z':
         case '\\': // \xx (расширение OpenMPT) - как Zxx, сглаживания по тикам нет
             if (param < 0x80u) {
@@ -320,7 +163,7 @@ void decode_effect(uint8_t command, uint8_t param, const uint8_t* zxx, model::Ef
             }
             break;
         default: // '[', ']', '^', '_' (расширения OpenMPT XParam, DelayCut, Finetune) не разбираются
-            if (command != 0) ++g_tracker_load_stats.effect_cells_dropped;
+            decode_st3_effect(command, param, out);
             break;
     }
 }
@@ -382,6 +225,11 @@ void parse_midi_macros(BinaryReader& r, uint32_t offset, bool embedded, uint32_t
     }
 }
 
+// Команды колонки группами по 10 значений: 65..124 и 193..232 (213..222 пусто).
+constexpr VolumeColumnType kVolGroups65[6]  = {VolumeColumnType::FineSlideUp, VolumeColumnType::FineSlideDown,  VolumeColumnType::SlideUp,
+                                               VolumeColumnType::SlideDown,   VolumeColumnType::PortamentoDown, VolumeColumnType::PortamentoUp};
+constexpr VolumeColumnType kVolGroups193[4] = {VolumeColumnType::TonePorta, VolumeColumnType::VibratoDepth, VolumeColumnType::None, VolumeColumnType::Offset};
+
 // Раскладка байта громкости/панорамы IT (mask & 0x04), сверено с OpenMPT.
 void decode_volume(uint8_t vol, model::VolumeColumnCommand& out) {
     if (vol <= 64) {
@@ -394,52 +242,19 @@ void decode_volume(uint8_t vol, model::VolumeColumnCommand& out) {
         out.param = static_cast<uint8_t>(vol - 128);
         return;
     }
-    if (vol < 75) {
-        out.type  = VolumeColumnType::FineSlideUp;
-        out.param = static_cast<uint8_t>(vol - 65);
-        return;
-    }
-    if (vol < 85) {
-        out.type  = VolumeColumnType::FineSlideDown;
-        out.param = static_cast<uint8_t>(vol - 75);
-        return;
-    }
-    if (vol < 95) {
-        out.type  = VolumeColumnType::SlideUp;
-        out.param = static_cast<uint8_t>(vol - 85);
-        return;
-    }
-    if (vol < 105) {
-        out.type  = VolumeColumnType::SlideDown;
-        out.param = static_cast<uint8_t>(vol - 95);
-        return;
-    }
-    if (vol < 115) {
-        out.type  = VolumeColumnType::PortamentoDown;
-        out.param = static_cast<uint8_t>(vol - 105);
-        return;
-    }
+    // Остальное (125-127, 213-222, 233-255) - None.
+    VolumeColumnType type = VolumeColumnType::None;
+    uint8_t offset        = 0;
     if (vol < 125) {
-        out.type  = VolumeColumnType::PortamentoUp;
-        out.param = static_cast<uint8_t>(vol - 115);
-        return;
+        offset = static_cast<uint8_t>(vol - 65);
+        type   = kVolGroups65[offset / 10];
+    } else if (vol >= 193 && vol < 233) {
+        offset = static_cast<uint8_t>(vol - 193);
+        type   = kVolGroups193[offset / 10];
     }
-    if (vol >= 193 && vol <= 202) {
-        out.type  = VolumeColumnType::TonePorta;
-        out.param = static_cast<uint8_t>(vol - 193);
-        return;
-    }
-    if (vol >= 203 && vol <= 212) {
-        out.type  = VolumeColumnType::VibratoDepth;
-        out.param = static_cast<uint8_t>(vol - 203);
-        return;
-    }
-    if (vol >= 223 && vol <= 232) {
-        out.type  = VolumeColumnType::Offset;
-        out.param = static_cast<uint8_t>(vol - 223);
-        return;
-    }
-    // остальное (213-222, 125-127, 233-255) - None
+    if (type == VolumeColumnType::None) return;
+    out.type  = type;
+    out.param = offset % 10;
 }
 
 // Ноты 120..0xFC - затухание (^^^), 0xFD - пусто, как у OpenMPT для IT.
@@ -513,9 +328,10 @@ bool unpack_it_block(BinaryReader& r, uint32_t block_bytes, uint32_t max_samples
 // и дескриптора: зовётся и при догрузке после старта. true - сэмпл опубликован.
 // Одна попытка: шаг назад по шине - перемотка файла.
 bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song& song, uint16_t sample_index, const char** reason_out) {
+    // Отказ одного сэмпла снимает только свой буфер сценария:
+    // scratch_release_all при догрузке сняла бы буфер чужого владельца.
     auto fail = [&](const char* msg) {
         if (reason_out) *reason_out = msg;
-        memory::scratch_release_all(mem.scratch); // при отказе буфер сценария возвращается арене
         return false;
     };
     // Внутри цикла причина ставится без выхода: после первой add_samples
@@ -544,8 +360,12 @@ bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song&
     if (!window) return fail("resident memory overflowed (repack buffer)");
     auto* pcm_chunk     = reinterpret_cast<int16_t*>(window + kWindowBytes);
     const bool is_16bit = (sd.encoding == SampleEncoding::ItCompressed16);
-    if (!resident_pages_fit(mem, sd)) return fail(kPsramFull);
-    if (!r.seek(sd.file_offset)) return fail("cannot seek to compressed sample data");
+    auto fail_holding   = [&](const char* msg) {
+        memory::scratch_leave(mem.scratch, memory::Scratch::SampleRepack);
+        return fail(msg);
+    };
+    if (!resident_pages_fit(mem, sd)) return fail_holding(kPsramFull);
+    if (!r.seek(sd.file_offset)) return fail_holding("cannot seek to compressed sample data");
 
     // Решение о кодеке уже в дескрипторе. sd.length_samples к этому моменту
     // децимирован, поэтому из файла читается sd.source_length_samples.
@@ -571,10 +391,9 @@ bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song&
         // готово.
         if (!r.ok()) {
             if (reason_out) {
-                std::snprintf(load_reason_buffer(), kLoadReasonBytes, "compressed block size not read: @%lu (%lu of %lu samples done)",
-                              static_cast<unsigned long>(size_field_offset), static_cast<unsigned long>(written_total),
-                              static_cast<unsigned long>(source_length));
-                *reason_out = load_reason_buffer();
+                *reason_out = load_reason_format("compressed block size not read", "compressed block size not read: @%lu (%lu of %lu samples done)",
+                                                 static_cast<unsigned long>(size_field_offset), static_cast<unsigned long>(written_total),
+                                                 static_cast<unsigned long>(source_length));
             }
             ok = false;
             break;
@@ -583,11 +402,10 @@ bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song&
         // Предел - от формата, а не от буфера: блок целиком в буфер не кладётся.
         if (compressed_size > kMaxSaneBlockBytes) {
             if (reason_out) {
-                std::snprintf(load_reason_buffer(), kLoadReasonBytes, "compressed block size %u > format cap %lu: @%lu (%lu of %lu samples done)",
-                              static_cast<unsigned>(compressed_size), static_cast<unsigned long>(kMaxSaneBlockBytes),
-                              static_cast<unsigned long>(size_field_offset), static_cast<unsigned long>(written_total),
-                              static_cast<unsigned long>(source_length));
-                *reason_out = load_reason_buffer();
+                *reason_out = load_reason_format(
+                    "compressed block size over the format cap", "compressed block size %u > format cap %lu: @%lu (%lu of %lu samples done)",
+                    static_cast<unsigned>(compressed_size), static_cast<unsigned long>(kMaxSaneBlockBytes), static_cast<unsigned long>(size_field_offset),
+                    static_cast<unsigned long>(written_total), static_cast<unsigned long>(source_length));
             }
             ok = false;
             break;
@@ -633,7 +451,9 @@ bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song&
 
 // Память канала упакованного паттерна IT: последняя маска и значения полей.
 struct PackedChannelMemory {
-    uint8_t mask = 0;
+    uint8_t mask   = 0;
+    uint8_t last_s = 0; // последний ненулевой параметр Sxy: S00 его повторяет
+    uint8_t last_t = 0; // последний ненулевой параметр Txx: T00 его повторяет
     PatternCell last;
 };
 
@@ -932,114 +752,112 @@ SOUNDSINTH_NOINLINE const char* unpack_patterns(BinaryReader& r, memory::TrackMe
         const uint32_t ptr       = patterns[p].psram_offset; // указатель из таблицы
         patterns[p].psram_offset = Pattern::kInvalidOffset;
 
-        if (ptr == 0) {
-            // Пустой паттерн-заглушка по конвенции IT - всегда 64 строки (как у
-            // OpenMPT).
-            // Всё свободное, но не больше kPatternPackBufferBytes: буфер и арена - один пул.
-            uint32_t pack_bytes = 0;
-            uint8_t* pack_buf   = memory::scratch_take_upto(mem.scratch, memory::Scratch::PatternPack, memory::kPatternPackBufferBytes, pack_bytes);
-            if (!pack_buf) return "resident memory overflowed (packer buffer)";
-            codec::PatternPacker packer(pack_buf, pack_bytes, 64, kMaxChannels);
-            for (uint32_t ch = 0; ch < kMaxChannels; ++ch) {
-                cells[ch] = PatternCell{};
+        // Указатель 0 - пустой паттерн-заглушка: 64 строки без данных, как у
+        // OpenMPT. Поток, кончившийся раньше строк или с файлом, - остальные
+        // строки пустые, тоже как у OpenMPT.
+        bool empty   = (ptr == 0);
+        bool missing = false; // 0 строк или больше 4096: паттерна нет, позиции с ним пропускаются (OpenMPT)
+        uint16_t row_count = 64;
+        uint32_t data_end  = 0;
+        if (!empty) {
+            if (!r.seek(ptr)) return ("file truncated inside the pattern header");
+            const uint16_t packed_length = r.u16();
+            row_count                    = r.u16();
+            r.skip(4); // reserved
+            if (!r.ok()) return ("file truncated inside the pattern header");
+            missing = row_count == 0 || row_count > kOpenMptMaxPatternRows;
+            if (missing) {
+                empty     = true;
+                row_count = 64;
+            } else if (row_count > model::kMaxPatternRows) {
+                row_count = model::kMaxPatternRows; // строки за 256-й не читаются
             }
-            for (uint32_t row = 0; row < 64; ++row) {
-                if (!packer.add_row(cells)) return ("pattern does not fit the packer buffer");
-            }
-            const uint32_t offset = packer.finish(mem.psram);
-            memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-            if (offset == memory::kPsramAllocFailed) return ("PSRAM pattern area overflowed");
-            patterns[p].row_count    = 64;
-            patterns[p].psram_offset = offset;
-            continue;
+            const uint32_t data_start = missing ? 0 : ptr + 8;
+            data_end                  = data_start + packed_length;
+            if (data_end > file_size) data_end = file_size;
+            if (!missing && !r.seek(data_start)) return ("file truncated inside pattern data");
         }
-
-        if (!r.seek(ptr)) return ("file truncated inside the pattern header");
-        const uint16_t packed_length = r.u16();
-        const uint16_t row_count     = r.u16();
-        r.skip(4); // reserved
-        if (!r.ok()) return ("file truncated inside the pattern header");
-        if (row_count == 0 || row_count > model::kMaxPatternRows) return ("pattern row count outside the IT specification range (1..256)");
 
         // У IT число строк своё у каждого паттерна (1..256), а не 64, как у
         // MOD/S3M. PatternPacker размечает таблицу смещений строк по row_count в
         // конструкторе и лишние строки не принимает.
-        // Всё свободное, но не больше kPatternPackBufferBytes: буфер и арена - один пул.
-        uint32_t pack_bytes = 0;
-        uint8_t* pack_buf   = memory::scratch_take_upto(mem.scratch, memory::Scratch::PatternPack, memory::kPatternPackBufferBytes, pack_bytes);
-        if (!pack_buf) return "resident memory overflowed (packer buffer)";
-        codec::PatternPacker packer(pack_buf, pack_bytes, row_count, kMaxChannels);
-
-        const uint32_t data_start = ptr + 8;
-        const uint32_t data_end   = data_start + packed_length;
-        if (data_end > file_size) return ("pattern data runs past the end of the file");
-        if (!r.seek(data_start)) return ("file truncated inside pattern data");
-
         for (uint32_t ch = 0; ch < kMaxChannels; ++ch) {
             channel_state[ch] = PackedChannelMemory{};
         }
-        for (uint32_t ch = 0; ch < kMaxChannels; ++ch) {
-            cells[ch] = PatternCell{};
-        }
-
-        uint32_t row = 0;
-        while (row < row_count) {
-            if (r.tell() >= data_end) return ("pattern data truncated (not enough for the declared row count)");
-            const uint8_t b = r.u8();
-            if (!r.ok()) return ("file truncated inside pattern data");
-            if (b == 0) {
-                if (!packer.add_row(cells)) return ("pattern does not fit the packer buffer");
-                for (uint32_t ch = 0; ch < kMaxChannels; ++ch) {
-                    cells[ch] = PatternCell{};
+        uint8_t high_mask[128 - kMaxChannels] = {}; // маски каналов 65..128: их данные пропускаются
+        bool ended                            = empty;
+        const char* e                         = pack_pattern(mem, row_count, kMaxChannels, cells, patterns[p], [&](uint32_t) -> const char* {
+            for (uint32_t ch = 0; ch < kMaxChannels; ++ch) {
+                cells[ch] = PatternCell{};
+            }
+            if (ended) return nullptr; // пустой паттерн или поток кончился - пустые строки
+            for (;;) {
+                if (r.tell() >= data_end) {
+                    ended = true;
+                    return nullptr;
                 }
-                ++row;
-                continue;
-            }
+                const uint8_t b = r.u8();
+                if (b == 0) return nullptr; // конец строки
 
-            uint8_t ch_idx = b & 0x7fu;
-            if (ch_idx) ch_idx = static_cast<uint8_t>(ch_idx - 1);
-            // Под номер канала отведено 7 бит (0..127), но реальных каналов у IT не
-            // больше 64. Значение вне диапазона встречается в повреждённых файлах;
-            // channel_state[] рассчитан на kMaxChannels.
-            if (ch_idx >= kMaxChannels) return ("channel number in the pattern is out of range (corrupt pattern data)");
-            if (ch_idx + 1 > max_channel_used) max_channel_used = static_cast<uint8_t>(ch_idx + 1);
+                uint8_t ch_idx = b & 0x7fu;
+                if (ch_idx) ch_idx = static_cast<uint8_t>(ch_idx - 1);
+                // Под номер канала отведено 7 бит (0..127), каналов у нас 64: данные
+                // каналов выше читаются и пропускаются, как у OpenMPT (dummy).
+                if (ch_idx >= kMaxChannels) {
+                    uint8_t& m = high_mask[ch_idx - kMaxChannels];
+                    if (b & 0x80u) m = r.u8();
+                    r.skip(((m & 1u) ? 1u : 0u) + ((m & 2u) ? 1u : 0u) + ((m & 4u) ? 1u : 0u) + ((m & 8u) ? 2u : 0u));
+                    continue;
+                }
+                if (ch_idx + 1 > max_channel_used) max_channel_used = static_cast<uint8_t>(ch_idx + 1);
 
-            PackedChannelMemory& st = channel_state[ch_idx];
-            if (b & 0x80u) st.mask = r.u8();
-            if (!r.ok()) return ("file truncated inside pattern data");
-            const uint8_t mask = st.mask;
-            PatternCell& cell  = cells[ch_idx];
+                PackedChannelMemory& st = channel_state[ch_idx];
+                if (b & 0x80u) st.mask = r.u8();
+                const uint8_t mask = st.mask;
+                PatternCell& cell  = cells[ch_idx];
 
-            if (mask & 0x10u) cell.note = st.last.note;
-            if (mask & 0x20u) cell.instrument = st.last.instrument;
-            if (mask & 0x40u) cell.volume = st.last.volume;
-            if (mask & 0x80u) cell.effect = st.last.effect;
-            if (mask & 0x01u) {
-                cell.note    = decode_note(r.u8());
-                st.last.note = cell.note;
+                if (mask & 0x10u) cell.note = st.last.note;
+                if (mask & 0x20u) cell.instrument = st.last.instrument;
+                if (mask & 0x40u) cell.volume = st.last.volume;
+                if (mask & 0x80u) cell.effect = st.last.effect;
+                if (mask & 0x01u) {
+                    cell.note    = decode_note(r.u8());
+                    st.last.note = cell.note;
+                }
+                if (mask & 0x02u) {
+                    cell.instrument    = r.u8();
+                    st.last.instrument = cell.instrument;
+                }
+                if (mask & 0x04u) {
+                    decode_volume(r.u8(), cell.volume);
+                    st.last.volume = cell.volume;
+                }
+                if (mask & 0x08u) {
+                    const uint8_t command = r.u8();
+                    uint8_t param         = r.u8();
+                    // S00 и T00 повторяют прошлый Sxy и Txx канала, как у OpenMPT
+                    // (nOldCmdEx, nOldTempo); память - в пределах паттерна, так у
+                    // 99% S00 коллекции.
+                    if (command == kCommandS || command == kCommandT) {
+                        uint8_t& last = (command == kCommandS) ? st.last_s : st.last_t;
+                        if (param == 0) {
+                            param = last;
+                        } else {
+                            last = param;
+                        }
+                    }
+                    decode_effect(command, param, zxx, cell.effect);
+                    st.last.effect = cell.effect;
+                }
+                if (!r.ok()) { // ячейка оборвалась с файлом
+                    r.clear_error();
+                    ended = true;
+                    return nullptr;
+                }
             }
-            if (mask & 0x02u) {
-                cell.instrument    = r.u8();
-                st.last.instrument = cell.instrument;
-            }
-            if (mask & 0x04u) {
-                decode_volume(r.u8(), cell.volume);
-                st.last.volume = cell.volume;
-            }
-            if (mask & 0x08u) {
-                const uint8_t command = r.u8();
-                const uint8_t param   = r.u8();
-                decode_effect(command, param, zxx, cell.effect);
-                st.last.effect = cell.effect;
-            }
-            if (!r.ok()) return ("file truncated inside pattern data");
-        }
-
-        const uint32_t offset = packer.finish(mem.psram);
-        memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPsramAllocFailed) return ("PSRAM pattern area overflowed");
-        patterns[p].row_count    = row_count;
-        patterns[p].psram_offset = offset;
+        });
+        if (e) return e;
+        if (missing) patterns[p].row_count = 0;
     }
     return nullptr;
 }
@@ -1057,6 +875,124 @@ struct ItLoaderScratch {
 };
 static_assert(sizeof(ItLoaderScratch) <= memory::kLoaderScratchBytes, "IT loader buffers do not fit loader_scratch_buffer");
 static_assert(alignof(ItLoaderScratch) <= 4, "loader_scratch_buffer is aligned to 4 only");
+
+// Schism Tracker: дата сборки в днях от 2009-10-31 - в cwtv (0x1050 и выше)
+// или в reserved при cwtv 0x1FFF, как у OpenMPT (SchismTrackerEpoch).
+constexpr uint32_t kSchismDays2023_10_22 = 5104;
+bool schism_since(uint16_t cwtv, uint32_t reserved, uint32_t days) {
+    if ((cwtv >> 12) != 1 || cwtv < 0x1050u) return false;
+    return (cwtv == 0x1fffu ? reserved : cwtv - 0x1050u) >= days;
+}
+
+// Квирки и правила хода IT по флагам заголовка и версии трекера (cwtv).
+void set_it_quirks(uint16_t flags, uint16_t cwtv, uint32_t reserved, bool modplug_made, Song& out) {
+    out.quirks = model::kQuirkItEffectBeforeVolColumn | model::kQuirkItKeyOffPreservesFadeout | model::kQuirkItDctRequiresInstrumentMatch |
+                 model::kQuirkItDctComparesPatternNote | model::kQuirkItVibratoTable | model::kQuirkItEnvelopeSustainLoop |
+                 model::kQuirkItSilentEnvelopeEndStops | model::kQuirkItVolColumnPortaTable; // всегда для IT, от версии не зависит (как у OpenMPT)
+    if (flags & kItFlagLinear) out.quirks |= model::kQuirkItLinearC5Reference;
+    // Расширенный диапазон фильтра (ITFileHeader::extendedFilterRange, ставят
+    // ModPlug и OpenMPT): делитель шкалы среза 20 вместо 24, срез до ~10 кГц.
+    if (flags & kHdrExtendedFilterRange) out.filter_units_per_octave = model::kFilterUnitsItExtended;
+    if (flags & kItFlagOldEffects) out.quirks |= model::kQuirkItOldEffects;
+    // Oxx за концом сэмпла у IT не глушит ноту - свойство формата, безусловно.
+    out.quirks |= model::kQuirkItOffsetPastEndRestarts;
+    // Инструмент без своего среза/резонанса не сбрасывает канальные значения.
+    out.quirks |= model::kQuirkItFilterRetain;
+    // Нота на сэмпл без данных обрывает канал; нота вне keymap - нет, старая
+    // продолжает звучать.
+    out.quirks |= model::kQuirkCutOnEmptySample;
+    out.quirks |= model::kQuirkFineSlideInParam;
+    if (flags & kItFlagCompatGxx) {
+        out.quirks |= model::kQuirkItCompatGxx;
+    } else {
+        out.quirks |= model::kQuirkGxxSharesPortaMemory;
+    }
+    // Pattern Loop у IT менялся между версиями (cwtv): у ранних цель и счётчик
+    // общие на все каналы, как у ST3. Порога нет ни у OpenMPT, ни у libxmp:
+    // пороги ниже - предположение.
+    if (cwtv < 0x104) out.flow_mode |= model::kFlowLoopGlobalTarget;
+    // Номер инструмента без ноты перезапускает ноту - по версии, как у OpenMPT
+    // (Sndfile.cpp, Load_it.cpp SchismQuirks, UpgradeModule.cpp): ModPlug до
+    // 1.17 (cwtv 0x0214/0x0217/0x0300) - никогда; OpenMPT (cwtv 0x5xxx) - с
+    // 1.17 и с 1.27 (0x888 - около 1.17); Schism Tracker - доигравший сэмпл с
+    // 2023-10-22; Impulse Tracker и прочие - оба.
+    const bool openmpt    = (cwtv >> 12) == 5;
+    const bool old_mpt    = modplug_made && !openmpt && cwtv != 0x888;
+    const bool new_retrig = !old_mpt && (!openmpt || (cwtv & 0xfffu) >= 0x117u);
+    bool end_retrig       = !modplug_made || (openmpt && (cwtv & 0xfffu) >= 0x127u);
+    if ((cwtv >> 12) == 1) end_retrig = schism_since(cwtv, reserved, kSchismDays2023_10_22);
+    if (new_retrig) out.quirks |= model::kQuirkItLoneInstrumentNewRetrig;
+    // ModPlug: номер без ноты не перезапускает, а подменяет сэмпл звучащего голоса.
+    if (old_mpt) out.quirks |= model::kQuirkLoneInstrumentSwap;
+    // Конец петли сдвигает цель (kITPatternLoopTargetReset): не у ModPlug и
+    // OpenMPT до 1.17.02.49.
+    if (!old_mpt && cwtv != 0x888 && (!openmpt || (cwtv & 0xfffu) >= 0x117u)) out.flow_mode |= model::kFlowLoopEndAdvancesRow;
+    if (end_retrig) out.quirks |= model::kQuirkItLoneInstrumentEndRetrig;
+    // Высота модели Amiga в герцах - не у ModPlug (OpenMPT сбрасывает его
+    // правила), OpenMPT до 1.30 и Schism до 2021-05-02 (Load_it.cpp,
+    // UpgradeModule.cpp); у них период по таблице ST3, как у S3M.
+    constexpr uint32_t kSchismDays2021_05_02 = 4201;
+    bool hertz                               = !old_mpt && cwtv != 0x888 && (!openmpt || (cwtv & 0xfffu) >= 0x130u);
+    if ((cwtv >> 12) == 1) hertz = schism_since(cwtv, reserved, kSchismDays2021_05_02);
+    if (hertz) out.quirks |= model::kQuirkPeriodsInHertz;
+    // Bxx на строке сработавшего SBx побеждает петлю (kITPatternLoopWithJumps и
+    // ...Old у OpenMPT): не у ModPlug и OpenMPT до 1.25.00.19 - у них петля
+    // важнее, как в adhellobye.it (cwtv 0x217).
+    if (cwtv >= 0x200 && !old_mpt && cwtv != 0x888 && (!openmpt || (cwtv & 0xfffu) >= 0x125u)) out.flow_mode |= model::kFlowLoopDelaysSameRowBreak;
+    if (cwtv >= 0x200 && !old_mpt && cwtv != 0x888 && (!openmpt || (cwtv & 0xfffu) >= 0x129u)) out.flow_mode |= model::kFlowLoopClearsLeftJump;
+    // kITFT2PatternLoop у OpenMPT: не у ModPlug и OpenMPT до 1.17.02.49.
+    if (old_mpt || (openmpt && (cwtv & 0xfffu) < 0x117u)) out.flow_mode |= model::kFlowLoopOneAtATime;
+}
+
+// Заголовки сэмплов (IMPS) по указателям из SampleDescriptor::file_offset:
+// дескрипторы, петли удержания в Song::sus_release, сетка Amiga. Битый или
+// пустой слот пропускается. nullptr или причина отказа.
+SOUNDSINTH_NOINLINE const char* read_sample_headers(BinaryReader& r, memory::TrackMemory& mem, uint32_t file_size, uint16_t cwtv, Song& out) {
+    const uint32_t sample_count = out.sample_count;
+    SampleDescriptor* samples   = out.samples;
+    uint8_t hdr[kSampleHeaderBytes];
+    for (uint32_t i = 0; i < sample_count; ++i) {
+        const uint32_t ptr     = samples[i].file_offset; // указатель из таблицы
+        samples[i].file_offset = 0;
+        if (ptr == 0 || ptr + kSampleHeaderBytes > file_size) continue;
+        if (!r.seek(ptr)) continue;
+        r.bytes(hdr, kSampleHeaderBytes);
+        if (!r.ok() || std::memcmp(hdr, "IMPS", 4) != 0) continue;
+
+        SusLoopRaw sus;
+        parse_sample_header(hdr, cwtv, file_size, samples[i], sus);
+        if (sus.on) {
+            // Петля удержания становится loop_* дескриптора (играет до
+            // Note-Off), обычная петля уходит в Song::sus_release.
+            // Записи соседних arena_new непрерывны: других резидентных
+            // выделений в цикле сэмплов нет, инвариант проверяется.
+            auto* rel = memory::arena_new<model::Song::SusRelease>(mem.resident, 1);
+            if (!rel) return "resident memory overflowed (sustain loops)";
+            if (out.sus_release == nullptr) out.sus_release = rel;
+            if (rel != out.sus_release + out.sus_release_count) return "sustain loop table is not contiguous";
+            SampleDescriptor& sd  = samples[i];
+            rel->sample_index     = static_cast<uint16_t>(i);
+            rel->loop_enabled     = sd.loop_enabled && sd.loop_start < sd.loop_end && sd.loop_end <= sd.length_samples;
+            rel->loop_start       = sd.loop_start;
+            rel->loop_end         = sd.loop_end;
+            sd.loop_start         = sus.start;
+            sd.loop_end           = sus.end;
+            sd.loop_enabled       = true;
+            sd.loop_bidirectional = sus.bidi; // ping-pong удержания развернёт unroll_pingpong_loops
+            sd.sus_loop           = true;
+            ++out.sus_release_count;
+            ++g_tracker_load_stats.sustain_loops;
+        }
+    }
+    // Сетка периодов Amiga - как у S3M: c5_speed звучит на ноте 48 (C-4).
+    // У IT - на C-5 (60), у OpenMPT это одна и та же нота.
+    if (out.frequency_model == model::FrequencyModel::Amiga) {
+        for (uint32_t i = 0; i < sample_count; ++i) {
+            samples[i].relative_note = -12;
+        }
+    }
+    return nullptr;
+}
 
 } // namespace
 
@@ -1126,8 +1062,6 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     const bool old_instrument_format = cmwt < 0x200;
 
     const bool instrument_mode = (flags & kItFlagInstruments) != 0; // иначе режим сэмплов
-    const bool old_effects     = (flags & kItFlagOldEffects) != 0;
-    const bool compat_gxx      = (flags & kItFlagCompatGxx) != 0;
 
     // --- Резидентные метаданные ---
 
@@ -1145,37 +1079,11 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         out.channel_volume[ch] = (vol > 64) ? 64 : vol;
     }
     out.default_speed         = (speed_raw == 0) ? model::kDefaultSpeed : speed_raw;
-    out.default_tempo         = (tempo_raw < model::kMinTempo) ? model::kDefaultTempo : tempo_raw;
+    out.default_tempo         = (tempo_raw < 31) ? 31 : tempo_raw;                   // темп 0..30 - 31, как у OpenMPT (max(31, tempo))
     out.default_global_volume = (global_volume_raw > 128) ? 128 : global_volume_raw; // уже 0..128
     out.sample_preamp         = (mv_raw > 128) ? 128 : mv_raw;                       // как у OpenMPT
     out.frequency_model       = (flags & kItFlagLinear) ? model::FrequencyModel::Linear : model::FrequencyModel::Amiga;
-    out.quirks                = model::kQuirkItEffectBeforeVolColumn | model::kQuirkItKeyOffPreservesFadeout | model::kQuirkItDctRequiresInstrumentMatch |
-                 model::kQuirkItDctComparesPatternNote | model::kQuirkItVibratoTable | model::kQuirkItEnvelopeSustainLoop |
-                 model::kQuirkItSilentEnvelopeEndStops | model::kQuirkItVolColumnPortaTable; // всегда для IT, от версии не зависит (как у OpenMPT)
-    if (flags & kItFlagLinear) out.quirks |= model::kQuirkItLinearC5Reference;
-    // Расширенный диапазон фильтра (ITFileHeader::extendedFilterRange, ставят
-    // ModPlug и OpenMPT): делитель шкалы среза 20 вместо 24, срез до ~10 кГц.
-    if (flags & kHdrExtendedFilterRange) out.filter_units_per_octave = model::kFilterUnitsItExtended;
-    if (old_effects) out.quirks |= model::kQuirkItOldEffects;
-    // Oxx за концом сэмпла у IT не глушит ноту - свойство формата, безусловно.
-    out.quirks |= model::kQuirkItOffsetPastEndRestarts;
-    // Инструмент без своего среза/резонанса не сбрасывает канальные значения.
-    out.quirks |= model::kQuirkItFilterRetain;
-    // Нота на сэмпл без данных обрывает канал; нота вне keymap - нет, старая
-    // продолжает звучать.
-    out.quirks |= model::kQuirkCutOnEmptySample;
-    out.quirks |= model::kQuirkFineSlideInParam;
-    if (compat_gxx) {
-        out.quirks |= model::kQuirkItCompatGxx;
-    } else {
-        out.quirks |= model::kQuirkGxxSharesPortaMemory;
-    }
-    // Pattern Loop у IT менялся между версиями (cwtv): у ранних цель и счётчик
-    // общие на все каналы, как у ST3. Порога нет ни у OpenMPT, ни у libxmp:
-    // пороги ниже - предположение.
-    if (cwtv < 0x104) out.flow_mode |= model::kFlowLoopGlobalTarget;
-    if (cwtv >= 0x210) out.flow_mode |= model::kFlowLoopEndAdvancesRow;
-    if (cwtv >= 0x200) out.flow_mode |= model::kFlowLoopDelaysSameRowBreak;
+    set_it_quirks(flags, cwtv, reserved, modplug_made, out);
     out.restart_position = 0;
 
     out.order_count = order_count;
@@ -1235,7 +1143,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     if (!r.ok()) return fail("file truncated inside the pointer tables");
     for (uint32_t i = 0; i < pattern_count; ++i) {
         const uint32_t pp = patterns[i].psram_offset;
-        if (pp != 0 && pp + 8 > file_size) return fail("pattern pointer runs past the end of the file");
+        if (pp + 8 > file_size) patterns[i].psram_offset = 0; // за концом файла - пустой паттерн, как у OpenMPT
     }
     // Байты order - в начале того же массива: расширение до 16 бит с конца не
     // затирает ещё не прочитанные.
@@ -1302,49 +1210,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     }
 
     // --- Сэмплы (IMPS) ---
-    if (sample_count > 0) {
-        uint8_t hdr[kSampleHeaderBytes];
-        for (uint32_t i = 0; i < sample_count; ++i) {
-            const uint32_t ptr     = samples[i].file_offset; // указатель из таблицы
-            samples[i].file_offset = 0;
-            if (ptr == 0 || ptr + kSampleHeaderBytes > file_size) continue;
-            if (!r.seek(ptr)) continue;
-            r.bytes(hdr, kSampleHeaderBytes);
-            if (!r.ok() || std::memcmp(hdr, "IMPS", 4) != 0) continue;
-
-            SusLoopRaw sus;
-            parse_sample_header(hdr, cwtv, file_size, samples[i], sus);
-            if (sus.on) {
-                // Петля удержания становится loop_* дескриптора (играет до
-                // Note-Off), обычная петля уходит в Song::sus_release.
-                // Записи соседних arena_new непрерывны: других резидентных
-                // выделений в цикле сэмплов нет, инвариант проверяется.
-                auto* rel = memory::arena_new<model::Song::SusRelease>(mem.resident, 1);
-                if (!rel) return fail("resident memory overflowed (sustain loops)");
-                if (out.sus_release == nullptr) out.sus_release = rel;
-                if (rel != out.sus_release + out.sus_release_count) return fail("sustain loop table is not contiguous");
-                SampleDescriptor& sd  = samples[i];
-                rel->sample_index     = static_cast<uint16_t>(i);
-                rel->loop_enabled     = sd.loop_enabled && sd.loop_start < sd.loop_end && sd.loop_end <= sd.length_samples;
-                rel->loop_start       = sd.loop_start;
-                rel->loop_end         = sd.loop_end;
-                sd.loop_start         = sus.start;
-                sd.loop_end           = sus.end;
-                sd.loop_enabled       = true;
-                sd.loop_bidirectional = sus.bidi; // ping-pong удержания развернёт unroll_pingpong_loops
-                sd.sus_loop           = true;
-                ++out.sus_release_count;
-                ++g_tracker_load_stats.sustain_loops;
-            }
-        }
-        // Сетка периодов Amiga - как у S3M: c5_speed звучит на ноте 48 (C-4).
-        // У IT - на C-5 (60), у OpenMPT это одна и та же нота.
-        if (out.frequency_model == model::FrequencyModel::Amiga) {
-            for (uint32_t i = 0; i < sample_count; ++i) {
-                samples[i].relative_note = -12;
-            }
-        }
-    }
+    if (const char* e = read_sample_headers(r, mem, file_size, cwtv, out)) return fail(e);
 
     // --- Паттерны ---
     // Число каналов в заголовке IT не хранится: наибольший номер канала в
@@ -1356,6 +1222,10 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     uint8_t max_channel_used                 = 0;
     if (const char* e = unpack_patterns(r, mem, file_size, pattern_count, patterns, cells, channel_state, zxx, max_channel_used)) {
         return fail(e);
+    }
+    // Позиции с несозданным паттерном пропускаются, как у OpenMPT.
+    for (uint32_t i = 0; i < order_count; ++i) {
+        if (order[i] < pattern_count && patterns[order[i]].row_count == 0) order[i] = model::kOrderSkip;
     }
     // Паттерны пусты - 4 канала.
     const uint8_t song_channel_count = max_channel_used == 0 ? 4 : max_channel_used;

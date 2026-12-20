@@ -29,17 +29,8 @@ namespace {
 devices::hal::MediaState s_state[2];
 std::atomic<uint32_t> s_generation{0};
 
-// Опрос драйвера, код во флеше: зовёт только media_state_publish.
-bool driver_present(devices::hal::Medium m) {
-    return m == devices::hal::Medium::Usb ? rp2350::usb::msc_present() : devices::sd::sd_card_info().present;
-}
-
-uint32_t driver_serial(devices::hal::Medium m) {
-    return m == devices::hal::Medium::Usb ? 0u : devices::sd::sd_card_info().serial;
-}
-
-uint32_t driver_sector_count(devices::hal::Medium m) {
-    return m == devices::hal::Medium::Usb ? rp2350::usb::msc_sector_count() : devices::sd::sd_card_info().sector_count;
+uint32_t state_index(devices::hal::Medium m) {
+    return m == devices::hal::Medium::Usb ? 1u : 0u;
 }
 
 } // namespace
@@ -72,7 +63,7 @@ bool devices::hal::media_init() {
 
 SOUNDSINTH_HOT_PATH_ATTR("media_state")
 const devices::hal::MediaState& devices::hal::media_state(Medium m) {
-    return s_state[m == Medium::Usb ? 1u : 0u];
+    return s_state[state_index(m)];
 }
 
 SOUNDSINTH_HOT_PATH_ATTR("media_state_generation")
@@ -81,16 +72,25 @@ uint32_t devices::hal::media_state_generation() {
 }
 
 void devices::hal::media_state_publish(Medium m) {
-    MediaState& st         = s_state[m == Medium::Usb ? 1u : 0u];
-    const bool present     = driver_present(m);
-    const uint32_t sectors = driver_sector_count(m);
-    const uint32_t serial  = driver_serial(m);
-    const bool pending     = m == Medium::Usb ? rp2350::usb::msc_pending() : devices::sd::sd_card_pending();
-    if (st.present == present && st.pending == pending && st.sectors == sectors && st.serial == serial) return;
-    st.present = present;
-    st.pending = pending;
-    st.sectors = sectors;
-    st.serial  = serial;
+    // Опрос драйвера; у флешки номера нет.
+    MediaState now;
+    if (m == Medium::Usb) {
+        now.present = rp2350::usb::msc_present();
+        now.pending = rp2350::usb::msc_pending();
+        now.sectors = rp2350::usb::msc_sector_count();
+    } else {
+        const devices::sd::SdInfo& card = devices::sd::sd_card_info();
+        now.present                     = card.present;
+        now.pending                     = devices::sd::sd_card_pending();
+        now.sectors                     = card.sector_count;
+        now.serial                      = card.serial;
+    }
+    MediaState& st = s_state[state_index(m)];
+    if (st.present == now.present && st.pending == now.pending && st.sectors == now.sectors && st.serial == now.serial) return;
+    st.present = now.present;
+    st.pending = now.pending;
+    st.sectors = now.sectors;
+    st.serial  = now.serial;
     s_generation.fetch_add(1, std::memory_order_release);
 }
 
@@ -150,5 +150,8 @@ void devices::hal::media_log_health() {
     if (m.failed != 0) {
         debug_logf("usb: disk failures %" PRIu32 " (not started %" PRIu32 ", status %" PRIu32 ", timeout %" PRIu32 ", reentry %" PRIu32 "), late %" PRIu32 "\n",
                    m.failed, m.not_started, m.csw_bad, m.timeouts, m.reentry, m.late);
+    }
+    if (m.recovered != 0 || m.recovery_failed != 0) {
+        debug_logf("usb: disk reset recoveries %" PRIu32 ", failed %" PRIu32 "\n", m.recovered, m.recovery_failed);
     }
 }

@@ -19,10 +19,6 @@ namespace machine::hal {
 // звать в каждом обороте цикла.
 void host_service();
 
-// То же, плюс сон до прерывания, но не дольше 100 мкс: для циклов, ждущих
-// данные от хоста. Чтение статуса хостом ядро не будит.
-void host_service_and_wait();
-
 // Телеметрия трека хосту: длительность и счётчики.
 void host_set_file_info(uint8_t minutes, uint8_t seconds, uint16_t samples, uint16_t patterns, uint16_t instruments);
 

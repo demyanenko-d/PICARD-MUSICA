@@ -189,6 +189,9 @@ target_include_directories(platform_rp2350 PRIVATE
 
 # -Wformat из -Wall ловит спецификатор без аргумента в snprintf.
 target_compile_options(platform_rp2350 PRIVATE -Wall -Wextra)
+# Внешняя функция без объявления в заголовке - забытое закрытое имя. Только C++:
+# исходники SDK, собираемые в эту цель, ему не следуют.
+target_compile_options(platform_rp2350 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wmissing-declarations>)
 # С -fexceptions каждый .cpp платы ссылается на __aeabi_unwind_cpp_pr0 и
 # тянет раскрутчик libgcc, а его скрипт компоновки SDK кладёт в SRAM.
 soundsinth_no_exceptions(platform_rp2350)
@@ -223,10 +226,6 @@ target_compile_options(soundsinth_player PRIVATE -Wframe-larger-than=750)
 target_compile_options(soundsinth_machine PRIVATE -Wframe-larger-than=750)
 target_compile_options(soundsinth_setup PRIVATE -Wframe-larger-than=750)
 target_compile_options(platform_rp2350 PRIVATE -Wframe-larger-than=750)
-# Пул ОС по счёту платы: 9 семафоров (3 RenderTask, 5 SequencerTask, 1
-# BufferPool) и 3 очереди (BufferPool: свободные, готовые, слот у вывода).
-# ПК берёт больше.
-target_compile_definitions(platform_rp2350 PRIVATE SOUNDSINTH_OS_SEM_SLOTS=9u SOUNDSINTH_OS_QUEUE_SLOTS=3u)
 
 # PIO-программы шины и I2S: заголовки .pio.h включает только platform_rp2350.
 # Циклы порта (IORQ) и памяти (MREQ) взаимно исключены - отдельные программы
@@ -264,8 +263,10 @@ add_executable(soundsinth_firmware
     backend/ports/rp2350/hal/host_signals.cpp
     backend/ports/rp2350/hal/config_flash.cpp
     backend/ports/rp2350/hal/boot_mode.cpp
+    backend/ports/rp2350/hal/board_info.cpp
     backend/ports/rp2350/hal/cxx_runtime.cpp
     backend/ports/rp2350/log.cpp
+    backend/ports/rp2350/remote.cpp
     backend/ports/rp2350/wifi/esp_link.cpp
     backend/ports/rp2350/wifi/esp_tools.cpp
 )
@@ -300,6 +301,8 @@ target_compile_definitions(soundsinth_firmware PRIVATE PICO_STDOUT_MUTEX=0)
 # Кучи нет, malloc не слинкован: иначе секция .heap держит 2 КБ за .bss
 # впустую.
 target_compile_definitions(soundsinth_firmware PRIVATE PICO_HEAP_SIZE=0)
+# malloc не слинкован - мьютекс вокруг него не нужен (8 Б .mutex_array).
+target_compile_definitions(soundsinth_firmware PRIVATE PICO_USE_MALLOC_MUTEX=0)
 
 pico_set_program_name(soundsinth_firmware "SoundSinth")
 pico_set_program_version(soundsinth_firmware "${SOUNDSINTH_VERSION}")
@@ -354,6 +357,7 @@ set_source_files_properties(
     backend/ports/rp2350/hal/host_signals.cpp
     backend/ports/rp2350/hal/config_flash.cpp
     backend/ports/rp2350/hal/boot_mode.cpp
+    backend/ports/rp2350/hal/board_info.cpp
     backend/ports/rp2350/hal/cxx_runtime.cpp
     backend/ports/rp2350/usb/usb_hid.cpp
     backend/ports/rp2350/usb/usb_host.cpp

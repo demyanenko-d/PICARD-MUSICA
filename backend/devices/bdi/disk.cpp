@@ -39,21 +39,33 @@ uint16_t crc16(uint16_t crc, const uint8_t* p, size_t n) {
 
 namespace {
 
+// Пишет в обнулённую дорожку: разряды меток уже нули. Дорожка в PSRAM -
+// куски memset и memcpy, а не по байту. cut - не поместилось.
 struct Writer {
     Track& t;
     uint32_t p;
+    bool cut = false;
+    uint32_t room(uint32_t n) {
+        if (n > kTrackLen - p) {
+            cut = true;
+            return kTrackLen - p;
+        }
+        return n;
+    }
     void put(uint8_t v, bool m = false) {
-        if (p < kTrackLen) t.put(p++, v, m);
+        if (room(1) == 0) return;
+        if (m) t.marks[p >> 3] = static_cast<uint8_t>(t.marks[p >> 3] | (1u << (p & 7)));
+        t.data[p++] = v;
     }
     void run(uint8_t v, int n) {
-        while (n-- > 0) {
-            put(v);
-        }
+        const uint32_t k = room(static_cast<uint32_t>(n));
+        std::memset(t.data + p, v, k);
+        p += k;
     }
     uint16_t field(uint16_t crc, const uint8_t* s, uint32_t n) {
-        for (uint32_t i = 0; i < n; i++) {
-            put(s[i]);
-        }
+        const uint32_t k = room(n);
+        std::memcpy(t.data + p, s, k);
+        p += k;
         return crc16(crc, s, n);
     }
     void crc(uint16_t v) {
@@ -65,7 +77,7 @@ struct Writer {
 bool a1x3(const Track& t, uint32_t p) {
     for (uint32_t k = 0; k < 3; k++) {
         const uint32_t q = (p + k) % kTrackLen;
-        if (!t.mark(q) || t.data[q] != 0xa1) return false;
+        if (!t.mark(q) || t.data[q] != kMfmA1) return false;
     }
     return true;
 }
@@ -79,7 +91,7 @@ uint16_t crc_at(const Track& t, uint32_t p, uint32_t n, uint16_t crc) {
 }
 
 bool crc_ok(const Track& t, uint32_t mark, uint32_t n) {
-    const uint16_t crc = crc_at(t, mark, n + 1, crc16(0xffff, kA1x3, 3));
+    const uint16_t crc = crc_at(t, mark, n + 1, crc16(kCrcInit, kA1x3, 3));
     return crc == static_cast<uint16_t>((t.at(mark + n + 1) << 8) | t.at(mark + n + 2));
 }
 
@@ -88,48 +100,55 @@ bool crc_ok(const Track& t, uint32_t mark, uint32_t n) {
 void track_build(Track& t, const SectorSpec* s, int count, int gap3) {
     std::memset(&t, 0, sizeof t);
     Writer w{t, 0};
-    w.run(0x4e, 80);
+    w.run(kMfmGap, 80);
     w.run(0x00, 12);
     for (int i = 0; i < 3; i++) {
-        w.put(0xc2, true);
+        w.put(kMfmC2, true);
     }
-    w.put(0xfc);
-    w.run(0x4e, 50);
+    w.put(kMfmIndexMark);
+    w.run(kMfmGap, 50);
+    // Таблицу заголовков пишет сборка: она знает, где что лежит.
     for (int i = 0; i < count; i++) {
         const uint8_t id[4] = {s[i].c, s[i].h, s[i].r, s[i].n};
-        w.run(0x00, 12);
+        w.run(0x00, kSyncLen);
+        TrackId d{static_cast<uint16_t>(w.p), kNoDam, s[i].c, s[i].h, s[i].r, s[i].n, 0, (s[i].bad_crc & kBadIdCrc) == 0, false};
         for (int k = 0; k < 3; k++) {
-            w.put(0xa1, true);
+            w.put(kMfmA1, true);
         }
-        uint8_t mark = 0xfe;
-        uint16_t crc = w.field(crc16(0xffff, kA1x3, 3), &mark, 1);
+        uint8_t mark = kMfmIdMark;
+        uint16_t crc = w.field(crc16(kCrcInit, kA1x3, 3), &mark, 1);
         crc          = w.field(crc, id, 4);
-        w.crc((s[i].bad_crc & kBadIdCrc) != 0 ? static_cast<uint16_t>(~crc) : crc);
-        w.run(0x4e, 22);
+        w.crc(d.id_ok ? crc : static_cast<uint16_t>(~crc));
+        w.run(kMfmGap, kGap2);
         if (s[i].data != nullptr) {
-            w.run(0x00, 12);
+            w.run(0x00, kSyncLen);
             for (int k = 0; k < 3; k++) {
-                w.put(0xa1, true);
+                w.put(kMfmA1, true);
             }
-            mark = s[i].deleted ? 0xf8 : 0xfb;
-            crc  = w.field(crc16(0xffff, kA1x3, 3), &mark, 1);
-            crc  = w.field(crc, s[i].data, sector_len(s[i].n));
-            w.crc((s[i].bad_crc & kBadDataCrc) != 0 ? static_cast<uint16_t>(~crc) : crc);
+            mark      = s[i].deleted ? kMfmDeletedMark : kMfmDataMark;
+            d.dam     = static_cast<uint16_t>(w.p);
+            d.mark    = mark;
+            d.data_ok = (s[i].bad_crc & kBadDataCrc) == 0;
+            crc       = w.field(crc16(kCrcInit, kA1x3, 3), &mark, 1);
+            crc       = w.field(crc, s[i].data, sector_len(s[i].n));
+            w.crc(d.data_ok ? crc : static_cast<uint16_t>(~crc));
         }
-        w.run(0x4e, gap3);
+        w.run(kMfmGap, gap3);
+        if (t.nid < kTrackIds) t.id[t.nid++] = d;
     }
-    w.run(0x4e, static_cast<int>(kTrackLen - w.p));
-    track_index(t);
+    w.run(kMfmGap, static_cast<int>(kTrackLen - w.p));
+    // Не поместилось - что осталось от полей, решает разбор, как у Write Track.
+    if (w.cut) track_index(t);
 }
 
 void track_index(Track& t) {
     t.nid = 0;
     for (uint32_t p = 0; p < kTrackLen && t.nid < kTrackIds; p++) {
-        if (!a1x3(t, p) || (t.at(p + 3) & 0xfc) != 0xfc) continue;
+        if (!a1x3(t, p) || (t.at(p + 3) & kMfmMarkMask) != kMfmIdMarks) continue;
         TrackId& d = t.id[t.nid++];
         d          = TrackId{static_cast<uint16_t>(p), kNoDam, t.at(p + 4), t.at(p + 5), t.at(p + 6), t.at(p + 7), 0, crc_ok(t, p + 3, 4), false};
-        for (uint32_t q = p + 10 + 25; q <= p + 10 + 48; q++) {
-            if ((t.at(q) & 0xfc) == 0xf8 && a1x3(t, q - 3)) {
+        for (uint32_t q = p + kIdLen + kDamWindowMin; q <= p + kIdLen + kDamWindowMax; q++) {
+            if ((t.at(q) & kMfmMarkMask) == kMfmDataMarks && a1x3(t, q - 3)) {
                 d.dam     = static_cast<uint16_t>(q % kTrackLen);
                 d.mark    = t.at(q);
                 d.data_ok = crc_ok(t, q, sector_len(d.n));
@@ -162,17 +181,26 @@ constexpr int kGap3Trd   = 54; // 16 секторов по 256 Б в оборо�
 constexpr uint32_t kNone = 0xffffffffu;
 
 // Каталог TR-DOS: запись о файле и служебный сектор 9 (дорожка 0).
-constexpr uint32_t kDirEntryBytes  = 16;
-constexpr uint32_t kFilesPerDirSec = 16;   // kSecBytes / kDirEntryBytes
-constexpr uint32_t kEntryBytes     = 14;   // имя 8, тип, начало 2, длина 2, секторов; дальше - место файла
-constexpr uint32_t kInfoFreeSec    = 0xe1; // первый свободный: сектор, дорожка
-constexpr uint32_t kInfoFreeTrk    = 0xe2;
-constexpr uint32_t kInfoDiskType   = 0xe3; // 0x16 - 80 цилиндров, две стороны
-constexpr uint32_t kInfoFiles      = 0xe4;
-constexpr uint32_t kInfoFreeSecs   = 0xe5; // два байта
-constexpr uint32_t kInfoTrdosId    = 0xe7; // 0x10 - признак TR-DOS
-constexpr uint32_t kInfoUnused     = 0xea; // 9 пробелов
-constexpr uint32_t kInfoLabel      = 0xf5; // 8 знаков
+constexpr uint32_t kDirEntryBytes   = 16;
+constexpr uint32_t kFilesPerDirSec  = 16; // kSecBytes / kDirEntryBytes
+constexpr uint32_t kEntryBytes      = 14; // имя 8, тип, начало 2, длина 2, секторов; дальше - место файла
+constexpr uint32_t kEntryKey        = kEntryNameBytes + 1; // имя и тип: по ним TR-DOS ищет файл
+constexpr uint32_t kEntryLength     = 11;                  // длина файла в байтах, два байта
+constexpr uint32_t kEntrySectors    = 13;
+constexpr uint32_t kEntrySector     = 14; // место файла: сектор, дорожка
+constexpr uint32_t kEntryTrack      = 15;
+constexpr uint32_t kInfoFreeSec     = 0xe1; // первый свободный: сектор, дорожка
+constexpr uint32_t kInfoFreeTrk     = 0xe2;
+constexpr uint32_t kInfoDiskType    = 0xe3; // 0x16 - 80 цилиндров, две стороны
+constexpr uint32_t kInfoFiles       = 0xe4;
+constexpr uint32_t kInfoFreeSecs    = 0xe5; // два байта
+constexpr uint32_t kInfoTrdosId     = 0xe7; // 0x10 - признак TR-DOS
+constexpr uint32_t kInfoUnused      = 0xea; // 9 пробелов
+constexpr uint32_t kInfoLabel       = 0xf5; // 8 знаков
+constexpr uint8_t kDiskType80Ds     = 0x16;
+constexpr uint8_t kTrdosId          = 0x10;
+constexpr uint32_t kInfoUnusedBytes = 9;
+constexpr uint32_t kInfoLabelBytes  = 8;
 
 // Знак имени TR-DOS: вне ASCII - '_'.
 uint8_t name_char(char c) {
@@ -181,13 +209,11 @@ uint8_t name_char(char c) {
 
 } // namespace
 
-// Буферы из арены и чистое состояние; dir - каталог в памяти (SCL, набор).
-// false - памяти нет.
-bool MediaDisk::setup(const hal::SectorIo& io, bool read_only, Arena& arena, bool dir) {
+// Буферы и чистое состояние; dir - каталог в памяти (SCL, набор).
+void MediaDisk::setup(const hal::SectorIo& io, bool read_only, uint8_t* bufs, bool dir) {
     io_ = io;
     ro_ = read_only;
-    b_  = static_cast<Bufs*>(arena.take(sizeof(Bufs)));
-    if (b_ == nullptr) return false;
+    b_  = reinterpret_cast<Bufs*>(bufs);
     std::memset(b_->slot_of, 0, kMaxSecs);
     std::memset(cells_of_, 0, sizeof(cells_of_));
     slots_used_ = cells_used_ = 0;
@@ -204,13 +230,12 @@ bool MediaDisk::setup(const hal::SectorIo& io, bool read_only, Arena& arena, boo
     for (uint32_t v = 0; dir && v < kDirSec; v++) { // каталог: 8 секторов по 16 файлов и сектор 9
         slot(v, true);
     }
-    return true;
 }
 
-bool MediaDisk::run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes, const MediaExtent* ext, int extents) {
-    if (nruns_ == static_cast<int>(kSetFiles) || pooled_ + extents > kPool) return false;
+bool MediaDisk::run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes, const hal::MediaExtent* ext, int extents) {
+    if (nruns_ == kSetFiles || pooled_ + static_cast<uint32_t>(extents) > kPool) return false;
     b_->runs[nruns_++] = Run{first, secs, skip, bytes, static_cast<uint16_t>(pooled_), static_cast<uint16_t>(extents)};
-    std::memcpy(b_->pool + pooled_, ext, sizeof(MediaExtent) * static_cast<size_t>(extents));
+    std::memcpy(b_->pool + pooled_, ext, sizeof(hal::MediaExtent) * static_cast<size_t>(extents));
     pooled_ += extents;
     return true;
 }
@@ -218,7 +243,7 @@ bool MediaDisk::run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes
 // Имя и тип (9 байт) уже есть в каталоге.
 bool MediaDisk::name_taken(const uint8_t* e) {
     for (uint32_t i = 0; i < files_; i++) {
-        if (std::memcmp(slot(i / kFilesPerDirSec, false) + (i % kFilesPerDirSec) * kDirEntryBytes, e, 9) == 0) return true;
+        if (std::memcmp(slot(i / kFilesPerDirSec, false) + (i % kFilesPerDirSec) * kDirEntryBytes, e, kEntryKey) == 0) return true;
     }
     return false;
 }
@@ -230,49 +255,49 @@ bool MediaDisk::name_taken(const uint8_t* e) {
 void MediaDisk::entry(const uint8_t* src) {
     uint8_t e[kEntryBytes];
     std::memcpy(e, src, kEntryBytes);
-    size_t stem = 8;
+    size_t stem = kEntryNameBytes;
     while (stem > 0 && e[stem - 1] == ' ') {
         stem--;
     }
     for (unsigned n = 1; n < 1000 && name_taken(e); n++) {
         char num[4];
         const size_t digits = static_cast<size_t>(std::snprintf(num, sizeof(num), "%u", n));
-        const size_t at     = stem < 8 - digits ? stem : 8 - digits;
-        std::memcpy(e, src, 8);
+        const size_t at     = stem < kEntryNameBytes - digits ? stem : kEntryNameBytes - digits;
+        std::memcpy(e, src, kEntryNameBytes);
         std::memcpy(e + at, num, digits);
     }
-    uint8_t* const d  = slot(files_ / kFilesPerDirSec, false) + (files_ % kFilesPerDirSec) * kDirEntryBytes;
-    const uint32_t at = kSecPerTrack + used_;
+    uint8_t* const d     = slot(files_ / kFilesPerDirSec, false) + (files_ % kFilesPerDirSec) * kDirEntryBytes;
+    const uint32_t first = kSecPerTrack + used_;
     std::memcpy(d, e, kEntryBytes);
-    d[14]  = static_cast<uint8_t>(at % kSecPerTrack);
-    d[15]  = static_cast<uint8_t>(at / kSecPerTrack);
-    used_ += e[13];
+    d[kEntrySector]  = static_cast<uint8_t>(first % kSecPerTrack);
+    d[kEntryTrack]   = static_cast<uint8_t>(first / kSecPerTrack);
+    used_           += e[kEntrySectors];
     files_++;
 }
 
 void MediaDisk::seal() {
     const uint32_t end = kSecPerTrack + used_; // первый свободный сектор диска
-    if (end > static_cast<uint32_t>(kCyls) * kCylSecs) cyls_ = static_cast<int>((end + kCylSecs - 1) / kCylSecs);
+    if (end > kCyls * kCylSecs) cyls_ = static_cast<int>((end + kCylSecs - 1) / kCylSecs);
     const uint32_t free_secs = static_cast<uint32_t>(cyls_) * kCylSecs - end;
     uint8_t* const info      = slot(kDirSec - 1, false); // дорожка 0, сектор 9
     info[kInfoFreeSec]       = static_cast<uint8_t>(end % kSecPerTrack);
     info[kInfoFreeTrk]       = static_cast<uint8_t>(end / kSecPerTrack);
-    info[kInfoDiskType]      = 0x16;
+    info[kInfoDiskType]      = kDiskType80Ds;
     info[kInfoFiles]         = static_cast<uint8_t>(files_);
     info[kInfoFreeSecs]      = static_cast<uint8_t>(free_secs);
     info[kInfoFreeSecs + 1]  = static_cast<uint8_t>(free_secs >> 8);
-    info[kInfoTrdosId]       = 0x10;
-    std::memset(info + kInfoUnused, ' ', 9);
-    std::memset(info + kInfoLabel, ' ', 8);
+    info[kInfoTrdosId]       = kTrdosId;
+    std::memset(info + kInfoUnused, ' ', kInfoUnusedBytes);
+    std::memset(info + kInfoLabel, ' ', kInfoLabelBytes);
 }
 
-bool MediaDisk::open(ImageFormat fmt, const hal::SectorIo& io, const MediaExtent* ext, int extents, uint32_t size, bool read_only, Arena& arena) {
+bool MediaDisk::open(ImageFormat fmt, const hal::SectorIo& io, const hal::MediaExtent* ext, int extents, uint32_t size, bool read_only, uint8_t* bufs) {
     if ((fmt != ImageFormat::Trd && fmt != ImageFormat::Scl) || extents <= 0 || extents > kMaxExtents) return false;
-    if (!setup(io, read_only, arena, fmt == ImageFormat::Scl)) return false;
+    setup(io, read_only, bufs, fmt == ImageFormat::Scl);
     if (fmt == ImageFormat::Trd) {
         const uint32_t secs = size / kSecBytes;
         if (size == 0 || size % kSecBytes != 0 || secs > kMaxSecs) return false;
-        if (secs > static_cast<uint32_t>(kCyls) * kCylSecs) cyls_ = static_cast<int>((secs + kCylSecs - 1) / kCylSecs);
+        if (secs > kCyls * kCylSecs) cyls_ = static_cast<int>((secs + kCylSecs - 1) / kCylSecs);
         return run(0, secs, 0, size, ext, extents);
     }
     // SCL: заголовок "SINCLAIR", число файлов, по 14 байт на файл (имя 8,
@@ -294,11 +319,12 @@ bool MediaDisk::open(ImageFormat fmt, const hal::SectorIo& io, const MediaExtent
     return true;
 }
 
-bool MediaDisk::open_set(const hal::SectorIo& io, Arena& arena) {
-    return setup(io, true, arena, true);
+bool MediaDisk::open_set(const hal::SectorIo& io, uint8_t* bufs) {
+    setup(io, true, bufs, true);
+    return true;
 }
 
-bool MediaDisk::add(const char* name, uint32_t size, const uint8_t* head, const MediaExtent* ext, int extents) {
+bool MediaDisk::add(const char* name, uint32_t size, const uint8_t* head, const hal::MediaExtent* ext, int extents) {
     const bool hob      = hobeta(name, size);
     const uint32_t skip = hob ? kHobetaHead : 0;
     const uint32_t secs = set_sectors(name, size);
@@ -306,18 +332,18 @@ bool MediaDisk::add(const char* name, uint32_t size, const uint8_t* head, const 
     if (!run(kSecPerTrack + used_, secs, skip, size - skip, ext, extents)) return false;
     uint8_t e[kEntryBytes] = {};
     if (hob) {
-        std::memcpy(e, head, 13);
+        std::memcpy(e, head, kEntrySectors); // имя, тип, начало, длина из заголовка Hobeta
     } else {
         const char* const dot = std::strrchr(name, '.');
         const size_t stem     = dot != nullptr ? static_cast<size_t>(dot - name) : std::strlen(name);
-        for (size_t i = 0; i < 8; i++) {
+        for (size_t i = 0; i < kEntryNameBytes; i++) {
             e[i] = i < stem ? name_char(name[i]) : ' ';
         }
-        e[8]  = dot != nullptr && dot[1] != 0 ? name_char(dot[1]) : 'C';
-        e[11] = static_cast<uint8_t>(size);
-        e[12] = static_cast<uint8_t>(size >> 8);
+        e[kEntryType]       = dot != nullptr && dot[1] != 0 ? name_char(dot[1]) : 'C';
+        e[kEntryLength]     = static_cast<uint8_t>(size);
+        e[kEntryLength + 1] = static_cast<uint8_t>(size >> 8);
     }
-    e[13] = static_cast<uint8_t>(secs);
+    e[kEntrySectors] = static_cast<uint8_t>(secs);
     entry(e);
     return true;
 }
@@ -326,7 +352,7 @@ bool MediaDisk::file_bytes(const Run& r, uint32_t off, uint8_t* buf, uint32_t le
     while (len != 0) {
         uint32_t fs = off / hal::kSectorBytes, lba = kNone;
         for (int i = 0; i < r.extents && lba == kNone; i++) {
-            const MediaExtent& e = b_->pool[r.ext + i];
+            const hal::MediaExtent& e = b_->pool[r.ext + i];
             if (fs < e.sectors) {
                 lba = e.lba + fs;
             } else {
@@ -372,42 +398,52 @@ bool MediaDisk::read_sector(uint32_t v, uint8_t* dst) {
     return false;
 }
 
+// Заказан другой цилиндр: true - разбудить поток (дорожки нового готовы
+// или поток вернулся на прежний и, может быть, уже ждёт).
 bool MediaDisk::service() {
-    const int cyl  = cyl_.load(std::memory_order_relaxed);
-    const int want = want_.load(std::memory_order_acquire);
-    bool next      = want >= 0 && want != cyl;
-    // Дорожки уходят под новый цилиндр: без цилиндра поток в них не пишет,
-    // а записанное до этого разбирается ниже. Поток успел вернуться на
-    // прежний цилиндр между чтением заказа и этой записью - дорожки
-    // остаются ему; true - разбудить, если он уже ждёт.
-    bool back = false;
-    if (next) {
-        cyl_.store(-1, std::memory_order_release);
-        if (want_.load(std::memory_order_acquire) == cyl) {
-            cyl_.store(cyl, std::memory_order_release);
-            next = false;
-            back = true;
-        }
-    }
+    const int cyl   = cyl_.load(std::memory_order_relaxed);
+    const int want  = want_.load(std::memory_order_acquire);
+    const bool next = want >= 0 && want != cyl;
+    const bool move = next && release_cylinder(cyl);
     settle(cyl);
-    uint32_t t = q_tail_.load(std::memory_order_relaxed);
-    for (; t != q_head_.load(std::memory_order_acquire); q_tail_.store(++t, std::memory_order_release)) {
+    flush_queue(cyl);
+    if (move) load_cylinder(want);
+    return next;
+}
+
+// Дорожки уходят под новый цилиндр: без цилиндра поток в них не пишет,
+// записанное до этого разбирает settle. Поток успел вернуться на прежний
+// цилиндр между чтением заказа и этой записью - дорожки остаются ему:
+// false.
+bool MediaDisk::release_cylinder(int cyl) {
+    cyl_.store(-1, std::memory_order_release);
+    if (want_.load(std::memory_order_acquire) != cyl) return true;
+    cyl_.store(cyl, std::memory_order_release);
+    return false;
+}
+
+// Очередь записи - в файл. Сектор, не записанный в цилиндре cyl, - в stale_.
+void MediaDisk::flush_queue(int cyl) {
+    for (uint32_t t = q_tail_.load(std::memory_order_relaxed); t != q_head_.load(std::memory_order_acquire);) {
         const Pending& p   = b_->queue[t % kQueue];
         const Run* const r = run_of(p.v);
         if (r == nullptr || !file_bytes(*r, r->skip + (p.v - r->first) * kSecBytes, const_cast<uint8_t*>(p.data), kSecBytes, true)) {
             if (p.v / (2u * kSecPerTrack) == static_cast<uint32_t>(cyl)) stale_ |= 1u << (p.v % (2u * kSecPerTrack));
             write_errors_++;
         }
+        q_tail_.store(++t, std::memory_order_release);
     }
-    if (!next) return back;
-    // Очередь пуста: всё записанное уже в файле. За краем образа -
-    // неразмеченные дорожки.
+}
+
+// Дорожки цилиндра want. Очередь пуста: всё записанное уже в файле. За
+// краем образа - неразмеченные дорожки.
+void MediaDisk::load_cylinder(int want) {
     if (want >= cyls_) {
         for (int side = 0; side < 2; side++) {
             track_build(b_->tracks[side], nullptr, 0, 0);
         }
         cyl_.store(want, std::memory_order_release);
-        return true;
+        return;
     }
     uint32_t bad = 0;
     for (int side = 0; side < 2; side++) {
@@ -418,7 +454,6 @@ bool MediaDisk::service() {
     build(want, bad);
     stale_ = bad;
     cyl_.store(want, std::memory_order_release);
-    return true;
 }
 
 // Записанные автоматом стороны цилиндра cyl - в сектора. Запись посреди
@@ -426,76 +461,83 @@ bool MediaDisk::service() {
 void MediaDisk::settle(int cyl) {
     for (int side = 0; side < 2 && cyl >= 0; side++) {
         for (uint32_t w; (w = writes_[side].load(std::memory_order_acquire)) != settled_[side];) {
-            apply(cyl, side);
+            unpack_track(cyl, side);
             if (writes_[side].load(std::memory_order_acquire) == w) settled_[side] = w;
         }
     }
 }
 
-// Дорожка по разметке TR-DOS - 16 разных секторов 1..16 по 256 Б этого
-// цилиндра и стороны, все CRC верны, метки данных обычные: сектора, отличные
-// от stage или не записанные на носитель, - в файл через очередь, без места в
-// файле - в ячейки, и все - в stage. Иначе - копия
-// дорожки в cells.
-void MediaDisk::apply(int cyl, int side) {
-    const int t     = cyl * 2 + side;
-    const Track& tr = b_->tracks[side];
-    bool layout     = tr.nid == kSecPerTrack;
-    uint32_t seen   = 0;
+// Сектор по разметке TR-DOS цилиндра cyl и стороны side: номер 1..16 по
+// 256 Б, CRC заголовка и данных верны, метка данных обычная.
+bool MediaDisk::trdos_sector(const TrackId& f, int cyl, int side) {
+    return f.c == cyl && f.h == side && f.n == 1 && f.r >= 1 && f.r <= kSecPerTrack && f.id_ok && f.dam != kNoDam && f.data_ok && f.mark >= 0xfa;
+}
+
+// Записанная автоматом сторона - в сектора. Дорожка по разметке TR-DOS (16
+// разных секторов trdos_sector): сектора, отличные от stage или не
+// записанные на носитель, - в файл через очередь, без места в файле - в
+// ячейки, и все - в stage. Иначе - копия дорожки в cells.
+void MediaDisk::unpack_track(int cyl, int side) {
+    const int track_no = cyl * 2 + side;
+    const Track& tr    = b_->tracks[side];
+    bool layout        = tr.nid == kSecPerTrack;
+    uint32_t seen      = 0;
     for (int k = 0; k < tr.nid && layout; k++) {
-        const TrackId& f = tr.id[k];
-        layout = f.c == cyl && f.h == side && f.n == 1 && f.r >= 1 && f.r <= kSecPerTrack && f.id_ok && f.dam != kNoDam && f.data_ok && f.mark >= 0xfa &&
-                 (seen & (1u << f.r)) == 0;
-        seen |= 1u << f.r;
+        const TrackId& f  = tr.id[k];
+        layout            = trdos_sector(f, cyl, side) && (seen & (1u << f.r)) == 0;
+        seen             |= 1u << f.r;
     }
     if (!layout) {
-        if (cells_of_[t] == 0) {
+        if (cells_of_[track_no] == 0) {
             if (cells_used_ == kCellTracks) {
                 write_errors_++;
                 return;
             }
-            cells_of_[t] = ++cells_used_;
+            cells_of_[track_no] = ++cells_used_;
         }
-        std::memcpy(&b_->cells[cells_of_[t] - 1u], &tr, sizeof(Track));
+        std::memcpy(&b_->cells[cells_of_[track_no] - 1u], &tr, sizeof(Track));
         return;
     }
-    cells_of_[t] = 0; // копия дорожки больше не нужна; место в запасе не возвращается
+    cells_of_[track_no] = 0; // копия дорожки больше не нужна; место в запасе не возвращается
     for (unsigned k = 0; k < kSecPerTrack; k++) {
-        const TrackId& f   = tr.id[k];
-        const uint32_t v   = disk_sector(cyl, side, f.r);
-        uint8_t* const src = stage_sector(side, f.r);
-        const uint32_t bit = 1u << (side * kSecPerTrack + f.r - 1u);
-        bool same          = (stale_ & bit) == 0;
+        const TrackId& f      = tr.id[k];
+        const uint32_t v      = disk_sector(cyl, side, f.r);
+        uint8_t* const staged = stage_sector(side, f.r);
+        const uint32_t bit    = 1u << (side * kSecPerTrack + f.r - 1u);
+        bool same             = (stale_ & bit) == 0;
         for (uint32_t i = 0; i < kSecBytes; i++) {
             const uint8_t b = tr.at(f.dam + 1u + i);
-            same            = same && src[i] == b;
-            src[i]          = b;
+            same            = same && staged[i] == b;
+            staged[i]       = b;
         }
         // Ячейка есть - в ячейку; места нет ни в файле, ни в ячейках -
         // ошибка; иначе - в очередь записи.
         const bool in_file = run_of(v) != nullptr;
         uint8_t* const s   = slot(v, !in_file);
         if (s != nullptr) {
-            std::memcpy(s, src, kSecBytes);
-            continue;
-        }
-        if (!in_file) {
+            std::memcpy(s, staged, kSecBytes);
+        } else if (!in_file) {
             write_errors_++;
-            continue;
+        } else if (!same) { // одинаковый уже лежит на носителе
+            enqueue_write(v, staged, bit);
         }
-        if (same) continue; // на носителе уже эти байты
-        const uint32_t h = q_head_.load(std::memory_order_relaxed);
-        if (h - q_tail_.load(std::memory_order_acquire) == kQueue) {
-            stale_ |= bit; // повторить при следующем разборе стороны
-            write_errors_++;
-            continue;
-        }
-        Pending& p = b_->queue[h % kQueue];
-        p.v        = static_cast<uint16_t>(v);
-        std::memcpy(p.data, src, kSecBytes);
-        q_head_.store(h + 1, std::memory_order_release);
-        stale_ &= ~bit;
     }
+}
+
+// Сектор v - в очередь записи. Очередь полна - бит bit в stale_: сектор
+// повторится при следующем разборе стороны.
+void MediaDisk::enqueue_write(uint32_t v, const uint8_t* data, uint32_t bit) {
+    const uint32_t h = q_head_.load(std::memory_order_relaxed);
+    if (h - q_tail_.load(std::memory_order_acquire) == kQueue) {
+        stale_ |= bit;
+        write_errors_++;
+        return;
+    }
+    Pending& p = b_->queue[h % kQueue];
+    p.v        = static_cast<uint16_t>(v);
+    std::memcpy(p.data, data, kSecBytes);
+    q_head_.store(h + 1, std::memory_order_release);
+    stale_ &= ~bit;
 }
 
 // Дорожки цилиндра из stage и ячеек; сторона, записанная не по разметке, -

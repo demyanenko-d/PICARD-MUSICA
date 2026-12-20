@@ -7,9 +7,8 @@ namespace soundsinth::engine {
 
 // Команды, которые случаются на ноте и на тике, а не на каждый голос: тела
 // во флеше, чтобы не раздувать горячие функции тика в SRAM.
-void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, [[maybe_unused]] uint8_t note,
-                        [[maybe_unused]] soundsinth::model::FrequencyModel frequency_model, uint32_t start_offset, soundsinth::model::QuirkFlags quirks,
-                        uint16_t checkpoint_first_page) {
+void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint32_t start_offset,
+                        soundsinth::model::QuirkFlags quirks, uint16_t checkpoint_first_page) {
     // Начало ноты разбирает тик: вниз уходит отсчёт, годность петли и
     // интерполяция, а не квирки формата. Нота может и не зазвучать.
     const TriggerStart start = voice_trigger_start(sample, first_page, start_offset, quirks);
@@ -25,11 +24,8 @@ void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor&
         sounding_loop_[slot]       = start.loop_ok;
         sounding_loop_start_[slot] = sample.loop_start;
         sounding_loop_end_[slot]   = start.loop_ok ? sample.loop_end : sample.length_samples;
-        uint32_t decoded           = start.offset + 1u;
-        if (start.loop_ok && decoded >= sounding_loop_end_[slot]) decoded = sample.loop_start;
-        if (decoded < sample.length_samples) ++decoded;
-        sounding_decoded_[slot] = decoded;
-        sounding_frac_[slot]    = 0;
+        sounding_decoded_[slot]    = decoded_after_prime(start.offset, start.loop_ok, sample.loop_start, sounding_loop_end_[slot], sample.length_samples);
+        sounding_frac_[slot]       = 0;
     }
     step_[slot]          = 0;
     enc_[slot]           = sample.resident_encoding;
@@ -38,6 +34,45 @@ void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor&
 
     VoiceCommand cmd{VoiceOp::Trigger, slot, 0, 0, {}};
     if (start.sounds) cmd.flags |= kTriggerSounds;
+    if (start.loop_ok) cmd.flags |= kTriggerLoop;
+    if (voice_hermite(sample, quirks)) cmd.flags |= kTriggerHermite;
+    if (start.steps) cmd.flags |= kTriggerSteps;
+    cmd.u.trig.sample                = &sample;
+    cmd.u.trig.offset                = start.offset;
+    cmd.u.trig.first_page            = first_page;
+    cmd.u.trig.checkpoint_first_page = checkpoint_first_page;
+    push(cmd);
+}
+
+void VoiceLink::swap_sample(uint8_t slot, bool from_decimated, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page,
+                            soundsinth::model::QuirkFlags quirks, uint16_t checkpoint_first_page, bool wrap_loop) {
+    if (!sounding_[slot]) return; // голоса нет - подменять нечего
+    // Позиция - отсчёт prev_sample окна интерполяции: счётчик декодера
+    // опережает его на два. В отсчётах файла: прореженный сэмпл вдвое короче.
+    const uint32_t decoded = sounding_decoded_[slot];
+    uint32_t pos           = decoded >= 2u ? decoded - 2u : 0u;
+    if (from_decimated) pos *= 2u;
+    if (sample.decimated) pos /= 2u;
+    const bool loop_ok = sample.loop_enabled && sample.loop_start < sample.loop_end && sample.loop_end <= sample.length_samples;
+    if (loop_ok && wrap_loop && pos >= sample.loop_end) pos = (pos - sample.loop_start) % (sample.loop_end - sample.loop_start) + sample.loop_start;
+    // За концом нового сэмпла голос гаснет: правила смещения формата
+    // (перезапуск с начала у IT) к подмене не относятся.
+    TriggerStart start{};
+    if (pos < (loop_ok ? sample.loop_end : sample.length_samples)) start = voice_trigger_start(sample, first_page, sample.decimated ? pos * 2u : pos, quirks);
+    if (!start.sounds) {
+        fade(slot);
+        stop(slot);
+        return;
+    }
+    // Модель звучания - как у trigger, но дробная часть и шаг прежние.
+    sustain_[slot]             = start.loop_ok && sample.sus_loop;
+    sounding_loop_[slot]       = start.loop_ok;
+    sounding_loop_start_[slot] = sample.loop_start;
+    sounding_loop_end_[slot]   = start.loop_ok ? sample.loop_end : sample.length_samples;
+    sounding_decoded_[slot]    = decoded_after_prime(start.offset, start.loop_ok, sample.loop_start, sounding_loop_end_[slot], sample.length_samples);
+    enc_[slot]                 = sample.resident_encoding;
+
+    VoiceCommand cmd{VoiceOp::Swap, slot, 0, kTriggerSounds, {}};
     if (start.loop_ok) cmd.flags |= kTriggerLoop;
     if (voice_hermite(sample, quirks)) cmd.flags |= kTriggerHermite;
     if (start.steps) cmd.flags |= kTriggerSteps;
@@ -88,14 +123,14 @@ void VoiceLink::release_sustain(uint8_t slot, uint32_t loop_start, uint32_t loop
         sounding_loop_end_[slot]   = loop_end;
     }
     VoiceCommand cmd{VoiceOp::ReleaseSustain, slot, 0, static_cast<uint8_t>(loop_enabled ? 1 : 0), {}};
-    cmd.u.val.x = static_cast<int32_t>(loop_start);
-    cmd.u.val.y = static_cast<int32_t>(loop_end);
-    cmd.u.val.z = checkpoint_first_page;
+    cmd.u.sustain.loop_start            = loop_start;
+    cmd.u.sustain.loop_end              = loop_end;
+    cmd.u.sustain.checkpoint_first_page = checkpoint_first_page;
     push(cmd);
 }
 
 void VoiceLink::fade_stopped(bool wave_tail) {
-    for (uint8_t k = 0; k < list_count_; ++k) {
+    for (uint32_t k = 0; k < list_count_; ++k) {
         const uint8_t idx = list_[k];
         if (sounding_[idx]) continue;
         // Волновое гашение начинается только здесь и только у снятого голоса,
@@ -132,25 +167,30 @@ void VoiceLink::flush() {
             case VoiceOp::Stop:
                 mixer.stop(cmd.slot);
                 break;
-            case VoiceOp::Trigger: {
+            case VoiceOp::Trigger:
+            case VoiceOp::Swap: {
                 TriggerStart start;
-                start.sounds  = (cmd.flags & kTriggerSounds) != 0;
-                start.loop_ok = (cmd.flags & kTriggerLoop) != 0;
-                start.steps   = (cmd.flags & kTriggerSteps) != 0;
-                start.offset  = cmd.u.trig.offset;
-                mixer.trigger(cmd.slot, psram, *cmd.u.trig.sample, cmd.u.trig.first_page, cmd.u.trig.checkpoint_first_page, start,
-                              (cmd.flags & kTriggerHermite) != 0);
+                start.sounds       = (cmd.flags & kTriggerSounds) != 0;
+                start.loop_ok      = (cmd.flags & kTriggerLoop) != 0;
+                start.steps        = (cmd.flags & kTriggerSteps) != 0;
+                start.offset       = cmd.u.trig.offset;
+                const bool hermite = (cmd.flags & kTriggerHermite) != 0;
+                if (cmd.op == VoiceOp::Trigger) {
+                    mixer.trigger(cmd.slot, psram, *cmd.u.trig.sample, cmd.u.trig.first_page, cmd.u.trig.checkpoint_first_page, start, hermite);
+                } else {
+                    mixer.swap(cmd.slot, psram, *cmd.u.trig.sample, cmd.u.trig.first_page, cmd.u.trig.checkpoint_first_page, start, hermite);
+                }
                 break;
             }
             case VoiceOp::SetStep:
-                mixer.set_step(cmd.slot, cmd.u.val.z);
+                mixer.set_step(cmd.slot, cmd.u.step.value);
                 break;
             case VoiceOp::FadeBeforeMissing:
                 mixer.fade_before_missing(cmd.slot);
                 break;
             case VoiceOp::ReleaseSustain:
-                voice_release_sustain(mixer.voices[cmd.slot], psram, static_cast<uint32_t>(cmd.u.val.x), static_cast<uint32_t>(cmd.u.val.y), cmd.flags != 0,
-                                      static_cast<uint16_t>(cmd.u.val.z));
+                voice_release_sustain(mixer.voices[cmd.slot], psram, cmd.u.sustain.loop_start, cmd.u.sustain.loop_end, cmd.flags != 0,
+                                      static_cast<uint16_t>(cmd.u.sustain.checkpoint_first_page));
                 break;
             case VoiceOp::Move:
                 mixer.move(cmd.slot, cmd.arg);
@@ -162,10 +202,10 @@ void VoiceLink::flush() {
                 mixer.fade_stopped(cmd.flags != 0);
                 break;
             case VoiceOp::SetGains:
-                mixer.set_gains(cmd.slot, cmd.u.val.x, cmd.u.val.y);
+                mixer.set_gains(cmd.slot, cmd.u.gains.l, cmd.u.gains.r);
                 break;
             case VoiceOp::SetGainsRamp:
-                mixer.set_gains(cmd.slot, cmd.u.val.x, cmd.u.val.y);
+                mixer.set_gains(cmd.slot, cmd.u.gains.l, cmd.u.gains.r);
                 mixer.ramp_to_gains(cmd.slot);
                 break;
             case VoiceOp::FilterOff:
@@ -182,13 +222,13 @@ void VoiceLink::flush() {
                 break;
             }
             case VoiceOp::SetRoute:
-                mixer.set_route(cmd.slot, cmd.flags != 0, cmd.arg, static_cast<uint8_t>(cmd.u.val.x));
+                mixer.set_route(cmd.slot, cmd.flags != 0, cmd.arg, static_cast<uint8_t>(cmd.u.route.chorus));
                 break;
             case VoiceOp::ListClear:
                 mixer.list_clear();
                 break;
             case VoiceOp::ListPush:
-                for (uint8_t k = 0; k < cmd.arg; ++k) {
+                for (uint32_t k = 0; k < cmd.arg; ++k) {
                     mixer.list_push(cmd.u.slots[k]);
                 }
                 break;

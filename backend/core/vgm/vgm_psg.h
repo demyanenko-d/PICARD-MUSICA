@@ -21,7 +21,10 @@ struct Ay8910Unit : Unit {
     AyChip chip;
 
     // Флаги заголовка 0x79: разряд 1 - один выход (выходы каналов соединены, Atari ST).
-    Ay8910Unit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, spec.ym, kRate, (spec.flags & 2u) != 0); }
+    static constexpr uint32_t kFlagSingleOutput = 0x02u;
+
+    // Вариант - YM2149 (свои уровни).
+    Ay8910Unit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, spec.variant, kRate, (spec.flags & kFlagSingleOutput) != 0); }
     void begin(uint32_t n) { chip.begin(n, sc->psg.rows); }
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
     void end(uint32_t n);

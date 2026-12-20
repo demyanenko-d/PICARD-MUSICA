@@ -19,7 +19,7 @@ uint8_t GsDevice::fx_busy() const {
     if (fx_ended_ == nullptr) return busy;
     for (uint8_t c = 0; c < kFxChannels; ++c) {
         const uint8_t bit = static_cast<uint8_t>(1u << c);
-        if ((busy & bit) != 0 && fx_ended_[c].load(std::memory_order_relaxed) == fx_seq_[c]) busy = static_cast<uint8_t>(busy & ~bit);
+        if ((busy & bit) != 0 && fx_ended_[c].load(std::memory_order_relaxed) == fx_seq_[c]) busy &= static_cast<uint8_t>(~bit);
     }
     return busy;
 }
@@ -71,19 +71,31 @@ Event GsDevice::arm_fx_start(uint8_t channel, uint8_t handle, uint8_t note, uint
     fx_seq_[channel]         = static_cast<uint16_t>(fx_seq_[channel] + 1u);
     fx_start_.seq            = fx_seq_[channel];
     fx_snapshot(fx_start_, *s);
-    fx_active_ = static_cast<uint8_t>(fx_active_ | (1u << channel));
+    fx_active_ |= static_cast<uint8_t>(1u << channel);
     return Event::FxPlay;
 }
 
 // Прямой запуск, #80-#9B. Номер сэмпла пришёл аргументом до кода, канал
 // назван младшими битами, а нота и громкость - хвостом, и какие из них
 // есть, говорят биты 3 и 4. Без хвоста запуск идёт сразу.
+// Хвост прямого запуска: по руководству сперва нота, потом громкость.
+// Событие отсюда уходит отложенным - у записи в регистр данных своего
+// возврата нет, его забирает платформа через take_event().
+void GsDevice::direct_play_tail(uint8_t value) {
+    if ((last_cmd_ & kWithNoteBit) != 0 && fx_start_.note == kFxKeepDefault) {
+        fx_start_.note = clamp_u8(value, kNoteMax);
+    } else {
+        fx_start_.volume = clamp_u8(value, kModuleVolumeMax);
+    }
+    if (ex_.tail_left == 0) pending_event_ = arm_fx_start(fx_start_.channel, fx_pending_handle_, fx_start_.note, fx_start_.volume);
+}
+
 Event GsDevice::direct_play(uint8_t value) {
     const uint8_t tail = static_cast<uint8_t>(((value & kWithNoteBit) != 0 ? 1u : 0u) + ((value & kWithVolumeBit) != 0 ? 1u : 0u));
     if (tail == 0) {
         return arm_fx_start(static_cast<uint8_t>(value & kDirectChanMask), ex_.arg, kFxKeepDefault, kFxKeepDefault);
     }
-    // Номер и канал ждут хвоста, заявку отправит take_tail.
+    // Номер и канал ждут хвоста, заявку отправит direct_play_tail.
     fx_pending_handle_ = ex_.arg;
     fx_start_.channel  = static_cast<uint8_t>(value & kDirectChanMask);
     fx_start_.note     = kFxKeepDefault;
@@ -95,7 +107,8 @@ Event GsDevice::direct_play(uint8_t value) {
 // Команды эффектов: прямой запуск и смена на лету ловятся масками до
 // разбора, это 24 кода, и развёрнутыми ветвями они стоили бы килобайт
 // кода. false - код не эффектов.
-bool GsDevice::fx_command(uint8_t value, Event& event) {
+bool GsDevice::fx_command(uint8_t value, Event* event_out) {
+    Event& event = *event_out;
     if ((value & kDirectPlayMask) == kDirectPlayCode) {
         event = direct_play(value);
         return true;
@@ -109,7 +122,7 @@ bool GsDevice::fx_command(uint8_t value, Event& event) {
         // Бит 3 здесь значит обратное тому, что у прямого запуска: #A0-#A3
         // меняют ноту, #A8-#AB громкость.
         fx_start_.channel = static_cast<uint8_t>(value & kDirectChanMask);
-        if ((value & kWithNoteBit) == 0) {
+        if ((value & kChannelSetVolumeBit) == 0) {
             fx_start_.note = clamp_u8(ex_.arg, kNoteMax);
             event          = Event::FxSetNote;
         } else {
@@ -199,11 +212,11 @@ bool GsDevice::fx_command(uint8_t value, Event& event) {
         case kCmdStopFx: {
             uint8_t mask = 0;
             for (uint8_t c = 0; c < kFxChannels; ++c) {
-                if ((ex_.arg & (0x80u >> c)) != 0) mask = static_cast<uint8_t>(mask | (1u << c));
+                if ((ex_.arg & (0x80u >> c)) != 0) mask |= static_cast<uint8_t>(1u << c);
             }
-            fx_stop_mask_ = mask;
-            fx_active_    = static_cast<uint8_t>(fx_active_ & ~mask);
-            event         = Event::FxStop;
+            fx_stop_mask_  = mask;
+            fx_active_    &= static_cast<uint8_t>(~mask);
+            event          = Event::FxStop;
             break;
         }
 
@@ -242,13 +255,11 @@ bool GsDevice::fx_command(uint8_t value, Event& event) {
             s.seek_last          = kFxDefaultSeek;
             s.priority           = kFxDefaultPriority;
             // #3E со знаком только при аргументе #01: без него он тот же #38.
-            s.signed_pcm  = value == kCmdLoadFxExt && ex_.arg == 0x01u;
-            cur_fx_       = handle; // руководство: CurFX становится номером
-            fx_loading_   = handle;
-            stream_       = s.signed_pcm ? Stream::FxSigned : Stream::FxUnsigned;
-            stream_bytes_ = 0;
+            s.signed_pcm = value == kCmdLoadFxExt && ex_.arg == 0x01u;
+            cur_fx_      = handle; // руководство: CurFX становится номером
+            fx_loading_  = handle;
+            event        = open_stream(s.signed_pcm ? Stream::FxSigned : Stream::FxUnsigned);
             respond_u8(handle);
-            event = Event::StreamBegin;
             break;
         }
         default:

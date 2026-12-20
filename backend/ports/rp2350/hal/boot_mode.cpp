@@ -4,12 +4,14 @@
 // Запрос - одно слово в регистре POWMAN, всегда запитанного домена.
 // Сторожевой scratch[0] занят счётчиком загрузок, тем, что печатает строка
 // "boot: reset".
+//
+// Здесь же rp2350::hal::boot_save_init (hal/boot_save.h): запись блока
+// настроек перед перезагрузкой - часть boot_reboot_saving.
 
 #include "platform/boot_mode.h"
 
 #include <cstring>
 
-#include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/flash.h"
 #include "hardware/gpio.h"
@@ -22,7 +24,6 @@
 #include "pico.h"
 #include "pico/multicore.h"
 
-#include "platform/board_info.h"
 #include "platform/config_flash.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
@@ -30,7 +31,6 @@
 #include "hostlink/bus.h" // kPinBootJumper
 #include "hal/boot_save.h"
 #include "hw_config.h"
-#include "psram/psram_driver.h"
 
 namespace {
 
@@ -40,7 +40,6 @@ constexpr uint32_t kMagicMask            = 0xffffff00u;
 constexpr uint32_t kFlagConfigurator     = 1u << 0;
 constexpr uint32_t kDoorbellMask         = 1u << 0; // звонок сохранения на Core0
 constexpr uint32_t kWatchdogEntryScratch = 4;       // scratch[4..7] - адрес входа watchdog_reboot
-constexpr uint8_t kJedecReadId           = 0x9f;
 constexpr uint32_t kFlagSaved            = 1u << 1;
 constexpr uint32_t kFlagDropGui          = 1u << 2;
 
@@ -195,31 +194,4 @@ uint8_t* platform::config_rom_page() {
 
 uint32_t platform::config_rom_page_bytes() {
     return rp2350::hostlink::config_rom_page_bytes();
-}
-
-namespace {
-uint32_t s_flash_id = 0;
-} // namespace
-
-void platform::board_flash_id_read() {
-    const uint8_t tx[4] = {kJedecReadId, 0, 0, 0};
-    uint8_t rx[4]       = {};
-    const uint32_t mask = save_and_disable_interrupts();
-    flash_do_cmd(tx, rx, sizeof(tx));
-    restore_interrupts(mask);
-    s_flash_id = (uint32_t{rx[1]} << 16) | (uint32_t{rx[2]} << 8) | rx[3];
-}
-
-platform::BoardInfo platform::board_info() {
-    BoardInfo b{};
-    b.chip_revision = rp2350_chip_version();
-    b.sys_hz        = clock_get_hz(clk_sys);
-    b.flash_bytes   = PICO_FLASH_SIZE_BYTES;
-    b.flash_id      = s_flash_id;
-    b.psram_bytes   = PICO_PSRAM_SIZE_BYTES;
-    uint32_t div = 0, rx = 0;
-    rp2350::psram::psram_get_timing(div, rx);
-    b.psram_sck_hz  = div != 0 ? b.sys_hz / div : 0u;
-    b.psram_rxdelay = static_cast<uint8_t>(rx);
-    return b;
 }

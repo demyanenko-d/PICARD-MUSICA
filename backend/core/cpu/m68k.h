@@ -16,11 +16,12 @@ namespace soundsinth::cpu {
 
 class M68k {
 public:
+    // Машина задаёт все поля шины и hook: проверок на nullptr в ядре нет.
     struct Bus {
         void* self                                    = nullptr;
         uint8_t (*read8)(void*, uint32_t addr)        = nullptr;
         void (*write8)(void*, uint32_t addr, uint8_t) = nullptr;
-        // Запись слова одним циклом шины (nullptr - двумя байтами): у байта
+        // Запись слова одним циклом шины: у байта
         // 68000 данные на обеих половинах шины, у слова - каждая своя.
         void (*write16)(void*, uint32_t addr, uint16_t) = nullptr;
         // Вектор прерывания уровня level (машина снимает запрос); 0 -
@@ -140,6 +141,11 @@ private:
     void line0(uint16_t op);
     void move(uint16_t op);
     void line4(uint16_t op);
+    void chk(uint32_t mode, uint32_t reg, uint32_t rx);
+    void rte();
+    void rtr();
+    void ext(uint32_t reg, uint32_t size);
+    void movem(uint16_t op, uint32_t mode, uint32_t reg);
     void line5(uint16_t op);
     void line6(uint16_t op);
     void line8c(uint16_t op);

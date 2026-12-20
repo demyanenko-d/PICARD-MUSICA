@@ -170,15 +170,19 @@ static void draw_list(void)
     }
 }
 
+/* Цифры вычитанием: деление u16 SDCC тянет из библиотеки. */
+static const u16 s_pow10[] = {10000u, 1000u, 100u, 10u};
+
 static void put_num(u16 v)
 {
-    char s[5];
-    u8 n = 0;
-    do {
-        s[n++] = (char)('0' + v % 10);
-        v /= 10;
-    } while (v);
-    while (n) fw_scr_putc((u8)s[--n]);
+    const u16 *p;
+    char c;
+    bool_t lead = TRUE;
+    for (p = s_pow10; p != s_pow10 + sizeof(s_pow10) / sizeof(s_pow10[0]); ++p) {
+        for (c = '0'; v >= *p; ++c) v -= *p;
+        if (c != '0' || !lead) { fw_scr_putc((u8)c); lead = FALSE; }
+    }
+    fw_scr_putc((u8)('0' + (u8)v));
 }
 
 /* Нижняя строка: клавиши; есть отмеченные файлы - их число и место на диске. */
@@ -268,7 +272,7 @@ static void menu_row(u8 y, const char *s, u8 attr)
    цифрами. Буквы - строчными. */
 static u8 arrow(u8 k)
 {
-    if (k >= 'A' && k <= 'Z') k += 'a' - 'A';
+    k = (u8)ASCII_LOWER(k);
     if (k == 'q') return FW_KEY_UP;
     if (k == 'a') return FW_KEY_DOWN;
     if (k == 'o') return FW_KEY_LEFT;
@@ -306,6 +310,15 @@ static u8 box(const char *title, const char *sub, u8 n)
     return (u8)(y + 1);
 }
 
+/* Курсор меню из n пунктов после клавиши k: вверх и вниз в пределах пунктов,
+   прочие клавиши его не двигают. */
+static u8 menu_step(u8 k, u8 sel, u8 n)
+{
+    if (k == FW_KEY_UP && sel > 0) return (u8)(sel - 1);
+    if (k == FW_KEY_DOWN && sel + 1 < n) return (u8)(sel + 1);
+    return sel;
+}
+
 /* Меню из n пунктов. Возврат - пункт или MENU_CANCEL. */
 static u8 menu(const char *title, const char *sub, const char *const *items, u8 n)
 {
@@ -313,9 +326,8 @@ static u8 menu(const char *title, const char *sub, const char *const *items, u8 
     u8 sel = 0, i, k;
     for (;;) {
         for (i = 0; i < n; ++i) menu_row((u8)(y + i), items[i], i == sel ? ATTR_CURSOR : ATTR_MENU);
-        k = key();
-        if (k == FW_KEY_UP && sel > 0) --sel;
-        if (k == FW_KEY_DOWN && sel + 1 < n) ++sel;
+        k   = key();
+        sel = menu_step(k, sel, n);
         if (k == FW_KEY_ENTER) return sel;
         if (k == FW_KEY_ESC || k == FW_KEY_DEL) return MENU_CANCEL;
     }
@@ -416,11 +428,10 @@ static u8 dialog(const char *name)
             else if (k == D_MODE) choice_row((u8)(y + i), k_rows[k], k_modes, 2, ro ? 0 : 1, a);
             else menu_row((u8)(y + i), k_rows[k], a);
         }
-        k = key();
-        i = rows[sel];
-        if (k == FW_KEY_UP && sel > 0) --sel;
-        else if (k == FW_KEY_DOWN && sel + 1 < n) ++sel;
-        else if (k == FW_KEY_ESC || k == FW_KEY_DEL) return GO_STAY;
+        k   = key();
+        i   = rows[sel];
+        sel = menu_step(k, sel, n); /* вверх и вниз дальше не совпадут ни с чем */
+        if (k == FW_KEY_ESC || k == FW_KEY_DEL) return GO_STAY;
         else if (i == D_DRIVE && k == FW_KEY_LEFT && drive > 0) --drive;
         else if (i == D_DRIVE && k == FW_KEY_RIGHT && drive < 3) ++drive;
         else if (i == D_MODE && (k == FW_KEY_LEFT || k == FW_KEY_RIGHT)) ro = k == FW_KEY_LEFT;

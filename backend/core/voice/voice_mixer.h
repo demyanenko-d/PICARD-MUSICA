@@ -40,7 +40,7 @@ struct VoiceRamp {
     // батч, к следующему батчу видело бы там отсчёт новой ноты.
     int16_t fading_sample = 0;
 
-    uint8_t ramp_remaining = 0; // отсчётов сглаживания осталось
+    uint16_t ramp_remaining = 0; // отсчётов сглаживания осталось, до длины тика (kMaxSmoothRamp)
     // Голос кончается там, где кончились данные, редко в нуле, и обрыв
     // слышен как ступенька: последнее выданное значение гасится до тишины.
     // У .mid вместо замороженного значения гасится продолжение самого голоса
@@ -48,13 +48,15 @@ struct VoiceRamp {
     // время гашения.
     uint8_t wave_remaining = 0; // отсчётов волнового гашения осталось
     uint8_t tail_remaining = 0; // отсчётов гашения осталось
-    // Голос перезапущен новой нотой: начинать с тишины, а не с громкости
-    // предыдущей ноты, иначе на склейке тот же щелчок.
-    bool restart = true;
 
     bool fading() const { return tail_remaining != 0 || wave_remaining != 0; }
+    // Последнее значение слышно: есть что гасить.
+    bool audible() const { return last_output != 0 && (gain_l != 0 || gain_r != 0); }
 };
 static_assert(sizeof(VoiceRamp) == 32, "VoiceRamp is 32 bytes, the slot address is a shift");
+// Предел сглаживания на весь тик. Тик при темпе 32 -
+// 3445 отсчётов на 44.1 кГц.
+inline constexpr uint32_t kMaxSmoothRamp = UINT16_MAX;
 
 // Цена голоса по модели SOUNDSINTH_VOICE_COST_*: из кодека, шага и
 // включённости фильтра. Абсолютные наносекунды приблизительны, соотношение
@@ -81,6 +83,10 @@ public:
     // --- Состояние на отсчёт, на слот ---
     Voice voices[SOUNDSINTH_MAX_SLOTS];
     VoiceRamp ramp[SOUNDSINTH_MAX_SLOTS];
+    // Голос перезапущен новой нотой: начинать с тишины, а не с громкости
+    // предыдущей ноты, иначе на склейке тот же щелчок. Вне VoiceRamp: там 32
+    // байта без пропусков, а счётчик сглаживания - на длину тика.
+    bool ramp_restart[SOUNDSINTH_MAX_SLOTS];
     // Резонансный фильтр голоса: коэффициенты ставит тик, состояние живёт между
     // тиками. Здесь, а не в Voice: Voice на самом горячем пути декодера.
     FilterCoeffs filter_coeffs[SOUNDSINTH_MAX_SLOTS];
@@ -118,10 +124,14 @@ public:
 
     // --- Постоянное на трек ---
     uint32_t ramp_samples = 0;
-    int32_t* reverb_bus   = nullptr; // nullptr - посылов нет
-    int32_t* chorus_bus   = nullptr; // то же для хоруса
-    int32_t* discard_l    = nullptr;
-    int32_t* discard_r    = nullptr;
+    // Длина перехода между ненулевыми громкостями, отсчётов: длина тика, пока у
+    // рендера есть запас времени (сглаживание на весь тик, как у OpenMPT), иначе
+    // 0 - короткий, ramp_samples. Ставит TrackerEngine на каждый тик.
+    uint32_t smooth_ramp_samples = 0;
+    int32_t* reverb_bus          = nullptr; // nullptr - посылов нет
+    int32_t* chorus_bus          = nullptr; // то же для хоруса
+    int32_t* discard_l           = nullptr;
+    int32_t* discard_r           = nullptr;
     // Буферы каналов эмуляторов чипов: канал n - stream_base + n *
     // stream_stride, отсчёты текущего батча с нуля; заполняются до mix().
     const int16_t* stream_base = nullptr;
@@ -139,8 +149,21 @@ public:
     void trigger(uint8_t slot, memory::PsramStore& psram, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page,
                  uint16_t checkpoint_first_page, const TriggerStart& start, bool hermite) {
         voice_trigger_prepared(voices[slot], psram, sample, first_page, checkpoint_first_page, start, hermite);
-        ramp[slot].restart = true;
+        ramp_restart[slot] = true;
         filter_state[slot] = FilterState{};
+    }
+
+    // Подмена сэмпла (VoiceOp::Swap): голос заново на новом сэмпле с отсчёта
+    // start.offset, шаг и дробная часть позиции прежние; сглаживание и
+    // фильтр не трогаются.
+    void swap(uint8_t slot, memory::PsramStore& psram, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint16_t checkpoint_first_page,
+              const TriggerStart& start, bool hermite) {
+        Voice& v            = voices[slot];
+        const uint32_t step = v.step;
+        const uint32_t frac = v.frac_pos;
+        voice_trigger_prepared(v, psram, sample, first_page, checkpoint_first_page, start, hermite);
+        v.step     = step;
+        v.frac_pos = frac;
     }
 
     // Голос слота играет канал эмулятора чипа channel: разгон с тишины, фильтр с нуля.
@@ -149,7 +172,7 @@ public:
         voices[slot].active = true;
         voices[slot].stream = true;
         voices[slot].set_stream_channel(channel);
-        ramp[slot].restart = true;
+        ramp_restart[slot] = true;
         filter_state[slot] = FilterState{};
     }
 
@@ -202,12 +225,6 @@ public:
         chorus_send[slot] = chorus;
     }
 
-    // Гашение последнего выданного значения до тишины за ramp_samples отсчётов.
-    void start_tail(VoiceRamp& r, int32_t from_l, int32_t from_r) const;
-    // Снятый голос: гашение последнего значения, если оно слышно; усиления -
-    // в ноль.
-    void fade_out(VoiceRamp& r) const;
-
     // Цена звучащих голосов списка: оценка загрузки там, где часов нет.
     uint64_t list_cost_ns() const {
         uint64_t sum = 0;
@@ -238,6 +255,13 @@ public:
     // at; посылы - в reverb_bus и chorus_bus не дальше reverb_frames. Внутри
     // батча границы тика нет.
     void mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, uint32_t at, uint32_t batch, uint32_t reverb_frames);
+
+private:
+    // Гашение последнего выданного значения до тишины за ramp_samples отсчётов.
+    void start_tail(VoiceRamp& r, int32_t from_l, int32_t from_r) const;
+    // Снятый голос: гашение последнего значения, если оно слышно; усиления -
+    // в ноль.
+    void fade_out(VoiceRamp& r) const;
 };
 
 } // namespace soundsinth::engine

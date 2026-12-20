@@ -79,7 +79,7 @@ void board_per_block(void* user, uint32_t frames) {
         b->budget_bytes -= board_sample_cost(*b, idx);
         if (st == player::load::ProgressiveStep::Loaded) {
             ++b->loaded_bg;
-            const uint16_t first = idx < player::load::kProgressiveSamplesMax ? b->pl.plan_first_use[idx] : player::load::kSampleNeverUsed;
+            const uint16_t first = idx < player::load::kProgressiveSamplesMax ? b->pl.arrays.first_use[idx] : player::load::kSampleNeverUsed;
             if (first != player::load::kSampleNeverUsed && b->order_pos > first) {
                 ++b->late;
                 b->late_positions += b->order_pos - first;
@@ -127,7 +127,7 @@ bool board_prepare(const AppArgs* args, std::vector<uint8_t>& file_bytes, sounds
     // обхода песни не нужно. Как на плате.
     player::load::progressive_attach_plan(b.pl, b.plan_mem);
     const auto phase_a_t0 = std::chrono::steady_clock::now();
-    if (!player::load::run_session_load(src->as_byte_source(), mem, song, load, /*metadata_only=*/true, player::load::plan_arrays_of(b.pl), &b.pl.use_map)) {
+    if (!player::load::run_session_load(src->as_byte_source(), mem, song, load, /*metadata_only=*/true, b.pl.arrays, &b.pl.use_map)) {
         if (error_out) *error_out = load.error;
         return false;
     }
@@ -151,10 +151,11 @@ bool board_prepare(const AppArgs* args, std::vector<uint8_t>& file_bytes, sounds
     if (song.sample_count <= player::load::kProgressiveSamplesMax) {
         const auto phase_b_t0 = std::chrono::steady_clock::now();
         const player::load::PlaybackPlan plan =
-            load.plan_usable ? player::load::plan_split_prefetch(song, b.pl.plan_indices, load.plan_count, b.pl.plan_first_use, prefetch_positions,
-                                                                 player::load::LoadOrder::ByFile)
-                             : player::load::plan_playback_order(song, mem.psram, b.pl.plan_indices, player::load::kProgressiveSamplesMax, b.pl.plan_last_use,
-                                                                 player::load::LoadOrder::ByFile, prefetch_positions, b.pl.plan_first_use);
+            load.plan_usable
+                ? player::load::plan_split_prefetch(song, b.pl.arrays.indices, load.plan_count, b.pl.arrays.first_use, prefetch_positions,
+                                                    player::load::LoadOrder::ByFile)
+                : player::load::plan_playback_order(song, mem.psram, b.pl.arrays.indices, player::load::kProgressiveSamplesMax, b.pl.arrays.last_use,
+                                                    player::load::LoadOrder::ByFile, prefetch_positions, b.pl.arrays.first_use);
         phase_b_us      = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - phase_b_t0).count());
         b.pl.plan_count = plan.count;
         player::load::progressive_plan_changed(b.pl);
@@ -208,7 +209,7 @@ void board_report(const BoardLoad& board, const soundsinth::engine::TrackerEngin
         for (uint32_t k = 0; k < show; ++k) {
             const uint16_t ix = engine.missing_sample(miss - 1u - k);
             if (ix >= player::load::kProgressiveSamplesMax) continue;
-            std::printf(" %u:%u/%u", (unsigned)ix, (unsigned)board.pl.plan_first_use[ix], (unsigned)board.pl.plan_last_use[ix]);
+            std::printf(" %u:%u/%u", (unsigned)ix, (unsigned)board.pl.arrays.first_use[ix], (unsigned)board.pl.arrays.last_use[ix]);
         }
         std::printf(" | order pos at the end %u\n", (unsigned)board.order_pos);
         std::printf("board-load: silent notes by order position:");

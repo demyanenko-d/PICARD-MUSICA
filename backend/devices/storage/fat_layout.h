@@ -55,13 +55,20 @@ inline constexpr uint32_t kMbrEntryChsLast     = 5;
 inline constexpr uint32_t kMbrEntryFirstSector = 8;
 inline constexpr uint32_t kMbrEntrySectorCount = 12;
 inline constexpr uint32_t kMbrSignature        = 510; // 0x55, 0xaa
+// Типы записи MBR: расширенный раздел (CHS, LBA, Linux) и защитный GPT.
+inline constexpr uint8_t kMbrTypeExtChs        = 0x05u;
+inline constexpr uint8_t kMbrTypeExtLba        = 0x0fu;
+inline constexpr uint8_t kMbrTypeExtLinux      = 0x85u;
+inline constexpr uint8_t kMbrTypeGptProtective = 0xeeu;
 
 // Заголовок GPT (сектор 1) и его записи; 64-битные поля - младшая
 // половина, старшая по +4.
-inline constexpr uint32_t kGptTableLba   = 72;
-inline constexpr uint32_t kGptCount      = 80;
-inline constexpr uint32_t kGptEntryBytes = 84;
-inline constexpr uint32_t kGptEntryFirst = 32;
+inline constexpr uint32_t kGptTableLba      = 72;
+inline constexpr uint32_t kGptCount         = 80;
+inline constexpr uint32_t kGptEntryBytes    = 84;
+inline constexpr uint32_t kGptEntryFirst    = 32;
+inline constexpr char kGptSignature[]       = "EFI PART"; // 8 знаков в начале сектора 1
+inline constexpr uint32_t kGptMinEntryBytes = 128;
 
 // Запись каталога, 32 байта: имя 8.3, атрибуты, регистр имени, время и
 // дата создания, доступа и записи, кластер (старшая и младшая половины),
@@ -102,5 +109,8 @@ inline constexpr uint32_t kFat32Clean  = 0x08000000u;
 inline constexpr uint32_t kFat16Bad    = 0xfff7u;
 inline constexpr uint32_t kFat16Eoc    = 0xfff8u;
 inline constexpr uint32_t kFat16Clean  = 0x8000u;
+// Тип FAT по числу кластеров данных (спецификация Microsoft).
+inline constexpr uint32_t kFat12MaxClusters = 4085;
+inline constexpr uint32_t kFat16MaxClusters = 65525;
 
 } // namespace devices::storage

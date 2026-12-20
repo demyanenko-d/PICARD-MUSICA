@@ -95,16 +95,12 @@ void SaaChip::reset() {
     update_activity();
 }
 
-void SaaChip::noise_shift(Noise& n) {
-    n.rand = noise_step(n.rand);
-}
-
 // Полупериод тона: перепад, такт шума или огибающей, новые октава и
 // частота.
 void SaaChip::toggle(uint32_t c, uint64_t t) {
     Osc& o   = osc_[c];
     o.level ^= 1u;
-    if (noise_clock_osc(c) && noise_[group(c)].mode == kNoiseFromTone) noise_shift(noise_[group(c)]);
+    if (noise_clock_osc(c) && noise_[group(c)].mode == kNoiseFromTone) noise_[group(c)].rand = noise_step(noise_[group(c)].rand);
     if (env_clock_osc(c)) {
         Env& e = env_[group(c)];
         if (e.enabled && !e.external) env_tick(e);
@@ -123,7 +119,7 @@ void SaaChip::toggle(uint32_t c, uint64_t t) {
 
 void SaaChip::env_levels(Env& e) {
     const uint8_t mask = e.res == 2 ? 0x0e : 0x0f;
-    const uint8_t l    = (e.ended && !e.looping) ? 0 : static_cast<uint8_t>(shape_level(kForms[e.form].shape[e.phase], e.pos) & mask);
+    const uint8_t l    = (e.ended && !kForms[e.form].looping) ? 0 : static_cast<uint8_t>(shape_level(kForms[e.form].shape[e.phase], e.pos) & mask);
     e.level[0]         = l;
     e.level[1]         = e.invert ? static_cast<uint8_t>(mask - l) : l;
 }
@@ -134,8 +130,6 @@ void SaaChip::env_load(Env& e, uint8_t data) {
     e.form     = (data >> 1) & 7u;
     e.invert   = (data & 0x01u) != 0;
     e.external = (data & 0x20u) != 0;
-    e.phases   = kForms[e.form].phases;
-    e.looping  = kForms[e.form].looping;
     e.res      = (data & 0x10u) ? 2 : 1;
     e.enabled  = (data & 0x80u) != 0;
     e.ended    = !e.enabled;
@@ -147,9 +141,9 @@ void SaaChip::env_tick(Env& e) {
     e.pos           += e.res;
     bool period_end  = false;
     if (e.pos >= 16) {
-        if (++e.phase == e.phases) {
+        if (++e.phase == kForms[e.form].phases) {
             period_end = true;
-            if (e.looping) {
+            if (kForms[e.form].looping) {
                 e.phase  = 0;
                 e.pos   -= 16;
             } else {
@@ -263,11 +257,19 @@ int32_t SaaChip::level(uint32_t c, uint32_t side) const {
     return static_cast<int32_t>(a * mid * 16u) * kScale;
 }
 
+// Сначала уровни, позиция ступеньки (два деления) - только при смене, как у AY.
 void SaaChip::emit(uint64_t t) {
-    const auto p = out_.at(t);
+    int32_t y[2u * kChannels];
+    bool changed = false;
     for (uint32_t c = 0; c < kChannels; ++c) {
-        out_.put(p, 2u * c, level(c, 0));
-        out_.put(p, 2u * c + 1u, level(c, 1));
+        y[2u * c]       = level(c, 0);
+        y[2u * c + 1u]  = level(c, 1);
+        changed        |= y[2u * c] != out_.level(2u * c) || y[2u * c + 1u] != out_.level(2u * c + 1u);
+    }
+    if (!changed) return;
+    const auto p = out_.at(t);
+    for (uint32_t i = 0; i < 2u * kChannels; ++i) {
+        out_.put(p, i, y[i]);
     }
 }
 
@@ -284,7 +286,7 @@ void SaaChip::step_to(uint64_t t) {
             if (e > t) break;
             for (Noise& n : noise_) {
                 if (!n.on || n.next != e) continue;
-                noise_shift(n);
+                n.rand = noise_step(n.rand);
                 n.next = e + n.period;
             }
             for (uint32_t c = 0; c < kChannels; ++c) {
@@ -323,85 +325,112 @@ void SaaChip::write_address(uint8_t reg) {
     emit(now_);
 }
 
+// Тон с ждущими октавой и частотой сразу: в режиме синхронизации генераторы
+// стоят, и запись действует без полупериода.
+void SaaChip::latch_pitch(Osc& o) const {
+    o.pending    = false;
+    o.ignore_off = false;
+    o.oct        = o.next_oct;
+    o.off        = o.next_off;
+    set_period(o);
+}
+
+// Частота канала: со следующего полупериода; если октава не ждёт смены, первый
+// полупериод частоту ещё не берёт (ignore_off).
+void SaaChip::write_frequency(Osc& o, uint8_t data) {
+    o.next_off = data;
+    if (sync_) {
+        latch_pitch(o);
+        return;
+    }
+    o.pending = true;
+    if (o.next_oct == o.oct) o.ignore_off = true;
+}
+
+// Октавы пары каналов: младший нибл - чётный канал.
+void SaaChip::write_octaves(uint32_t pair, uint8_t data) {
+    for (uint32_t i = 0; i < 2; ++i) {
+        Osc& o     = osc_[2u * pair + i];
+        o.next_oct = (data >> (4u * i)) & 7u;
+        if (sync_) {
+            latch_pitch(o);
+        } else {
+            o.pending    = true;
+            o.ignore_off = false;
+        }
+    }
+}
+
+// Разрешение тона (bit 1) или шума (bit 2) по каналам: разряд c - канал c.
+void SaaChip::write_mix(uint8_t bit, uint8_t data) {
+    for (uint32_t c = 0; c < kChannels; ++c) {
+        if (((data >> c) & 1u) != 0) {
+            mix_[c] = static_cast<uint8_t>(mix_[c] | bit);
+        } else {
+            mix_[c] = static_cast<uint8_t>(mix_[c] & ~bit);
+        }
+    }
+}
+
+void SaaChip::write_noise_modes(uint8_t data) {
+    for (uint32_t g = 0; g < 2; ++g) {
+        Noise& n           = noise_[g];
+        const uint8_t mode = (data >> (4u * g)) & 3u;
+        if (mode == n.mode) continue;
+        // Счётчик сдвига переживает смену режима: до сдвига остаётся
+        // kNoiseShiftUnits долей, такт прибавляет 4 >> режим; в режиме
+        // kNoiseFromTone счётчик стоит.
+        const uint32_t left = n.mode == kNoiseFromTone ? n.held : (sync_ ? kNoiseShiftUnits : static_cast<uint32_t>(n.next - now_) * (4u >> n.mode));
+        n.mode              = mode;
+        n.period            = 128u << (mode == kNoiseFromTone ? 0u : mode);
+        n.held              = left;
+        if (mode == kNoiseFromTone || sync_) {
+            n.next = kNever;
+        } else {
+            const uint32_t step = 4u >> mode;
+            n.next              = now_ + (left + step - 1u) / step;
+        }
+    }
+}
+
+void SaaChip::write_control(uint8_t data) {
+    const bool sync = (data & 0x02u) != 0;
+    if (sync != sync_) {
+        sync_ = sync;
+        for (Osc& o : osc_) {
+            if (sync) {
+                o.level = 1;
+                o.oct   = o.next_oct;
+                o.off   = o.next_off;
+                set_period(o);
+            }
+            o.next = sync ? kNever : now_ + o.period;
+        }
+        // Синхронизация обнуляет счётчик шума.
+        for (Noise& n : noise_) {
+            n.held = kNoiseShiftUnits;
+            n.next = (sync || n.mode == kNoiseFromTone) ? kNever : now_ + n.period;
+        }
+    }
+    enabled_ = (data & 0x01u) != 0;
+}
+
 void SaaChip::write_data(uint8_t data) {
     catch_up();
     if (reg_ < kRegAmp0 + kChannels) {
         amp_[reg_ - kRegAmp0] = data;
     } else if (reg_ >= kRegFreq0 && reg_ < kRegFreq0 + kChannels) {
-        Osc& o = osc_[reg_ - kRegFreq0];
-        if (!sync_) {
-            o.next_off = data;
-            o.pending  = true;
-            if (o.next_oct == o.oct) o.ignore_off = true;
-        } else {
-            o.pending    = false;
-            o.ignore_off = false;
-            o.off = o.next_off = data;
-            o.oct              = o.next_oct;
-            set_period(o);
-        }
+        write_frequency(osc_[reg_ - kRegFreq0], data);
     } else if (reg_ >= kRegOct0 && reg_ < kRegOct0 + kChannels / 2) {
-        for (uint32_t i = 0; i < 2; ++i) {
-            Osc& o            = osc_[2u * (reg_ - kRegOct0) + i];
-            const uint8_t oct = (data >> (4u * i)) & 7u;
-            if (!sync_) {
-                o.next_oct   = oct;
-                o.pending    = true;
-                o.ignore_off = false;
-            } else {
-                o.pending    = false;
-                o.ignore_off = false;
-                o.oct = o.next_oct = oct;
-                o.off              = o.next_off;
-                set_period(o);
-            }
-        }
+        write_octaves(reg_ - kRegOct0, data);
     } else if (reg_ == kRegToneMix || reg_ == kRegNoiseMix) {
-        const uint8_t bit = reg_ == kRegToneMix ? 1u : 2u;
-        for (uint32_t c = 0; c < kChannels; ++c) {
-            mix_[c] = static_cast<uint8_t>(((data >> c) & 1u) ? mix_[c] | bit : mix_[c] & ~bit);
-        }
+        write_mix(reg_ == kRegToneMix ? 1u : 2u, data);
     } else if (reg_ == kRegNoiseMode) {
-        for (uint32_t g = 0; g < 2; ++g) {
-            Noise& n           = noise_[g];
-            const uint8_t mode = (data >> (4u * g)) & 3u;
-            if (mode == n.mode) continue;
-            // Счётчик сдвига переживает смену режима: до сдвига остаётся
-            // kNoiseShiftUnits долей, такт прибавляет 4 >> режим; в режиме
-            // kNoiseFromTone счётчик стоит.
-            const uint32_t left = n.mode == kNoiseFromTone ? n.held : (sync_ ? kNoiseShiftUnits : static_cast<uint32_t>(n.next - now_) * (4u >> n.mode));
-            n.mode              = mode;
-            n.period            = 128u << (mode == kNoiseFromTone ? 0u : mode);
-            n.held              = left;
-            if (mode == kNoiseFromTone || sync_) {
-                n.next = kNever;
-            } else {
-                const uint32_t step = 4u >> mode;
-                n.next              = now_ + (left + step - 1u) / step;
-            }
-        }
+        write_noise_modes(data);
     } else if (reg_ == kRegEnv0 || reg_ == kRegEnv0 + 1) {
         env_control(env_[reg_ - kRegEnv0], data);
     } else if (reg_ == kRegControl) {
-        const bool sync = (data & 0x02u) != 0;
-        if (sync != sync_) {
-            sync_ = sync;
-            for (Osc& o : osc_) {
-                if (sync) {
-                    o.level = 1;
-                    o.oct   = o.next_oct;
-                    o.off   = o.next_off;
-                    set_period(o);
-                }
-                o.next = sync ? kNever : now_ + o.period;
-            }
-            // Синхронизация обнуляет счётчик шума.
-            for (Noise& n : noise_) {
-                n.held = kNoiseShiftUnits;
-                n.next = (sync || n.mode == kNoiseFromTone) ? kNever : now_ + n.period;
-            }
-        }
-        enabled_ = (data & 0x01u) != 0;
+        write_control(data);
     }
     update_activity();
     emit(now_);

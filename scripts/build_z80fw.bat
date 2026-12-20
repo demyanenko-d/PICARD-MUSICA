@@ -25,7 +25,7 @@ for %%F in (sd fat page file dir scr kbd irq font) do (
 )
 
 echo [2/4] Assembling tests...
-for %%F in (test_sd test_fat test_dir test_dirtab test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
+for %%F in (common test_sd test_fat test_dir test_dirtab test_ext test_file test_fwd test_load test_speed test_ui test_remount) do (
     sdasz80 -plosgff obj\%%F.rel tests\%%F.s
     if errorlevel 1 ( echo FAIL tests\%%F.s && exit /b 1 )
 )
@@ -36,7 +36,7 @@ REM Step 4 checks the map.
 REM
 REM   0x8000 code, 5.5K of room   0x9600 data   0x9F00 stack   0xA000 results
 set LINK=sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x8000 --data-loc 0x9600
-set LIB=obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel
+set LIB=obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel obj\common.rel
 set UILIB=obj\scr.rel obj\kbd.rel obj\irq.rel obj\font.rel
 REM Font is 2K and will not fit under the data area, so it gets its own
 REM segment high in page 2, right below the paging window.

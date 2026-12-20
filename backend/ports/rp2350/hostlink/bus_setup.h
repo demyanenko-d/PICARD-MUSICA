@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
+#pragma once
+
 // Внутренний заголовок шины: логика - в bus.cpp, монтаж (автоматы PIO,
 // цепочки DMA, прерывания) - в bus_setup.cpp.
-
-#pragma once
 
 #include "hardware/pio.h"
 
@@ -47,7 +47,7 @@ __force_inline bool is_memory_write(uint32_t gpio) {
 // Предел - 128 проходов по 6 тактов, 2.5 мкс: цикл M1 держит RD 430 нс,
 // дольше чтение не бывает.
 inline constexpr uint32_t kWaitReadEndLimit = 128u;
-static __force_inline void wait_memory_read_end() {
+__force_inline void wait_memory_read_end() {
     constexpr uint32_t kReadMask = (1u << kPinMreqN) | (1u << kPinRdN);
     for (uint32_t n = 0; n < kWaitReadEndLimit && (gpio_get_all() & kReadMask) == 0u; ++n) {
         tight_loop_contents();
@@ -83,7 +83,9 @@ inline constexpr uint32_t kTrapAddrSpan   = kZ80BankBytes; // область п�
 inline constexpr uint32_t kTrapLoEntries  = 256;           // первый уровень, индекс A0..A7
 inline constexpr uint32_t kTrapSubEntries = 32;            // подтаблица, индекс A8..A12
 inline constexpr uint32_t kTrapSubTables  = 24;            // нужно 14, прочее - запас
-enum class TrapKind : uint8_t { Enter = 0, Exit = 1 };
+// Вид трапа - индекс слова в s_trap_word.
+enum TrapKind : uint32_t { kTrapEnter = 0, kTrapExit = 1, kTrapKinds = 2 };
+// Все поадресные трапы сняты: обе таблицы в ноль.
 void rom_emu_trap_clear();
 // addr ниже 0x2000 - точка; 0x2000-0x3FFF - вся страница адреса.
 void rom_emu_trap_set(uint16_t addr, TrapKind kind);
@@ -198,12 +200,10 @@ void __not_in_flash_func(port_write_dat)(uint8_t port, uint8_t data);
 
 extern machine::protocol::HostProtocol* s_protocol;
 extern PortWriteFn s_wr_table[256];
-extern PortReadFn s_rd_done_table[256];
 
 // Чтение ПЗУ: таблицы страниц и каналы двух уровней
 extern uint32_t s_pagetabs[kPageTabVariants][kPageTabHalves][kPagesPerTable];
 extern uint32_t s_page_variant;
-extern int s_dma_tab_addr;
 extern int s_dma_tab_data;
 extern int s_dma_byte_addr;
 extern int s_dma_byte_data;
@@ -213,13 +213,13 @@ extern int s_dma_byte_data;
 // канал чтения памяти: он общий, циклы памяти и портов не пересекаются.
 extern uint32_t s_porttab[256];
 // Пара таблиц для port_detect_dos: копия обычной, дальше её ведут ответы.
+// Порты Beta Disk при DOS - машине (ВГ93 и системный), пока их не возьмёт
+// эмулятор.
+inline constexpr uint8_t kBetaDiskPorts[] = {0x1f, 0x3f, 0x5f, 0x7f, 0xff};
 void dos_ports_enable();
-extern int s_dma_port_addr;
 extern int s_dma_port_ptr;
 extern int s_dma_port_join;
-extern int s_sm_port_join;
 extern bool s_trdos_up;      // триггер TR-DOS с ПЗУ машины заведён
-extern bool s_trdos_ext;     // он же без вывода DOS_N (TRDOS EXT BDI)
 extern bool s_hold_up;       // склейщик с удержанием чтения (/WAIT) заведён
 extern int s_sm_reset_watch; // автомат reset_watch, -1 - не заведён
 // После сброса машины: ПЗУ 128, порт 7FFD открыт, DOS и навигатор сняты.
@@ -229,13 +229,14 @@ void trdos_state_after_reset();
 inline constexpr uint32_t kNavEntry   = 0x0066u;
 inline constexpr uint32_t kNavNoEntry = ~0u; // навигатора нет: выборка с ним не сравнится
 uint32_t nav_prepare();
-extern bool s_pentagon_drive_dos;
+extern BusMode s_mode; // режим шины этой загрузки (bus_mode_set)
 // Слово базы автомата отдачи своего ПЗУ: блок >> 15, бит 4 порта 7FFD
 // дописывается при отдаче; ноль - не поднято. Адрес байта = слово << 15 | DOS << 14 | A0..A13.
 inline constexpr uint32_t kPentagonWordShift = 15;
 static_assert(kPentagonRomBytes == 1u << (kPentagonWordShift + 1u), "the ROM block spans bit 4 and DOS pages");
 extern uint32_t s_pentagon_word;
 extern bool s_rom_take_on_reset;
+// После сброса машины: DOS включён, бит 4 ноль, порт 7FFD открыт.
 void pentagon_state_after_reset();
 // Кольцо снимков записи в порт при своём ПЗУ (bus_wr -> кольцо -> ядро и
 // фильтр 7FFD). Степень двойки: кольцо канала DMA задаётся разрядами.
@@ -265,29 +266,17 @@ inline uint32_t* pagetab_hole(uint32_t k) {
 }
 
 // Трапы: карты, слова варианта, склейщик в pio2 и четыре канала.
-// Первый уровень - объект .bss с выравниванием: так его размер виден
-// линкеру и size. Подтаблицы и карта страниц - в дырах таблицы страниц.
-extern uint32_t s_trap_lo_storage[kTrapLoEntries];
-inline uint32_t* const s_trap_lo = s_trap_lo_storage;
+// Первый уровень - отдельный объект в BUSMEM: так его размер виден
+// компоновщику и size. Подтаблицы и карта страниц - в дырах таблицы страниц.
+extern uint32_t s_trap_lo[kTrapLoEntries];
 inline uint32_t* trap_sub(uint32_t i) {
     return pagetab_hole(i / kTrapSubsPerHole) + (i % kTrapSubsPerHole) * kTrapSubEntries;
 }
 inline uint32_t* trap_page_map() {
     return pagetab_hole(kTrapPageMapHole);
 }
-extern uint32_t s_trap_word[2];
-// Ячейки с указателями на слова: через них проходит путь страницы, чтобы
-// обе ветви кончались одной ступенью "адрес ячейки -> указатель -> слово".
-extern uint32_t s_trap_word_ptr[2];
 extern int s_sm_trap_join;  // первый уровень и путь страницы
 extern int s_sm_trap_route; // маршрут и второй уровень
-extern int s_dma_trap_in;
-extern int s_dma_trap_addr;
-extern int s_dma_trap_entry;
-extern int s_dma_trap_addr2;
-extern int s_dma_trap_entry2;
-extern int s_dma_trap_word;
-extern int s_dma_trap_note;
 extern volatile uint32_t s_trap_last;
 
 // --- 3. Обработчики прерываний ---

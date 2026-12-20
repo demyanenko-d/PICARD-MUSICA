@@ -29,6 +29,9 @@ uint8_t s_drives   = 0;
 // потока, поэтому ни атомиков, ни барьеров тут не нужно.
 bool s_busy = false;
 bool s_ok   = false;
+// Ошибка фазы в CSW: стек ставит её и сам, когда стадия не ушла, и до Reset
+// Recovery отвергает все команды.
+bool s_phase_error = false;
 // Обмен брошен по сроку, а колбэка не было: стек ещё может дописать в
 // буфер, отданный ему. Новых обменов нет, пока колбэк не придёт или
 // устройство не отключат.
@@ -46,8 +49,9 @@ bool on_complete(uint8_t, const tuh_msc_complete_data_t* cb_data) {
         ++s_stats.late;
         return true;
     }
-    s_ok   = cb_data != nullptr && cb_data->csw != nullptr && cb_data->csw->status == 0u;
-    s_busy = false;
+    s_ok          = cb_data != nullptr && cb_data->csw != nullptr && cb_data->csw->status == 0u;
+    s_phase_error = cb_data != nullptr && cb_data->csw != nullptr && cb_data->csw->status == MSC_CSW_STATUS_PHASE_ERROR;
+    s_busy        = false;
     return true;
 }
 
@@ -57,7 +61,7 @@ bool wait_done() {
     const uint32_t start = platform::mono_us();
     while (s_busy) {
         tuh_task();
-        yield_to_bus();
+        host_yield_to_bus();
         if (platform::mono_us() - start > kTimeoutUs) {
             s_busy      = false;
             s_abandoned = true;
@@ -71,37 +75,70 @@ bool wait_done() {
     return s_ok;
 }
 
+void on_reset(uint8_t, bool success, uintptr_t) {
+    s_ok   = success;
+    s_busy = false;
+}
+
+// BOT Reset Recovery, с ожиданием, как у обмена. Срок вышел - колбэк ещё
+// придёт и сам снимет s_busy; обменов до него нет (s_busy).
+bool reset_recovery() {
+    s_busy = true;
+    s_ok   = false;
+    if (!tuh_msc_reset(s_addr, on_reset, 0)) {
+        s_busy = false;
+        ++s_stats.recovery_failed;
+        return false;
+    }
+    const uint32_t start = platform::mono_us();
+    while (s_busy && platform::mono_us() - start <= kTimeoutUs) {
+        tuh_task();
+        host_yield_to_bus();
+    }
+    const bool ok = !s_busy && s_ok;
+    ++(ok ? s_stats.recovered : s_stats.recovery_failed);
+    if (!ok) g_msc_restart_wanted = true;
+    debug_logf("usb: disk reset recovery %s\n", ok ? "done" : "failed");
+    return ok;
+}
+
 // Не встраивается: тело около 270 байт флеша, а входов два.
 SOUNDSINTH_NOINLINE bool transfer(uint32_t lba, uint32_t count, void* buf, bool write) {
     if (s_addr == 0 || buf == nullptr || count == 0) return false;
-    if (s_abandoned) {
-        ++s_stats.failed;
-        return false; // буфер прошлого обмена ещё может быть у стека
-    }
-    if (s_busy) {
-        ++s_stats.reentry;
-        ++s_stats.failed;
-        return false; // обмен уже идёт: вложенный вызов из ожидания обмена
-    }
-    s_busy                    = true;
-    s_ok                      = false;
-    const uint32_t started_us = platform::mono_us();
-    const bool started =
-        write ? tuh_msc_write10(s_addr, s_lun, buf, lba, count, on_complete, 0) : tuh_msc_read10(s_addr, s_lun, buf, lba, count, on_complete, 0);
-    if (!started) {
-        s_busy = false;
-        ++s_stats.not_started;
+    // Отказ обмена: один счёт на все причины.
+    const auto fail = [] {
         ++s_stats.failed;
         return false;
+    };
+    if (s_abandoned) return fail(); // буфер прошлого обмена ещё может быть у стека
+    if (s_busy) {
+        ++s_stats.reentry;
+        return fail(); // обмен уже идёт: вложенный вызов из ожидания обмена
     }
-    const bool ok = wait_done();
+    // Стек не принял команду или устройство ответило ошибкой фазы - Reset
+    // Recovery и повтор, один раз: иначе после сорванной стадии (обмен с
+    // другим устройством занял шину) диск мёртв до переподключения.
+    uint32_t started_us = 0;
+    for (uint32_t attempt = 0;; ++attempt) {
+        s_busy        = true;
+        s_ok          = false;
+        s_phase_error = false;
+        started_us    = platform::mono_us();
+        const bool started =
+            write ? tuh_msc_write10(s_addr, s_lun, buf, lba, count, on_complete, 0) : tuh_msc_read10(s_addr, s_lun, buf, lba, count, on_complete, 0);
+        if (!started) {
+            s_busy = false;
+            if (attempt == 0 && reset_recovery()) continue;
+            ++s_stats.not_started;
+            return fail();
+        }
+        if (wait_done()) break;
+        if (attempt == 0 && s_phase_error && reset_recovery()) continue;
+        return fail();
+    }
     // Считается весь круг, а не одни данные: именно круг и решает,
     // стоит ли просить пачку секторов одной командой.
     const uint32_t spent = platform::mono_us() - started_us;
-    if (!ok) {
-        ++s_stats.failed;
-        return false;
-    }
     // Команда дольше срока чтения карты SD (100 мс): хост, ждущий токена
     // по этому сроку, бросит ожидание. Строка на каждую - чтобы сличить с
     // тем, что видел хост.
@@ -187,6 +224,8 @@ bool msc_read_run(uint32_t lba, uint32_t count, uint8_t* dst) {
 bool msc_busy() {
     return s_busy || s_abandoned;
 }
+
+bool g_msc_restart_wanted = false;
 
 bool msc_write(uint32_t lba, const uint8_t* src) {
     return transfer(lba, 1, const_cast<uint8_t*>(src), true);

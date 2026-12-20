@@ -25,6 +25,24 @@ namespace pc::app {
 
 namespace {
 
+// --trace-rows: строка печатается перед куском, на котором она началась.
+struct RowTrace {
+    soundsinth::engine::TrackerEngine* engine = nullptr;
+    uint32_t frames                           = 0;
+    uint32_t last                             = 0xffffffffu;
+};
+void row_trace_block(void* user, uint32_t frames) {
+    auto& t                                 = *static_cast<RowTrace*>(user);
+    const soundsinth::engine::PlayState& ps = t.engine->play_state();
+    const uint32_t key                      = (static_cast<uint32_t>(ps.order_pos) << 16) | ps.row;
+    if (key != t.last) {
+        std::printf("row %.4f %u %u %u\n", static_cast<double>(t.frames) / soundsinth::engine::kSampleRateHz, static_cast<unsigned>(ps.order_pos),
+                    static_cast<unsigned>(ps.pattern_idx), static_cast<unsigned>(ps.row));
+        t.last = key;
+    }
+    t.frames += frames;
+}
+
 // --then ФАЙЛ: первый трек играет 5 с через шину и сносится как на плате,
 // дальше --play-file указывает на второй.
 void play_then_first(AppArgs* args, std::vector<uint8_t>& file_bytes, soundsinth::memory::TrackMemory& mem, soundsinth::model::Song& song,
@@ -143,7 +161,7 @@ void app_main_task(void* pv_parameters) {
             if (args->load_plan) report_load_plan(*args, *mem, song);
             if (args->linear_interp) song.quirks &= ~soundsinth::model::kQuirkHermiteInterpolation;
             if (args->hermite_interp) song.quirks |= soundsinth::model::kQuirkHermiteInterpolation;
-            if (args->wav_path && !args->seconds_explicit) {
+            if (args->wav_path) {
                 song_frames = soundsinth::engine::compute_song_total_frames(
                     song, mem->psram,
                     soundsinth::memory::scratch_take(mem->scratch, soundsinth::memory::Scratch::DurationPass, soundsinth::memory::kDurationPassBytes),
@@ -171,8 +189,9 @@ void app_main_task(void* pv_parameters) {
         // Без явного --seconds и с реальным файлом рендерим весь трек
         // (см. compute_song_total_frames), а не фиксированные 3/60 секунд.
         const uint32_t total_frames = (!args->seconds_explicit && engine) ? song_frames : static_cast<uint32_t>(args->seconds * kSampleRate);
-        if (!args->seconds_explicit && engine) {
-            std::printf("duration: %.3f s, rows %u, ticks %u, stop=%s (%u,%u)%s\n", static_cast<double>(total_frames) / kSampleRate, (unsigned)dur.rows,
+        // Длительность трека печатается и при --seconds: сверка длин без рендера.
+        if (engine) {
+            std::printf("duration: %.3f s, rows %u, ticks %u, stop=%s (%u,%u)%s\n", static_cast<double>(song_frames) / kSampleRate, (unsigned)dur.rows,
                         (unsigned)dur.ticks, soundsinth::engine::duration_stop_name(dur.stop), (unsigned)dur.stop_order_pos, (unsigned)dur.stop_row,
                         dur.position_goes_back ? ", jumps backwards" : "");
         }
@@ -182,7 +201,13 @@ void app_main_task(void* pv_parameters) {
         } else {
             if (args->through_pool) std::printf("--through-pool does not combine with --board-load, rendering directly\n");
             board.engine = engine;
-            render_to_wav(bus, args->wav_path, total_frames, (args->board_load && engine) ? &board_per_block : nullptr, &board);
+            RowTrace trace;
+            trace.engine = engine;
+            if (args->trace_rows && engine && !args->board_load) {
+                render_to_wav(bus, args->wav_path, total_frames, &row_trace_block, &trace);
+            } else {
+                render_to_wav(bus, args->wav_path, total_frames, (args->board_load && engine) ? &board_per_block : nullptr, &board);
+            }
         }
         if (args->board_load && engine) board_report(board, *engine);
         const double render_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

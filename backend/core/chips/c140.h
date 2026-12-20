@@ -25,7 +25,7 @@ public:
 
     // type - банки: 0 System 2, 1 System 21, 2 ASIC 219 (байт 0x96
     // заголовка VGM).
-    void init(uint32_t clock, uint8_t type, ReadFn read, void* ctx);
+    void init(uint32_t clock, uint8_t type, RomRead rom);
     void write(uint32_t reg, uint8_t data);
     void next(int32_t& l, int32_t& r);
     uint32_t rate() const { return rate_; }
@@ -44,10 +44,8 @@ private:
     static constexpr uint32_t kChannels = 24;
     Voice v_[kChannels];
     uint32_t rate_ = 0;
-    float pbase_   = 0;
     uint8_t type_  = 0;
-    ReadFn read_   = nullptr;
-    void* ctx_     = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

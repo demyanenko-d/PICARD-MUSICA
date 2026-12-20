@@ -33,8 +33,6 @@
 #include <cstdint>
 #include <cstring>
 
-#include "util/align.h"
-
 #include "devices/hal/media.h"
 
 namespace devices::bdi {
@@ -71,11 +69,26 @@ inline uint32_t set_sectors(const char* name, uint32_t size) {
 
 // --- Дорожка MFM ---
 
+// Байты дорожки MFM. A1 и C2 пишутся с разрядом метки (без синхроимпульса).
+inline constexpr uint8_t kMfmA1          = 0xa1u; // синхробайт перед меткой поля
+inline constexpr uint8_t kMfmC2          = 0xc2u; // синхробайт индексной метки
+inline constexpr uint8_t kMfmIndexMark   = 0xfcu;
+inline constexpr uint8_t kMfmIdMark      = 0xfeu;
+inline constexpr uint8_t kMfmDataMark    = 0xfbu;
+inline constexpr uint8_t kMfmDeletedMark = 0xf8u;
+inline constexpr uint8_t kMfmGap         = 0x4eu;
+// Метки семьями: у ВГ93 заголовок - FC..FF, данные - F8..FB, удалённые - F8, F9.
+inline constexpr uint8_t kMfmMarkMask    = 0xfcu;
+inline constexpr uint8_t kMfmIdMarks     = 0xfcu;
+inline constexpr uint8_t kMfmDataMarks   = 0xf8u;
+inline constexpr uint8_t kMfmDeletedMask = 0xfeu;
+
 // CRC-16 CCITT (полином 0x1021), с начальным значением crc.
 uint16_t crc16(uint16_t crc, const uint8_t* p, size_t n);
+inline constexpr uint16_t kCrcInit = 0xffffu;
 // Три A1 перед меткой поля: CRC поля считается с них. Без inline: копия в
 // каждой единице трансляции, у кода банков BDI - в банках, а не во флеше.
-constexpr uint8_t kA1x3[3] = {0xa1, 0xa1, 0xa1};
+constexpr uint8_t kA1x3[3] = {kMfmA1, kMfmA1, kMfmA1};
 
 inline constexpr uint8_t kBadIdCrc   = 1; // в поле ID записан инвертированный CRC
 inline constexpr uint8_t kBadDataCrc = 2; // в поле данных записан инвертированный CRC
@@ -88,7 +101,7 @@ struct SectorSpec {
 };
 
 inline constexpr uint32_t kTrackLen = 6250; // байтов за оборот при 300 об/мин
-inline constexpr int kTrackIds      = 32;   // заголовков с запасом на мусор
+inline constexpr uint32_t kTrackIds = 32;   // заголовков с запасом на мусор
 inline constexpr uint16_t kNoDam    = 0xffff;
 
 struct TrackId {
@@ -109,9 +122,9 @@ struct Track {
     void put(uint32_t p, uint8_t v, bool m) {
         data[p] = v;
         if (m) {
-            marks[p >> 3] = static_cast<uint8_t>(marks[p >> 3] | (1u << (p & 7)));
+            marks[p >> 3] |= static_cast<uint8_t>(1u << (p & 7));
         } else {
-            marks[p >> 3] = static_cast<uint8_t>(marks[p >> 3] & ~(1u << (p & 7)));
+            marks[p >> 3] &= static_cast<uint8_t>(~(1u << (p & 7)));
         }
     }
     uint8_t at(uint32_t p) const { return data[p % kTrackLen]; }
@@ -122,6 +135,16 @@ struct Track {
 // данные, CRC, GAP3 gap3 x 4E; хвост 4E. A1 и C2 - с разрядом метки. И
 // таблица заголовков.
 void track_build(Track& t, const SectorSpec* s, int count, int gap3);
+// Раскладка сектора от первого A1 заголовка.
+inline constexpr uint32_t kSyncLen = 12; // нули перед тремя A1
+inline constexpr uint32_t kIdLen   = 10; // 3 x A1, FE, C H R N, CRC
+inline constexpr uint32_t kGap2    = 22;
+// Первый байт данных: заголовок, GAP2, синхронизация, 3 x A1 и метка.
+inline constexpr uint32_t kDataAt = kIdLen + kGap2 + kSyncLen + 4;
+static_assert(kDataAt == 48, "sector data starts 48 bytes after the first ID A1");
+// Окно поиска метки данных после CRC заголовка, байтов.
+inline constexpr uint32_t kDamWindowMin = 25;
+inline constexpr uint32_t kDamWindowMax = 48;
 // Таблица заголовков по байтам и меткам: три A1-метки и FC..FF, поле
 // данных - три A1-метки и F8..FB через 25..48 байтов после CRC заголовка.
 void track_index(Track& t);
@@ -163,36 +186,20 @@ enum class ImageFormat : uint8_t { Unknown, Trd, Scl, Fdi, Udi, Td0, Hfe };
 // Порядок секторов TR-DOS на дорожке: 1, 9, 2, 10, ...
 inline constexpr uint8_t kTrdosOrder[16] = {1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15, 8, 16};
 
-// Выделение подряд из области владельца; освобождения нет, область
-// сбрасывается вместе с образом.
-struct Arena {
-    uint8_t* base = nullptr;
-    size_t size   = 0;
-    size_t used   = 0;
-    void* take(size_t n) {
-        const size_t at = util::align_up(used, 4u);
-        if (base == nullptr || at + n > size) return nullptr;
-        used = at + n;
-        return base + at;
-    }
-};
-
-using MediaExtent = hal::MediaExtent;
-
 class MediaDisk final : public Disk {
 public:
     static constexpr int kMaxExtents = 32; // участков носителя у одного файла
 
-    // Память буферов - из arena (на плате PSRAM), kArenaBytes. false - не
-    // TRD/SCL, файл испорчен или памяти нет.
-    bool open(ImageFormat fmt, const hal::SectorIo& io, const MediaExtent* ext, int extents, uint32_t size, bool read_only, Arena& arena);
+    // bufs - память буферов (на плате PSRAM), kArenaBytes, выравнивание 4.
+    // false - не TRD/SCL или файл испорчен.
+    bool open(ImageFormat fmt, const hal::SectorIo& io, const hal::MediaExtent* ext, int extents, uint32_t size, bool read_only, uint8_t* bufs);
 
     // Набор файлов: open_set, add на каждый файл в порядке каталога, seal.
-    bool open_set(const hal::SectorIo& io, Arena& arena);
+    bool open_set(const hal::SectorIo& io, uint8_t* bufs);
     // name - имя на носителе: 8 знаков до точки и первый знак расширения -
     // имя и тип TR-DOS. У Hobeta запись каталога - из head, первых
     // kHobetaHead байт файла. false - не помещается: каталог, диск, участки.
-    bool add(const char* name, uint32_t size, const uint8_t* head, const MediaExtent* ext, int extents);
+    bool add(const char* name, uint32_t size, const uint8_t* head, const hal::MediaExtent* ext, int extents);
     // Каталог SCL и набора собран: служебный сектор и число цилиндров.
     void seal();
 
@@ -221,16 +228,16 @@ private:
     static constexpr uint32_t kSecBytes    = 256;
     static constexpr uint32_t kSecPerTrack = 16;
     static constexpr uint32_t kCylSecs     = 2 * kSecPerTrack;
-    static constexpr int kCyls             = 80;
-    static constexpr int kMaxCyls          = 128;
+    static constexpr uint32_t kCyls        = 80;
+    static constexpr uint32_t kMaxCyls     = 128;
     static constexpr uint32_t kMaxSecs     = kMaxCyls * kCylSecs;
     static_assert(kSetSectors == kMaxSecs - kSecPerTrack, "the set fills the largest disk");
 
-    static constexpr int kQueue       = 64;  // секторов в очереди записи
-    static constexpr int kSlots       = 64;  // секторов без места в файле
-    static constexpr int kCellTracks  = 2;   // дорожек не по разметке
-    static constexpr uint32_t kDirSec = 9;   // каталог в памяти: дорожка 0, сектора 1..9
-    static constexpr int kPool        = 512; // участков носителя на все файлы набора
+    static constexpr uint32_t kQueue      = 64;  // секторов в очереди записи
+    static constexpr uint32_t kSlots      = 64;  // секторов без места в файле
+    static constexpr uint32_t kCellTracks = 2;   // дорожек не по разметке
+    static constexpr uint32_t kDirSec     = 9;   // каталог в памяти: дорожка 0, сектора 1..9
+    static constexpr uint32_t kPool       = 512; // участков носителя на все файлы набора
 
     // Сектора диска подряд из одного файла: с байта skip, bytes байт; за
     // концом файла - нули.
@@ -254,22 +261,22 @@ private:
         Track cells[kCellTracks];            // дорожки не по разметке
         Pending queue[kQueue];               // очередь записи
         Run runs[kSetFiles];
-        MediaExtent pool[kPool];
+        hal::MediaExtent pool[kPool];
     };
 
 public:
     static constexpr size_t kArenaBytes = sizeof(Bufs);
 
 private:
-    bool setup(const hal::SectorIo& io, bool read_only, Arena& arena, bool dir);
+    void setup(const hal::SectorIo& io, bool read_only, uint8_t* bufs, bool dir);
     // Участок с сектором v или nullptr - в файлах его нет.
     const Run* run_of(uint32_t v) const {
-        for (int i = 0; i < nruns_; i++) {
+        for (uint32_t i = 0; i < nruns_; i++) {
             if (v - b_->runs[i].first < b_->runs[i].secs) return &b_->runs[i];
         }
         return nullptr;
     }
-    bool run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes, const MediaExtent* ext, int extents);
+    bool run(uint32_t first, uint32_t secs, uint32_t skip, uint32_t bytes, const hal::MediaExtent* ext, int extents);
     void entry(const uint8_t* e);
     bool name_taken(const uint8_t* e);
     bool read_sector(uint32_t v, uint8_t* dst);
@@ -280,8 +287,13 @@ private:
     // Его байты в stage (32 сектора заказанного цилиндра).
     uint8_t* stage_sector(int side, unsigned r) const { return b_->stage + (static_cast<uint32_t>(side) * kSecPerTrack + r - 1u) * kSecBytes; }
     bool file_bytes(const Run& r, uint32_t off, uint8_t* buf, uint32_t len, bool write);
+    bool release_cylinder(int cyl);
+    void flush_queue(int cyl);
+    void load_cylinder(int want);
     void settle(int cyl);
-    void apply(int cyl, int side);
+    static bool trdos_sector(const TrackId& f, int cyl, int side);
+    void unpack_track(int cyl, int side);
+    void enqueue_write(uint32_t v, const uint8_t* data, uint32_t bit);
     void build(int cyl, uint32_t bad = 0);
     // Ячейка сектора без места в файле; create - завести, если нет.
     uint8_t* slot(uint32_t v, bool create) {
@@ -294,13 +306,13 @@ private:
     }
 
     hal::SectorIo io_{};
-    Bufs* b_        = nullptr;
-    bool ro_        = true;
-    int cyls_       = kCyls;
-    int nruns_      = 0;
-    int pooled_     = 0;
-    uint32_t files_ = 0; // каталог в памяти: записей и секторов файлов
-    uint32_t used_  = 0;
+    Bufs* b_         = nullptr;
+    bool ro_         = true;
+    int cyls_        = kCyls;
+    uint32_t nruns_  = 0;
+    uint32_t pooled_ = 0;
+    uint32_t files_  = 0; // каталог в памяти: записей и секторов файлов
+    uint32_t used_   = 0;
 
     uint8_t slots_used_ = 0;
     uint8_t cells_of_[kMaxCyls * 2]{}; // дорожка не по разметке: номер копии + 1
@@ -314,4 +326,5 @@ private:
     uint32_t write_errors_ = 0;
     uint32_t read_errors_  = 0; // секторы, не прочитанные с носителя
 };
+
 } // namespace devices::bdi

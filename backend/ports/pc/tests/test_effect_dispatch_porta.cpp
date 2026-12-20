@@ -93,14 +93,14 @@ struct Fixture {
 
     void tick(uint8_t tick_in_row) {
         ps.tick_in_row = tick_in_row;
-        engine::apply_continuous_effects(ps, channels, 1, song.quirks, song.frequency_model, engine::kQ8One, ps.tick_in_row != 0);
+        engine::apply_continuous_effects(ps, channels, 1, song, engine::kQ8One, ps.tick_in_row != 0);
     }
 
     // Живой MIDI: строка равна тику, номер тика в строке всегда нулевой, а
     // слайды при этом обязаны идти.
     void live_tick() {
         ps.tick_in_row = 0;
-        engine::apply_continuous_effects(ps, channels, 1, song.quirks, song.frequency_model, engine::kQ8One,
+        engine::apply_continuous_effects(ps, channels, 1, song, engine::kQ8One,
                                          /*tick_slides=*/true);
     }
 
@@ -111,6 +111,16 @@ struct Fixture {
     void dispatch_delayed(uint16_t tick_in_row) { engine::dispatch_delayed_notes(&ctx, tick_in_row, 1); }
 };
 
+// Период канала модели Amiga - в 1/64 периода Paula (единица OpenMPT * 16):
+// P(x) - период Paula x в этих единицах, note_p - период ноты таблицы
+// ProTracker без finetune.
+constexpr uint32_t P(int32_t paula) {
+    return static_cast<uint32_t>(paula) * 4u * soundsinth::model::kPeriodOne;
+}
+uint32_t note_p(uint8_t note) {
+    return soundsinth::model::note_period(soundsinth::model::PeriodTable::ProTracker, note, 0, 8363);
+}
+
 void test_porta_up_per_tick_decreases_period_each_tick() {
     std::printf("test_porta_up_per_tick_decreases_period_each_tick\n");
 
@@ -118,15 +128,15 @@ void test_porta_up_per_tick_decreases_period_each_tick() {
     const PatternCell row = f.note_on(48, Effect::PortaUp, 10, SlideRate::PerTick);
     f.dispatch_row(row);
 
-    CHECK_EQ(f.channels[0].period, soundsinth::model::amiga_note_to_period(48)); // 428 - ещё не сдвинут, тик 0 применяет только dispatch_row_effects
+    CHECK_EQ(f.channels[0].period, note_p(48)); // 428 - ещё не сдвинут, тик 0 применяет только dispatch_row_effects
     CHECK(f.channels[0].porta_active);
 
     f.tick(1);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 - 10));
+    CHECK_EQ(f.channels[0].period, P(428 - 10));
     f.tick(2);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 - 20));
+    CHECK_EQ(f.channels[0].period, P(428 - 20));
     f.tick(3);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 - 30));
+    CHECK_EQ(f.channels[0].period, P(428 - 30));
 }
 
 void test_porta_down_per_tick_increases_period_each_tick() {
@@ -136,9 +146,9 @@ void test_porta_down_per_tick_increases_period_each_tick() {
     f.dispatch_row(f.note_on(48, Effect::PortaDown, 15, SlideRate::PerTick));
 
     f.tick(1);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 15));
+    CHECK_EQ(f.channels[0].period, P(428 + 15));
     f.tick(2);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 30));
+    CHECK_EQ(f.channels[0].period, P(428 + 30));
 }
 
 void test_porta_fine_applies_once_immediately_not_per_tick() {
@@ -147,11 +157,11 @@ void test_porta_fine_applies_once_immediately_not_per_tick() {
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::PortaDown, 5, SlideRate::Fine));
 
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 5)); // применилось сразу, внутри dispatch_row_effects
-    CHECK(!f.channels[0].porta_active);                             // Fine не взводит continuous-путь
+    CHECK_EQ(f.channels[0].period, P(428 + 5)); // применилось сразу, внутри dispatch_row_effects
+    CHECK(!f.channels[0].porta_active);         // Fine не взводит continuous-путь
 
     f.tick(1); // не должно ничего сдвинуть дальше
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 5));
+    CHECK_EQ(f.channels[0].period, P(428 + 5));
 }
 
 void test_porta_memory_reuses_last_nonzero_param() {
@@ -160,14 +170,14 @@ void test_porta_memory_reuses_last_nonzero_param() {
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::PortaUp, 12, SlideRate::PerTick)); // память=12
     f.tick(1);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 - 12));
+    CHECK_EQ(f.channels[0].period, P(428 - 12));
 
     // Новая строка, тот же эффект с param=0 - повторяет запомненные 12, а не
     // ноту (второй раз нота в этом сценарии не триггерится).
     f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0, SlideRate::PerTick));
     CHECK(f.channels[0].porta_active);
     f.tick(1);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 - 12 - 12));
+    CHECK_EQ(f.channels[0].period, P(428 - 12 - 12));
 }
 
 // С kQuirkAmigaLimits (MOD ProTracker, S3M с флагом amigaLimits) портаменто
@@ -176,14 +186,15 @@ void test_porta_memory_reuses_last_nonzero_param() {
 void test_porta_clamps_to_amiga_period_table_bounds() {
     std::printf("test_porta_clamps_to_amiga_period_table_bounds\n");
 
-    // Вверх (период уменьшается) - клэмп на минимум таблицы (113).
+    // Вверх (период уменьшается) - клэмп на минимум OpenMPT: 907 / 2 = 453
+    // единицы (113.25 периода Paula) у finetune 0.
     {
         Fixture f(FrequencyModel::Amiga);
         f.song.quirks |= soundsinth::model::kQuirkAmigaLimits;
         f.dispatch_row(f.note_on(48, Effect::PortaUp, 250, SlideRate::PerTick));
         for (int i = 0; i < 10; ++i)
             f.tick(1); // многократно - заведомо за границу
-        CHECK_EQ(f.channels[0].period, soundsinth::model::kAmigaPeriodTable[35]);
+        CHECK_EQ(f.channels[0].period, 453u * soundsinth::model::kPeriodOne);
     }
     // Вниз (период увеличивается) - клэмп на максимум таблицы (856).
     {
@@ -192,7 +203,7 @@ void test_porta_clamps_to_amiga_period_table_bounds() {
         f.dispatch_row(f.note_on(48, Effect::PortaDown, 250, SlideRate::PerTick));
         for (int i = 0; i < 10; ++i)
             f.tick(1);
-        CHECK_EQ(f.channels[0].period, soundsinth::model::kAmigaPeriodTable[0]);
+        CHECK_EQ(f.channels[0].period, P(856));
     }
     // Без квирка - дальше таблицы: 428 + 10 * 250.
     {
@@ -200,15 +211,15 @@ void test_porta_clamps_to_amiga_period_table_bounds() {
         f.dispatch_row(f.note_on(48, Effect::PortaDown, 250, SlideRate::PerTick));
         for (int i = 0; i < 10; ++i)
             f.tick(1);
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 10 * 250));
+        CHECK_EQ(f.channels[0].period, P(428 + 10 * 250));
     }
-    // Вверх без квирка - до 1.
+    // Вверх без квирка - до единицы OpenMPT.
     {
         Fixture f(FrequencyModel::Amiga);
         f.dispatch_row(f.note_on(48, Effect::PortaUp, 250, SlideRate::PerTick));
         for (int i = 0; i < 10; ++i)
             f.tick(1);
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(1));
+        CHECK_EQ(f.channels[0].period, soundsinth::model::kPeriodOne);
     }
 }
 
@@ -329,14 +340,14 @@ void test_tone_porta_does_not_retrigger_and_converges_to_target_without_overshoo
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48)); // обычный триггер - period=428
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428));
+    CHECK_EQ(f.channels[0].period, P(428));
 
-    const uint16_t target = soundsinth::model::amiga_note_to_period(60); // на октаву выше - период меньше
-    CHECK(target < 428);
+    const uint32_t target = note_p(60); // на октаву выше - период меньше
+    CHECK(target < P(428));
 
-    f.dispatch_row(f.note_on(60, Effect::TonePorta, 10));       // ретриггер должен быть подавлен
-    CHECK(!f.channels[0].triggered_this_row);                   // не ретриггернуло
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428)); // сам тик 0 ещё не сдвинул период
+    f.dispatch_row(f.note_on(60, Effect::TonePorta, 10)); // ретриггер должен быть подавлен
+    CHECK(!f.channels[0].triggered_this_row);             // не ретриггернуло
+    CHECK_EQ(f.channels[0].period, P(428));               // сам тик 0 ещё не сдвинул период
     CHECK_EQ(f.channels[0].tone_porta_target, target);
     CHECK(f.channels[0].tone_porta_active);
 
@@ -355,7 +366,7 @@ void test_tone_porta_vol_slide_converges_and_applies_volume_slide() {
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::TonePorta, 10)); // заводим порто-память (10) обычным TonePorta
-    const uint16_t target = soundsinth::model::amiga_note_to_period(60);
+    const uint32_t target = note_p(60);
     f.dispatch_row(f.note_on(60, Effect::TonePortaVolSlide, 0x05)); // volume slide down=5, без своей porta-скорости
     CHECK(!f.channels[0].triggered_this_row);                       // ретриггер подавлен, как у обычного TonePorta
     CHECK_EQ(f.channels[0].tone_porta_target, target);
@@ -405,11 +416,11 @@ void test_tone_porta_holds_target_when_row_has_no_note() {
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48));
-    const uint16_t target = soundsinth::model::amiga_note_to_period(60);
+    const uint32_t target = note_p(60);
     f.dispatch_row(f.note_on(60, Effect::TonePorta, 10));
     f.tick(1); // period сдвинулся на один шаг, но ещё не дошёл до цели
 
-    const uint16_t period_after_one_tick = f.channels[0].period;
+    const uint32_t period_after_one_tick = f.channels[0].period;
     CHECK(period_after_one_tick != target);
 
     // Новая строка без ноты, TonePorta с param=0: цель не меняется, скорость
@@ -426,7 +437,7 @@ void test_tone_porta_holds_target_when_row_has_no_note() {
 // сам период - и слайд медленнее половины полутона за тик стоял на месте:
 // 428 - 5 = 423 прижималось обратно к 428. Здесь проверяется, что период
 // едет, флаг тон-портаменто на ноте выставлен, и прижатие
-// amiga_snap_period в обоих режимах округления.
+// glissando_amiga_period в обоих режимах округления.
 void test_glissando_control_snaps_tone_porta_to_nearest_note() {
     std::printf("test_glissando_control_snaps_tone_porta_to_nearest_note\n");
 
@@ -437,19 +448,24 @@ void test_glissando_control_snaps_tone_porta_to_nearest_note() {
     g.dispatch_row(g.note_on(51, Effect::TonePorta, 5, SlideRate::PerTick));
     CHECK(g.channels[0].glissando_porta);
     g.tick(1);
-    CHECK_EQ(g.channels[0].period, static_cast<uint16_t>(423));
+    CHECK_EQ(g.channels[0].period, P(423));
     g.tick(1);
-    CHECK_EQ(g.channels[0].period, static_cast<uint16_t>(418)); // не стоит
+    CHECK_EQ(g.channels[0].period, P(418)); // не стоит
 
     // Звучит: вверх по высоте - первая нота с периодом не больше (404,
     // C#), у FT2 - ближайшая (граница - среднее геометрическое 428 и 404,
     // около 415.8).
-    CHECK_EQ(soundsinth::model::amiga_snap_period(423, false), static_cast<uint16_t>(404));
-    CHECK_EQ(soundsinth::model::amiga_snap_period(423, true), static_cast<uint16_t>(428));
-    CHECK_EQ(soundsinth::model::amiga_snap_period(415, true), static_cast<uint16_t>(404));
-    CHECK_EQ(soundsinth::model::amiga_snap_period(428, false), static_cast<uint16_t>(428)); // на ноте - она сама
-    // За пределами трёх октав таблицы - октавные сдвиги (S3M/IT).
-    CHECK_EQ(soundsinth::model::amiga_snap_period(107, false), soundsinth::model::amiga_note_to_period(72));
+    auto snap = [](int32_t paula, bool nearest) {
+        engine::ChannelState cs;
+        cs.period = P(paula);
+        return engine::glissando_amiga_period(cs, soundsinth::model::PeriodTable::ProTracker, 0, 8363, nearest);
+    };
+    CHECK_EQ(snap(423, false), P(404));
+    CHECK_EQ(snap(423, true), P(428));
+    CHECK_EQ(snap(415, true), P(404));
+    CHECK_EQ(snap(428, false), P(428)); // на ноте - она сама
+    // За пределами трёх октав - продолжение таблицы ProTracker.
+    CHECK_EQ(snap(107, false), note_p(72));
 
     // Режим персистентный, не сбрасывается на строках без нового Sxx; флаг
     // тон-портаменто снимает только новая нота.
@@ -471,13 +487,30 @@ void test_mod_panning_quirks() {
     f.dispatch_row(f.empty_with_effect(Effect::SetPanning4Bit, 15));
     CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(32));
 
-    f.song.quirks = soundsinth::model::kQuirkMod7BitPanning;
+    f.song.quirks = soundsinth::model::kQuirk7BitPanning;
     f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0x40)); // 0x80 в байтовой шкале
     CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(32));
     f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0x80));
     CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(63)); // 255 / 4
     f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0xa4));
     CHECK(f.channels[0].surround);
+}
+
+// S3M Xxx: 0..0x80 и A4 - surround, как у OpenMPT; больше 0x80 - панорама
+// стоит, surround снимается.
+void test_s3m_7bit_panning() {
+    std::printf("test_s3m_7bit_panning\n");
+    Fixture f(FrequencyModel::Amiga);
+    f.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirk7BitPanning;
+    f.dispatch_row(f.note_on(48, Effect::SetPanning, 0x40));
+    CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(32));
+    f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0x20));
+    CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(16));
+    f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0xa4));
+    CHECK(f.channels[0].surround);
+    f.dispatch_row(f.empty_with_effect(Effect::SetPanning, 0xc0));
+    CHECK(!f.channels[0].surround);
+    CHECK_EQ(f.channels[0].pan, static_cast<uint8_t>(32)); // от surround - центр, 0xC0 не трогает
 }
 
 // MOD_PANNING 20%: 8xx и E8x сужаются к центру с округлением к ближнему.
@@ -540,8 +573,8 @@ void test_set_vibrato_waveform_selects_square_instead_of_sine() {
     g.dispatch_row(g.note_on(48, Effect::SetVibratoWaveform, 2)); // прямоугольник, до Vibrato
     CHECK_EQ(g.channels[0].vibrato_waveform, static_cast<uint8_t>(2));
     g.dispatch_row(g.empty_with_effect(Effect::Vibrato, 0x44));
-    g.tick(0); // прямоугольник: phase(0)<32 -> raw=255*16=4080, offset=4080/512=7 (целочисленно)
-    CHECK_EQ(g.channels[0].pitch_offset, static_cast<int32_t>(7));
+    g.tick(0); // прямоугольник: phase(0)<32 -> raw=255*16=4080, 4080/128=31 единица OpenMPT (целочисленно)
+    CHECK_EQ(g.channels[0].pitch_offset, static_cast<int32_t>(31 * soundsinth::model::kPeriodOne));
 }
 
 // Формы 4..7 - те же 0..3, но фаза на новой ноте не сбрасывается; у IT
@@ -586,12 +619,11 @@ void test_set_panbrello_waveform_is_independent_of_vibrato_waveform() {
     CHECK_EQ(f.channels[0].tremolo_waveform, static_cast<uint8_t>(0)); // не тронута
 }
 
-// SetFinetune (MOD E5x / S3M,IT S2x): param - знаковый ниббл -8..7,
-// применяется как непрерывная поправка к period сразу на Note-Trigger той
-// же строки (формула и сверка с libxmp src/effects.c EX_FINETUNE и
-// period.c - в .cpp). param=8 -> ниббл=-8 -> finetune=-128 (в шкале
-// "128 ед/полутон") -> period=428*2^(1/12)=453 (finetune ниже - период
-// выше, период обратно пропорционален частоте).
+// SetFinetune (MOD E5x): param - знаковый ниббл -8..7, период ноты на
+// Note-Trigger той же строки - по таблице ProTracker с этим finetune, как у
+// OpenMPT. param=8 -> ниббл=-8 -> finetune=-128 (в шкале "128 ед/полутон")
+// -> строка 8 таблицы, C-5 = 1814 единиц OpenMPT (finetune ниже - период
+// выше).
 void test_set_finetune_shifts_period_on_same_row_trigger_amiga() {
     std::printf("test_set_finetune_shifts_period_on_same_row_trigger_amiga\n");
 
@@ -599,7 +631,7 @@ void test_set_finetune_shifts_period_on_same_row_trigger_amiga() {
     f.dispatch_row(f.note_on(48, Effect::SetFinetune, 8));
     CHECK(f.channels[0].finetune_override_active);
     CHECK_EQ(f.channels[0].finetune_override, static_cast<int8_t>(-128));
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(453));
+    CHECK_EQ(f.channels[0].period, 1814u * soundsinth::model::kPeriodOne);
 }
 
 // Linear-модель: param=7 -> ниббл=7 -> finetune=112 -> linear_pitch +=
@@ -621,19 +653,19 @@ void test_set_finetune_resets_on_next_trigger_without_command() {
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::SetFinetune, 8));
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(453));
+    CHECK_EQ(f.channels[0].period, 1814u * soundsinth::model::kPeriodOne);
 
     f.dispatch_row(f.note_on(48)); // новый триггер, без SetFinetune на этой строке
     CHECK(!f.channels[0].finetune_override_active);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428));
+    CHECK_EQ(f.channels[0].period, P(428));
 }
 
 // Собственный (статический) finetune сэмпла (SampleDescriptor::finetune,
 // загрузчик заполняет его из MOD-инструмента, см. formats/mod.cpp) раньше
 // молча игнорировался при Note-Trigger. Это был баг: MOD с ненулевым
 // finetune играл на неверной высоте на каждой ноте, а не только с E5x.
-// finetune=64 (полполутона) -> period=428*2^(-64/128/12)=416 без команд
-// SetFinetune.
+// finetune=64 (полполутона) -> строка 4 таблицы ProTracker, C-5 = 1664
+// единицы OpenMPT (416 периода Paula) без команд SetFinetune.
 void test_sample_own_finetune_applies_without_any_effect_command() {
     std::printf("test_sample_own_finetune_applies_without_any_effect_command\n");
 
@@ -641,7 +673,7 @@ void test_sample_own_finetune_applies_without_any_effect_command() {
     f.sample.finetune = 64;
     f.dispatch_row(f.note_on(48));
     CHECK(!f.channels[0].finetune_override_active); // не override, а собственный finetune сэмпла
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(416));
+    CHECK_EQ(f.channels[0].period, P(416));
 }
 
 // NoteDelay (MOD EDx / S3M,IT SDx / XM EDx): вся ячейка
@@ -728,11 +760,11 @@ void test_tone_porta_first_note_on_channel_triggers_normally() {
     f.dispatch_row(f.note_on(48, Effect::TonePorta, 10));
     CHECK(f.channels[0].triggered_this_row);
     CHECK(f.channels[0].voice_active);
-    CHECK_EQ(f.channels[0].period, soundsinth::model::amiga_note_to_period(48));
+    CHECK_EQ(f.channels[0].period, note_p(48));
     CHECK_EQ(f.channels[0].tone_porta_target, f.channels[0].period); // цель совпадает с текущим - без изгиба
 
     f.tick(1); // не должно никуда сдвинуть - уже на цели
-    CHECK_EQ(f.channels[0].period, soundsinth::model::amiga_note_to_period(48));
+    CHECK_EQ(f.channels[0].period, note_p(48));
 }
 
 // Linear-модель: тот же сценарий, что
@@ -777,12 +809,12 @@ void test_vibrato_phase_holds_on_tick_zero_and_does_not_touch_period() {
     f.tick(0);
     CHECK_EQ(f.channels[0].pitch_offset, static_cast<int16_t>(0));  // table[0]==0
     CHECK_EQ(f.channels[0].vibrato_phase, static_cast<uint8_t>(0)); // тик 0 - фаза стоит
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428));     // сам period не тронут
+    CHECK_EQ(f.channels[0].period, P(428));                         // сам period не тронут
 
     f.tick(1);
     CHECK_EQ(f.channels[0].vibrato_phase, static_cast<uint8_t>(4)); // фаза продвинулась на speed
-    f.tick(2);                                                      // table[4]==97, offset = 97*16/512 = 3 (целочисленно)
-    CHECK_EQ(f.channels[0].pitch_offset, static_cast<int16_t>(3));
+    f.tick(2);                                                      // table[4]==97, 97*16/128 = 12 единиц OpenMPT (целочисленно)
+    CHECK_EQ(f.channels[0].pitch_offset, static_cast<int32_t>(12 * soundsinth::model::kPeriodOne));
     f.tick(0); // новый тик 0: действует фаза 8, сама не двигается
     CHECK_EQ(f.channels[0].vibrato_phase, static_cast<uint8_t>(8));
     CHECK(f.channels[0].pitch_offset != 0);
@@ -927,26 +959,28 @@ void test_combined_volume_slides_by_format() {
 // Тонкие слайды в параметре S3M/IT (kQuirkFineSlideInParam): xF? и ?F -
 // разово на тике 0; у портаменто xE? - вчетверо мельче, EF0 и EE0 ничего не
 // делают, память хранит сырой байт (E00 после EF3 - снова тонко на 3).
+// Период S3M при C5 8363 - тот же, что у ProTracker, P() годится.
 void test_fine_slides_in_param() {
     std::printf("test_fine_slides_in_param\n");
     {
         Fixture f(FrequencyModel::Amiga); // S3M
         f.song.quirks = soundsinth::model::kQuirkFineSlideInParam;
         f.dispatch_row(f.note_on(48, Effect::PortaDown, 0xf3)); // EF3
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 3));
+        CHECK_EQ(f.channels[0].period, P(428 + 3));
         f.tick(1);
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 3)); // на тиках 1.. не меняется
-        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0x00));   // E00 - сырой EF3 из памяти
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 6));
-        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xe3)); // EE3 - (3 + 2) / 4 = 1
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
+        CHECK_EQ(f.channels[0].period, P(428 + 3));                   // на тиках 1.. не меняется
+        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0x00)); // E00 - сырой EF3 из памяти
+        CHECK_EQ(f.channels[0].period, P(428 + 6));
+        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xe3)); // EE3 - 3 единицы OpenMPT, четверть EF3
+        const uint32_t after_ee3 = P(428 + 6) + 3u * soundsinth::model::kPeriodOne;
+        CHECK_EQ(f.channels[0].period, after_ee3);
         f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0xf0)); // EF0 - ничего
         f.tick(1);
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
+        CHECK_EQ(f.channels[0].period, after_ee3);
         CHECK(!f.channels[0].porta_active);
         f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0xe0)); // FE0 - тоже ничего
         f.tick(1);
-        CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428 + 7));
+        CHECK_EQ(f.channels[0].period, after_ee3);
         CHECK(!f.channels[0].porta_active);
     }
     {
@@ -1270,6 +1304,71 @@ void test_lone_instrument_restores_volume() {
     }
 }
 
+// IT, как у OpenMPT (kITMultiSampleInstrumentNumber): номер инструмента без
+// ноты после доигравшего сэмпла заново запускает последнюю ноту канала; пока
+// сэмпл играет - только громкость сэмпла. Без квирка - прежнее поведение.
+// S3M и IT, как у OpenMPT (VolumeSlide): D0F и DF0 - на 15 и на тике 0, D0F
+// дальше по 15 за тик; N0F (громкость канала) - только на тиках 1+. Быстрые
+// слайды ST3 - любой обычный слайд и на тике 0.
+void test_s3m_it_slide_15_on_tick0() {
+    std::printf("test_s3m_it_slide_15_on_tick0\n");
+    Fixture f(FrequencyModel::Amiga);
+    f.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirkItEffectBeforeVolColumn;
+    f.dispatch_row(f.note_on(48));
+    f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0x0f));
+    CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(49));
+    f.tick(1);
+    CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(34));
+    f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0xf0));
+    CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(49));
+    f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0x02));
+    CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(49));
+    f.dispatch_row(f.empty_with_effect(Effect::ChannelVolumeSlide, 0x0f));
+    CHECK_EQ(f.channels[0].channel_volume, static_cast<uint8_t>(64));
+
+    Fixture g(FrequencyModel::Amiga);
+    g.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirkS3mFastVolSlides;
+    g.dispatch_row(g.note_on(48));
+    g.dispatch_row(g.empty_with_effect(Effect::VolumeSlide, 0x02));
+    CHECK_EQ(g.channels[0].volume, static_cast<uint8_t>(62));
+}
+
+bool g_voice_playing = true;
+bool voice_playing_stub(void*, uint8_t) {
+    return g_voice_playing;
+}
+void test_it_lone_instrument_retriggers_after_sample_end() {
+    std::printf("test_it_lone_instrument_retriggers_after_sample_end\n");
+    using soundsinth::model::QuirkFlags;
+    constexpr QuirkFlags kIt = soundsinth::model::kQuirkItEffectBeforeVolColumn;
+    struct Case {
+        QuirkFlags quirks;
+        bool playing;
+        bool want_trigger;
+    };
+    const Case cases[] = {
+        {kIt | soundsinth::model::kQuirkItLoneInstrumentEndRetrig, false, true},
+        {kIt | soundsinth::model::kQuirkItLoneInstrumentEndRetrig, true, false},
+        {kIt, false, false},
+    };
+    for (const Case& c : cases) {
+        Fixture f(FrequencyModel::Amiga);
+        f.song.quirks       = c.quirks;
+        f.ctx.voice_playing = voice_playing_stub;
+        g_voice_playing     = true;
+        f.dispatch_row(f.note_on(48));
+        f.dispatch_row(f.empty_with_effect(Effect::SetVolume, 10));
+        g_voice_playing = c.playing;
+        PatternCell lone;
+        lone.instrument = 1;
+        f.dispatch_row(lone);
+        CHECK_EQ(f.channels[0].triggered_this_row, c.want_trigger);
+        CHECK_EQ(f.channels[0].last_note, static_cast<uint8_t>(48));
+        CHECK_EQ(f.channels[0].volume, static_cast<uint8_t>(64));
+    }
+    g_voice_playing = true;
+}
+
 // Ретриггер IT, как у OpenMPT: нота + Q43, затем две строки Q00 при speed
 // 6 - перезапуск на тиках {3}, {0, 3}, {0, 3}, громкость каждый раз -8. У MOD
 // (без квирков) счёт заново с каждой строки: E93 на двух строках - {3}, {3}.
@@ -1331,7 +1430,9 @@ void test_tone_porta_target_with_finetune() {
             f.sample.finetune = static_cast<int8_t>(ft);
             f.dispatch_row(f.note_on(note));
             for (bool nearest : {false, true}) {
-                if (engine::glissando_amiga_period(f.channels[0], f.sample.finetune, nearest) != f.channels[0].period) ++bad;
+                if (engine::glissando_amiga_period(f.channels[0], soundsinth::model::PeriodTable::ProTracker, f.sample.finetune, 8363, nearest) !=
+                    f.channels[0].period)
+                    ++bad;
             }
         }
     }
@@ -1363,6 +1464,25 @@ void test_glissando_linear_grid_with_finetune() {
         }
     }
     CHECK(negative > 0);
+}
+
+// Сетка glissando в Amiga - те же периоды, что ставит Note-Trigger при том же
+// finetune: период ноты - неподвижная точка в обоих режимах.
+void test_glissando_amiga_grid_matches_note_trigger() {
+    std::printf("test_glissando_amiga_grid_matches_note_trigger\n");
+    uint32_t bad = 0;
+    for (int ft = -128; ft < 128; ft += 4) {
+        for (uint8_t note = 24; note < 96; ++note) {
+            Fixture f(FrequencyModel::Amiga);
+            f.sample.finetune = static_cast<int8_t>(ft);
+            f.dispatch_row(f.note_on(note));
+            const engine::ChannelState& cs = f.channels[0];
+            for (bool nearest : {false, true}) {
+                if (engine::glissando_amiga_period(cs, soundsinth::model::PeriodTable::ProTracker, static_cast<int8_t>(ft), 8363, nearest) != cs.period) ++bad;
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
 }
 
 // Петля огибающей по формату, как у OpenMPT и libxmp: огибающая 0:0 2:64
@@ -1442,9 +1562,9 @@ void test_xm_fine_and_extra_fine_porta() {
     Fixture a(FrequencyModel::Amiga);
     a.song.quirks = soundsinth::model::kQuirkXmVolColumnBeforeEffect;
     a.dispatch_row(a.note_on(48));
-    const uint16_t period = a.channels[0].period;
+    const uint32_t period = a.channels[0].period;
     a.dispatch_row(a.empty_with_effect(Effect::PortaUp, 4, SlideRate::ExtraFine));
-    CHECK_EQ(a.channels[0].period, static_cast<uint16_t>(period - 1));
+    CHECK_EQ(a.channels[0].period, period - 4u * soundsinth::model::kPeriodOne); // X14 - 4 единицы OpenMPT
 }
 
 // Ноты арпеджио Amiga - с finetune сэмпла: на тиках 1 и 2 звучащий период
@@ -1481,9 +1601,9 @@ void test_arpeggio_cycles_period_amiga() {
     CHECK_EQ(f.channels[0].arpeggio_x, static_cast<uint8_t>(3));
     CHECK_EQ(f.channels[0].arpeggio_y, static_cast<uint8_t>(7));
 
-    const uint16_t base_period = f.channels[0].period;                        // note=48
-    const uint16_t period_x    = soundsinth::model::amiga_note_to_period(51); // 48+3
-    const uint16_t period_y    = soundsinth::model::amiga_note_to_period(55); // 48+7
+    const uint32_t base_period = f.channels[0].period; // note=48
+    const uint32_t period_x    = note_p(51);           // 48+3
+    const uint32_t period_y    = note_p(55);           // 48+7
 
     f.tick(0); // phase 0 -> база
     CHECK_EQ(f.channels[0].pitch_offset, static_cast<int32_t>(0));
@@ -1659,11 +1779,11 @@ void test_volume_column_portamento_up_amiga_and_linear_signs() {
     Fixture amiga(FrequencyModel::Amiga);
     amiga.dispatch_row(amiga.note_on(48));
     amiga.dispatch_row(amiga.empty_with_volcol(VolumeColumnType::PortamentoUp, 4)); // 4<<2=16
-    CHECK_EQ(amiga.channels[0].porta_memory, static_cast<uint16_t>(16));
+    CHECK_EQ(amiga.channels[0].porta_memory, static_cast<uint16_t>(P(16)));
     CHECK(amiga.channels[0].porta_active);
-    const uint16_t period_before = amiga.channels[0].period;
+    const uint32_t period_before = amiga.channels[0].period;
     amiga.tick(1);
-    CHECK_EQ(amiga.channels[0].period, static_cast<uint16_t>(period_before - 16)); // Amiga: PortaUp уменьшает период
+    CHECK_EQ(amiga.channels[0].period, period_before - P(16)); // Amiga: PortaUp уменьшает период
 
     Fixture linear(FrequencyModel::Linear);
     linear.dispatch_row(linear.note_on(48));
@@ -1688,9 +1808,9 @@ void test_volume_column_tone_porta_xm_scale_and_suppresses_retrigger() {
     cell.volume.type  = VolumeColumnType::TonePorta;
     cell.volume.param = 4; // 4*16=64
     f.dispatch_row(cell);
-    CHECK_EQ(f.channels[0].period, static_cast<uint16_t>(428)); // не ретриггернуто - период на этой строке не изменился
+    CHECK_EQ(f.channels[0].period, P(428)); // не ретриггернуто - период на этой строке не изменился
     CHECK(f.channels[0].tone_porta_active);
-    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(64));
+    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(P(64)));
     CHECK(f.channels[0].tone_porta_target != f.channels[0].period); // цель обновлена на новую ноту (60), выше текущей (48)
 }
 
@@ -1707,7 +1827,7 @@ void test_volume_column_tone_porta_it_scale_uses_lookup_table() {
     cell.volume.type  = VolumeColumnType::TonePorta;
     cell.volume.param = 4; // kItPortaVolCmdTable[4]==16, а не 4*16=64, как у XM
     f.dispatch_row(cell);
-    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(16));
+    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(P(16)));
 }
 
 // VolumeColumnType::Offset (только IT, см. formats/it.cpp vol 223..232):
@@ -2637,10 +2757,13 @@ void run_effect_dispatch_porta_tests() {
     test_silent_envelope_end_stops_voice_only();
     test_it_fade_rules();
     test_lone_instrument_restores_volume();
+    test_it_lone_instrument_retriggers_after_sample_end();
+    test_s3m_it_slide_15_on_tick0();
     test_retrigger_memory_and_counter();
     test_tone_porta_target_with_finetune();
     test_arpeggio_amiga_with_finetune();
     test_glissando_linear_grid_with_finetune();
+    test_glissando_amiga_grid_matches_note_trigger();
     test_xm_fine_and_extra_fine_porta();
     test_xm_retrigger_ft2();
     test_envelope_loop_end_by_format();
@@ -2659,6 +2782,7 @@ void run_effect_dispatch_porta_tests() {
     test_glissando_control_snaps_tone_porta_to_nearest_note();
     test_arpeggio_with_volume_column_vibrato();
     test_mod_panning_quirks();
+    test_s3m_7bit_panning();
     test_mod_pan_narrowed();
     test_note_delay_defers_trigger_to_specified_tick();
     test_note_delay_with_zero_param_triggers_immediately();

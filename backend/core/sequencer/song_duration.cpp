@@ -5,6 +5,8 @@
 #include <new>
 #include <type_traits>
 
+#include "util/service.h"
+
 namespace soundsinth::engine {
 
 namespace {
@@ -34,25 +36,58 @@ bool visited_test_and_set(uint8_t* bits, uint16_t order_pos, uint16_t row) {
     return was_set;
 }
 
-void visited_clear(uint8_t* bits, uint16_t order_pos, uint16_t row) {
-    if (order_pos >= kVisitedOrderBound || row >= kVisitedRowBound) return;
-    const uint32_t idx  = static_cast<uint32_t>(order_pos) * kVisitedRowBound + row;
-    bits[idx / 8]      &= static_cast<uint8_t>(~(1u << (idx % 8)));
+// Строки, пройденные при идущих петлях: отпечаток (order_pos, row,
+// состояние счётчиков) в открытой адресации, 0 - пустой слот. OpenMPT
+// RowVisitor хранит на строку набор состояний; заполненная на 3/4 таблица
+// новых не берёт, строка тогда повтором не считается.
+constexpr uint32_t kLoopStateSlots = kLoopStateScratchBytes / sizeof(uint32_t);
+
+// Хеш ненулевых счётчиков петель (FNV-1a по каналу и счётчику); 0 - петель нет.
+uint32_t loop_state_hash(const PlayState& ps) {
+    uint32_t h   = 2166136261u;
+    bool any     = false;
+    uint32_t idx = 0;
+    for (uint8_t counter : ps.loop_counter) {
+        if (counter != 0) {
+            h   = (h ^ idx) * 16777619u;
+            h   = (h ^ counter) * 16777619u;
+            any = true;
+        }
+        ++idx;
+    }
+    return any ? h : 0;
 }
 
-// Раскладка буфера: отметки, за ними PlayState. false - буфер мал или не
-// выровнен.
-bool split_scratch(uint8_t* scratch, uint32_t scratch_bytes, uint8_t*& visited_bits_out, PlayState*& ps_out) {
+// true, если строка с этим состоянием уже была.
+bool loop_state_test_and_set(uint32_t* slots, uint32_t& used, uint16_t order_pos, uint16_t row, uint32_t state) {
+    uint32_t fp = (state ^ (static_cast<uint32_t>(order_pos) << 16 | row)) * 2654435761u;
+    fp          = (fp ^ (fp >> 15)) | 1u;
+    for (uint32_t i = fp % kLoopStateSlots;; i = (i + 1) % kLoopStateSlots) {
+        if (slots[i] == fp) return true;
+        if (slots[i] == 0) {
+            if (used < kLoopStateSlots / 4 * 3) {
+                slots[i] = fp;
+                ++used;
+            }
+            return false;
+        }
+    }
+}
+
+// Раскладка буфера: отметки, отпечатки, за ними PlayState. false - буфер
+// мал или не выровнен.
+bool split_scratch(uint8_t* scratch, uint32_t scratch_bytes, uint8_t*& visited_bits_out, uint32_t*& loop_states_out, PlayState*& ps_out) {
     if (scratch == nullptr || scratch_bytes < kDurationScratchBytes) return false;
     if (reinterpret_cast<uintptr_t>(scratch) % alignof(PlayState) != 0) return false;
     visited_bits_out = scratch;
-    std::memset(visited_bits_out, 0, kVisitedBits / 8);
-    ps_out = new (scratch + kVisitedScratchBytes) PlayState();
+    std::memset(scratch, 0, kVisitedScratchBytes + kLoopStateScratchBytes);
+    loop_states_out = reinterpret_cast<uint32_t*>(scratch + kVisitedScratchBytes);
+    ps_out          = new (scratch + kVisitedScratchBytes + kLoopStateScratchBytes) PlayState();
     return true;
 }
 
 static_assert(kVisitedBits / 8 == kVisitedScratchBytes, "the size of the marks disagrees with the one declared in the .h");
-static_assert(kVisitedScratchBytes % alignof(PlayState) == 0, "PlayState after the marks is not aligned");
+static_assert((kVisitedScratchBytes + kLoopStateScratchBytes) % alignof(PlayState) == 0, "PlayState after the marks is not aligned");
 static_assert(std::is_trivially_destructible_v<PlayState>, "PlayState in the buffer is not destroyed");
 
 // Предел числа тиков - защита от вырожденных файлов, где цикл (order_pos,
@@ -60,24 +95,21 @@ static_assert(std::is_trivially_destructible_v<PlayState>, "PlayState in the buf
 // зависнуть. 20 млн тиков - больше 50 часов при tempo 255.
 constexpr uint64_t kTickGuard = 20'000'000;
 
-// Строк за один заход в позицию order: Pattern Loop, который снимает свои
-// отметки и не кончается (E60/E61/E61 в одном канале), упирается в него, а
-// не в kTickGuard.
-constexpr uint32_t kRowsPerPositionLimit = 1024;
+// Строк при идущих петлях за весь проход, как allowedPatternLoopComplexity у
+// OpenMPT: вложенные петли, которые не замыкаются.
+constexpr uint32_t kRowsInLoopsLimit = 32768;
 
 // Отметки ставятся на настоящей смене строки (on_new_row): повтор строки
-// Pattern Delay её не читает. Сработавший Pattern Loop возвращает на
-// пройденные строки - отметки тела петли [цель, источник] снимаются.
+// Pattern Delay её не читает.
 struct WalkCtx {
     RowObserver on_row        = nullptr;
     void* on_row_user         = nullptr;
-    util::ServiceFn service   = nullptr;
-    void* service_user        = nullptr;
     uint8_t* visited_bits     = nullptr;
+    uint32_t* loop_states     = nullptr;
+    uint32_t loop_states_used = 0;
     const PlayState* ps       = nullptr;
     uint16_t prev_order_pos   = kNoOrderPos;
-    uint16_t prev_row         = 0;
-    uint32_t rows_in_position = 0;
+    uint32_t rows_in_loops    = 0;
     DurationStats stats;
 };
 
@@ -86,26 +118,24 @@ void walk_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t c
     const PlayState& ps = *c.ps;
     ++c.stats.rows;
     if (c.on_row != nullptr) c.on_row(c.on_row_user, cells, channel_count, ps.order_pos);
-    if (ps.order_pos != c.prev_order_pos) {
-        c.rows_in_position = 0;
-        // Граница позиции: обслужить цикл Core1.
-        if (c.service != nullptr) c.service(c.service_user);
-    }
-    if (ps.last_advance_was_loop) {
-        for (uint32_t row = ps.row; row <= c.prev_row; ++row) {
-            visited_clear(c.visited_bits, ps.order_pos, static_cast<uint16_t>(row));
+    // Граница позиции: обслужить цикл Core1.
+    if (ps.order_pos != c.prev_order_pos) util::serve_long_work();
+    // Повтор - строка, пройденная при том же состоянии счётчиков петель (как
+    // у OpenMPT RowVisitor): при нулевых счётчиках - отметки, при идущих
+    // петлях - отпечатки; от бесконечного хода - предел строк внутри петель.
+    if (const uint32_t state = loop_state_hash(ps); state != 0) {
+        if (loop_state_test_and_set(c.loop_states, c.loop_states_used, ps.order_pos, ps.row, state)) {
+            c.stats.stop = DurationStop::Repeat;
+        } else if (++c.rows_in_loops > kRowsInLoopsLimit) {
+            c.stats.stop = DurationStop::RowLimit;
         }
-    }
-    if (visited_test_and_set(c.visited_bits, ps.order_pos, ps.row)) {
+    } else if (visited_test_and_set(c.visited_bits, ps.order_pos, ps.row)) {
         c.stats.stop = DurationStop::Repeat;
-    } else {
-        if (c.prev_order_pos != kNoOrderPos && ps.order_pos < c.prev_order_pos) c.stats.position_goes_back = true;
-        if (++c.rows_in_position > kRowsPerPositionLimit) c.stats.stop = DurationStop::RowLimit;
     }
+    if (c.stats.stop == DurationStop::None && c.prev_order_pos != kNoOrderPos && ps.order_pos < c.prev_order_pos) c.stats.position_goes_back = true;
     c.stats.stop_order_pos = ps.order_pos;
     c.stats.stop_row       = ps.row;
     c.prev_order_pos       = ps.order_pos;
-    c.prev_row             = ps.row;
 }
 
 struct WalkResult {
@@ -118,14 +148,12 @@ struct WalkResult {
 // замкнулся, дальше повтор, - до конца песни или до frame_limit отсчётов.
 // Буфер не годится или воспроизводимых позиций нет - {0, 0}.
 WalkResult walk(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes, uint64_t frame_limit,
-                RowObserver on_row = nullptr, void* on_row_user = nullptr, util::ServiceFn service = nullptr, void* service_user = nullptr) {
+                RowObserver on_row = nullptr, void* on_row_user = nullptr) {
     WalkCtx c;
     c.on_row       = on_row;
     c.on_row_user  = on_row_user;
-    c.service      = service;
-    c.service_user = service_user;
     PlayState* psp = nullptr;
-    if (!split_scratch(scratch, scratch_bytes, c.visited_bits, psp)) return {};
+    if (!split_scratch(scratch, scratch_bytes, c.visited_bits, c.loop_states, psp)) return {};
     c.ps          = psp;
     PlayState& ps = *psp;
     if (!sequencer_init(song, psram, ps, &walk_row, &c)) return {};
@@ -162,8 +190,8 @@ WalkResult walk(const soundsinth::model::Song& song, memory::PsramStore& psram, 
 } // namespace
 
 uint32_t compute_song_total_frames(const soundsinth::model::Song& song, memory::PsramStore& psram, uint8_t* scratch, uint32_t scratch_bytes,
-                                   DurationStats* stats, RowObserver on_row, void* on_row_user, util::ServiceFn service, void* service_user) {
-    const WalkResult r = walk(song, psram, scratch, scratch_bytes, UINT64_MAX, on_row, on_row_user, service, service_user);
+                                   DurationStats* stats, RowObserver on_row, void* on_row_user) {
+    const WalkResult r = walk(song, psram, scratch, scratch_bytes, UINT64_MAX, on_row, on_row_user);
     if (stats != nullptr) *stats = r.stats;
     return r.frames > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(r.frames);
 }

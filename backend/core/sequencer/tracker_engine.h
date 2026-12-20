@@ -48,12 +48,12 @@ public:
 
     // Глушение каналов маской, разряд на канал. Нужно эмуляции General Sound:
     // эффект отнимает канал у модуля. Пишет другая задача, читает тик - одно слово.
-    void set_channel_mute(uint32_t mask) { mute_mask_ = mask; }
-    uint32_t channel_mute() const { return mute_mask_; }
+    void set_mute_mask(uint32_t mask) { mute_mask_ = mask; }
+    uint32_t mute_mask() const { return mute_mask_; }
     // Маска адресует каналы 0..31 - столько разрядов в слове. Слоты выше
     // ею не глушатся: у каналов 32..63 и у хвостов NNA индекс слота номеру
     // канала не равен, и заворот разрядов погасил бы чужой голос.
-    bool channel_muted(uint8_t idx) const { return idx < 32u && ((mute_mask_ >> idx) & 1u) != 0u; }
+    bool mask_muted(uint8_t idx) const { return idx < 32u && ((mute_mask_ >> idx) & 1u) != 0u; }
 
     // Поканальный экспорт: в сведение идут голоса канала ch, остальные сводятся
     // в discard (2 x discard_frames отсчётов) без посыла в ревербератор; сумма
@@ -162,7 +162,7 @@ public:
     // General Sound, и экран хоста.
     uint8_t channel_count() const { return channel_count_; }
     uint8_t channel_note(uint8_t ch) const { return channels_[ch].last_note; }
-    uint8_t channel_volume(uint8_t ch) const { return channels_[ch].volume; }
+    uint8_t channel_note_volume(uint8_t ch) const { return channels_[ch].volume; }
     // Где стоит секвенсор целиком. Только для чтения: этим сверяется
     // перемотка против обычной игры.
     const PlayState& play_state() const { return ps_; }
@@ -216,11 +216,23 @@ public:
 
 private:
     static void render_add(void* self, int32_t* mix_l, int32_t* mix_r, uint32_t n_frames);
+    // Блок не длиннее solo_discard_frames_ при solo: голоса, эффекты, загрузка.
+    void render_block(int32_t* mix_l, int32_t* mix_r, uint32_t n_frames);
+    // Параметры ревербератора и хоруса из SysEx - до обработки блока.
+    void apply_fx_params(bool want_reverb, bool want_chorus);
+    // Загрузка рендера: по часам блока или, без часов, по модели голосов.
+    void measure_render_load(uint32_t render_t0_us, uint32_t n_frames);
+    // Отсчёт до следующего тика после тика; общий у рендера и перемотки.
+    void restart_tick_countdown();
+    // Батч до конца тика или left, отсчёт тика уменьшен, команды тика - в голоса.
+    uint32_t take_batch(uint32_t left);
     static void row_callback(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count);
     // DispatchContext::on_note_trigger_nna: static-обёртка над
     // handle_note_trigger_nna, self приходит через void* user (как у
     // row_callback и render_add).
     static void on_note_trigger_nna(void* user, uint8_t channel, uint16_t new_instrument_1based, uint16_t new_sample_index, uint8_t new_resolved_note);
+    // DispatchContext::voice_playing: голос канала играет сэмпл.
+    static bool voice_playing(void* user, uint8_t channel);
 
     void advance_tick();
     // Шаги тика после непрерывных эффектов, по порядку: огибающие фоновых
@@ -241,6 +253,7 @@ private:
     // note - запуск ноты (строка, NoteDelay), а не Retrigger: фильтр IT с
     // открытым срезом снимается только на ноте.
     void trigger_voice(uint8_t ch, uint32_t start_offset, bool note);
+    void swap_voice(uint8_t ch);
     // Реализация DispatchContext::on_note_trigger_nna: поиск DCT/DCA (только
     // среди хвостов этого же канала) и решение, уводить ли старый голос канала
     // в фон, по NewNoteAction его инструмента. Вызывается из
@@ -330,9 +343,13 @@ private:
     // Длина сглаживания громкости и гашения, отсчётов: Song::volume_ramp_samples или
     // SOUNDSINTH_VOLUME_RAMP_SAMPLES. Громкость считается раз в тик, без сглаживания
     // её ступенька слышна щелчком.
-    uint32_t ramp_samples_ = 0;     // ставится в конструкторе: из Song или config.h
-    bool wave_tail_        = false; // волновое гашение вместо замороженного отсчёта (только .mid)
-    bool envelope_db_      = false; // огибающая громкости в децибелах (kQuirkEnvelopeDecibel, .mid)
+    uint32_t ramp_samples_ = 0; // ставится в конструкторе: из Song или config.h
+    // Сглаживание громкости на весь тик по нагрузке рендера, с зазором.
+    static constexpr uint32_t kSmoothRampOnQ8  = 154; // 60% в load_ewma_q8_
+    static constexpr uint32_t kSmoothRampOffQ8 = 205; // 80%
+    bool smooth_ramp_on_                       = true;
+    bool wave_tail_   = false; // волновое гашение вместо замороженного отсчёта (только .mid)
+    bool envelope_db_ = false; // огибающая громкости в децибелах (kQuirkEnvelopeDecibel, .mid)
 
     // Длина сглаживания и гашения не больше kMaxRampSamples: счётчики - байт.
     static constexpr uint32_t kMaxRampSamples = UINT8_MAX;
@@ -353,6 +370,8 @@ private:
     void voice_gains(uint8_t idx, uint32_t global_vol_q24, int32_t& gain_l, int32_t& gain_r) const;
     // Усиления, сглаживание громкости и коэффициенты фильтра голоса idx на этот тик.
     void update_voice_mix(uint8_t idx, uint32_t global_vol_q24);
+    // Коэффициенты фильтра голоса idx - раз в тик, по запомненным входам.
+    void update_voice_filter(uint8_t idx);
     // Посыл в ревербератор и маршрут (solo) голосов списка - для mixer_, раз в тик.
     void update_voice_routes();
 

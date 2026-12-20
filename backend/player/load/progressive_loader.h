@@ -35,16 +35,16 @@ inline constexpr uint32_t kAmpleFreeDivisor = 4;
 // Сколько раз на шаг вытеснить сэмпл и повторить загрузку.
 inline constexpr uint16_t kEvictRetriesMax = 32;
 
-// Записей плана за шаг повторного прохода.
-inline constexpr uint16_t kRescanPerStep = 4;
+// Записей плана за шаг повторного прохода и вытеснений на его загрузку.
+inline constexpr uint16_t kRescanPerStep   = 4;
+inline constexpr uint16_t kRescanEvictions = 1;
 
-// Три массива плана по capacity элементов: очередь, последние и первые
-// позиции order по номеру сэмпла. indices nullptr - массивов нет.
+// Три массива плана по kProgressiveSamplesMax элементов: очередь, последние
+// и первые позиции order по номеру сэмпла. indices nullptr - массивов нет.
 struct PlanArrays {
     uint16_t* indices   = nullptr;
     uint16_t* last_use  = nullptr;
     uint16_t* first_use = nullptr;
-    uint16_t capacity   = 0;
 };
 
 struct ProgressiveLoader {
@@ -52,15 +52,13 @@ struct ProgressiveLoader {
     // платы они в TrackMemory::loader_scratch_buffer на время сессии, у ПК
     // свои. Пока указателей нет, plan_count обязан быть 0.
     //
-    // plan_indices - очередь (отсортирована по file_offset), голова
+    // arrays.indices - очередь (отсортирована по file_offset), голова
     // plan_next, конец plan_count. last_use и first_use - по номеру сэмпла:
     // последняя позиция order, где он звучит (жертва вытеснения без карты
     // позиций), и первая ("когда понадобится?", граница упреждения).
-    uint16_t* plan_indices   = nullptr;
-    uint16_t* plan_last_use  = nullptr;
-    uint16_t* plan_first_use = nullptr;
-    uint16_t plan_count      = 0;
-    uint16_t plan_next       = 0;
+    PlanArrays arrays;
+    uint16_t plan_count = 0;
+    uint16_t plan_next  = 0;
     // Курсор повторного прохода по плану, когда очередь пройдена: очередь
     // отдаёт каждую запись один раз, а вытесненный сэмпл или не влезший с
     // первого раза без повторного заказа не вернуть. Проход идёт по кругу,
@@ -97,20 +95,11 @@ struct ProgressiveLoader {
 // Раскладка блока - только в plan_arrays_in.
 static_assert(kProgressivePlanBytes <= soundsinth::memory::kLoaderScratchBytes, "the plan arrays live in loader_scratch_buffer");
 inline PlanArrays plan_arrays_in(uint16_t* mem) {
-    return PlanArrays{mem, mem + kProgressiveSamplesMax, mem + 2u * kProgressiveSamplesMax, kProgressiveSamplesMax};
+    return PlanArrays{mem, mem + kProgressiveSamplesMax, mem + 2u * kProgressiveSamplesMax};
 }
 
 inline void progressive_attach_plan(ProgressiveLoader& pl, uint16_t* mem) {
-    const PlanArrays a = plan_arrays_in(mem);
-    pl.plan_indices    = a.indices;
-    pl.plan_last_use   = a.last_use;
-    pl.plan_first_use  = a.first_use;
-}
-
-// Массивы, привязанные к загрузчику; не привязаны - пустые.
-inline PlanArrays plan_arrays_of(const ProgressiveLoader& pl) {
-    if (pl.plan_indices == nullptr) return PlanArrays{};
-    return PlanArrays{pl.plan_indices, pl.plan_last_use, pl.plan_first_use, kProgressiveSamplesMax};
+    pl.arrays = plan_arrays_in(mem);
 }
 
 // План построен заново: запомненное для Waiting относится к прежнему.

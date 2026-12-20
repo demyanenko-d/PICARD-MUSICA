@@ -33,7 +33,7 @@ void host_task();
 
 // Отдать время обслуживанию шины один раз, из ожидания обмена с флешкой: без
 // этого кооперативная часть цикла Core1 на время ожидания стоит.
-void yield_to_bus();
+void host_yield_to_bus();
 
 // Строка о состоянии хоста в журнал. Звать из задачи логгера.
 void host_log_health();
@@ -41,7 +41,7 @@ void host_log_health();
 // Карты полей интерфейсов HID - блок на Core0 до host_init (PSRAM, в
 // конфигураторе - арена). Без него хост не поднимается.
 inline constexpr uint32_t kMapsBytes = 2048;
-void maps_attach(void* mem);
+void hid_maps_attach(void* mem);
 
 // Память утилиты USB HID TEST (копии дескрипторов и отчётов): даётся только
 // при загрузке в setup, рабочей прошивке не нужна. nullptr - без утилиты.

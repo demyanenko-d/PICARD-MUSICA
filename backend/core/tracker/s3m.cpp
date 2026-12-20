@@ -8,8 +8,10 @@
 #include "util/le_bytes.h"
 
 #include "core/tracker/load_stats.h"
+#include "core/tracker/effect_decode.h"
 #include "core/codec/loop_unroll.h"
 #include "core/tracker/pack_file_pcm.h"
+#include "core/tracker/pattern_pack.h"
 #include "core/tracker/binary_reader.h"
 #include "core/codec/pattern_packer.h"
 
@@ -56,6 +58,7 @@ constexpr uint16_t kTrackerMask          = 0xf000u;
 constexpr uint16_t kTrackerScreamTracker = 0x1000u;
 constexpr uint16_t kCwtvSt300            = 0x1300u; // Scream Tracker 3.00: адресов GUS ещё не писал
 constexpr uint16_t kFlagAmigaLimits      = 0x10u;
+constexpr uint16_t kFlagFastVolSlides    = 0x40u;
 constexpr uint8_t kMasterVolumeStereo    = 0x80u;
 constexpr uint8_t kPanningTablePresent   = 0xfcu; // usePanningTable
 constexpr uint8_t kChannelUnused         = 0xffu;
@@ -82,6 +85,8 @@ constexpr uint8_t kSample16Bit              = 0x04u;
 
 // Маркер ячейки упакованного паттерна.
 constexpr uint8_t kCellChannelMask    = 0x1fu;
+constexpr uint8_t kCommandS           = static_cast<uint8_t>('S' - '@');
+constexpr uint8_t kCommandT           = static_cast<uint8_t>('T' - '@');
 constexpr uint8_t kCellNoteInstrument = 0x20u;
 constexpr uint8_t kCellVolume         = 0x40u;
 constexpr uint8_t kCellEffect         = 0x80u;
@@ -102,18 +107,10 @@ uint32_t sample_data_offset(const uint8_t* sample_header) {
     return ((static_cast<uint32_t>(dp[0]) << 16) | (static_cast<uint32_t>(dp[2]) << 8) | dp[1]) * kParagraphBytes;
 }
 
-// Буквенная команда S3M (1='A'..26='Z') -> EffectCommand, как у OpenMPT.
-// Тонкость слайда - в параметре (kQuirkFineSlideInParam), rate не ставится.
+// Буквенная команда S3M (1='A'..26='Z') -> EffectCommand: общий разбор S3M/IT,
+// кроме Cxx и Vxx.
 void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
     switch (command + '@') {
-        case 'A':
-            out.type  = Effect::SetSpeed;
-            out.param = param;
-            break;
-        case 'B':
-            out.type  = Effect::PositionJump;
-            out.param = param;
-            break;
         case 'C': {
             // Pattern Break: параметр BCD, как у MOD Dxx; OpenMPT делает так же
             // для файлов не из IT.
@@ -122,140 +119,6 @@ void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
             out.param         = (row > 63) ? 0 : row;
             break;
         }
-        case 'D':
-            out.type  = Effect::VolumeSlide;
-            out.param = param;
-            break;
-        case 'E':
-            out.type  = Effect::PortaDown;
-            out.param = param;
-            break;
-        case 'F':
-            out.type  = Effect::PortaUp;
-            out.param = param;
-            break;
-        case 'G':
-            out.type  = Effect::TonePorta;
-            out.param = param;
-            break;
-        case 'H':
-            out.type  = Effect::Vibrato;
-            out.param = param;
-            break;
-        case 'I':
-            out.type  = Effect::Tremor;
-            out.param = param;
-            break;
-        case 'J':
-            out.type  = Effect::Arpeggio;
-            out.param = param;
-            break;
-        case 'K':
-            out.type  = Effect::VibratoVolSlide;
-            out.param = param;
-            break;
-        case 'L':
-            out.type  = Effect::TonePortaVolSlide;
-            out.param = param;
-            break;
-        case 'M':
-            out.type  = Effect::SetChannelVolume;
-            out.param = param;
-            break;
-        case 'N':
-            out.type  = Effect::ChannelVolumeSlide;
-            out.param = param;
-            break;
-        case 'O':
-            out.type  = Effect::SampleOffset;
-            out.param = param;
-            break;
-        case 'P':
-            out.type  = Effect::PanningSlide;
-            out.param = param;
-            break;
-        case 'Q':
-            out.type  = Effect::Retrigger;
-            out.param = param;
-            break;
-        case 'R':
-            out.type  = Effect::Tremolo;
-            out.param = param;
-            break;
-        case 'S': { // расширенная семья Sxx (та же группа, что MOD Exx)
-            const uint8_t sub       = param >> 4;
-            const uint8_t sub_param = param & 0x0fu;
-            switch (sub) {
-                case 0x1:
-                    out.type  = Effect::GlissandoControl;
-                    out.param = sub_param;
-                    break;
-                case 0x2:
-                    out.type  = Effect::SetFinetune;
-                    out.param = sub_param;
-                    break;
-                case 0x3:
-                    out.type  = Effect::SetVibratoWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x4:
-                    out.type  = Effect::SetTremoloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x5:
-                    out.type  = Effect::SetPanbrelloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x6:
-                    out.type  = Effect::FinePatternDelay;
-                    out.param = sub_param;
-                    break;
-                case 0x8:
-                    out.type  = Effect::SetPanning4Bit;
-                    out.param = sub_param;
-                    break; // как у IT
-                case 0x9:
-                    out.type  = Effect::SoundControl;
-                    out.param = sub_param;
-                    break;
-                case 0xa:
-                    out.type  = Effect::HighOffset;
-                    out.param = sub_param;
-                    break;
-                case 0xb:
-                    out.type  = Effect::PatternLoop;
-                    out.param = sub_param;
-                    break;
-                case 0xc:
-                    out.type  = Effect::NoteCut;
-                    out.param = sub_param;
-                    break;
-                case 0xd:
-                    out.type  = Effect::NoteDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xe:
-                    out.type  = Effect::PatternDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xf:
-                    out.type  = Effect::SetActiveMidiMacro;
-                    out.param = sub_param;
-                    break;
-                default:
-                    ++g_tracker_load_stats.effect_cells_dropped;
-                    break; // S0x, S7x не разбираются, Effect::None
-            }
-            break;
-        }
-        case 'T':
-            out.type  = Effect::SetTempo;
-            out.param = param;
-            break;
-        case 'U':
-            out.type  = Effect::FineVibrato;
-            out.param = param;
-            break;
         // Vxx/Wxy в S3M - шкала 0..64 (как GlobalVolume заголовка), а
         // PlayState::global_volume - 0..128 (как IT): Vxx умножается на 2
         // здесь, при загрузке; Wxy - как есть, шаг вдвое берёт диспетчер
@@ -264,24 +127,8 @@ void decode_effect(uint8_t command, uint8_t param, EffectCommand& out) {
             out.type  = Effect::SetGlobalVolume;
             out.param = static_cast<uint8_t>(param > kVolumeMax ? kGlobalVolumeMax : param * 2);
             break;
-        case 'W':
-            out.type  = Effect::GlobalVolumeSlide;
-            out.param = param;
-            break;
-        case 'X':
-            out.type  = Effect::SetPanning;
-            out.param = param;
-            break;
-        case 'Y':
-            out.type  = Effect::Panbrello;
-            out.param = param;
-            break;
-        case 'Z':
-            out.type  = Effect::SetMidiMacro;
-            out.param = param;
-            break;
-        default: // 0 ('@') - нет эффекта; за пределами A..Z не разбирается
-            if (command != 0) ++g_tracker_load_stats.effect_cells_dropped;
+        default:
+            decode_st3_effect(command, param, out);
             break;
     }
 }
@@ -298,7 +145,15 @@ uint8_t decode_note(uint8_t note_raw) {
 // потоке возможен: байты читаются, ячейка не сохраняется; так же у
 // выключенного канала ST3 (dropped_channels). false - файл оборвался.
 // Отдельной функцией во флеше: встроенная растит s3m::load на 398 байт.
-SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count, uint32_t dropped_channels, PatternCell* cells) {
+// Память параметров канала в пределах паттерна, как у OpenMPT: S00 берёт
+// последний ненулевой параметр любого эффекта (kST3EffectMemory), T00 -
+// прошлый Txx.
+struct ParamMemory {
+    uint8_t any[32]   = {};
+    uint8_t tempo[32] = {};
+};
+
+SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count, uint32_t dropped_channels, ParamMemory& memo, PatternCell* cells) {
     for (uint32_t ch = 0; ch < channel_count; ++ch) {
         cells[ch] = PatternCell{};
     }
@@ -327,7 +182,16 @@ SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count,
         }
         if (info & kCellEffect) {
             const uint8_t command = r.u8();
-            const uint8_t param   = r.u8();
+            uint8_t param         = r.u8();
+            if (param == 0 && command == kCommandS) param = memo.any[channel];
+            if (command == kCommandT) {
+                if (param == 0) {
+                    param = memo.tempo[channel];
+                } else {
+                    memo.tempo[channel] = param;
+                }
+            }
+            if (param != 0) memo.any[channel] = param;
             decode_effect(command, param, cell.effect);
         }
         if (!r.ok()) return false;
@@ -392,9 +256,10 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     if (std::memcmp(hdr + kMagicOffset, "SCRM", 4) != 0) return fail("no SCRM signature");
     std::memcpy(out.title, hdr, kTitleBytes);
 
-    const uint16_t order_count      = le16(hdr + kOrdNumOffset);
-    const uint16_t sample_count     = le16(hdr + kSmpNumOffset);
-    const uint16_t pattern_count    = le16(hdr + kPatNumOffset);
+    const uint16_t order_count  = le16(hdr + kOrdNumOffset);
+    const uint16_t sample_count = le16(hdr + kSmpNumOffset);
+    // Паттернов не больше 255, как у OpenMPT: у битых шапок там мусор.
+    const uint16_t pattern_count    = std::min<uint16_t>(le16(hdr + kPatNumOffset), 255);
     const uint16_t header_flags     = le16(hdr + kFlagsOffset);
     const uint16_t cwtv             = le16(hdr + kCwtvOffset); // трекер и версия, старший нибл 1 - Scream Tracker
     const uint16_t ffi              = le16(hdr + kFfiOffset);
@@ -499,15 +364,18 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         if (!r.ok()) return fail("file truncated inside the channel panning table");
     }
 
+    // Парапоинтер за концом файла - пустой паттерн, как у OpenMPT (файл
+    // обрезан), а не отказ всему треку.
     for (uint32_t i = 0; i < pattern_count; ++i) {
-        const uint32_t pp = patterns[i].psram_offset;
-        if (pp != 0 && pp * kParagraphBytes >= file_size) return fail("pattern parapointer runs past the end of the file");
+        if (patterns[i].psram_offset * kParagraphBytes + 2 >= file_size) patterns[i].psram_offset = 0;
     }
 
     // --- Резидентные метаданные ---
     out.channel_count = channel_count;
-    out.default_speed = (speed_raw == 0) ? model::kDefaultSpeed : speed_raw;
-    out.default_tempo = (tempo_raw < model::kMinTempo) ? model::kDefaultTempo : tempo_raw;
+    // Как у OpenMPT: ST3 не берёт из шапки скорость 255 и темп 32 и ниже,
+    // остальные трекеры - темп ниже 33 как 32.
+    out.default_speed = (speed_raw == 0 || (speed_raw == 255 && genuine_st3)) ? model::kDefaultSpeed : speed_raw;
+    out.default_tempo = (tempo_raw <= model::kMinTempo) ? (genuine_st3 ? model::kDefaultTempo : model::kMinTempo) : tempo_raw;
     // GlobalVolume S3M 0..64 -> шкала 0..128.
     out.default_global_volume = static_cast<uint8_t>((global_vol_raw > kVolumeMax ? kVolumeMax : global_vol_raw) * 2);
     // Предусиление как у OpenMPT: max(masterVolume & 0x7F, 0x10); 2 и 0x12 -
@@ -527,11 +395,18 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
 
     out.frequency_model = model::FrequencyModel::Amiga; // у S3M питч по периодам, как у MOD, с приведением к c5speed сэмпла
     out.quirks = model::kQuirkS3mSharedEffectMemory | model::kQuirkS3mVolSlideDownPriority | model::kQuirkFineSlideInParam | model::kQuirkS3mRetrigOnZero |
-                 model::kQuirkS3mArpeggioMemory | model::kQuirkS3mOffsetWrapInLoop;
+                 model::kQuirkS3mArpeggioMemory | model::kQuirkS3mOffsetWrapInLoop | model::kQuirk7BitPanning; // Xxx: 0..0x80, A4 - surround
     // amigaLimits: период в границах 113..856, как у OpenMPT. Без него ноты вне
     // C-3..B-5 не режутся.
     if (header_flags & kFlagAmigaLimits) out.quirks |= model::kQuirkAmigaLimits;
-    out.flow_mode        = model::kFlowLoopGlobalTarget | model::kFlowLoopEndAdvancesRow;
+    if (cwtv == kCwtvSt300 || (header_flags & kFlagFastVolSlides) != 0) out.quirks |= model::kQuirkS3mFastVolSlides;
+    // Высота в герцах у Impulse Tracker и Schism Tracker с 2021-05-02 (дни от
+    // 2009-10-31, у 0x4FFF - в reserved2), как у OpenMPT.
+    constexpr uint32_t kSchismDays2021_05_02 = 4201;
+    const uint32_t schism_days               = cwtv == 0x4fffu ? reserved2 : cwtv - 0x4050u;
+    const bool schism_hertz                  = (cwtv & kTrackerMask) == 0x4000u && cwtv != 0x4100u && cwtv >= 0x4050u && schism_days >= kSchismDays2021_05_02;
+    if ((cwtv & kTrackerMask) == 0x3000u || schism_hertz) out.quirks |= model::kQuirkPeriodsInHertz;
+    out.flow_mode        = model::kFlowLoopGlobalTarget | model::kFlowLoopEndAdvancesRow | model::kFlowLoopResetOnPattern;
     out.restart_position = 0; // отдельного байта restart у S3M нет, повтор через order-таблицу (0xFF/0xFE)
 
     out.order_count = order_count;
@@ -622,44 +497,38 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         ins.note_to_sample_ranges = nullptr; // S3M: инструмент == сэмпл, как MOD
     }
 
-    if (genuine_st3 && !(any_samples && gus_addresses == 0 && cwtv != kCwtvSt300)) {
-        out.quirks |= model::kQuirkS3mIgnoreCombinedFineSlides;
-    }
+    const bool st3_saved = genuine_st3 && !(any_samples && gus_addresses == 0 && cwtv != kCwtvSt300);
+    if (st3_saved) out.quirks |= model::kQuirkS3mIgnoreCombinedFineSlides;
+    // Подмена сэмпла номером без ноты: ST3 с драйвером SoundBlaster (адресов
+    // GUS не больше одного) и Impulse Tracker, как у OpenMPT.
+    if ((st3_saved && gus_addresses <= 1) || (cwtv & kTrackerMask) == 0x3000u) out.quirks |= model::kQuirkLoneInstrumentSwap;
 
     // --- Паттерны ---
     PatternCell cells[kMaxChannels];
     for (uint32_t p = 0; p < pattern_count; ++p) {
-        // Всё свободное, но не больше kPatternPackBufferBytes: буфер и арена - один пул.
-        uint32_t pack_bytes = 0;
-        uint8_t* pack_buf   = memory::scratch_take_upto(mem.scratch, memory::Scratch::PatternPack, memory::kPatternPackBufferBytes, pack_bytes);
-        if (!pack_buf) return fail("resident memory overflowed (packer buffer)");
-        codec::PatternPacker packer(pack_buf, pack_bytes, kRowsPerPattern, channel_count);
         const uint32_t pp        = patterns[p].psram_offset; // парапоинтер из таблицы
         patterns[p].psram_offset = Pattern::kInvalidOffset;
 
-        if (pp == 0) {
-            // Пустой паттерн - законная дырка в списке паттернов.
-            for (uint32_t ch = 0; ch < channel_count; ++ch) {
-                cells[ch] = PatternCell{};
+        // +2: поле длины упакованных данных пропускается, ему не доверяют (как OpenMPT).
+        if (pp != 0 && !r.seek(pp * kParagraphBytes + 2)) return fail("file truncated inside pattern data");
+        ParamMemory memo;
+        bool truncated = false; // данные паттерна кончились с файлом: дальше пустые строки, как у OpenMPT
+        const char* e  = pack_pattern(mem, kRowsPerPattern, channel_count, cells, patterns[p], [&](uint32_t) -> const char* {
+            if (pp == 0 || truncated) {
+                // Пустой паттерн - законная дырка в списке паттернов.
+                for (uint32_t ch = 0; ch < channel_count; ++ch) {
+                    cells[ch] = PatternCell{};
+                }
+                return nullptr;
             }
-            for (uint32_t row = 0; row < kRowsPerPattern; ++row) {
-                if (!packer.add_row(cells)) return fail("pattern does not fit the packer buffer");
+            if (!read_packed_row(r, channel_count, dropped_channels, memo, cells)) {
+                truncated = true;
+                r.clear_error();
             }
-        } else {
-            // +2: поле длины упакованных данных пропускается, ему не доверяют (как OpenMPT).
-            if (!r.seek(pp * kParagraphBytes + 2)) return fail("file truncated inside pattern data");
-            for (uint32_t row = 0; row < kRowsPerPattern; ++row) {
-                if (!read_packed_row(r, channel_count, dropped_channels, cells)) return fail("file truncated inside pattern data");
-                if (!packer.add_row(cells)) return fail("pattern does not fit the packer buffer");
-            }
-        }
-
-        const uint32_t offset = packer.finish(mem.psram);
-        memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
-        patterns[p].row_count     = kRowsPerPattern;
+            return nullptr;
+        });
+        if (e) return fail(e);
         patterns[p].channel_count = channel_count;
-        patterns[p].psram_offset  = offset;
     }
 
     // Паттерны упакованы, объём известен точно, остаток PSRAM отдаётся
@@ -675,27 +544,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     note_source_end(out);
     // metadata_only: PCM вытянет load_sample_pcm() позже, по одному.
     if (metadata_only) return true;
-    for (uint32_t i = 0; i < sample_count; ++i) {
-        const SampleDescriptor& sd = out.samples[i];
-        if (!model::sample_is_resident(sd)) continue;
-        // Свой reader на сэмпл: обрыв одного сэмпла не гасит остальные.
-        BinaryReader sample_reader(src);
-        const char* reason = nullptr;
-        if (!pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
-            note_sample_failed(static_cast<uint16_t>(i), reason);
-        }
-    }
-
+    load_all_sample_pcm(src, mem, out);
     return true;
-}
-
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
-    if (sample_index >= song.sample_count) {
-        if (reason_out) *reason_out = "sample number outside the song";
-        return false;
-    }
-    BinaryReader r(src);
-    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::s3m

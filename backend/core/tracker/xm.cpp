@@ -4,11 +4,14 @@
 #include <algorithm>
 #include <cstring>
 
+#include "platform/compiler.h"
 #include "util/le_bytes.h"
 
 #include "core/tracker/load_stats.h"
+#include "core/tracker/effect_decode.h"
 #include "core/codec/loop_unroll.h"
 #include "core/tracker/pack_file_pcm.h"
+#include "core/tracker/pattern_pack.h"
 #include "core/tracker/binary_reader.h"
 #include "core/codec/pattern_packer.h"
 
@@ -48,144 +51,18 @@ constexpr uint8_t kEnvEnabled                  = 0x01u; // биты флагов
 constexpr uint8_t kEnvSustain                  = 0x02u;
 constexpr uint8_t kEnvLoop                     = 0x04u;
 
-// Эффекты XM: 0-9, затем A-Z = 10-35, как у OpenMPT; E-семья та же, что у
-// MOD.
+// Эффекты XM: 0-9, затем A-Z = 10-35, как у OpenMPT; 0-C и E-семья - общий
+// разбор ProTracker, как у MOD.
 constexpr uint8_t fx(char c) {
     return static_cast<uint8_t>(c <= '9' ? c - '0' : c - 'A' + 10);
 }
 
 void decode_effect(uint8_t command, uint8_t param, model::EffectCommand& out) {
     switch (command) {
-        case fx('0'):
-            out.type  = Effect::Arpeggio;
-            out.param = param;
-            break;
-        case fx('1'):
-            out.type  = Effect::PortaUp;
-            out.param = param;
-            break;
-        case fx('2'):
-            out.type  = Effect::PortaDown;
-            out.param = param;
-            break;
-        case fx('3'):
-            out.type  = Effect::TonePorta;
-            out.param = param;
-            break;
-        case fx('4'):
-            out.type  = Effect::Vibrato;
-            out.param = param;
-            break;
-        case fx('5'):
-            out.type  = Effect::TonePortaVolSlide;
-            out.param = param;
-            break;
-        case fx('6'):
-            out.type  = Effect::VibratoVolSlide;
-            out.param = param;
-            break;
-        case fx('7'):
-            out.type  = Effect::Tremolo;
-            out.param = param;
-            break;
-        case fx('8'):
-            out.type  = Effect::SetPanning;
-            out.param = param;
-            break;
-        case fx('9'):
-            out.type  = Effect::SampleOffset;
-            out.param = param;
-            break;
-        case fx('A'):
-            out.type  = Effect::VolumeSlide;
-            out.param = param;
-            break;
-        case fx('B'):
-            out.type  = Effect::PositionJump;
-            out.param = param;
-            break;
-        case fx('C'):
-            out.type  = Effect::SetVolume;
-            out.param = (param > 64) ? 64 : param;
-            break;
         case fx('D'): {
             const uint8_t row = static_cast<uint8_t>((param >> 4) * 10 + (param & 0x0fu)); // BCD, как у MOD/S3M
             out.type          = Effect::PatternBreak;
             out.param         = row; // до 165, у XM 63 не предел
-            break;
-        }
-        case fx('E'): { // та же семья, что у MOD
-            const uint8_t sub       = param >> 4;
-            const uint8_t sub_param = param & 0x0fu;
-            switch (sub) {
-                case 0x0:
-                    out.type  = Effect::SetFilter;
-                    out.param = sub_param;
-                    break;
-                case 0x1:
-                    out.type  = Effect::PortaUp;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0x2:
-                    out.type  = Effect::PortaDown;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0x3:
-                    out.type  = Effect::GlissandoControl;
-                    out.param = sub_param;
-                    break;
-                case 0x4:
-                    out.type  = Effect::SetVibratoWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x5:
-                    out.type  = Effect::SetFinetune;
-                    out.param = sub_param;
-                    break;
-                case 0x6:
-                    out.type  = Effect::PatternLoop;
-                    out.param = sub_param;
-                    break;
-                case 0x7:
-                    out.type  = Effect::SetTremoloWaveform;
-                    out.param = sub_param;
-                    break;
-                case 0x8:
-                    out.type  = Effect::SetPanning4Bit;
-                    out.param = sub_param;
-                    break; // FT2 его не знает, OpenMPT - панорама, как S8x
-                case 0x9:
-                    out.type  = Effect::Retrigger;
-                    out.param = sub_param;
-                    break;
-                case 0xa:
-                    out.type  = Effect::VolumeSlide;
-                    out.rate  = SlideRate::Fine;
-                    out.param = static_cast<uint8_t>(sub_param << 4);
-                    break;
-                case 0xb:
-                    out.type  = Effect::VolumeSlide;
-                    out.rate  = SlideRate::Fine;
-                    out.param = sub_param;
-                    break;
-                case 0xc:
-                    out.type  = Effect::NoteCut;
-                    out.param = sub_param;
-                    break;
-                case 0xd:
-                    out.type  = Effect::NoteDelay;
-                    out.param = sub_param;
-                    break;
-                case 0xe:
-                    out.type  = Effect::PatternDelay;
-                    out.param = sub_param;
-                    break;
-                default:
-                    ++g_tracker_load_stats.effect_cells_dropped;
-                    break; // EFx не разбирается
-            }
             break;
         }
         case fx('F'):
@@ -248,8 +125,12 @@ void decode_effect(uint8_t command, uint8_t param, model::EffectCommand& out) {
             out.param = param;
             break;
         default:
-            ++g_tracker_load_stats.effect_cells_dropped;
-            break; // I, J, M, N, O, Q, S, U, V, W - в FT2 не задействованы, Effect::None
+            if (command <= fx('E')) {
+                decode_protracker_effect(command, param, out); // 0..C, E - общие с MOD
+            } else {
+                ++g_tracker_load_stats.effect_cells_dropped; // I, J, M, N, O, Q, S, U, V, W - в FT2 не задействованы
+            }
+            break;
     }
 }
 
@@ -467,6 +348,10 @@ constexpr uint32_t openmpt_version(const char* s, uint32_t len) {
     return version;
 }
 constexpr uint32_t kOpenMptFt2Rules = 0x01220719u; // 1.22.07.19
+// Ход петли как у FT2: у всех XM, кроме OpenMPT старше этих версий и ModPlug.
+constexpr uint32_t kOpenMptE60Restart     = 0x01180201u; // kFT2LoopE60Restart, 1.18.02.01
+constexpr uint32_t kOpenMptFt2Jumps       = 0x01200069u; // kFT2PatternLoopWithJumps, 1.20.00.69
+constexpr uint32_t kOpenMptFt2PatternLoop = 0x01170302u; // kITFT2PatternLoop, 1.17.03.02
 static_assert(openmpt_version("1.22.07.19", 10) == kOpenMptFt2Rules, "parsing the OpenMPT version");
 
 constexpr uint32_t kTrackerNameBytes = 20;
@@ -502,6 +387,264 @@ TrackerRules tracker_rules(const char (&name)[kTrackerNameBytes]) {
         t.ft2_finetune_precision = t.ft2_pan;
     }
     return t;
+}
+
+// Огибающая XM - не больше 12 точек: в заголовке две таблицы по 24
+// слова. Число точек больше 12 бывает только в битых файлах, и
+// читать дальше - за концом таблиц. Правила как у OpenMPT: точки
+// режутся до 12, sustain - только на существующем номере, петля -
+// только если её конец не за таблицей и не раньше начала, пустая
+// огибающая не включается.
+SOUNDSINTH_NOINLINE Envelope* make_xm_envelope(memory::TrackMemory& mem, uint8_t env_flags, uint8_t points, uint8_t sustain, uint8_t loop_start,
+                                               uint8_t loop_end, const uint8_t* raw) {
+    auto* env = memory::arena_new<Envelope>(mem.resident);
+    if (!env) return nullptr;
+    Envelope& e       = *env;
+    e.point_count     = (points > kEnvelopePoints) ? kEnvelopePoints : points;
+    e.enabled         = e.point_count > 0;
+    e.sustain_enabled = (env_flags & kEnvSustain) != 0 && sustain < kEnvelopePoints;
+    e.loop_enabled    = (env_flags & kEnvLoop) != 0 && loop_end < kEnvelopePoints && loop_end >= loop_start;
+    e.sustain_point   = sustain;
+    e.sustain_end     = sustain; // XM: одна sustain-точка, не диапазон
+    e.loop_start      = loop_start;
+    e.loop_end        = loop_end;
+    for (uint32_t pt = 0; pt < e.point_count; ++pt) {
+        e.points[pt] = EnvelopePoint{le16(raw + pt * 4), static_cast<int16_t>(le16(raw + pt * 4 + 2))};
+    }
+    model::sanitize_tracker_envelope(e);
+    return env;
+}
+
+// Автовибрато инструмента XM: одно на все его сэмплы.
+struct XmAutoVibrato {
+    uint8_t type = 0, sweep = 0, depth = 0, rate = 0;
+};
+
+// Расширенный заголовок инструмента XM с позиции pos: карта нот в
+// sample_map, огибающие и затухание в ins, автовибрато в vib. nullptr или
+// причина отказа.
+SOUNDSINTH_NOINLINE const char* read_instrument_extension(BinaryReader& r, memory::TrackMemory& mem, uint32_t pos, Instrument& ins,
+                                                          uint8_t (&sample_map)[kSampleMapKeys], XmAutoVibrato& vib) {
+    // За sampleMap: две таблицы огибающих по 24 слова, затем байты ниже.
+    constexpr uint32_t kEnvTableBytes = kEnvelopePoints * 4;
+    enum : uint32_t {
+        kVolPoints = 2 * kEnvTableBytes,
+        kPanPoints,
+        kVolSustain,
+        kVolLoopStart,
+        kVolLoopEnd,
+        kPanSustain,
+        kPanLoopStart,
+        kPanLoopEnd,
+        kVolFlags,
+        kPanFlags,
+        kVibType,
+        kVibSweep,
+        kVibDepth,
+        kVibRate,
+        kVolFade, // слово
+        kTailBytes = kVolFade + 2,
+    };
+    uint8_t h[kTailBytes];
+    r.seek(pos);
+    r.bytes(sample_map, kSampleMapKeys);
+    r.bytes(h, kTailBytes);
+    if (!r.ok()) return "file truncated inside the extended instrument header";
+    vib.type  = h[kVibType];
+    vib.sweep = h[kVibSweep];
+    vib.depth = h[kVibDepth];
+    vib.rate  = h[kVibRate];
+    if (vib.depth != 0 && vib.rate != 0) ++g_tracker_load_stats.autovibrato;
+    ins.fadeout_rate  = static_cast<uint32_t>(le16(h + kVolFade)) << 1; // как у libxmp
+    ins.global_volume = 128;
+
+    // Включённая огибающая без точек - как выключенная (у OpenMPT и libxmp):
+    // иначе панорама уходит к краю, а Key-Off вместо обрыва становится
+    // отпусканием.
+    if ((h[kVolFlags] & kEnvEnabled) && h[kVolPoints] > 0) {
+        ins.volume_envelope = make_xm_envelope(mem, h[kVolFlags], h[kVolPoints], h[kVolSustain], h[kVolLoopStart], h[kVolLoopEnd], h);
+        if (!ins.volume_envelope) return "resident memory overflowed (volume envelope)";
+    }
+    if ((h[kPanFlags] & kEnvEnabled) && h[kPanPoints] > 0) {
+        ins.panning_envelope = make_xm_envelope(mem, h[kPanFlags], h[kPanPoints], h[kPanSustain], h[kPanLoopStart], h[kPanLoopEnd], h + kEnvTableBytes);
+        if (!ins.panning_envelope) return "resident memory overflowed (panning envelope)";
+    }
+    return nullptr;
+}
+
+// Keymap инструмента XM: локальный номер сэмпла (0..num_samples-1) из
+// sample_map -> глобальный, base - номер первого сэмпла инструмента.
+// Диапазоны (KeymapRange, ради места в арене, как у IT) заводятся, только
+// если в карте не меньше двух разных сэмплов; режутся только по смене
+// сэмпла, note_offset всегда 0 (питч через SampleDescriptor::relative_note).
+// false - арена переполнена.
+SOUNDSINTH_NOINLINE bool build_xm_keymap(memory::TrackMemory& mem, const uint8_t (&sample_map)[kSampleMapKeys], uint16_t num_samples, uint32_t base,
+                                         Instrument& ins) {
+    uint16_t first_distinct = static_cast<uint16_t>(base);
+    bool have_first         = false;
+    bool has_multiple       = false;
+    for (uint8_t local_idx : sample_map) {
+        if (local_idx >= num_samples) continue;
+        const uint16_t global_idx = static_cast<uint16_t>(base + local_idx);
+        if (!have_first) {
+            first_distinct = global_idx;
+            have_first     = true;
+        } else if (global_idx != first_distinct) {
+            has_multiple = true;
+            break;
+        }
+    }
+    if (!has_multiple) {
+        ins.note_to_sample_ranges = nullptr;
+        ins.default_sample_index  = first_distinct;
+        return true;
+    }
+
+    auto sample_for_note = [&](uint32_t n) -> uint16_t {
+        const uint8_t local_idx = (n < kSampleMapKeys) ? sample_map[n] : 0;
+        return static_cast<uint16_t>(base + (local_idx < num_samples ? local_idx : 0));
+    };
+    uint32_t range_count = 1;
+    for (uint32_t n = 1; n < model::kNoteMapSize; ++n) {
+        if (sample_for_note(n) != sample_for_note(n - 1)) ++range_count;
+    }
+    auto* ranges = memory::arena_new<KeymapRange>(mem.resident, range_count);
+    if (!ranges) return false;
+    uint32_t out_idx = 0;
+    for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
+        const uint16_t idx = sample_for_note(n);
+        if (out_idx != 0 && idx == ranges[out_idx - 1].sample_index) continue;
+        ranges[out_idx].start_note   = static_cast<uint8_t>(n);
+        ranges[out_idx].sample_index = idx;
+        ranges[out_idx].note_offset  = 0;
+        ++out_idx;
+    }
+    ins.note_to_sample_ranges      = ranges;
+    ins.note_to_sample_range_count = static_cast<uint8_t>(range_count);
+    // При заданном keymap движок индекс не использует, но он валидный.
+    ins.default_sample_index = static_cast<uint16_t>(base);
+    return true;
+}
+
+// Сохранён ли XM с именем FastTracker в ModPlug Tracker до 1.16 или в
+// OpenMPT 1.17 - приметы как у OpenMPT (Load_xm.cpp, madeWith). OpenMPT
+// снимает с таких файлов все правила FT2. pos - первый инструмент.
+enum : uint8_t { kMwFt2 = 1, kMwNewMpt = 2, kMwBidi = 4, kMwOldMpt = 8, kMwConfirmed = 16, kMwPlayerPro = 32 };
+
+SOUNDSINTH_NOINLINE bool saved_by_modplug(BinaryReader& r, const uint8_t* hdr, uint32_t header_size, uint32_t pos, uint16_t instrument_count) {
+    const char* song = reinterpret_cast<const char*>(hdr + 17);
+    const char* name = reinterpret_cast<const char*>(hdr + 38);
+    // Первый нуль в имени песни; memchr не годится - libc кладёт его в SRAM.
+    uint32_t first = 0;
+    while (first < 20 && song[first] != 0) {
+        ++first;
+    }
+    const bool song_has_0 = first < 20;
+    uint8_t mw            = kMwOldMpt;
+    if (std::memcmp(name, "FastTracker v2.00   ", 20) == 0 && header_size == 276) {
+        // FT2 дополняет имя песни пробелами, другие трекеры - нулями.
+        const bool restart = le16(hdr + 66) != 0;
+        bool spaces_after  = true;
+        for (uint32_t i = first + 1; i < 20; ++i) {
+            spaces_after &= song[i] == ' ';
+        }
+        if (song_has_0 && !restart && first != 19 && spaces_after) return false; // PlayerPRO
+        mw = kMwFt2 | kMwNewMpt | ((!restart && (!song_has_0 || first == 19)) ? kMwPlayerPro : 0);
+        if ((le16(hdr + 74) & 0x1000u) != 0) mw = kMwFt2 | kMwNewMpt | kMwConfirmed; // расширенный диапазон фильтра
+    } else if (std::memcmp(name, "FastTracker v 2.00  ", 20) != 0) {
+        return false;
+    }
+
+    bool with_samples     = false;
+    int32_t last_shs      = -1;
+    int32_t last_reserved = -1;
+    uint8_t reserved_any  = 0;
+    for (uint32_t i = 0; i < instrument_count; ++i) {
+        uint8_t h[kInstrumentHeaderMinBytes + kSampleHeaderSizeFieldBytes + kInstrumentStructBytes] = {};
+        if (!r.seek(pos) || pos + 4 > r.size()) return false;
+        const uint32_t size = r.u32();
+        r.seek(pos);
+        r.bytes(h, std::min<uint32_t>({size, sizeof(h), r.size() - pos}));
+        const uint16_t num  = le16(h + 27);
+        const uint32_t shs  = le32(h + 29);
+        const uint8_t* inst = h + kInstrumentHeaderMinBytes + kSampleHeaderSizeFieldBytes;
+        if (mw == kMwOldMpt) return size == 245 || size == 263; // ModPlug 1.0 alpha, beta
+        if (num == 0) {
+            if (size == 263 && shs == 0 && (mw & kMwNewMpt)) {
+                mw |= kMwConfirmed;
+            } else if ((mw & kMwFt2) && size != 33) {
+                mw = 0; // не FT2 и не ModPlug
+            }
+            if (size != 33) {
+                mw &= ~kMwPlayerPro;
+            } else if (shs > kSampleHeaderBytes && (mw & kMwPlayerPro)) {
+                if (with_samples || (last_shs != -1 && static_cast<int32_t>(shs) != last_shs)) mw = kMwPlayerPro | kMwConfirmed;
+                last_shs = static_cast<int32_t>(shs);
+            }
+            pos += size;
+            continue;
+        }
+        with_samples = true;
+        if ((inst[208] | inst[209] | inst[210] | inst[211] | inst[214]) != 0) mw &= ~(kMwOldMpt | kMwNewMpt | kMwPlayerPro); // MIDI
+        if (size != 263 || h[26] != 0) mw &= ~kMwPlayerPro;
+        if (!(mw & kMwConfirmed) && (mw & kMwPlayerPro) &&
+            ((!(inst[200] & 4) && inst[195] == 0xff && inst[196] == 0xff) || (!(inst[201] & 4) && inst[198] == 0xff && inst[199] == 0xff))) {
+            mw = static_cast<uint8_t>((mw | kMwConfirmed) & ~kMwNewMpt);
+        }
+        uint32_t sp   = pos + size;
+        uint32_t data = 0;
+        for (uint32_t s = 0; s < num; ++s, sp += kSampleHeaderBytes) {
+            uint8_t sh[kSampleHeaderBytes];
+            r.seek(sp);
+            r.bytes(sh, sizeof(sh));
+            if (!r.ok()) return false;
+            const uint8_t res  = sh[17];
+            reserved_any      |= res;
+            if (res != 0 && res != kSampleAdpcm) mw &= ~(kMwOldMpt | kMwNewMpt);
+            if (last_reserved != -1 && last_reserved != res) mw &= ~kMwPlayerPro;
+            last_reserved = res;
+            if (sh[15] != 128 || ((sh[13] & 0x0f) && sh[13] != 127)) mw &= ~kMwPlayerPro;
+            if ((mw & kMwFt2) && (mw & (kMwNewMpt | kMwPlayerPro)) && !(mw & kMwConfirmed)) {
+                // FT2 пишет в reserved длину имени сэмпла: за ней только пробелы.
+                bool named = res > 22;
+                for (uint32_t k = res; !named && k < 22; ++k) {
+                    named = sh[18 + k] != ' ';
+                }
+                if (named) mw |= kMwConfirmed;
+            }
+            if ((sh[14] & 3) == 3 && (mw & kMwNewMpt)) mw |= kMwBidi; // ModPlug до 1.11
+            data += sample_data_bytes(le32(sh), sample_is_adpcm(sh[14], res));
+        }
+        pos = sp + data;
+    }
+    if (reserved_any == 0 && (mw & kMwNewMpt) && song_has_0) mw |= kMwConfirmed;
+    // Хвост файла - лишний медленный запрос к носителю: только когда без него
+    // ответа нет.
+    if (!(mw & (kMwNewMpt | kMwBidi))) return false;
+    if (mw & kMwConfirmed) return true;
+
+    // Блоки за сэмплами: комментарий, MIDI, имена паттернов и каналов,
+    // плагины. XTPM - расширения OpenMPT 1.17, тоже без правил FT2.
+    const uint32_t end = r.size();
+    for (const char* id : {"text", "MIDI", "PNAM", "CNAM"}) {
+        uint8_t c[8];
+        if (pos + 8 > end || !r.seek(pos)) break;
+        r.bytes(c, sizeof(c));
+        if (std::memcmp(c, id, 4) != 0) continue;
+        mw  = static_cast<uint8_t>((mw | kMwConfirmed) & ~kMwPlayerPro);
+        pos = pos + 8 + le32(c + 4);
+    }
+    while (pos + 9 <= end && r.seek(pos)) {
+        uint8_t c[8];
+        r.bytes(c, sizeof(c));
+        if (std::memcmp(c, "XTPM", 4) == 0) return true;
+        if (std::memcmp(c, "MODU", 4) == 0) return false; // BeRoTracker
+        const uint32_t chunk = le32(c + 4);
+        if (std::memcmp(c, "IMPI", 4) == 0 || std::memcmp(c, "IMPS", 4) == 0 || std::memcmp(c, "STPM", 4) == 0 || chunk > end - pos - 8) break;
+        mw  = static_cast<uint8_t>((mw | kMwConfirmed) & ~kMwPlayerPro);
+        pos = pos + 8 + chunk;
+    }
+    return (mw & kMwConfirmed) && (mw & (kMwNewMpt | kMwBidi));
 }
 
 } // namespace
@@ -545,10 +688,6 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     if (order_count > 256 || pattern_count > 256 || instrument_count > 255) return fail("header outside sane limits (not XM?)");
     const uint8_t channel_count = static_cast<uint8_t>(channel_count_raw);
 
-    const TrackerRules tracker        = tracker_rules(tracker_name);
-    out.pan_law                       = tracker.ft2_pan ? model::Song::PanLaw::Ft2Sqrt : model::Song::PanLaw::Linear;
-    const bool ft2_finetune_precision = tracker.ft2_finetune_precision;
-
     const uint32_t order_table_bytes   = (header_size > kFileHeaderFixedBytes) ? (header_size - kFileHeaderFixedBytes) : 0;
     uint8_t order_bytes[256]           = {};
     const uint32_t order_bytes_to_read = std::min<uint32_t>(order_table_bytes, sizeof(order_bytes));
@@ -567,11 +706,6 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     // FT2 обрывает канал в обоих случаях: сэмпл пустой и инструмент не даёт
     // сэмпла на эту ноту.
     out.quirks |= model::kQuirkCutOnEmptySample | model::kQuirkCutOnUnmappedNote | model::kQuirkGlissandoNearest;
-    if (tracker.ft2) {
-        out.quirks |= model::kQuirkXmFt2ArpeggioTable | model::kQuirkXmFt2SeparatePortaMemory | model::kQuirkXmFt2OffsetMemoryOnActivate |
-                      model::kQuirkXmFt2PanEnvelopeSustainBug | model::kQuirkXmFt2E60RowClobber | model::kQuirkXmFt2TremoloUsesVibratoPos |
-                      model::kQuirkXmFt2ZeroTremorStaysZero;
-    }
     // Позиция повтора за концом order - 0, как у libxmp: иначе следующая
     // позиция не находится, песня обрывается.
     out.restart_position = restart_raw < order_count ? restart_raw : 0;
@@ -622,26 +756,15 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         const uint32_t data_start = pos + pat_header_len;
         if (!r.seek(data_start)) return fail("file truncated inside pattern data");
 
-        // Всё свободное, но не больше kPatternPackBufferBytes: буфер и арена - один пул.
-        uint32_t pack_bytes = 0;
-        uint8_t* pack_buf   = memory::scratch_take_upto(mem.scratch, memory::Scratch::PatternPack, memory::kPatternPackBufferBytes, pack_bytes);
-        if (!pack_buf) return fail("resident memory overflowed (packer buffer)");
-        codec::PatternPacker packer(pack_buf, pack_bytes, row_count, channel_count);
         // Паттерн без данных - заданное число пустых строк.
-        for (uint32_t row = 0; row < row_count; ++row) {
+        const char* e = pack_pattern(mem, row_count, channel_count, cells, patterns[p], [&](uint32_t) -> const char* {
             for (uint32_t ch = 0; ch < channel_count; ++ch) {
                 cells[ch] = packed_data_size != 0 ? read_cell(r) : PatternCell{};
             }
-            if (!r.ok()) return fail("file truncated inside pattern data");
-            if (!packer.add_row(cells)) return fail("pattern does not fit the packer buffer");
-        }
-
-        const uint32_t offset = packer.finish(mem.psram);
-        memory::scratch_leave(mem.scratch, memory::Scratch::PatternPack);
-        if (offset == memory::kPsramAllocFailed) return fail("PSRAM pattern area overflowed");
-        patterns[p].row_count     = row_count;
+            return r.ok() ? nullptr : "file truncated inside pattern data";
+        });
+        if (e) return fail(e);
         patterns[p].channel_count = channel_count;
-        patterns[p].psram_offset  = offset;
 
         pos = data_start + packed_data_size;
     }
@@ -688,80 +811,13 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         if (total_samples + num_samples > kMaxRawSamples) return fail("file too large for the sample header buffer");
         const uint32_t global_sample_base = total_samples;
 
-        const uint32_t instrument_struct_start   = inst_start + kInstrumentHeaderMinBytes + kSampleHeaderSizeFieldBytes;
+        // Расширенный заголовок: карта нот, огибающие, автовибрато; нули, когда
+        // заголовок короткий.
         uint8_t local_sample_map[kSampleMapKeys] = {};
-        // Автовибрато инструмента: байты расширенного заголовка, одно на все
-        // его сэмплы. Нули, когда заголовок короткий.
-        uint8_t vib_type = 0, vib_sweep = 0, vib_depth = 0, vib_rate = 0;
+        XmAutoVibrato vib;
+        const uint32_t instrument_struct_start = inst_start + kInstrumentHeaderMinBytes + kSampleHeaderSizeFieldBytes;
         if (instrument_struct_start + kInstrumentStructBytes <= sample_headers_pos) {
-            r.seek(instrument_struct_start);
-            r.bytes(local_sample_map, kSampleMapKeys);
-
-            uint16_t vol_env_raw[kEnvelopePoints * 2];
-            for (auto& v : vol_env_raw) {
-                v = r.u16();
-            }
-            uint16_t pan_env_raw[kEnvelopePoints * 2];
-            for (auto& v : pan_env_raw) {
-                v = r.u16();
-            }
-            const uint8_t vol_points     = r.u8();
-            const uint8_t pan_points     = r.u8();
-            const uint8_t vol_sustain    = r.u8();
-            const uint8_t vol_loop_start = r.u8();
-            const uint8_t vol_loop_end   = r.u8();
-            const uint8_t pan_sustain    = r.u8();
-            const uint8_t pan_loop_start = r.u8();
-            const uint8_t pan_loop_end   = r.u8();
-            const uint8_t vol_flags      = r.u8();
-            const uint8_t pan_flags      = r.u8();
-            vib_type                     = r.u8();
-            vib_sweep                    = r.u8();
-            vib_depth                    = r.u8();
-            vib_rate                     = r.u8();
-            if (vib_depth != 0 && vib_rate != 0) ++g_tracker_load_stats.autovibrato;
-            const uint16_t vol_fade = r.u16();
-            if (!r.ok()) return fail("file truncated inside the extended instrument header");
-
-            ins.fadeout_rate  = static_cast<uint32_t>(vol_fade) << 1; // как у libxmp
-            ins.global_volume = 128;
-
-            // Огибающая XM - не больше 12 точек: в заголовке две таблицы по 24
-            // слова. Число точек больше 12 бывает только в битых файлах, и
-            // читать дальше - за концом таблиц. Правила как у OpenMPT: точки
-            // режутся до 12, sustain - только на существующем номере, петля -
-            // только если её конец не за таблицей и не раньше начала, пустая
-            // огибающая не включается.
-            const auto read_envelope = [&](uint8_t env_flags, uint8_t points, uint8_t sustain, uint8_t loop_start, uint8_t loop_end,
-                                           const uint16_t(&raw)[kEnvelopePoints * 2]) -> Envelope* {
-                auto* env = memory::arena_new<Envelope>(mem.resident);
-                if (!env) return nullptr;
-                Envelope& e       = *env;
-                e.point_count     = (points > kEnvelopePoints) ? kEnvelopePoints : points;
-                e.enabled         = e.point_count > 0;
-                e.sustain_enabled = (env_flags & kEnvSustain) != 0 && sustain < kEnvelopePoints;
-                e.loop_enabled    = (env_flags & kEnvLoop) != 0 && loop_end < kEnvelopePoints && loop_end >= loop_start;
-                e.sustain_point   = sustain;
-                e.sustain_end     = sustain; // XM: одна sustain-точка, не диапазон
-                e.loop_start      = loop_start;
-                e.loop_end        = loop_end;
-                for (uint32_t pt = 0; pt < e.point_count; ++pt) {
-                    e.points[pt] = EnvelopePoint{raw[pt * 2], static_cast<int16_t>(raw[pt * 2 + 1])};
-                }
-                model::sanitize_tracker_envelope(e);
-                return env;
-            };
-            // Включённая огибающая без точек - как выключенная (у OpenMPT и libxmp):
-            // иначе панорама уходит к краю, а Key-Off вместо обрыва становится
-            // отпусканием.
-            if ((vol_flags & kEnvEnabled) && vol_points > 0) {
-                ins.volume_envelope = read_envelope(vol_flags, vol_points, vol_sustain, vol_loop_start, vol_loop_end, vol_env_raw);
-                if (!ins.volume_envelope) return fail("resident memory overflowed (volume envelope)");
-            }
-            if ((pan_flags & kEnvEnabled) && pan_points > 0) {
-                ins.panning_envelope = read_envelope(pan_flags, pan_points, pan_sustain, pan_loop_start, pan_loop_end, pan_env_raw);
-                if (!ins.panning_envelope) return fail("resident memory overflowed (panning envelope)");
-            }
+            if (const char* e = read_instrument_extension(r, mem, instrument_struct_start, ins, local_sample_map, vib)) return fail(e);
         }
         ins.pitch_envelope = nullptr; // у XM огибающей питча нет
 
@@ -775,74 +831,36 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
             RawSampleHdr& rs  = raw[s];
             rs                = parse_sample_header(h);
             rs.file_offset    = pcm_pos;
-            rs.vib_type       = vib_type;
-            rs.vib_sweep      = vib_sweep;
-            rs.vib_depth      = vib_depth;
-            rs.vib_rate       = vib_rate;
+            rs.vib_type       = vib.type;
+            rs.vib_sweep      = vib.sweep;
+            rs.vib_depth      = vib.depth;
+            rs.vib_rate       = vib.rate;
             pcm_pos          += sample_data_bytes(rs.length_bytes, sample_is_adpcm(rs.flags, rs.reserved));
         }
         if (!r.ok()) return fail("file truncated inside the sample headers");
 
-        // --- Keymap: локальный номер (0..num_samples-1) -> глобальный.
-        // Keymap заводится, только если в sampleMap встречаются хотя бы
-        // два разных сэмпла. ---
-        uint16_t first_distinct = static_cast<uint16_t>(global_sample_base);
-        bool have_first         = false;
-        bool has_multiple       = false;
-        for (uint8_t local_idx : local_sample_map) {
-            if (local_idx >= num_samples) continue;
-            const uint16_t global_idx = static_cast<uint16_t>(global_sample_base + local_idx);
-            if (!have_first) {
-                first_distinct = global_idx;
-                have_first     = true;
-            } else if (global_idx != first_distinct) {
-                has_multiple = true;
-                break;
-            }
-        }
-
-        if (has_multiple) {
-            // Диапазоны (KeymapRange) ради места в арене, как у IT;
-            // у XM note_offset всегда 0 (питч через
-            // SampleDescriptor::relative_note), диапазоны режутся
-            // только по смене сэмпла.
-            auto sample_for_note = [&](uint32_t n) -> uint16_t {
-                const uint8_t local_idx = (n < kSampleMapKeys) ? local_sample_map[n] : 0;
-                return (local_idx < num_samples) ? static_cast<uint16_t>(global_sample_base + local_idx) : static_cast<uint16_t>(global_sample_base);
-            };
-            uint32_t range_count = 0;
-            uint16_t prev_idx    = 0xffff;
-            for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
-                const uint16_t idx = sample_for_note(n);
-                if (n == 0 || idx != prev_idx) ++range_count;
-                prev_idx = idx;
-            }
-            auto* ranges = memory::arena_new<KeymapRange>(mem.resident, range_count);
-            if (!ranges) return fail("resident memory overflowed (keymap)");
-            uint32_t out_idx = 0;
-            prev_idx         = 0xffff;
-            for (uint32_t n = 0; n < model::kNoteMapSize; ++n) {
-                const uint16_t idx = sample_for_note(n);
-                if (n == 0 || idx != prev_idx) {
-                    ranges[out_idx].start_note   = static_cast<uint8_t>(n);
-                    ranges[out_idx].sample_index = idx;
-                    ranges[out_idx].note_offset  = 0;
-                    ++out_idx;
-                }
-                prev_idx = idx;
-            }
-            ins.note_to_sample_ranges      = ranges;
-            ins.note_to_sample_range_count = static_cast<uint8_t>(range_count);
-            // При заданном keymap движок индекс не использует, но он валидный.
-            ins.default_sample_index = static_cast<uint16_t>(global_sample_base);
-        } else {
-            ins.note_to_sample_ranges = nullptr;
-            ins.default_sample_index  = first_distinct;
-        }
+        if (!build_xm_keymap(mem, local_sample_map, num_samples, global_sample_base, ins)) return fail("resident memory overflowed (keymap)");
 
         total_samples += num_samples;
         inst_start     = pcm_pos;
     }
+
+    // Правила трекера - после инструментов: по ним узнаётся ModPlug под
+    // именем FastTracker.
+    const bool modplug         = saved_by_modplug(r, hdr, header_size, instruments_pos, instrument_count);
+    const bool openmpt         = std::memcmp(tracker_name, "OpenMPT ", 8) == 0;
+    const uint32_t mpt_v       = openmpt ? openmpt_version(tracker_name + 8, kTrackerNameBytes - 8) : 0xffffffffu;
+    const TrackerRules tracker = modplug ? TrackerRules{false, false, false} : tracker_rules(tracker_name);
+    out.pan_law                = tracker.ft2_pan ? model::Song::PanLaw::Ft2Sqrt : model::Song::PanLaw::Linear;
+    if (!modplug && mpt_v >= kOpenMptE60Restart) out.flow_mode |= model::kFlowFt2E60Restart;
+    if (modplug || mpt_v < kOpenMptFt2PatternLoop) out.flow_mode |= model::kFlowLoopOneAtATime;
+    if (!modplug && mpt_v >= kOpenMptFt2Jumps) out.flow_mode |= model::kFlowFt2JumpBeatsLoop;
+    if (tracker.ft2) {
+        out.quirks |= model::kQuirkXmFt2ArpeggioTable | model::kQuirkXmFt2SeparatePortaMemory | model::kQuirkXmFt2OffsetMemoryOnActivate |
+                      model::kQuirkXmFt2PanEnvelopeSustainBug | model::kQuirkXmFt2E60RowClobber | model::kQuirkXmFt2TremoloUsesVibratoPos |
+                      model::kQuirkXmFt2ZeroTremorStaysZero;
+    }
+    const bool ft2_finetune_precision = tracker.ft2_finetune_precision;
 
     out.sample_count          = static_cast<uint16_t>(total_samples);
     SampleDescriptor* samples = nullptr;
@@ -867,27 +885,8 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     note_source_end(out);
     // metadata_only: PCM вытянет load_sample_pcm() позже, по одному.
     if (metadata_only) return true;
-    for (uint32_t i = 0; i < total_samples; ++i) {
-        const SampleDescriptor& sd = out.samples[i];
-        if (!model::sample_is_resident(sd)) continue;
-        // Свой reader на сэмпл: обрыв одного сэмпла не гасит остальные.
-        BinaryReader sample_reader(src);
-        const char* reason = nullptr;
-        if (!pack_file_pcm(mem, sample_reader, sd, static_cast<uint16_t>(i), &reason)) {
-            note_sample_failed(static_cast<uint16_t>(i), reason);
-        }
-    }
-
+    load_all_sample_pcm(src, mem, out);
     return true;
-}
-
-bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
-    if (sample_index >= song.sample_count) {
-        if (reason_out) *reason_out = "sample number outside the song";
-        return false;
-    }
-    BinaryReader r(src);
-    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
 }
 
 } // namespace soundsinth::tracker::xm

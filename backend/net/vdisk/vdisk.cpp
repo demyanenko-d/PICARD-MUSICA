@@ -95,12 +95,21 @@ WantKind s_want_kind   = WantKind::None;
 uint16_t s_failed_slot = kNoSlot; // отказ поставщика: одно чтение вернёт Error
 Stats s_stats{};
 
+// Последний повтор имени в листинге: хэш и длина основы, выданный номер.
+// Повторы идут подряд, меньшие номера уже заняты - перебор с last + 1.
+struct LastRename {
+    uint32_t hash = 0;
+    uint16_t len  = 0;
+    uint16_t last = 0;
+};
+
 // Записи - в хвосте блока: читает и пишет только поток диска, через кэш.
 // Строки кэша с участками под алиасом записи не делит: начало и размер
 // кратны 8.
 struct Tables {
     DirRec dirs[kDirRecs];
     Stream stream;
+    LastRename rename;
 };
 static_assert(sizeof(Tables) <= kTableBytes && kTableBytes - sizeof(Tables) < 8u && kTableBytes % 8u == 0u, "vdisk tables fill their tail");
 Tables* s_t = nullptr;
@@ -343,12 +352,12 @@ struct Pick {
             empty = true;
             return;
         }
-        if (!slot_reusable(i, s)) return;
+        // Сначала возраст: дорогая проверка годности - только рекорду.
         const uint32_t a = s_clock - get_stamp(i);
-        if (slot == kNoSlot || a > age) {
-            slot = static_cast<uint16_t>(i);
-            age  = a;
-        }
+        if (slot != kNoSlot && a <= age) return;
+        if (!slot_reusable(i, s)) return;
+        slot = static_cast<uint16_t>(i);
+        age  = a;
     }
 };
 
@@ -544,10 +553,15 @@ uint32_t unique_long_name(const char* utf8, uint16_t* name) {
     const uint32_t base_len = len;
     uint16_t base[kNameMax];
     std::memcpy(base, name, base_len * sizeof(uint16_t));
-    for (uint32_t n = 2; !claim_long_name(name, len) && n < kRenameMax; ++n) {
+    const uint32_t hash = long_hash(base, base_len);
+    uint32_t n          = s_t->rename.hash == hash && s_t->rename.len == base_len ? s_t->rename.last + 1u : 2u;
+    if (n > kRenameMax - 1u) n = kRenameMax - 1u;
+    for (;; ++n) { // номера n..kRenameMax-1; все заняты - последний
         std::memcpy(name, base, base_len * sizeof(uint16_t));
         len = number_name(name, base_len, n);
+        if (claim_long_name(name, len) || n + 1u >= kRenameMax) break;
     }
+    s_t->rename = LastRename{hash, static_cast<uint16_t>(base_len), static_cast<uint16_t>(n)};
     ++s_stats.names_renamed;
     return len;
 }
@@ -678,6 +692,7 @@ bool vdisk_init(uint8_t* mem, uint32_t bytes) {
         r = DirRec{};
     }
     s_t->stream   = Stream{};
+    s_t->rename   = LastRename{};
     s_ring_head   = 0;
     s_dir_seq     = 0;
     s_dir_id      = 0;
@@ -745,6 +760,7 @@ bool vdisk_list_begin(Key dir) {
     r         = DirRec{s_ring_head, 0, ++s_dir_seq, s_want_slot, s_dir_id, 0, true, true};
     s_listing = free_rec;
     fill_zero(s_hashes_mem, kNameHashBytes);
+    s_t->rename = LastRename{};
     uint8_t e[64];
     dir_append(e, dir_head(r.slot, e));
     return true;

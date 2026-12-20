@@ -232,12 +232,24 @@ void Sndh::header(const uint8_t* d, uint32_t size) {
     }
 }
 
-bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub) {
+bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub, util::ServiceFn service, void* user) {
     *this = Sndh();
     if (!sniff(d, size) || ram_bytes < ram_need(size) || ram_need(size) == 0) return false;
     ram_ = ram;
-    std::memset(ram, 0, ram_bytes);
-    std::memcpy(ram + kLoad, d, size);
+    // Кусками: между ними обслуживается шина.
+    constexpr uint32_t kStep = 0x10000;
+    static_assert(kLoad % kStep == 0, "the file starts on a piece boundary");
+    for (uint32_t at = 0; at < ram_bytes; at += kStep) {
+        const uint32_t n = ram_bytes - at < kStep ? ram_bytes - at : kStep;
+        if (at >= kLoad && at < kLoad + size) {
+            const uint32_t c = kLoad + size - at < n ? kLoad + size - at : n;
+            std::memcpy(ram + at, d + (at - kLoad), c);
+            std::memset(ram + at + c, 0, n - c);
+        } else {
+            std::memset(ram + at, 0, n);
+        }
+        if (service != nullptr) service(user);
+    }
     header(d, size);
     if (subs_ == 0 || subs_ > 99) subs_ = 1;
     sub_ = sub >= 1 ? static_cast<uint32_t>(sub) : def_sub_;
@@ -419,6 +431,7 @@ uint32_t Sndh::period_samples() const {
 void Sndh::frame(const CmdSink& sink) {
     sink_    = &sink;
     dma_lim_ = period_samples();
+    s0_      = base_ * kLogRate / kCpuHz;
     dma_f0_  = static_cast<uint32_t>(base_ * kLogRate * 32u / kCpuHz - base_ * kLogRate / kCpuHz * 32u);
     if (!primed_) {
         primed_ = true;
@@ -446,7 +459,7 @@ void Sndh::emit(uint8_t reg, uint8_t v) {
     if (!primed_ || sink_ == nullptr) return;
     dma_run(); // отсчёты DMA до этой записи - раньше неё в журнале
     const uint8_t b[3] = {kCmdAy, reg, v};
-    sink_->write(sink_->self, sample_in_period(base_, period_, base_ + cpu_.t, kCpuHz), b, 3);
+    sink_->write(sink_->self, sample_in_period(base_ + cpu_.t, kCpuHz, s0_, dma_lim_), b, 3);
 }
 
 // ---- MFP ----

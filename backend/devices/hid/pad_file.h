@@ -37,8 +37,12 @@ static_assert(sizeof(PadOne) == sizeof(PadProfile) + sizeof(PadModifier::target[
 // Заголовок: "JMAP", версия, вид геймпада (PadKind), два нуля, CRC32 данных
 // младшим вперёд. Версия 2 - профиль, версия 1 - набор (только пресет).
 inline constexpr uint32_t kPadFileHeader = 12;
-inline constexpr uint32_t kPadFileBytes  = kPadFileHeader + sizeof(PadOne);
-inline constexpr uint8_t kPadFileVersion = 2;
+// Поля заголовка: подпись 4 байта, версия, вид геймпада, резерв 2, CRC32 данных.
+inline constexpr uint32_t kPadFileVersionAt = 4;
+inline constexpr uint32_t kPadFileKindAt    = 5;
+inline constexpr uint32_t kPadFileCrcAt     = 8;
+inline constexpr uint32_t kPadFileBytes     = kPadFileHeader + sizeof(PadOne);
+inline constexpr uint8_t kPadFileVersion    = 2;
 
 void pad_file_build(const PadOne& o, PadKind kind, uint8_t* out);
 // false - не файл профиля: подпись, версия, длина или сумма.

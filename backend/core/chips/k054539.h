@@ -16,11 +16,17 @@
 
 namespace soundsinth::chips {
 
+// Вход чипа по частоте из заголовка VGM: ниже 1 МГц - это частота отсчётов,
+// вход - в 384 раза выше.
+inline uint32_t k054539_input_clock(uint32_t clock) {
+    return clock < 1000000u ? clock * 384u : clock;
+}
+
 class K054539 {
 public:
     // flags - байт 0x95 заголовка VGM: разряд 1 - без реверберации, 2 -
     // начало запоминается до нажатия.
-    void init(uint32_t clock, uint8_t flags, ReadFn read, void* ctx);
+    void init(uint32_t clock, uint8_t flags, RomRead rom);
     void write(uint32_t reg, uint8_t data);
     // n отсчётов на частоте rate(), левая и правая стороны (половина шкалы).
     void generate(int16_t* l, int16_t* r, uint32_t n);
@@ -28,6 +34,10 @@ public:
     uint32_t heard() const;
 
 private:
+    struct Mix {
+        float l, r, reverb;
+    };
+    Mix mix_of(const uint8_t* b1) const;
     static constexpr uint32_t kChannels = 8;
 
     struct Channel {
@@ -35,7 +45,7 @@ private:
         int32_t val = 0, pval = 0;
     };
     void make_tables();
-    uint8_t rom(uint32_t addr) const { return read_(ctx_, addr); }
+    uint8_t rom(uint32_t addr) const { return rom_(addr); }
     bool reg_update() const { return (regs_[0x22f] & 0x80u) == 0; }
 
     // Таблицы чипа считает init(): они лежат в объекте, то есть в арене трека.
@@ -49,8 +59,7 @@ private:
     Channel ch_[kChannels];
     uint32_t clock_ = 0;
     uint8_t flags_  = 0;
-    ReadFn read_    = nullptr;
-    void* ctx_      = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

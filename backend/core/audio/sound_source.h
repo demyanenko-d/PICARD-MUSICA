@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+// Источник звука шины: контракт SoundSource и шкала сложения Q24.8.
+
 #include <cstdint>
 
 namespace soundsinth::audio {

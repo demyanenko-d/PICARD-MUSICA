@@ -122,8 +122,7 @@ nofetch:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
+#include "pio_preload.h"
 // Детектор. table_base - адрес таблицы страниц, выровненной на 512 байт.
 static inline void rom_detect_program_init(PIO pio, uint sm, uint offset, uint pin_rd_n,
                                            uint pin_a8, uint pin_rom_blk_n, uintptr_t table_base) {
@@ -132,13 +131,10 @@ static inline void rom_detect_program_init(PIO pio, uint sm, uint offset, uint p
     sm_config_set_jmp_pin(&c, pin_rd_n);
     sm_config_set_out_pins(&c, pin_rom_blk_n, 1); // mov pins, x -> ROM_BLK_N
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 
     // X = table_base >> PAGE_TABLE_BASE_SHIFT, загружается до запуска.
-    pio_sm_put_blocking(pio, sm, (uint32_t)(table_base >> PAGE_TABLE_BASE_SHIFT));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_pull(false, false));
-    pio_sm_exec_wait_blocking(pio, sm, pio_encode_mov(pio_x, pio_osr));
+    sm_preload(pio, sm, pio_x, (uint32_t)(table_base >> PAGE_TABLE_BASE_SHIFT));
 
     // ROM_BLK_N - автомату без рывка: сначала его уровень по X, потом
     // направление, потом функция пина (до неё пин ведёт ядро).
@@ -174,8 +170,6 @@ top:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
-
 static inline void rom_join_program_init(PIO pio, uint sm, uint offset, uint pin_a0, uint pin_rom_blk_n) {
     pio_sm_config c = rom_join_program_get_default_config(offset);
     sm_config_set_in_pins(&c, pin_a0);       // in pins,8 -> A0..A7
@@ -184,7 +178,6 @@ static inline void rom_join_program_init(PIO pio, uint sm, uint offset, uint pin
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/true, 32);
     // Автоподхват: out pins, 1 ждёт слово сам, без отдельного pull.
     sm_config_set_out_shift(&c, /*shift_right=*/true, /*autopull=*/true, 32);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 
@@ -233,7 +226,6 @@ tskip:
 .wrap
 
 % c-sdk {
-#include "hardware/pio.h"
 static inline void rom_trap_program_init(PIO pio, uint sm, uint offset, uint pin_a0) {
     pio_sm_config c = rom_trap_program_get_default_config(offset);
     // mov osr, pins поворачивает слово к A0: A0..A15 - разряды 0..15.
@@ -242,7 +234,6 @@ static inline void rom_trap_program_init(PIO pio, uint sm, uint offset, uint pin
     sm_config_set_in_shift(&c, /*shift_right=*/false, /*autopush=*/false, 32);
     // Передающая очередь не нужна: приёмная - 8 слов.
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
-    sm_config_set_clkdiv(&c, 1.0f);
     pio_sm_init(pio, sm, offset, &c);
 }
 %}

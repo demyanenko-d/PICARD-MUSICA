@@ -49,10 +49,11 @@ public:
 private:
     const char* option(uint32_t n) const;
 
-    uint8_t field_ = 0;
-    uint8_t count_ = 0;
-    uint8_t sel_   = 0;
-    uint8_t top_   = 0;
+    uint8_t field_   = 0;
+    uint8_t count_   = 0;
+    uint8_t sel_     = 0;
+    uint8_t top_     = 0;
+    bool divmmc_rom_ = false; // из ConfigUi при открытии
 };
 
 // Число: стрелки влево и вправо по одному, вверх и вниз по десять.

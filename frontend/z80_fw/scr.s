@@ -149,12 +149,16 @@ scr_putc_row:
         ;; Сдвинуть курсор, при нужде - на следующую строку.
         ld      a, (_fw_scr_x)
         inc     a
+        ;; переходим к scr_set_x ниже
+
+;; x = A; 32 и больше - x = 0 и строка вниз.
+scr_set_x:
         cp      #SCR_COLS
-        jr      c, scr_putc_x
+        jr      c, scr_x_ok
         xor     a
         ld      (_fw_scr_x), a
         jr      scr_down
-scr_putc_x:
+scr_x_ok:
         ld      (_fw_scr_x), a
         ret
 
@@ -211,8 +215,4 @@ scr_fill_byte:
         jr      nz, scr_fill_line
         ld      a, (_fw_scr_x)
         add     a, c
-        cp      #SCR_COLS
-        jr      c, scr_putc_x
-        xor     a
-        ld      (_fw_scr_x), a
-        jr      scr_down
+        jr      scr_set_x

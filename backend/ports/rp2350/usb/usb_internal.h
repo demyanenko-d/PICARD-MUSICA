@@ -15,13 +15,18 @@ namespace rp2350::usb {
 // Устройства HID по ролям и отчёты. Пульт Xbox считается
 // геймпадом: порт джойстика снимается с последним геймпадом любого рода.
 struct HidStats {
-    uint8_t keyboards;
-    uint8_t mice;
-    uint8_t gamepads;
+    uint8_t by_role[4];   // по индексу HidRole; None не считается
     uint32_t reports;     // принятых отчётов, монотонно
     uint32_t pad_reports; // из них от геймпадов, включая Xbox
 };
 extern HidStats g_hid;
+
+// Сколько интерфейсов держат роль. Порт устройства один на роль, и снимать
+// его можно только с последним: вынули одну клавиатуру - геймпад или вторая
+// клавиатура обязаны работать дальше.
+inline uint8_t& role_count(devices::hid::HidRole r) {
+    return g_hid.by_role[static_cast<uint8_t>(r)];
+}
 
 // Заказы, восстановленные сторожами классов (HID, Xbox). В норме ноль:
 // ненулевой значит, что интерфейс замолчал и его вернули.
@@ -59,10 +64,13 @@ extern const UsbModule kMscModule;
 // --- Пульт: общее у геймпада HID и Xbox ---
 
 // Слот, профили и серийный номер геймпаду устройства; kPadNoSlot - третий
-// геймпад, он не работает. xbox - геймпад драйвера Xbox, его вид не по VID:PID.
+// геймпад, он не работает, но роль держит. xbox - геймпад драйвера Xbox, его
+// вид не по VID:PID. Обе ведут счёт роли Gamepad; pad_drop снимает порт
+// джойстика с последним геймпадом.
 uint8_t pad_take(uint8_t dev_addr, bool xbox = false);
 void pad_drop(uint8_t slot);
-// Отчёт геймпада в слоте - на порт джойстика и редактору профилей.
+// Отчёт геймпада в слоте - на порт джойстика и редактору профилей; считается
+// в g_hid.pad_reports.
 void pad_report(uint8_t slot, const devices::hid::ReportMap& map, const uint8_t* report, uint16_t len);
 // Органы карты геймпада - редактору профилей.
 void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap& map);

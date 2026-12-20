@@ -44,6 +44,7 @@ struct PoolSink {
     uint32_t foreign                  = 0; // указатель вне пула или седьмой разный
     std::atomic<bool> quit{false};
     platform::Semaphore* exited = nullptr;
+    platform::OsObjectPlace exited_place;
 };
 
 void pool_sink_task(void* arg) {
@@ -99,7 +100,7 @@ uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& p
     s.pool = &pool;
     s.wav  = wav;
     s.frames_left.store(frames);
-    s.exited = platform::os_sem_create(0, 1);
+    s.exited = platform::os_sem_create(s.exited_place, 0, 1);
     platform::os_task_create(&pool_sink_task, &s, "pool_sink", 256, SOUNDSINTH_RENDER_TASK_PRIORITY + 1);
     {
         // Секвенсор своей задачей, как на плате: круги проверяют и его

@@ -35,7 +35,7 @@ bool clip_fill(uint32_t start, uint32_t& length) {
 
 void Rf5c68::init(uint32_t clock) {
     *this = Rf5c68{};
-    rate_ = (clock & 0x7fffffffu) / 384u;
+    rate_ = clock / 384u;
 }
 
 void Rf5c68::attach(uint8_t* ram) {
@@ -85,7 +85,7 @@ void Rf5c68::next(int32_t& l, int32_t& r) {
                 if (s == kLoopMark) continue;
             }
             c.addr += c.step;
-            if ((s & 0x80) != 0) {
+            if ((s & 0x80u) != 0) {
                 s &= 0x7f;
                 l += (s * lv) >> 5;
                 r += (s * rv) >> 5;
@@ -168,10 +168,10 @@ uint32_t Rf5c68::heard() const {
 
 // --- RF5C164 ---
 
-void Rf5c164::init(uint32_t clock) {
+void Rf5c164::init(uint32_t clock, bool zero_patch) {
     *this       = Rf5c164{};
-    zero_patch_ = (clock & 0x80000000u) != 0;
-    rate_       = (clock & 0x7fffffffu) / 384u;
+    zero_patch_ = zero_patch;
+    rate_       = clock / 384u;
     step_k_     = 31.8f * 1024.0f / static_cast<float>(rate_);
 }
 
@@ -193,7 +193,7 @@ void Rf5c164::next(int32_t& l, int32_t& r) {
             if (ram_[ram_index(a)] == kLoopMark) continue;
         }
         int32_t d = ram_[ram_index(a)];
-        if ((d & 0x80) != 0) {
+        if ((d & 0x80u) != 0) {
             d &= 0x7f;
             l -= d * static_cast<int32_t>(c.mul_l);
             r -= d * static_cast<int32_t>(c.mul_r);

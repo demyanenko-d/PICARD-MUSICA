@@ -11,13 +11,12 @@ constexpr int32_t kVolume[16] = {0x20, 0x16, 0x10, 0x0b, 0x08, 0x06, 0x04, 0x03,
 
 } // namespace
 
-void Okim6295::init(uint32_t clock, ReadFn read, void* ctx) {
+void Okim6295::init(uint32_t clock, bool pin7, RomRead rom) {
     *this = Okim6295{};
     oki_diff_table(diff_);
-    clock_ = clock & 0x7fffffffu;
-    pin7_  = (clock & 0x80000000u) != 0;
-    read_  = read;
-    ctx_   = ctx;
+    clock_ = clock;
+    pin7_  = pin7;
+    rom_   = rom;
 }
 
 // Адрес ПЗУ через банк 256 КБ или банки NMK112 (по 64 КБ, таблица сэмплов -
@@ -37,7 +36,7 @@ uint8_t Okim6295::rom(uint32_t offset) const {
         }
         at |= static_cast<uint32_t>(nmk_bank_[id & 3u]) << 16;
     }
-    return read_(ctx_, at);
+    return rom_(at);
 }
 
 int32_t Okim6295::next() {
@@ -81,7 +80,7 @@ void Okim6295::command(uint8_t data) {
         }
         command_ = -1;
     } else if ((data & 0x80u) != 0) {
-        command_ = data & 0x7f;
+        command_ = data & 0x7fu;
     } else {
         uint32_t voices = data >> 3;
         for (Voice& v : v_) {

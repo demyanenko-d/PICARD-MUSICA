@@ -14,12 +14,8 @@ namespace {
 using util::le16;
 using util::le32;
 
-bool signed_55aa(const uint8_t* s) {
-    return s[kMbrSignature] == 0x55 && s[kMbrSignature + 1] == 0xaa;
-}
-
 bool extended_type(uint8_t t) {
-    return t == 0x05 || t == 0x0f || t == 0x85;
+    return t == kMbrTypeExtChs || t == kMbrTypeExtLba || t == kMbrTypeExtLinux;
 }
 
 // Глубина обхода: цепочка логических и таблица GPT конечны, испорченная
@@ -36,23 +32,34 @@ bool fat_at(hal::SectorReadFn read, void* user, uint8_t* buf, uint32_t lba) {
 }
 
 uint32_t from_gpt(hal::SectorReadFn read, void* user, uint8_t* buf) {
-    if (!read(user, 1, buf) || std::memcmp(buf, "EFI PART", 8) != 0) return kNoFatVolume;
+    if (!read(user, 1, buf) || std::memcmp(buf, kGptSignature, sizeof(kGptSignature) - 1) != 0) return kNoFatVolume;
     const uint32_t table = le32(buf + kGptTableLba);
     const uint32_t count = le32(buf + kGptCount);
     const uint32_t size  = le32(buf + kGptEntryBytes);
-    if (le32(buf + kGptTableLba + 4) != 0 || size < 128 || size > hal::kSectorBytes || (hal::kSectorBytes % size) != 0) return kNoFatVolume;
+    if (le32(buf + kGptTableLba + 4) != 0 || size < kGptMinEntryBytes || size > hal::kSectorBytes || (hal::kSectorBytes % size) != 0) return kNoFatVolume;
     const uint32_t per_sector = hal::kSectorBytes / size;
+    // Сектор таблицы читается раз на per_sector записей и заново после пробы
+    // тома: она читает в тот же буфер.
+    bool loaded = false;
     for (uint32_t i = 0; i < count && i < kMaxGptEntries; i++) {
-        if (!read(user, table + i / per_sector, buf)) return kNoFatVolume;
+        if (!loaded || i % per_sector == 0) {
+            if (!read(user, table + i / per_sector, buf)) return kNoFatVolume;
+            loaded = true;
+        }
         const uint8_t* e = buf + (i % per_sector) * size;
         if (std::memcmp(e, kGptBasicData, sizeof(kGptBasicData)) != 0 || le32(e + kGptEntryFirst + 4) != 0) continue;
         const uint32_t first = le32(e + kGptEntryFirst);
         if (fat_at(read, user, buf, first)) return first;
+        loaded = false;
     }
     return kNoFatVolume;
 }
 
 } // namespace
+
+bool signed_55aa(const uint8_t* s) {
+    return s[kMbrSignature] == 0x55 && s[kMbrSignature + 1] == 0xaa;
+}
 
 bool is_fat_boot_sector(const uint8_t* s) {
     if (!signed_55aa(s) || !(s[0] == 0xeb || s[0] == 0xe9 || s[0] == 0xe8)) return false;
@@ -67,7 +74,7 @@ uint32_t find_fat_volume(hal::SectorReadFn read, void* user, uint8_t* buf) {
     if (!signed_55aa(buf)) return kNoFatVolume;
     uint8_t mbr[kMbrPartitionCount * kMbrEntryBytes];
     std::memcpy(mbr, buf + kMbrPartitionTable, sizeof(mbr));
-    if (mbr[kMbrEntryType] == 0xee) return from_gpt(read, user, buf);
+    if (mbr[kMbrEntryType] == kMbrTypeGptProtective) return from_gpt(read, user, buf);
     for (uint32_t i = 0; i < kMbrPartitionCount; i++) {
         const uint8_t* e    = mbr + i * kMbrEntryBytes;
         const uint32_t base = le32(e + kMbrEntryFirstSector);

@@ -8,9 +8,33 @@
 
 #include "core/midi/midi_codes.h"
 
-#include "core/model/effect.h"
-
 namespace soundsinth::midi {
+
+// Первые байты тела SysEx: производитель, устройство, модель, команда.
+inline constexpr uint8_t kUniversalNonRt = 0x7e;
+inline constexpr uint8_t kUniversalRt    = 0x7f;
+inline constexpr uint8_t kRolandId       = 0x41;
+inline constexpr uint8_t kGsModel        = 0x42;
+inline constexpr uint8_t kDt1            = 0x12; // Data Set 1
+inline constexpr uint8_t kYamahaId       = 0x43;
+inline constexpr uint8_t kXgDevice       = 0x10; // 1n: старшая тетрада устройства
+inline constexpr uint8_t kXgModel        = 0x4c;
+
+// Roland GS DT1: 41 dev 42 12 и адрес с данными, len - не меньше 8.
+inline bool is_gs_dt1(const uint8_t* s, uint32_t len) {
+    return len >= 8 && s[0] == kRolandId && s[2] == kGsModel && s[3] == kDt1;
+}
+// Yamaha XG Parameter Change: 43 1n 4C и адрес, len - не меньше 7.
+inline bool is_xg_param(const uint8_t* s, uint32_t len) {
+    return len >= 7 && s[0] == kYamahaId && (s[1] & 0xf0u) == kXgDevice && s[2] == kXgModel;
+}
+
+// Умолчание GM: ударный только десятый канал.
+inline void gm_drum_default(bool* drum_channel) {
+    for (uint32_t i = 0; i < kChannels; ++i) {
+        drum_channel[i] = (i == kDrumChannel);
+    }
+}
 
 // Объявление канала ударным по спецификациям Roland GS и Yamaha XG.
 //
@@ -24,51 +48,12 @@ namespace soundsinth::midi {
 //
 // GM On (F0 7E dev 09 01), GM2 On (09 03), GS Reset (40 00 7F 00) и XG System
 // On (F0 43 1n 4C 00 00 7E 00 F7) возвращают умолчание.
-inline void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_channel) {
-    auto reset_default = [&]() {
-        for (uint32_t i = 0; i < kChannels; ++i) {
-            drum_channel[i] = (i == kDrumChannel);
-        }
-    };
-    if (len >= 4 && s[0] == 0x7e && s[2] == 0x09 && (s[3] == 0x01 || s[3] == 0x03)) {
-        reset_default();
-        return;
-    }
-    if (len >= 8 && s[0] == 0x41 && s[2] == 0x42 && s[3] == 0x12) {
-        if (s[4] == 0x40 && s[5] == 0x00 && s[6] == 0x7f) {
-            reset_default();
-            return;
-        }
-        if ((s[5] & 0xf0u) == 0x10 && s[6] == 0x15) {
-            const uint8_t n  = static_cast<uint8_t>(s[5] & 0x0fu);
-            const uint8_t ch = n == 0 ? kDrumChannel : (n <= 9 ? static_cast<uint8_t>(n - 1) : n);
-            if (ch < kChannels) drum_channel[ch] = s[7] != 0;
-        }
-        return;
-    }
-    if (len >= 7 && s[0] == 0x43 && (s[1] & 0xf0u) == 0x10 && s[2] == 0x4c) {
-        if (s[3] == 0x00 && s[4] == 0x00 && s[5] == 0x7e) {
-            reset_default();
-            return;
-        }
-        if (s[3] == 0x08 && s[5] == 0x07 && s[4] < kChannels) drum_channel[s[4]] = s[6] != 0;
-    }
-}
+void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_channel);
 
 // Общая громкость из SysEx: Roland GS (41 dev 42 12 40 00 04 vv) и
 // универсальная (7F dev 04 01 lsb msb). Нужна как событие со временем - в
 // трёх файлах набора из 726 .mid ею сделаны затухания всего трека.
-inline bool sysex_master_volume(const uint8_t* s, uint32_t len, uint8_t& vol) {
-    if (len >= 8 && s[0] == 0x41 && s[2] == 0x42 && s[3] == 0x12 && s[4] == 0x40 && s[5] == 0x00 && s[6] == 0x04) {
-        vol = static_cast<uint8_t>(s[7] & 0x7fu);
-        return true;
-    }
-    if (len >= 6 && s[0] == 0x7f && s[2] == 0x04 && s[3] == 0x01) {
-        vol = static_cast<uint8_t>(s[5] & 0x7fu);
-        return true;
-    }
-    return false;
-}
+bool sysex_master_volume(const uint8_t* s, uint32_t len, uint8_t& vol);
 
 // Параметр общего эффекта из SysEx: номер FxParam в param, значение 0..127
 // в value. Одно сообщение - не больше одного параметра.
@@ -84,91 +69,7 @@ inline bool sysex_master_volume(const uint8_t* s, uint32_t len, uint8_t& vol) {
 //
 // Время по макросу и типу - приближение по названию зала: у GS и XG своя
 // модель ревербератора, здесь меняется только длина хвоста.
-inline bool sysex_effect_param(const uint8_t* s, uint32_t len, uint8_t& param, uint8_t& value) {
-    constexpr uint8_t kLevel  = static_cast<uint8_t>(model::FxParam::ReverbLevel);
-    constexpr uint8_t kTime   = static_cast<uint8_t>(model::FxParam::ReverbTime);
-    constexpr uint8_t kChorus = static_cast<uint8_t>(model::FxParam::ChorusLevel);
-    if (len >= 8 && s[0] == 0x41 && s[2] == 0x42 && s[3] == 0x12 && s[4] == 0x40 && s[5] == 0x01) {
-        const uint8_t v = static_cast<uint8_t>(s[7] & 0x7fu);
-        switch (s[6]) {
-            case 0x30: {
-                // Room 1..3, Hall 1..2, Plate, Delay, Panning Delay.
-                constexpr uint8_t kMacroTime[8] = {32, 40, 48, 64, 72, 56, 48, 48};
-                param                           = kTime;
-                value                           = kMacroTime[v & 7u];
-                return true;
-            }
-            case 0x33:
-                param = kLevel;
-                value = v;
-                return true;
-            case 0x34:
-                param = kTime;
-                value = v;
-                return true;
-            case 0x3a:
-                param = kChorus;
-                value = v;
-                return true;
-            default:
-                return false;
-        }
-    }
-    if (len >= 7 && s[0] == 0x43 && (s[1] & 0xf0u) == 0x10 && s[2] == 0x4c && s[3] == 0x02 && s[4] == 0x01) {
-        const uint8_t v = static_cast<uint8_t>(s[6] & 0x7fu);
-        switch (s[5]) {
-            case 0x00:
-                if (v == 0) {
-                    param = kLevel;
-                    value = 0;
-                    return true;
-                }
-                param = kTime;
-                // Hall, Room, Stage, Plate; 10..13 - White Room, Tunnel, Canyon, Basement.
-                switch (v) {
-                    case 0x02:
-                        value = 40;
-                        break;
-                    case 0x03:
-                    case 0x04:
-                        value = 56;
-                        break;
-                    case 0x10:
-                        value = 36;
-                        break;
-                    case 0x11:
-                        value = 96;
-                        break;
-                    case 0x12:
-                        value = 110;
-                        break;
-                    case 0x13:
-                        value = 44;
-                        break;
-                    default:
-                        value = 64;
-                        break;
-                }
-                return true;
-            case 0x0c:
-                param = kLevel;
-                value = v;
-                return true;
-            case 0x20:
-                if (v != 0) return false;
-                param = kChorus;
-                value = 0;
-                return true;
-            case 0x2c:
-                param = kChorus;
-                value = v;
-                return true;
-            default:
-                return false;
-        }
-    }
-    return false;
-}
+bool sysex_effect_param(const uint8_t* s, uint32_t len, uint8_t& param, uint8_t& value);
 
 // Сколько байт тела читают разборы выше: столько живому потоку и нужно
 // держать, остальное сообщение пропускается.

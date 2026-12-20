@@ -11,6 +11,12 @@ namespace soundsinth::chips {
 using ReadFn = uint8_t (*)(void* user, uint32_t addr);
 // Длина памяти в байтах; 0 - ещё не пришла.
 using SizeFn = uint32_t (*)(void* user);
+// Чтение памяти сэмплов: функция и её контекст одним значением.
+struct RomRead {
+    ReadFn fn = nullptr;
+    void* ctx = nullptr;
+    uint8_t operator()(uint32_t addr) const { return fn(ctx, addr); }
+};
 // Байт i заливки ОЗУ чипа.
 using RamSourceFn = uint8_t (*)(void* user, uint32_t i);
 

@@ -16,20 +16,24 @@ namespace soundsinth::chips {
 
 class X1010 {
 public:
-    void init(uint32_t clock, ReadFn read, void* ctx);
+    void init(uint32_t clock, RomRead rom);
     void write(uint32_t reg, uint8_t data);
     void next(int32_t& l, int32_t& r);
     uint32_t rate() const { return clock_ / 512u; }
     uint32_t heard() const;
 
 private:
+    // Шаги канала из регистров 0, 2, 3, 4 - на их записи, не на отсчёт.
+    void update_steps(uint32_t ch);
+
     uint8_t reg_[0x2000]                = {};
     static constexpr uint32_t kChannels = 16;
     uint32_t smp_[kChannels]            = {};
     uint32_t env_[kChannels]            = {};
+    uint32_t step_[kChannels]           = {};
+    uint32_t estep_[kChannels]          = {};
     uint32_t clock_                     = 0;
-    ReadFn read_                        = nullptr;
-    void* ctx_                          = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

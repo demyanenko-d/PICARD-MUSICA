@@ -10,9 +10,7 @@
 ;;   +2   записи подряд: атрибуты (1), кластер (4), размер (4), имя, ноль
 
         .module test_dirtab
-        .globl  _sd_init
-        .globl  _fat_mount
-        .globl  _fat_dir_open_root
+        .globl  tc_open_root
         .globl  _fat_dir_load
         .globl  _fat_dir_hook
         .globl  _fat_dir_get
@@ -22,10 +20,6 @@
         .globl  _fat_ent_attr
         .globl  _fat_ent_clus
         .globl  _fat_ent_size
-        .globl  _fat_page_check
-        .globl  _fat_page_work
-        .globl  _fat_page_dir
-        .globl  _fat_port_shadow
         .globl  start
 
 RESULT  .equ    0xA000
@@ -39,33 +33,10 @@ td_ptr:         .ds     2
 start::
         ld      sp, #0x9F00
 
-        ld      a, #0x10
-        ld      (_fat_port_shadow), a
         ld      a, #1
-        ld      (_fat_page_work), a
-        ld      a, #4
-        ld      (_fat_page_dir), a
-        call    _fat_page_check
-        jr      nc, td_pages_ok
-        ld      a, #3
-        jp      td_fail
-td_pages_ok:
-
-        call    _sd_init
-        jr      nc, td_init_ok
-        ld      a, #1
-        jp      td_fail
-td_init_ok:
-        call    _fat_mount
-        jr      nc, td_mount_ok
-        ld      a, #2
-        jp      td_fail
-td_mount_ok:
-        call    _fat_dir_open_root
-        jr      nc, td_root_ok
-        ld      a, #4
-        jp      td_fail
-td_root_ok:
+        ld      b, #4
+        call    tc_open_root
+        jp      c, td_fail
 
         ld      hl, #0          ; makebin заполняет пустое 0xFF
         ld      (_fat_dir_hook), hl

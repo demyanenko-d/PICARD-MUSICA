@@ -49,11 +49,11 @@ struct Pad {
     uint8_t ep_in;
     uint8_t ep_out;
     XboxProto proto;
-    bool taken;   // держит роль геймпада
-    uint8_t slot; // слот геймпада, kPadNoSlot - третий
-    bool logged;  // первый пакет с кнопками напечатан
-    uint8_t init; // GIP: номер следующего пакета запуска в kGipInit
-    uint8_t seq;  // GIP: номер исходящего пакета
+    bool taken;       // держит роль геймпада
+    uint8_t pad_slot; // слот геймпада, kPadNoSlot - третий
+    bool logged;      // первый пакет с кнопками напечатан
+    uint8_t init;     // GIP: номер следующего пакета запуска в kGipInit
+    uint8_t seq;      // GIP: номер исходящего пакета
 };
 Pad s_pad[kMaxPads];
 CFG_TUH_MEM_SECTION CFG_TUH_MEM_ALIGN uint8_t s_in[kMaxPads][kInBytes];
@@ -91,7 +91,7 @@ Pad* find(uint8_t addr) {
     return nullptr;
 }
 
-uint8_t slot(const Pad& p) {
+uint8_t buf_index(const Pad& p) {
     return static_cast<uint8_t>(&p - s_pad);
 }
 
@@ -103,11 +103,11 @@ bool xfer(uint8_t addr, uint8_t ep, uint8_t* buf, uint16_t len) {
 }
 
 bool arm_in(Pad& p) {
-    return xfer(p.addr, p.ep_in, s_in[slot(p)], kInBytes);
+    return xfer(p.addr, p.ep_in, s_in[buf_index(p)], kInBytes);
 }
 
 bool send(Pad& p, const uint8_t* data, uint8_t len, uint8_t seq) {
-    uint8_t* out = s_out[slot(p)];
+    uint8_t* out = s_out[buf_index(p)];
     std::memcpy(out, data, len);
     out[2] = seq;
     return xfer(p.addr, p.ep_out, out, len);
@@ -141,7 +141,7 @@ void packet(Pad& p, const uint8_t* in, uint16_t len) {
         p.logged = true;
         log_first(p, in, len);
     }
-    xbox_pad_report(p.slot, report, sizeof(report));
+    xbox_pad_report(p.pad_slot, report, sizeof(report));
 }
 
 } // namespace
@@ -157,7 +157,7 @@ bool xbox_init() {
 // отпускается, иначе счёт геймпадов разойдётся с подключёнными.
 bool xbox_deinit() {
     for (Pad& p : s_pad) {
-        if (p.taken) xbox_pad_drop(p.slot);
+        if (p.taken) pad_drop(p.pad_slot);
         p = Pad{};
     }
     return true;
@@ -205,7 +205,7 @@ bool xbox_set_config(uint8_t addr, uint8_t itf_num) {
     Pad* p = find(addr);
     if (p == nullptr || p->itf != itf_num) return true;
     debug_logf("usb: Xbox %s gamepad on device %u\n", p->proto == XboxProto::One ? "One" : "360", addr);
-    p->taken = xbox_pad_take(addr, p->slot);
+    p->taken = xbox_pad_take(addr, p->pad_slot);
     if (!p->taken) return true;
     if (!arm_in(*p)) debug_logf("usb: report from Xbox pad %u not armed\n", addr);
     if (p->proto == XboxProto::One) send_next_init(*p);
@@ -219,7 +219,7 @@ bool xbox_xfer_cb(uint8_t addr, uint8_t ep, xfer_result_t result, uint32_t bytes
         if (p->proto == XboxProto::One) send_next_init(*p);
         return true;
     }
-    if (result == XFER_RESULT_SUCCESS) packet(*p, s_in[slot(*p)], static_cast<uint16_t>(bytes));
+    if (result == XFER_RESULT_SUCCESS) packet(*p, s_in[buf_index(*p)], static_cast<uint16_t>(bytes));
     // Не прошёл - подберёт сторож.
     arm_in(*p);
     return true;
@@ -228,7 +228,7 @@ bool xbox_xfer_cb(uint8_t addr, uint8_t ep, xfer_result_t result, uint32_t bytes
 void xbox_close(uint8_t addr) {
     Pad* p = find(addr);
     if (p == nullptr || addr == 0) return;
-    if (p->taken) xbox_pad_drop(p->slot);
+    if (p->taken) pad_drop(p->pad_slot);
     debug_logf("usb: Xbox pad on device %u detached\n", addr);
     *p = Pad{};
 }

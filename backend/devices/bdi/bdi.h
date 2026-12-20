@@ -41,14 +41,15 @@ namespace devices::bdi {
 // --- Поток: ячейки портов, кольцо событий, часы диска ---
 
 // Порты: регистры ВГ93 #1F, #3F, #5F, #7F (номер - A6:A5), системный #FF.
-inline constexpr uint8_t kBdiPorts[5] = {kPortCmd, kPortTrack, kPortSector, kPortData, kPortSystem};
-inline constexpr uint32_t kHalfPerUs  = 2;
+inline constexpr uint8_t kBdiPorts[kRegCount] = {kPortCmd, kPortTrack, kPortSector, kPortData, kPortSystem};
+// route() в банке считает порты 0..3 как kPortCmd + (i << 5), а не по таблице.
+static_assert(kBdiPorts[1] == kPortCmd + (1 << 5) && kBdiPorts[2] == kPortCmd + (2 << 5) && kBdiPorts[3] == kPortCmd + (3 << 5), "BDI ports 0..3 step by 0x20");
+static_assert(kBdiPorts[4] == kPortSystem, "BDI system register is the last port");
 
 class BdiHost {
 public:
-    // now - время шины при включении; clock - часы шины (nullptr - время
-    // захода в service).
-    void init(uint64_t now, hal::ClockFn clock = nullptr);
+    // now - время шины при включении; clock - часы шины.
+    void init(uint64_t now, hal::ClockFn clock);
     // Машина стоит (навигатор): диск стоит вместе с ней. nullptr - диск не встаёт.
     void use_pause(bool (*paused)()) { paused_ = paused; }
 
@@ -70,8 +71,9 @@ public:
     }
     uint32_t inserted() const { return inserted_.load(std::memory_order_acquire); }
 
-    // Поток: обращения и смены автомата до now. Возврат - будильник, время шины.
-    uint64_t service(uint64_t now);
+    // Поток: обращения и смены автомата до времени часов. Возврат -
+    // будильник, время шины.
+    uint64_t service();
 
     // Журнал. lost - кольцо было полным; late_max - наибольшее опоздание
     // смены, late16 - смен позже срока больше чем на 16 мкс; stretch - на
@@ -98,7 +100,7 @@ public:
     // Чтения, на которые ответила плата, по slot; опросы статуса: всего, с
     // индексом, с NOT READY. Пишет обработчик чтения.
     struct Reads {
-        uint32_t port[5];
+        uint32_t port[kRegCount];
         uint32_t polls, index, not_ready;
     };
     const Reads& reads() const { return rd_; }
@@ -131,7 +133,7 @@ private:
     static constexpr uint8_t kInsert     = 3;
     static constexpr uint8_t kReadStatus = 4;
     static constexpr uint8_t kReadData   = 5;
-    static unsigned slot(uint8_t port) { return port == kPortSystem ? 4u : (port >> 5) & 3u; }
+    static unsigned slot(uint8_t port) { return port == kPortSystem ? kRegSys : (port >> 5) & 3u; }
     void push(uint8_t port, uint8_t v, uint32_t stamp, bool write = true);
     void apply(const Ev& e, uint64_t now);
     void publish(uint64_t t);
@@ -161,15 +163,8 @@ private:
 
 // --- Плата: подъём, образы в дисководах, журнал ---
 
-// Образ дисковода; объект и его буферы - в PSRAM.
-struct BdiFile {
-    MediaDisk* image = nullptr;
-    char name[16]    = {};
-};
-extern BdiFile g_bdi_files[kDrives];
-
-// Ядро поднятого Beta Disk, иначе nullptr. Живёт в банках BDI.
-extern BdiHost* g_bdi_host;
+// Ядро Beta Disk поднято (bdi_start прошёл).
+bool bdi_up();
 
 // take(bytes) - блок PSRAM или nullptr. false - PSRAM не хватило.
 using PsramTakeFn = uint8_t* (*)(uint32_t bytes);
@@ -226,4 +221,5 @@ enum class SetAdd : uint8_t { Ok, NoFile, Fragments };
 bool bdi_set_begin(int drive, uint8_t vol);
 SetAdd bdi_set_add(const char* full, const char* name, uint32_t size);
 void bdi_set_end(const char* where);
+
 } // namespace devices::bdi

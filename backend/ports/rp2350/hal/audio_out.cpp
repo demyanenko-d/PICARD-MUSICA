@@ -20,8 +20,8 @@ void player::hal::audio_out_set_rate(uint32_t sample_rate_hz) {
     rp2350::audio::i2s_sink_set_rate(sample_rate_hz);
 }
 
-uint64_t player::hal::audio_out_rate_mhz() {
-    return rp2350::audio::i2s_sink_rate_mhz();
+uint64_t player::hal::audio_out_rate_millihz() {
+    return rp2350::audio::i2s_sink_rate_millihz();
 }
 
 uint32_t player::hal::audio_out_underruns() {

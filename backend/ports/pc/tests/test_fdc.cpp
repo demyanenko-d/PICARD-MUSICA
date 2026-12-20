@@ -340,3 +340,49 @@ void test_fdc_swap_mid_read() {
     std::printf("  status after swap %02X\n", f.st());
     CHECK((f.st() & 0x10) != 0);
 }
+
+// Таблица заголовков от сборки дорожки - та же, что даёт разбор её байтов
+// (track_index): плохие CRC, удалённые, без поля данных, размеры 0..3,
+// переполнение дорожки (там таблицу даёт разбор) и больше kTrackIds.
+void test_track_build_index() {
+    static uint8_t data[64][1024];
+    for (int i = 0; i < 64; i++) {
+        for (int k = 0; k < 1024; k++) {
+            data[i][k] = static_cast<uint8_t>(i * 29 + k * 7 + (k >> 3));
+        }
+    }
+    struct Case {
+        int count, n, gap3;
+        bool vary;
+    };
+    const Case cases[] = {{16, 1, 54, false}, {16, 1, 54, true}, {0, 1, 54, false}, {9, 2, 80, true},  {5, 3, 116, true},
+                          {6, 3, 116, true},  {26, 0, 20, true}, {40, 0, 8, true},  {16, 2, 54, true}, {1, 1, 54, true}};
+    static Track built;
+    static Track parsed;
+    int checked = 0;
+    for (const Case& c : cases) {
+        SectorSpec s[64];
+        for (int i = 0; i < c.count; i++) {
+            s[i] = SectorSpec{3, 1, static_cast<uint8_t>(i + 1), static_cast<uint8_t>(c.n), false, data[i], 0};
+            if (!c.vary) continue;
+            if (i % 5 == 1) s[i].bad_crc = kBadDataCrc;
+            if (i % 7 == 2) s[i].bad_crc = static_cast<uint8_t>(s[i].bad_crc | kBadIdCrc);
+            if (i % 4 == 3) s[i].deleted = true;
+            if (i % 6 == 4) s[i].data = nullptr;
+        }
+        track_build(built, s, c.count, c.gap3);
+        std::memcpy(&parsed, &built, sizeof parsed);
+        track_index(parsed);
+        bool same = built.nid == parsed.nid;
+        for (int i = 0; same && i < built.nid; i++) {
+            const TrackId& a = built.id[i];
+            const TrackId& b = parsed.id[i];
+            same = a.a1 == b.a1 && a.dam == b.dam && a.c == b.c && a.h == b.h && a.r == b.r && a.n == b.n && a.mark == b.mark && a.id_ok == b.id_ok &&
+                   a.data_ok == b.data_ok;
+        }
+        if (!same) std::printf("  track_build index differs: count %d n %d gap3 %d, ids %u vs %u\n", c.count, c.n, c.gap3, built.nid, parsed.nid);
+        CHECK(same);
+        checked += built.nid;
+    }
+    std::printf("test_track_build_index: %d headers compared\n", checked);
+}

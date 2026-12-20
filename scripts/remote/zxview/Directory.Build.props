@@ -1,0 +1,7 @@
+<Project>
+  <!-- Сборка вне scripts/: bin и obj в build/zxview -->
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\..\build\zxview\bin\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\build\zxview\obj\</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

@@ -60,14 +60,16 @@ bool s_reset_allowed = true;
 // Кнопка NMI (NMI_BUTTON) на выводе перемычки: нажатие засчитывается после
 // kButtonUs низкого уровня, следующее - только после отпускания. Зажатая с
 // включения (вход в конфигуратор) NMI не даёт, пока её не отпустят.
+//
+// Off - вывод не настроен; Wait - ждёт отпускания (зажата с включения или
+// уже дала NMI); Up - отпущена; Low - нажата с s_button_low_at.
 constexpr uint32_t kButtonUs = 20000;
-uint32_t s_button_low_at     = 0;
-bool s_button_ready          = false;
-bool s_button_init           = false;
+enum class Button : uint8_t { Off, Wait, Up, Low };
+Button s_button          = Button::Off;
+uint32_t s_button_low_at = 0;
 
-// Разность беззнаковых переживает заворот счётчика.
 bool expired(uint32_t deadline) {
-    return static_cast<int32_t>(platform::mono_us() - deadline) >= 0;
+    return platform::due(platform::mono_us(), deadline);
 }
 
 // Машину сбросили: замок записи на носители снят, Beta Disk, AY и SAA
@@ -83,6 +85,20 @@ SOUNDSINTH_NOINLINE void devices_after_machine_reset() {
     } else {
         machine::gs::bridge_machine_reset_light();
     }
+}
+
+// Перезапуск платы через kHardResetDelayUs. hold_machine - машина в сбросе
+// с этой секунды и до перезапуска: иначе она успеет обратиться к
+// эмуляторам, которых сейчас не станет.
+void arm_board_restart(bool config, bool hold_machine) {
+    const uint32_t now = platform::mono_us();
+    s_hard_armed       = true;
+    s_hard_at          = now + kHardResetDelayUs;
+    s_hard_config      = config;
+    if (!hold_machine) return;
+    s_reset_held  = true;
+    s_reset_until = now + kHardResetDelayUs + kResetHoldUs;
+    rp2350::hostlink::assert_host_reset();
 }
 
 } // namespace
@@ -104,7 +120,7 @@ void devices::hal::host_reset_request() {
     // Интерфейс Beta после сброса стоит в исходном, ПЗУ TR-DOS не
     // страничено: признак обязан совпасть, иначе машина стартует с чужим
     // окном памяти.
-    rp2350::hostlink::trdos_release();
+    rp2350::hostlink::dos_state_after_reset();
     devices_after_machine_reset();
     // Уровень читается после снятия: в режиме DISKSYS=TRDOS вывод отдан
     // автомату dos_drive, и запись в регистр SIO до вывода не доходит -
@@ -133,30 +149,16 @@ void devices::hal::host_drive_swap_request() {
 
 void devices::hal::host_hard_reset_request() {
     if (s_hard_armed) return;
-    s_hard_armed = true;
-    s_hard_at    = platform::mono_us() + kHardResetDelayUs;
-    // Машину держим с этой секунды: до перезапуска платы она иначе успеет
-    // обратиться к эмуляторам, которых сейчас не станет. Запрещён сброс
-    // (RESET_SIGNAL=0) - перезапускается только плата: линию сброса не
-    // трогает ни этот запрос, ни загрузка платы.
-    if (s_reset_allowed) {
-        s_reset_held  = true;
-        s_reset_until = platform::mono_us() + kHardResetDelayUs + kResetHoldUs;
-        rp2350::hostlink::assert_host_reset();
-    }
+    // Запрещён сброс (RESET_SIGNAL=0) - перезапускается только плата: линию
+    // сброса не трогает ни этот запрос, ни загрузка платы.
+    arm_board_restart(false, s_reset_allowed);
     debug_log("signal: hard reset, the board is restarting\n");
 }
 
 void devices::hal::host_configurator_request() {
     if (s_hard_armed) return;
-    s_hard_armed  = true;
-    s_hard_at     = platform::mono_us() + kHardResetDelayUs;
-    s_hard_config = true;
-    // Машину держим сразу. Сброс - и при RESET_SIGNAL=0: без него в
-    // конфигуратор не войти.
-    s_reset_held  = true;
-    s_reset_until = platform::mono_us() + kHardResetDelayUs + kResetHoldUs;
-    rp2350::hostlink::assert_host_reset();
+    // Сброс - и при RESET_SIGNAL=0: без него в конфигуратор не войти.
+    arm_board_restart(true, true);
     debug_log("signal: configurator requested, the board is restarting\n");
 }
 
@@ -171,23 +173,23 @@ void host_signals_allow_reset(bool allow) {
 void host_button_tick() {
     if (SOUNDSINTH_NMI_BUTTON == 0) return;
     constexpr uint kPin = rp2350::hostlink::kPinBootJumper;
-    if (!s_button_init) {
-        s_button_init = true;
+    if (s_button == Button::Off) {
+        s_button = Button::Wait;
         gpio_init(kPin);
         gpio_set_dir(kPin, GPIO_IN);
         gpio_pull_up(kPin);
         return;
     }
     if (gpio_get(kPin)) {
-        s_button_low_at = 0;
-        s_button_ready  = true;
+        s_button = Button::Up;
         return;
     }
     const uint32_t now = platform::mono_us();
-    if (s_button_low_at == 0) {
-        s_button_low_at = now | 1u;
-    } else if (s_button_ready && now - s_button_low_at >= kButtonUs) {
-        s_button_ready = false;
+    if (s_button == Button::Up) {
+        s_button        = Button::Low;
+        s_button_low_at = now;
+    } else if (s_button == Button::Low && now - s_button_low_at >= kButtonUs) {
+        s_button = Button::Wait;
         // Как F11: после NMI машина ждёт обычную клавиатуру.
         devices::hid::usb_map_set_key_mode(devices::hid::KeyMode::Normal);
         devices::hal::host_nmi_request();

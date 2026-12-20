@@ -36,6 +36,7 @@ inline constexpr uint8_t kMouseWheelMask    = 0xf0;
 inline constexpr uint8_t kMouseWheelStep    = 0x10;
 
 void mouse_reset();
+// Приращение счётчиков координат порта, по модулю 256.
 void mouse_move(int8_t dx, int8_t dy);
 // Кнопки мыши source (интерфейс USB): разряды kMouseButton*, ноль - нажата.
 // Порт видит нажатое у любой: отчёт второй мыши не отпускает кнопку первой.
@@ -46,11 +47,14 @@ void mouse_set_pad_buttons(uint8_t pressed);
 // Щелчки колеса, счётчик переполняется.
 void mouse_wheel(int8_t clicks);
 
+// Страница ответов, 256 байт, выровнена на 256. Пересчитывается при каждой
+// смене состояния, читать её можно в любой момент.
 const uint8_t* mouse_page();
 
 void mouse_attach();
 void mouse_detach();
-bool mouse_attached();
+// Порт мыши отвечает платой (мышь подключена или настройка USB_MOUSE).
+bool mouse_port_held();
 // Настройка USB_MOUSE (в конфигураторе - всегда): без неё порт не берёт ни
 // мышь USB, ни мышь от геймпада - у машины может быть своя мышь Kempston. С
 // ней порт за платой и без мыши: кнопки отпущены, координаты стоят.

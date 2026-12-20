@@ -345,30 +345,30 @@ void test_set_speed_and_tempo_tick_duration() {
     CHECK(engine::sequencer_init(f.song, f.psram, ps, nullptr, nullptr));
     CHECK_EQ(ps.tempo, 140); // применился сразу на первой строке, до первого tick()
 
-    // Тик - фиксированное целое, округлённое к ближайшему (см. sequencer.h,
-    // так же считает OpenMPT): 220500/280 = 787.5 -> 788, и таким остаётся
+    // Тик - фиксированное целое с отброшенной дробью (см. sequencer.h, так же
+    // считает OpenMPT): 220500/280 = 787.5 -> 787, и таким остаётся
     // тик за тиком, без дробной части. Тик 0 строки 0 считает уже
     // sequencer_init.
-    CHECK_EQ(ps.last_tick_samples, 788u);
+    CHECK_EQ(ps.last_tick_samples, 787u);
     for (int i = 0; i < 1000; ++i) {
         CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr));
-        CHECK_EQ(ps.last_tick_samples, 788u);
+        CHECK_EQ(ps.last_tick_samples, 787u);
     }
 }
 
 // Темпы, на которых деление не точное: на них видно, что дробная часть
-// отбрасывается при округлении, а не копится. Расхождение с OpenMPT было
+// отбрасывается, а не копится. Расхождение с OpenMPT было
 // найдено на bpm=128: накопление давало -43 мс за две минуты (см.
 // sequencer.h).
-void test_tick_duration_rounds_to_nearest() {
-    std::printf("test_sequencer_tick_duration_rounds_to_nearest\n");
+void test_tick_duration_drops_fraction() {
+    std::printf("test_sequencer_tick_duration_drops_fraction\n");
     struct {
         uint16_t tempo;
         uint32_t samples;
     } cases[] = {
         {125, 882u}, // 882.000 без остатка
         {128, 861u}, // 861.328 -> вниз
-        {140, 788u}, // 787.500 -> вверх (к ближайшему, полшага вверх)
+        {140, 787u}, // 787.500 -> вниз (дробь отбрасывается)
         {150, 735u}, // 735.000 без остатка
         {32, 3445u}, // 3445.313 -> вниз, нижняя граница допустимого темпа
     };
@@ -404,18 +404,18 @@ void test_tempo_change_mid_song_updates_tick_duration() {
     engine::PlayState ps;
     CHECK(engine::sequencer_init(f.song, f.psram, ps, nullptr, nullptr));
     CHECK_EQ(ps.tempo, 140);
-    CHECK_EQ(ps.last_tick_samples, 788u);
+    CHECK_EQ(ps.last_tick_samples, 787u);
 
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr)); // -> строка 1
     CHECK_EQ(ps.tempo, 140);
-    CHECK_EQ(ps.last_tick_samples, 788u);
+    CHECK_EQ(ps.last_tick_samples, 787u);
 
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr)); // -> строка 2, темп применён
     CHECK_EQ(ps.tempo, 100);
-    CHECK_EQ(ps.last_tick_samples, 1103u); // тик 0 строки с Txx - уже новым темпом: 220500/200 = 1102.5 -> 1103
+    CHECK_EQ(ps.last_tick_samples, 1102u); // тик 0 строки с Txx - уже новым темпом: 220500/200 = 1102.5 -> 1102
 
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr));
-    CHECK_EQ(ps.last_tick_samples, 1103u);
+    CHECK_EQ(ps.last_tick_samples, 1102u);
 }
 
 // MOD (kQuirkModTempoOnSecondTick): новый темп - со второго тика строки, и на
@@ -440,11 +440,11 @@ void test_mod_tempo_on_second_tick() {
     CHECK_EQ(ps.tempo, 140);
     CHECK_EQ(ps.last_tick_samples, 882u);                                 // тик 0 строки 0 - ещё темпом 125
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr)); // -> строка 1
-    CHECK_EQ(ps.last_tick_samples, 788u);
+    CHECK_EQ(ps.last_tick_samples, 787u);
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr)); // -> строка 2 с T=100
-    CHECK_EQ(ps.last_tick_samples, 788u);
+    CHECK_EQ(ps.last_tick_samples, 787u);
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr)); // -> строка 3
-    CHECK_EQ(ps.last_tick_samples, 1103u);
+    CHECK_EQ(ps.last_tick_samples, 1102u);
 }
 
 void test_pattern_delay() {
@@ -574,7 +574,7 @@ void test_duration_equals_first_pass() {
         const uint32_t pass  = engine_pass_frames(f);
         std::printf("  Txx 60 at the end: pass %u, engine %u\n", duration_of(f), pass);
         CHECK_EQ(duration_of(f), pass);
-        CHECK_EQ(pass, 3u * 882u + 1838u);
+        CHECK_EQ(pass, 3u * 882u + 1837u);
     }
     {
         // MOD: тик 0 строки 0 - прежним темпом 125, Fxx строки 0 - со второго
@@ -660,8 +660,8 @@ void test_duration_pattern_delay_and_loop() {
         CHECK_EQ(duration_of(f), 37044u);
     }
     {
-        // E60, E61, E61 в одном канале: луп не кончается, отметки тела
-        // снимаются - проход кончается пределом строк на позицию.
+        // E60, E61, E61 в одном канале: строки 0 1 0 1 2, затем строка 0 со
+        // счётчиком 1 второй раз - повтор, как у OpenMPT.
         Fixture f;
         f.add_pattern({{make_cell(Effect::PatternLoop, 0)}, {make_cell(Effect::PatternLoop, 1)}, {make_cell(Effect::PatternLoop, 1)}}, 1);
         f.order = {0};
@@ -669,8 +669,9 @@ void test_duration_pattern_delay_and_loop() {
         f.song.default_speed = 1;
         f.song.default_tempo = 125;
         engine::DurationStats st;
-        duration_of(f, &st);
-        CHECK(st.stop == engine::DurationStop::RowLimit);
+        CHECK_EQ(duration_of(f, &st), 5u * 882u);
+        CHECK(st.stop == engine::DurationStop::Repeat);
+        CHECK_EQ(st.stop_row, 0);
     }
 }
 
@@ -735,9 +736,9 @@ void test_fine_pattern_delay_sum_and_reset() {
     }
 }
 
-// Pattern Break за концом строк целевого паттерна - его последняя строка.
-void test_pattern_break_clamped_to_last_row() {
-    std::printf("test_sequencer_pattern_break_clamped_to_last_row\n");
+// Pattern Break за концом строк целевого паттерна - строка 0, как у OpenMPT.
+void test_pattern_break_past_end_goes_to_row_0() {
+    std::printf("test_sequencer_pattern_break_past_end_goes_to_row_0\n");
     Fixture f;
     f.add_pattern({{make_cell(Effect::PatternBreak, 40)}}, 1);
     f.add_pattern(std::vector<std::vector<PatternCell>>(16, std::vector<PatternCell>{make_cell()}), 1);
@@ -748,7 +749,7 @@ void test_pattern_break_clamped_to_last_row() {
     CHECK(engine::sequencer_init(f.song, f.psram, ps, nullptr, nullptr));
     CHECK(engine::sequencer_tick(f.song, f.psram, ps, nullptr, nullptr));
     CHECK_EQ(ps.pattern_idx, 1);
-    CHECK_EQ(ps.row, 15);
+    CHECK_EQ(ps.row, 0);
 }
 
 // Маркер и битый индекс паттерна посреди order пропускаются; Position Jump
@@ -838,14 +839,14 @@ void run_sequencer_tests() {
     test_pattern_loop_global_target();
     test_pattern_loop_vs_position_jump_same_row();
     test_set_speed_and_tempo_tick_duration();
-    test_tick_duration_rounds_to_nearest();
+    test_tick_duration_drops_fraction();
     test_tempo_change_mid_song_updates_tick_duration();
     test_mod_tempo_on_second_tick();
     test_pattern_delay();
     test_song_ended_degenerate_order();
     test_init_header_channel_state_under_row0_effects();
     test_fine_pattern_delay_sum_and_reset();
-    test_pattern_break_clamped_to_last_row();
+    test_pattern_break_past_end_goes_to_row_0();
     test_order_skip_bad_index_and_jump_past_end();
     test_zero_speed_and_low_tempo_ignored();
     test_loop_with_break_under_delays_flag();

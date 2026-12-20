@@ -58,8 +58,8 @@ private:
 
 class Rf5c164 {
 public:
-    // clock - вход; разряд 31 - нулевой отсчёт звучит как -0x7F.
-    void init(uint32_t clock);
+    // clock - вход; zero_patch - нулевой отсчёт звучит как -0x7F.
+    void init(uint32_t clock, bool zero_patch);
     void attach(uint8_t* ram);
     void write(uint8_t reg, uint8_t data);
     void mem_write(uint32_t offset, uint8_t data);

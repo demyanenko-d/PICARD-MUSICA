@@ -37,12 +37,16 @@ private:
     uint8_t data_in_         = 0;
     uint32_t shift_          = 0;
     uint8_t buf_[8]          = {};
-    uint8_t buf_pos_         = 0; // разряды 4-6 - чтение, 0-2 - запись
-    uint8_t empty_           = 0xff;
-    uint8_t pan_             = 0;
-    int32_t last_            = 0;
-    int32_t signal_          = -2;
-    int32_t step_            = 0;
+    // Очередь байтов на 8: чтение и запись по кругу.
+    uint8_t rd_ = 0;
+    uint8_t wr_ = 0;
+    // Сколько полубайтов подряд очередь пуста (2 и больше - выход затухает),
+    // до 0x80; 0xff - очередь ещё не заводилась.
+    uint8_t empty_  = 0xff;
+    uint8_t pan_    = 0;
+    int32_t last_   = 0;
+    int32_t signal_ = -2;
+    int32_t step_   = 0;
 };
 
 } // namespace soundsinth::chips

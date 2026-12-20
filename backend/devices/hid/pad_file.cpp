@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "util/crc32.h"
+#include "util/le_bytes.h"
 
 namespace devices::hid {
 
@@ -19,14 +20,14 @@ constexpr uint8_t kXboxFile[] = {
 };
 static_assert(alignof(PadSet) == 1, "the set is read in place");
 
-// Сумма файла проверяется один раз: 0 - не проверен, 1 - годен, 2 - нет.
-uint8_t s_xbox_state = 0;
+// Сумма вшитого набора проверяется один раз.
+enum class PresetCheck : uint8_t { Unknown, Good, Bad };
+PresetCheck s_xbox_state = PresetCheck::Unknown;
 
 // Заголовок с версией и данные длиной bytes; сумма - по данным.
 bool file_ok(const uint8_t* in, uint32_t n, uint8_t version, uint32_t bytes) {
-    if (n != kPadFileHeader + bytes || std::memcmp(in, kMagic, sizeof(kMagic)) != 0 || in[4] != version) return false;
-    const uint32_t crc = in[8] | (uint32_t{in[9]} << 8) | (uint32_t{in[10]} << 16) | (uint32_t{in[11]} << 24);
-    return crc == util::crc32(in + kPadFileHeader, bytes);
+    if (n != kPadFileHeader + bytes || std::memcmp(in, kMagic, sizeof(kMagic)) != 0 || in[kPadFileVersionAt] != version) return false;
+    return util::le32(in + kPadFileCrcAt) == util::crc32(in + kPadFileHeader, bytes);
 }
 
 } // namespace
@@ -37,15 +38,12 @@ bool pad_file_check(const uint8_t* in, uint32_t n) {
 
 void pad_file_build(const PadOne& o, PadKind kind, uint8_t* out) {
     std::memcpy(out, kMagic, sizeof(kMagic));
-    out[4] = kPadFileVersion;
-    out[5] = static_cast<uint8_t>(kind);
-    out[6] = 0;
-    out[7] = 0;
+    out[kPadFileVersionAt]  = kPadFileVersion;
+    out[kPadFileKindAt]     = static_cast<uint8_t>(kind);
+    out[kPadFileKindAt + 1] = 0;
+    out[kPadFileKindAt + 2] = 0;
     std::memcpy(out + kPadFileHeader, &o, sizeof(o));
-    const uint32_t crc = util::crc32(out + kPadFileHeader, sizeof(o));
-    for (uint32_t i = 0; i < 4; ++i) {
-        out[8 + i] = static_cast<uint8_t>(crc >> (8 * i));
-    }
+    util::put_le32(out + kPadFileCrcAt, util::crc32(out + kPadFileHeader, sizeof(o)));
 }
 
 bool pad_file_read(const uint8_t* in, uint32_t n, PadOne& o) {
@@ -61,8 +59,10 @@ void pad_file_name(PadKind kind, uint8_t profile, char* out) {
 
 const PadSet* pad_preset(PadKind kind) {
     if (kind != PadKind::Xbox) return nullptr;
-    if (s_xbox_state == 0) s_xbox_state = file_ok(kXboxFile, sizeof(kXboxFile), kSetVersion, sizeof(PadSet)) ? 1 : 2;
-    return s_xbox_state == 1 ? reinterpret_cast<const PadSet*>(kXboxFile + kPadFileHeader) : nullptr;
+    if (s_xbox_state == PresetCheck::Unknown) {
+        s_xbox_state = file_ok(kXboxFile, sizeof(kXboxFile), kSetVersion, sizeof(PadSet)) ? PresetCheck::Good : PresetCheck::Bad;
+    }
+    return s_xbox_state == PresetCheck::Good ? reinterpret_cast<const PadSet*>(kXboxFile + kPadFileHeader) : nullptr;
 }
 
 } // namespace devices::hid

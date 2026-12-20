@@ -39,6 +39,12 @@ typedef int16_t  i16;
 typedef uint32_t u32;
 typedef int32_t  i32;
 
+/* Регистр латиницы; прочие знаки как есть. ASCII_FOLD - только для
+   сравнения с латинской строчной: у не-букв | 0x20 даёт другой знак. */
+#define ASCII_LOWER(c) ((c) >= 'A' && (c) <= 'Z' ? (c) + ('a' - 'A') : (c))
+#define ASCII_UPPER(c) ((c) >= 'a' && (c) <= 'z' ? (c) - ('a' - 'A') : (c))
+#define ASCII_FOLD(c)  ((c) | 0x20)
+
 /* Число макроса строкой: STR(10) -> "10". */
 #define STR_(x) #x
 #define STR(x)  STR_(x)

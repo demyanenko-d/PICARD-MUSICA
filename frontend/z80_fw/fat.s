@@ -85,7 +85,10 @@ _fat_start::     .ds  4         ; первый сектор FAT
 _fat_data_start::.ds  4         ; первый сектор области данных
 _fat_root_clus:: .ds  4         ; кластер корневого каталога
 
-_fat_clus::      .ds  4         ; вход/выход для fat_clus_to_lba
+;; Вход/выход _fat_clus_to_lba и _fat_next_clus. Рабочие ячейки: их
+;; портят и открытие каталога, и чтение его записей, и открытие и чтение
+;; файла.
+_fat_clus::      .ds  4
 _fat_lba::       .ds  4
 
 fat_tmp:         .ds  4
@@ -153,21 +156,48 @@ m32_add_l:
         djnz    m32_add_l
         ret
 
-;; (HL) -= 2: номер кластера отсчитывается от двух.
-m32_sub_a:
+;; (HL) -= (DE)
+m32_sub::
+        ld      b, #4
+        or      a
+m32_sub_l:
+        ld      a, (de)
+        ld      c, a
         ld      a, (hl)
-        sub     #2
+        sbc     a, c
         ld      (hl), a
         inc     hl
+        inc     de
+        djnz    m32_sub_l
+        ret
+
+;; (HL) -= A
+m32_sub_a:
+        ld      c, a
+        ld      a, (hl)
+        sub     c
+        ld      (hl), a
         ret     nc              ; заёма нет - старшие байты не трогаем
         ld      b, #3
 m32_sub_a_l:
+        inc     hl
         ld      a, (hl)
         sbc     a, #0
         ld      (hl), a
-        inc     hl
         ret     nc
         djnz    m32_sub_a_l
+        ret
+
+;; (HL) >>= 1
+m32_shr::
+        ld      de, #3
+        add     hl, de
+        or      a
+        ld      b, #4
+m32_shr_l:
+        rr      (hl)
+        dec     hl
+        djnz    m32_shr_l
         ret
 
 ;; (HL) <<= 1
@@ -218,15 +248,31 @@ m32_load_dehl::
         ret
 
 ;; (HL) <<= A, HL сохраняется. A = _fat_spc_shift - кластеры в секторы.
+;; Сдвиг в регистрах: число читается и пишется один раз. Портит BC, DE.
 m32_shl_n::
         or      a
         ret     z
+        ld      b, a
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        inc     hl
+        ld      c, (hl)
+        inc     hl
+        ld      a, (hl)
 m32_shl_n_l:
-        push    hl
-        call    m32_shl
-        pop     hl
-        dec     a
-        jr      nz, m32_shl_n_l
+        sla     e
+        rl      d
+        rl      c
+        rla
+        djnz    m32_shl_n_l
+        ld      (hl), a
+        dec     hl
+        ld      (hl), c
+        dec     hl
+        ld      (hl), d
+        dec     hl
+        ld      (hl), e
         ret
 
 ;; -- Монтирование --
@@ -250,12 +296,8 @@ _fat_mount::
         jp      nc, fat_mount_parse
 
         ;; Не BPB - ищем таблицу разделов; без подписи 0x55AA её нет.
-        ld      a, (_fat_sec_buf + MBR_SIG)
-        cp      #0x55
-        jp      nz, fat_mount_fail
-        ld      a, (_fat_sec_buf + MBR_SIG + 1)
-        cp      #0xAA
-        jp      nz, fat_mount_fail
+        call    fat_check_sig
+        jp      c, fat_mount_fail
 
         ld      hl, #_fat_sec_buf + MBR_PART
         ld      (fat_part_ptr), hl
@@ -310,16 +352,10 @@ fat_part_next:
 ;; Сюда попадаем, когда в буфере лежит проверенный BPB, а fat_part_base
 ;; говорит, с какого сектора начинается том.
 fat_mount_parse:
-        ;; Секторов в кластере обязана быть степень двойки: умножаем
-        ;; сдвигами. Заодно считаем log2.
+        ;; Секторов в кластере - степень двойки (проверил fat_check_bpb):
+        ;; умножаем сдвигами, считаем log2.
         ld      a, (_fat_sec_buf + BPB_SPC)
         ld      (_fat_spc), a
-        ld      b, a
-        dec     a
-        and     b
-        jp      nz, fat_mount_fail      ; не степень двойки
-
-        ld      a, b
         ld      b, #0
 fat_spc_log:
         srl     a
@@ -354,9 +390,7 @@ fat_spc_done:
         ld      de, #_fat_start
         call    m32_copy
 
-        ld      a, (_fat_sec_buf + BPB_NFATS)  ; сколько копий FAT
-        or      a
-        jp      z, fat_mount_fail
+        ld      a, (_fat_sec_buf + BPB_NFATS)  ; копий FAT, не ноль (fat_check_bpb)
         ld      c, a
 fat_add_fat:
         ld      hl, #_fat_data_start
@@ -382,12 +416,8 @@ fat_mount_fail:
 ;; Проверяем четыре поля сразу: у таблицы разделов на этом месте начало
 ;; загрузочного кода, одно совпадение там набраться может, четыре - нет.
 fat_check_bpb:
-        ld      a, (_fat_sec_buf + MBR_SIG)         ; подпись
-        cp      #0x55
-        jr      nz, fat_bpb_no
-        ld      a, (_fat_sec_buf + MBR_SIG + 1)
-        cp      #0xAA
-        jr      nz, fat_bpb_no
+        call    fat_check_sig
+        ret     c
 
         ld      a, (_fat_sec_buf + BPB_BPS)          ; байт на сектор = 512
         or      a
@@ -431,6 +461,16 @@ fat_bpb_no:
         scf
         ret
 
+;; Подпись 0x55AA в конце сектора в буфере? CY=0 - есть.
+fat_check_sig:
+        ld      a, (_fat_sec_buf + MBR_SIG)
+        cp      #0x55
+        jr      nz, fat_bpb_no
+        ld      a, (_fat_sec_buf + MBR_SIG + 1)
+        cp      #0xAA
+        jr      nz, fat_bpb_no
+        ret                     ; CY=0 от cp
+
 ;; -- Кластер -> первый его сектор --
 ;;
 ;; lba = data_start + (clus - 2) * spc
@@ -451,6 +491,7 @@ fat_clus_to_lba_with::
         ld      de, #_fat_clus
         call    m32_copy
         ld      hl, #_fat_lba
+        ld      a, #2           ; номер кластера отсчитывается от двух
         call    m32_sub_a
         pop     af
         ld      hl, #_fat_lba
@@ -515,14 +556,13 @@ fnc_io_err:
 ;; -- Открыть каталог --
 ;;
 ;; Вход: _fat_clus - первый кластер каталога. Выход: CY=0.
+;; Портит _fat_lba.
 _fat_dir_open::
         ld      hl, #fat_dir_clus
         ld      de, #_fat_clus
         call    m32_copy
         xor     a
         ld      (fat_dir_sec), a
-        ld      (fat_lfn_ok), a
-        ld      (fat_io_err), a
         jp      fat_dir_read_sec
 
 ;; То же для корня.
@@ -539,19 +579,18 @@ fat_dir_read_sec:
         call    m32_copy
         call    _fat_clus_to_lba
 
+        ;; _fat_lba += fat_dir_sec
         ld      a, (fat_dir_sec)
-        ld      hl, #fat_tmp
-        ld      (hl), a
+        ld      e, a
+        ld      d, #0
+        ld      hl, (_fat_lba)
+        add     hl, de
+        ld      (_fat_lba), hl
+        jr      nc, fdr_lba_done
+        ld      hl, (_fat_lba+2)
         inc     hl
-        xor     a
-        ld      (hl), a
-        inc     hl
-        ld      (hl), a
-        inc     hl
-        ld      (hl), a
-        ld      hl, #_fat_lba
-        ld      de, #fat_tmp
-        call    m32_add
+        ld      (_fat_lba+2), hl
+fdr_lba_done:
 
         ld      hl, #_fat_lba
         call    m32_load_dehl
@@ -599,6 +638,7 @@ fda_next_clus:
 ;; Выход: A=1 - запись разобрана в _fat_ent_*;
 ;;        A=0 - каталог кончился;
 ;;        CY=1 - карта не ответила.
+;; Портит _fat_clus, _fat_lba.
 ;;
 ;; Записи "." и ".." возвращаются как есть: решать, показывать их или нет,
 ;; должен навигатор, а не библиотека.
@@ -635,16 +675,19 @@ fdn_have:
         ld      a, (hl)
         pop     hl
         cp      #ATTR_LFN
-        jr      z, fdn_lfn
+        jr      nz, fdn_not_lfn
+        call    fat_lfn_part
+        jr      fdn_next
+fdn_not_lfn:
         and     #ATTR_VOLUME
-        jr      nz, fdn_skip    ; метка тома
-        jp      fdn_short
+        jp      z, fdn_short
 
 fdn_skip:
-        ;; Пропущенная запись рвёт набранное длинное имя: оно относилось
-        ;; бы к другому файлу.
+        ;; Пропущенная запись (стёртая, метка тома) рвёт набранное длинное
+        ;; имя: оно относилось бы к другому файлу.
         xor     a
         ld      (fat_lfn_ok), a
+fdn_next:
         call    fdn_step
         jr      fdn_entry
 
@@ -670,7 +713,9 @@ fdn_step:
 ;; идёт последняя часть имени, помеченная битом 0x40. Номер части сразу
 ;; говорит, куда её класть, и имя собирается одним проходом вперёд. Буфер
 ;; имени отдельно от буфера сектора, поэтому имя на границе секторов цело.
-fdn_lfn:
+;;
+;; Вход: HL = fat_dir_ptr. Что вышло, говорят fat_lfn_ok и fat_lfn_seq.
+fat_lfn_part:
         ld      a, (hl)
         bit     6, a
         jr      z, fl_cont
@@ -703,7 +748,7 @@ fl_cont:
         ld      b, a
         ld      a, (fat_lfn_ok)
         or      a
-        jr      z, fl_next
+        ret     z               ; имя уже порвано - ждём начала нового
         ld      a, (fat_lfn_seq)
         cp      b
         jr      nz, fl_bad
@@ -723,17 +768,18 @@ fl_chars:
         ex      de, hl
         ld      hl, (fat_dir_ptr)
         call    fat_lfn_chars
+        jr      nc, fl_chars_ok
+        jr      nz, fl_bad      ; знак не переводится; Z - имя кончилось
+fl_chars_ok:
         ld      a, (fat_lfn_seq)
         dec     a
         ld      (fat_lfn_seq), a
-fl_next:
-        call    fdn_step
-        jp      fdn_entry
+        ret
 
 fl_bad:
         xor     a
         ld      (fat_lfn_ok), a
-        jr      fl_next
+        ret
 
 ;; A = номер части. Выход: HL = _fat_ent_name + A*13.
 fat_lfn_slot:
@@ -753,6 +799,7 @@ fat_lfn_slot:
         ret
 
 ;; Разложить 13 символов записи: HL -> запись, DE -> куда класть.
+;; Выход - как у fat_lfn_run.
 fat_lfn_chars:
         push    hl
         inc     hl
@@ -773,7 +820,8 @@ fat_lfn_chars:
         jp      fat_lfn_run
 
 ;; B символов из (HL) в UTF-16 -> (DE) в CP866.
-;; CY=1 - дальше разбирать нечего: имя кончилось либо не переводится.
+;; CY=1 - дальше разбирать нечего: Z=1 - имя кончилось, Z=0 - знак не
+;; переводится.
 ;;
 ;; ASCII как есть, А-я, Ё, ё - в CP866, прочее - отказ и имя 8.3.
 fat_lfn_run:
@@ -823,12 +871,11 @@ flr_put:
         or      a
         ret
 flr_end:
-        ld      (de), a         ; A=0 - терминатор
+        ld      (de), a         ; A=0 - терминатор, Z=1 от or a
         scf
         ret
 flr_bad:
-        xor     a
-        ld      (fat_lfn_ok), a
+        or      #0xFF           ; Z=0
         scf
         ret
 
@@ -1104,24 +1151,9 @@ fbe_store_regs_set_clus:
         ld      de, #fat_ext_expect
         call    m32_copy
         ld      hl, #_fat_clus
-        call    m32_dec
+        ld      a, #1
+        call    m32_sub_a
         pop     hl
-        ret
-
-;; (HL) -= 1 для 32-битного числа.
-m32_dec:
-        ld      a, (hl)
-        sub     #1
-        ld      (hl), a
-        ret     nc
-        ld      b, #3
-m32_dec_l:
-        inc     hl
-        ld      a, (hl)
-        sbc     a, #0
-        ld      (hl), a
-        ret     nc
-        djnz    m32_dec_l
         ret
 
 fbe_done:

@@ -19,12 +19,11 @@ inline int32_t adpcm_diff(uint32_t nib) {
 
 } // namespace
 
-void Ymz280b::init(uint32_t clock, ReadFn read, void* ctx) {
+void Ymz280b::init(uint32_t clock, RomRead rom) {
     *this   = Ymz280b{};
     master_ = static_cast<double>(clock) / 384.0;
     rate_   = master_ * 2.0;
-    read_   = read;
-    ctx_    = ctx;
+    rom_    = rom;
 }
 
 void Ymz280b::set_step(Voice& v) const {
@@ -52,7 +51,7 @@ void Ymz280b::write(uint8_t reg, uint8_t data) {
     if (reg < 0x80) {
         Voice& v = v_[(reg >> 2) & 7u];
         auto put = [&](uint32_t& to, uint32_t shift) { to = (to & ~(0xffu << shift)) | (static_cast<uint32_t>(data) << shift); };
-        switch (reg & 0xe3) {
+        switch (reg & 0xe3u) {
             case 0x00:
                 v.fnum = static_cast<uint16_t>((v.fnum & 0x100u) | data);
                 set_step(v);
@@ -118,7 +117,7 @@ int16_t Ymz280b::next(Voice& v) {
         return static_cast<int16_t>(t < 0 ? -((-t * 15) >> 4) : (t * 15) >> 4);
     }
     if (!v.playing || v.mode == 0) return 0;
-    auto byte   = [&](uint32_t nib) { return read_(ctx_, (nib / 2u) & 0xffffffu); };
+    auto byte   = [&](uint32_t nib) { return rom_((nib / 2u) & 0xffffffu); };
     int32_t out = 0;
     if (v.mode == 1) {
         const uint32_t val  = static_cast<uint32_t>(byte(v.position) >> ((~v.position & 1u) << 2));

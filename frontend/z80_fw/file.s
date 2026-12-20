@@ -16,8 +16,8 @@
         .globl  _fat_open
         .globl  _fat_seek
         .globl  _fat_read_sectors
+        .globl  _fat_read_sectors_to_port
         .globl  _fat_read_bytes
-        .globl  _fat_read_dest
         .globl  _fat_file_size
         .globl  _fat_file_pos
         .globl  _fat_file_ext_count
@@ -47,6 +47,8 @@
         .globl  m32_add
         .globl  m32_load_dehl
         .globl  m32_shl_n
+        .globl  m32_sub
+        .globl  m32_shr
 
         .include "fw_ports.inc"
 
@@ -65,8 +67,6 @@ fh_dev:               .ds  1    ; устройство карты (_sd_use)
 fh_shift:             .ds  1    ; log2 секторов в кластере тома
 fh_data:              .ds  4    ; первый сектор области данных тома
 
-_fat_read_dest::.ds     1       ; 0 - в память по IX, 1 - прямо в порт платы
-
 ff_tmp:         .ds     4
 loc_sec:         .ds     4       ; номер сектора внутри файла
 loc_off:         .ds     2       ; смещение внутри сектора
@@ -83,6 +83,7 @@ ff_batch:       .ds     1       ; сколько взяли одной кома�
 ;; Вход:  _fat_ent_clus и _fat_ent_size заполнены записью каталога.
 ;; Выход: CY=0. CY=1 - карта не ответила либо файл раздроблен сильнее,
 ;;        чем держит страница (что именно, скажет _fat_ext_overflow).
+;; Портит _fat_clus, _fat_lba.
 _fat_open::
         ld      hl, #_fat_clus
         ld      de, #_fat_ent_clus
@@ -111,11 +112,14 @@ _fat_open::
         ld      a, d
         or      e
         ret     z               ; CY=0 от or
+        ;; переходим к fat_ext_zero ниже
 
+;; Встать на отрезок 0: он начинается с сектора 0 файла.
+fat_ext_zero:
         ld      hl, #fh_estart
         call    m32_zero
         ld      hl, #0
-        jp      fat_cache_ext
+        ;; переходим к fat_cache_ext ниже
 
 ;; -- Кэш отрезка --
 ;;
@@ -211,35 +215,36 @@ fat_locate:
         call    m32_shr
 
 loc_again:
-        ;; Не левее ли сектор, чем начало отрезка в кэше?
-        ld      hl, #loc_sec
-        ld      de, #fh_estart
-        call    m32_cmp        ; CY=1, если loc_sec < fh_estart
-        jr      c, loc_rewind
-
-        ;; ff_tmp = loc_sec - fh_estart
+        ;; ff_tmp = loc_sec - fh_estart; заём - сектор левее отрезка в кэше.
         ld      hl, #ff_tmp
         ld      de, #loc_sec
         call    m32_copy
         ld      hl, #ff_tmp
         ld      de, #fh_estart
         call    m32_sub
+        jr      c, loc_rewind
 
-        ld      hl, #ff_tmp
-        ld      de, #fh_esecs
-        call    m32_cmp        ; CY=1, если смещение внутри отрезка
-        jr      nc, loc_forward
-
-        ;; Попали. loc_in_ext - секторов до конца отрезка: дальше сектора не
-        ;; подряд, пачка через границу нельзя.
+        ;; loc_in_ext = fh_esecs - ff_tmp - секторов до конца отрезка: дальше
+        ;; сектора не подряд, пачка через границу нельзя. Заём или ноль -
+        ;; сектор правее отрезка.
         ld      hl, #loc_in_ext
         ld      de, #fh_esecs
         call    m32_copy
         ld      hl, #loc_in_ext
         ld      de, #ff_tmp
         call    m32_sub
+        jr      c, loc_forward
+        ld      hl, #loc_in_ext
+        ld      a, (hl)
+        inc     hl
+        or      (hl)
+        inc     hl
+        or      (hl)
+        inc     hl
+        or      (hl)
+        jr      z, loc_forward
 
-        ;; lba = fh_elba + смещение.
+        ;; Попали. lba = fh_elba + смещение.
         ld      hl, #_fat_lba
         ld      de, #fh_elba
         call    m32_copy
@@ -251,10 +256,7 @@ loc_again:
 
 loc_rewind:
         ;; Назад - перебор отрезков с нуля.
-        ld      hl, #fh_estart
-        call    m32_zero
-        ld      hl, #0
-        call    fat_cache_ext
+        call    fat_ext_zero
         jr      loc_again
 
 loc_forward:
@@ -280,13 +282,19 @@ loc_forward:
 
 ;; -- Быстрый режим: целыми секторами --
 ;;
-;; Вход: BC = сколько секторов; IX = куда, если _fat_read_dest = 0.
+;; Вход: BC = сколько секторов. _fat_read_sectors кладёт их в память по
+;; IX, _fat_read_sectors_to_port отдаёт прямо в порт платы.
 ;;
 ;; Позиция обязана стоять на границе сектора: карта отдаёт сектор целиком.
 ;; Не на границе - отказ, а не подгонка.
-;; Оба входа читают с устройства файла и возвращают прежнее.
+;; Все три входа читают с устройства файла и возвращают прежнее, портят
+;; _fat_clus и _fat_lba.
 _fat_read_sectors::
-        ld      hl, #frs_entry
+        ld      hl, #frs_mem
+        jr      ff_on_dev
+
+_fat_read_sectors_to_port::
+        ld      hl, #frs_port
         jr      ff_on_dev
 
 ;; -- Точный режим: сколько попросили, столько и отдадим --
@@ -315,31 +323,34 @@ ff_on_dev:
 ff_jp_hl:
         jp      (hl)
 
-frs_entry:
-        ld      a, b
-        or      c
-        ret     z
-        ld      (ff_left), bc
-
-        call    fat_locate
+;; В память: по команде CMD17 на сектор, чтения пачкой в память нет.
+frs_mem:
+        call    frs_start
         ret     c
-        ld      hl, (loc_off)
-        ld      a, h
-        or      l
-        jr      z, frs_loop
-        scf                     ; позиция не на границе сектора
-        ret
+        ret     z
+frs_mem_loop:
+        ld      hl, #_fat_lba
+        call    m32_load_dehl
+        call    _sd_read_sector ; IX сам уезжает на сектор вперёд
+        ret     c
+        call    frs_advance
+        ld      hl, (ff_left)
+        dec     hl
+        call    frs_tail
+        ret     c
+        ret     z
+        jr      frs_mem_loop
 
-frs_loop:
-        ;; Пачкой (CMD18) - только в порт: чтения пачкой в память нет.
-        ;; Команда на каждый сектор стоит около 2 тактов на байт.
-        ld      a, (_fat_read_dest)
-        or      a
-        jr      z, frs_single
-
+;; В порт: пачкой (CMD18) до конца отрезка; команда на каждый сектор
+;; стоила бы около 2 тактов на байт. Один сектор - CMD17.
+frs_port:
+        call    frs_start
+        ret     c
+        ret     z
+frs_port_loop:
         call    frs_batch_n
         cp      #2
-        jr      c, frs_single   ; один сектор - CMD17
+        jr      c, frs_port_one
         ld      (_sd_multi_count), a
         ld      (ff_batch), a
 
@@ -356,35 +367,51 @@ frs_loop:
         ld      d, #0
         or      a
         sbc     hl, de
-        jr      frs_tail
+        jr      frs_port_tail
 
-frs_single:
+frs_port_one:
         ld      hl, #_fat_lba
         call    m32_load_dehl
-        ld      a, (_fat_read_dest)
-        or      a
-        jr      nz, frs_port
-        call    _sd_read_sector ; IX сам уезжает на сектор вперёд
-        jr      frs_after
-frs_port:
         call    _sd_read_sector_to_port
-frs_after:
         ret     c
-
         call    frs_advance
         ld      hl, (ff_left)
         dec     hl
+frs_port_tail:
+        call    frs_tail
+        ret     c
+        ret     z
+        jr      frs_port_loop
 
+;; Начало быстрого режима: запомнить заказ BC, найти сектор позиции.
+;; Выход: CY=1 - отказ; иначе Z=1 - читать нечего.
+frs_start:
+        ld      a, b
+        or      c
+        ret     z               ; CY=0 от or
+        ld      (ff_left), bc
+        call    fat_locate
+        ret     c
+        ld      hl, (loc_off)
+        ld      a, h
+        or      l
+        jr      nz, frs_misaligned
+        inc     a               ; Z=0; CY=0 от or
+        ret
+frs_misaligned:
+        scf                     ; позиция не на границе сектора
+        ret
+
+;; Остаток заказа HL после чтения. Выход: CY=1 - отказ; иначе Z=1 - всё
+;; прочитано, Z=0 - сектор следующего чтения найден.
 frs_tail:
         ld      (ff_left), hl
         ld      a, h
         or      l
-        jr      z, frs_done
+        ret     z               ; CY=0 от or
         call    fat_locate      ; дальше может быть уже другой отрезок
         ret     c
-        jp      frs_loop
-frs_done:
-        or      a
+        or      #1              ; Z=0, CY=0
         ret
 
 ;; Сколько секторов взять одной командой: меньшее из заказанного и
@@ -447,6 +474,25 @@ frb_loop:
         call    fat_locate
         ret     c
 
+        ;; Целый сектор с его начала - сразу в приёмник, мимо буфера и LDIR.
+        ld      hl, (loc_off)
+        ld      a, h
+        or      l
+        jr      nz, frb_buffered
+        ld      a, (ff_left+1)
+        cp      #2
+        jr      c, frb_buffered ; осталось меньше 512
+        ld      hl, #_fat_lba
+        call    m32_load_dehl
+        ld      ix, (ff_dst)
+        call    _sd_read_sector
+        ret     c
+        ld      (ff_dst), ix
+        ld      hl, #512
+        ld      (ff_chunk), hl
+        jr      frb_advance
+
+frb_buffered:
         ld      hl, #_fat_lba
         call    m32_load_dehl
         ld      ix, #_fat_sec_buf
@@ -478,19 +524,17 @@ frb_take:
         ldir
         ld      (ff_dst), de
 
+frb_advance:
         ;; Подвинуть позицию и уменьшить остаток.
-        ld      hl, #ff_tmp
+        ld      hl, (_fat_file_pos)
         ld      de, (ff_chunk)
-        ld      (hl), e
+        add     hl, de
+        ld      (_fat_file_pos), hl
+        jr      nc, frb_pos_done
+        ld      hl, (_fat_file_pos+2)
         inc     hl
-        ld      (hl), d
-        inc     hl
-        ld      (hl), #0
-        inc     hl
-        ld      (hl), #0
-        ld      hl, #_fat_file_pos
-        ld      de, #ff_tmp
-        call    m32_add
+        ld      (_fat_file_pos+2), hl
+frb_pos_done:
 
         ld      hl, (ff_left)
         ld      de, (ff_chunk)
@@ -499,7 +543,7 @@ frb_take:
         ld      (ff_left), hl
         ld      a, h
         or      l
-        jr      nz, frb_loop
+        jp      nz, frb_loop
 
         ld      hl, (ff_dst)
         push    hl
@@ -507,52 +551,3 @@ frb_take:
         or      a
         ret
 
-;; -- 32-битная мелочь --
-
-;; (HL) -= (DE)
-m32_sub:
-        ld      b, #4
-        or      a
-ff_s32:
-        ld      a, (de)
-        ld      c, a
-        ld      a, (hl)
-        sbc     a, c
-        ld      (hl), a
-        inc     hl
-        inc     de
-        djnz    ff_s32
-        ret
-
-;; Сравнить (HL) с (DE). CY=1, если (HL) < (DE). Указатели не портятся.
-;;
-;; Просто вычитаем побайтово с заёмом и смотрим, что осталось в переносе:
-;; ни inc, ни djnz его не трогают.
-m32_cmp:
-        push    hl
-        push    de
-        ld      b, #4
-        or      a
-ff_k32:
-        ld      a, (de)
-        ld      c, a
-        ld      a, (hl)
-        sbc     a, c
-        inc     hl
-        inc     de
-        djnz    ff_k32
-        pop     de
-        pop     hl
-        ret
-
-;; (HL) >>= 1
-m32_shr:
-        ld      de, #3
-        add     hl, de
-        or      a
-        ld      b, #4
-ff_r32:
-        rr      (hl)
-        dec     hl
-        djnz    ff_r32
-        ret

@@ -20,7 +20,7 @@ namespace soundsinth::chips {
 class C352 {
 public:
     // mute_rear - выходы зада не слышны (разряд 31 частоты в VGM).
-    void init(bool mute_rear, ReadFn read, void* ctx);
+    void init(bool mute_rear, RomRead rom);
     void write(uint32_t reg, uint16_t data);
     // n отсчётов на частоте чипа, левая и правая стороны.
     void generate(int32_t* l, int32_t* r, uint32_t n);
@@ -40,8 +40,7 @@ private:
     uint16_t random_  = 0x1234;
     uint16_t control_ = 0;
     bool mute_rear_   = false;
-    ReadFn read_      = nullptr;
-    void* ctx_        = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

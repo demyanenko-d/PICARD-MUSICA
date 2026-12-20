@@ -7,6 +7,7 @@
 
 #include "player/audio/test_tone.h"
 #include "player/base/config.h"
+#include "player/state/telemetry.h"
 
 namespace player::audio {
 
@@ -16,26 +17,16 @@ ParkedTask s_task;
 
 } // namespace
 
-RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter)
-    : bus_(bus)
-    , pool_(pool)
-    , busy_us_counter_(busy_us_counter) {
+RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool) : bus_(bus), pool_(pool) {
     if (!s_task.created()) {
         s_task.create<RenderTask>(platform::TaskRole::Render, "render_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
     }
     s_task.launch(this);
 }
 
-RenderTask::~RenderTask() {
-    if (!stopped_) {
-        stop();
-    }
-}
-
 void RenderTask::stop(StopWaitFn on_slow) {
     s_task.request_stop();
     s_task.wait_stopped(on_slow);
-    stopped_ = true;
 }
 
 void RenderTask::run() {
@@ -56,10 +47,7 @@ void RenderTask::run() {
         const uint32_t done_us   = platform::time_us();
         const uint32_t render_us = done_us - t0;
         // Писатель один - load и store, без RMW (читает другое ядро).
-        if (busy_us_counter_ != nullptr) {
-            const uint32_t prev = busy_us_counter_->load(std::memory_order_relaxed);
-            busy_us_counter_->store(prev + render_us, std::memory_order_relaxed);
-        }
+        state::g_render_busy_us.store(state::g_render_busy_us.load(std::memory_order_relaxed) + render_us, std::memory_order_relaxed);
         if (render_us > worst_render_us_.load(std::memory_order_relaxed)) {
             worst_render_us_.store(render_us, std::memory_order_relaxed);
         }

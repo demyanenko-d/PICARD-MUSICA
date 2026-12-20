@@ -43,6 +43,11 @@ struct Record {
     uint16_t size;
 };
 // clang-format off
+// Записи, которых нет в блоке прежней прошивки: выбор выводится из
+// неподвижной части.
+constexpr uint16_t kRecDivmmcCard1 = 15;
+constexpr uint16_t kRecZcontroller = 17;
+
 constexpr Record kRecords[] = {
     {1, offsetof(Settings, joy_8bit), sizeof(Settings::joy_8bit)},
     {2, offsetof(Settings, joy_keys), sizeof(Settings::joy_keys)},
@@ -54,14 +59,23 @@ constexpr Record kRecords[] = {
     {12, offsetof(Settings, ay_stereo), sizeof(Settings::ay_stereo)},
     {13, offsetof(Settings, stop_music_on_reset), sizeof(Settings::stop_music_on_reset)},
     {14, offsetof(Settings, saa1099), sizeof(Settings::saa1099)},
-    {15, offsetof(Settings, divmmc_card1), sizeof(Settings::divmmc_card1)},
+    {kRecDivmmcCard1, offsetof(Settings, divmmc_card1), sizeof(Settings::divmmc_card1)},
     {16, offsetof(Settings, divmmc_card2), sizeof(Settings::divmmc_card2)},
-    {17, offsetof(Settings, zcontroller), sizeof(Settings::zcontroller)},
+    {kRecZcontroller, offsetof(Settings, zcontroller), sizeof(Settings::zcontroller)},
     {18, offsetof(Settings, dac), sizeof(Settings::dac)},
     {21, offsetof(Settings, psram_clock), sizeof(Settings::psram_clock)},
     {22, offsetof(Settings, psram_rxdelay), sizeof(Settings::psram_rxdelay)},
 };
 // clang-format on
+
+// Номер записи - разряд маски ext_read.
+constexpr bool record_ids_fit_mask() {
+    for (const Record& k : kRecords) {
+        if (k.id >= 32u) return false;
+    }
+    return true;
+}
+static_assert(record_ids_fit_mask(), "a record id is a bit of a 32-bit mask");
 
 struct RecordHeader {
     uint16_t id;
@@ -92,15 +106,21 @@ void ext_walk(const uint8_t* page, F f) {
     }
 }
 
-void ext_read(const uint8_t* page, Settings& out) {
+// Записи расширения - в поля. Возвращает маску прочитанных: бит на номер
+// записи.
+uint32_t ext_read(const uint8_t* page, Settings& out) {
     auto* const dst = reinterpret_cast<uint8_t*>(&out);
-    ext_walk(page, [dst](uint16_t id, const uint8_t* data, uint16_t bytes) {
+    uint32_t seen   = 0;
+    ext_walk(page, [dst, &seen](uint16_t id, const uint8_t* data, uint16_t bytes) {
         for (const Record& k : kRecords) {
+            if (k.id != id) continue;
             // Короче нынешней запись писала прошивка с меньшей таблицей:
             // хвост остаётся умолчанием. Длиннее - лишнее отбрасывается.
-            if (k.id == id) std::memcpy(dst + k.offset, data, bytes < k.size ? bytes : k.size);
+            std::memcpy(dst + k.offset, data, bytes < k.size ? bytes : k.size);
+            if (bytes != 0) seen |= 1u << id;
         }
     });
+    return seen;
 }
 
 void ext_build(uint8_t* page, const Settings& s, const uint8_t* pads, uint32_t pad_bytes) {
@@ -162,14 +182,12 @@ bool block_read(const uint8_t* page, Settings& settings) {
     // Устройства карты - записями. В блоке прежней прошивки их нет, выбор
     // выводится из неподвижной части: носитель DivMMC при DISKSYS=DIVMMC,
     // флаг и носитель Z-Controller.
-    constexpr uint8_t kUnset = 0xff;
-    settings.divmmc_card1 = settings.zcontroller = kUnset;
-    if (h.bytes == kLegacyBytes) ext_read(page, settings);
+    const uint32_t seen = h.bytes == kLegacyBytes ? ext_read(page, settings) : 0u;
     constexpr auto kOff = static_cast<uint8_t>(Media::None);
-    if (settings.divmmc_card1 == kUnset) {
+    if ((seen & (1u << kRecDivmmcCard1)) == 0) {
         settings.divmmc_card1 = settings.disksys == static_cast<uint8_t>(DiskSys::DivMmc) ? settings.legacy_divmmc_media : kOff;
     }
-    if (settings.zcontroller == kUnset) settings.zcontroller = settings.legacy_zcontroller != 0 ? settings.legacy_zcontroller_media : kOff;
+    if ((seen & (1u << kRecZcontroller)) == 0) settings.zcontroller = settings.legacy_zcontroller != 0 ? settings.legacy_zcontroller_media : kOff;
     settings_clamp(settings);
     return true;
 }

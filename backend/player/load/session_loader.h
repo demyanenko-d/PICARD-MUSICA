@@ -11,8 +11,6 @@
 
 #include <cstdint>
 
-#include "util/service.h"
-
 #include "core/sequencer/song_duration.h"
 #include "core/model/song.h"
 #include "core/io/byte_source.h"
@@ -35,12 +33,6 @@ enum class TrackFormat : uint8_t { None, Midi, It, Xm, S3m, Mod, Vgm, Mp3, Chipt
 // Банк инструментов для .mid, ставится раз при старте: с карты, без неё -
 // из флеша. Без банка .mid отвергается до разбора.
 void session_loader_set_bank(const soundsinth::midi::bank::Bank* bank);
-
-// Чем занять долгие проходы разбора. Проход длительности идёт по всему
-// треку и на плате занимает секунды, а цикл Core1 всё это время не
-// крутится: эмулятор карты стоит, и заказ сектора от esxDOS ждёт конца.
-// Ставит сеанс машины; у ПК пусто.
-void session_loader_set_service(util::ServiceFn fn, void* user);
 
 inline constexpr uint8_t kLoaderCount = 5;
 
@@ -76,7 +68,7 @@ struct SessionLoadResult {
 // Сбрасывает mem и Song, пробует загрузчики по очереди, при успехе считает
 // длительность. Хосту ничего не сообщает. metadata_only: без PCM сэмплов,
 // их тянет load_track_sample(); длительность верна, она по паттернам.
-// plan - массивы плана (plan_arrays_of, plan_arrays_in). Даны - план
+// plan - массивы плана (ProgressiveLoader::arrays, plan_arrays_in). Даны - план
 // собирается проходом длительности, и второго обхода песни не нужно.
 // use_map_out (может быть nullptr) - карта позиций к плану, блок страниц
 // PSRAM трека до его смены; words nullptr - места нет или план неполон.

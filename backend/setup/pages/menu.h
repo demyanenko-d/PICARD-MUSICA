@@ -54,4 +54,12 @@ static_assert(menu_at(kMenuMain, kMainItems) && menu_at(kMenuMachine, kMachineIt
                   menu_at(kMenuWifi, kWifiItems) && menu_at(kMenuBoard, kBoardItems) && menu_at(kMenuPresets, kPresetItems) && kMenuPresets + 1u == kMenuCount,
               "kMenus order differs from the kMenu* screen numbers");
 
+// Пунктов в самом длинном меню.
+inline constexpr uint32_t kMenuItemsMax = [] {
+    uint32_t n = 0;
+    for (const MenuDesc& m : kMenus)
+        n = m.count > n ? m.count : n;
+    return n;
+}();
+
 } // namespace setup::pages

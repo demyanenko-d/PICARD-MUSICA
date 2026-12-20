@@ -19,7 +19,7 @@ namespace soundsinth::chips {
 
 class Ymz280b {
 public:
-    void init(uint32_t clock, ReadFn read, void* ctx);
+    void init(uint32_t clock, RomRead rom);
     void write(uint8_t reg, uint8_t data);
     // n отсчётов на частоте вход / 192, левая и правая стороны.
     void generate(int32_t* l, int32_t* r, uint32_t n);
@@ -46,8 +46,7 @@ private:
     uint8_t reg_   = 0;
     bool keyon_en_ = false;
     double master_ = 0, rate_ = 0;
-    ReadFn read_ = nullptr;
-    void* ctx_   = nullptr;
+    RomRead rom_;
 };
 
 } // namespace soundsinth::chips

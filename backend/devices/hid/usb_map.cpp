@@ -21,10 +21,32 @@ namespace {
 
 constexpr uint8_t kNoKey = 0xff;
 
+// Коды клавиш USB HID (страница 7), нужные по имени.
+constexpr uint8_t kHidEnter  = 0x28;
+constexpr uint8_t kHidSpace  = 0x2c;
+constexpr uint8_t kHidF1     = 0x3a; // F1..F12 подряд
+constexpr uint8_t kHidF2     = 0x3b;
+constexpr uint8_t kHidF3     = 0x3c;
+constexpr uint8_t kHidF4     = 0x3d;
+constexpr uint8_t kHidF10    = 0x43;
+constexpr uint8_t kHidF11    = 0x44;
+constexpr uint8_t kHidF12    = 0x45;
+constexpr uint8_t kHidDelete = 0x4c;
+constexpr uint8_t kHidRight  = 0x4f;
+constexpr uint8_t kHidLeft   = 0x50;
+constexpr uint8_t kHidDown   = 0x51;
+constexpr uint8_t kHidUp     = 0x52;
+
 // Клавиша матрицы одним байтом: строка в старших разрядах, разряд в
 // младших.
 constexpr uint8_t zx(uint8_t row, uint8_t bit) {
     return static_cast<uint8_t>((row << 3) | bit);
+}
+constexpr uint8_t zx_row(uint8_t key) {
+    return static_cast<uint8_t>(key >> 3);
+}
+constexpr uint8_t zx_bit(uint8_t key) {
+    return static_cast<uint8_t>(key & 0x07u);
 }
 
 constexpr uint8_t kCapsShift = zx(0, 0);
@@ -88,11 +110,11 @@ constexpr std::array<Combo, 512> build_keymap() {
     m[0x26] = {zx(4, 1), kNoKey}; // 9
     m[0x27] = {zx(4, 0), kNoKey}; // 0
 
-    m[0x28] = {zx(6, 0), kNoKey};      // Enter
-    m[0x29] = {kCapsShift, zx(7, 0)};  // Escape - BREAK
-    m[0x2a] = {kCapsShift, zx(4, 0)};  // Backspace - DELETE
-    m[0x2b] = {kCapsShift, kSymShift}; // Tab - расширенный режим
-    m[0x2c] = {zx(7, 0), kNoKey};      // пробел
+    m[kHidEnter] = {zx(6, 0), kNoKey};      // Enter
+    m[0x29]      = {kCapsShift, zx(7, 0)};  // Escape - BREAK
+    m[0x2a]      = {kCapsShift, zx(4, 0)};  // Backspace - DELETE
+    m[0x2b]      = {kCapsShift, kSymShift}; // Tab - расширенный режим
+    m[kHidSpace] = {zx(7, 0), kNoKey};      // пробел
 
     // Знаки набираются с SYMBOL SHIFT.
     m[0x2d] = {kSymShift, zx(6, 3)}; // минус
@@ -104,10 +126,10 @@ constexpr std::array<Combo, 512> build_keymap() {
     m[0x38] = {kSymShift, zx(0, 4)}; // косая черта
 
     // Стрелки - с CAPS SHIFT, как на резиновой клавиатуре.
-    m[0x4f] = {kCapsShift, zx(4, 2)}; // вправо - 8
-    m[0x50] = {kCapsShift, zx(3, 4)}; // влево - 5
-    m[0x51] = {kCapsShift, zx(4, 4)}; // вниз - 6
-    m[0x52] = {kCapsShift, zx(4, 3)}; // вверх - 7
+    m[kHidRight] = {kCapsShift, zx(4, 2)}; // вправо - 8
+    m[kHidLeft]  = {kCapsShift, zx(3, 4)}; // влево - 5
+    m[kHidDown]  = {kCapsShift, zx(4, 4)}; // вниз - 6
+    m[kHidUp]    = {kCapsShift, zx(4, 3)}; // вверх - 7
 
     // Скобки и обратная косая.
     m[0x2f] = {kSymShift, zx(5, 4)}; // [ - SS+Y
@@ -277,9 +299,9 @@ int32_t pace(int32_t delta, uint32_t& budget) {
 // срабатывает, пока кнопки не отпустят, иначе обмен щёлкал бы без конца.
 constexpr uint32_t kAutoSwapHoldUs = 500000;
 
-void autoswap_check(uint32_t now) {
+void autoswap_check(uint32_t now_us) {
     if (!s_ms.both_held || s_ms.autoswap_done || !s_mouse.autoswap) return;
-    if (now - s_ms.both_since_us < kAutoSwapHoldUs) return;
+    if (now_us - s_ms.both_since_us < kAutoSwapHoldUs) return;
     s_ms.autoswap_done   = true;
     s_mouse.swap_buttons = !s_mouse.swap_buttons;
     debug_logf("hid: mouse buttons %s\n", s_mouse.swap_buttons ? "swapped" : "normal");
@@ -314,35 +336,51 @@ int32_t scale_with_remainder(int32_t delta, int32_t& rem) {
 // Стоят выше раскладки: в матрице машины их нет ни в одной, поэтому
 // назначить их клавишам нельзя, а других источников этих сигналов нет. Сигнал
 // уходит на нажатие; пока клавиша держится, повтора нет.
-constexpr uint8_t kCodeDelete = 0x4c;
+
+// Нажатые сигнальные клавиши и модификаторы - разрядами Signals.
+enum SigBit : uint8_t {
+    kBitNmi,          // F11
+    kBitReset,        // F12
+    kBitDel,          // Delete - в тройке Ctrl+Alt+Delete
+    kBitModeNormal,   // F1 - обычный режим
+    kBitModeKempston, // F2 - стрелки как Kempston
+    kBitSwapAB,       // F3 - дисководы A и B местами
+    kBitMusicStop,    // F10 - остановка музыки
+    kBitPadProfile,   // F4..F9 - профили геймпадов, по три на гнездо
+    kBitCtrl = kBitPadProfile + 6,
+    kBitAlt,
+    kBitGui,
+};
+using Signals                      = uint16_t;
+constexpr Signals kSigNmi          = 1u << kBitNmi;
+constexpr Signals kSigReset        = 1u << kBitReset;
+constexpr Signals kSigDel          = 1u << kBitDel;
+constexpr Signals kSigModeNormal   = 1u << kBitModeNormal;
+constexpr Signals kSigModeKempston = 1u << kBitModeKempston;
+constexpr Signals kSigSwapAB       = 1u << kBitSwapAB;
+constexpr Signals kSigMusicStop    = 1u << kBitMusicStop;
+constexpr Signals kSigPadProfile   = 1u << kBitPadProfile; // и пять следом
+constexpr Signals kSigCtrl         = 1u << kBitCtrl;
+constexpr Signals kSigAlt          = 1u << kBitAlt;
+constexpr Signals kSigGui          = 1u << kBitGui;
+static_assert(kBitGui == 15, "Signals is 16 bits");
 
 // Коды сигнальных клавиш; разряд i в Signals - код kSignalCodes[i].
-constexpr uint8_t kSignalCodes[] = {
-    0x44,        // F11 - NMI
-    0x45,        // F12 - сброс
-    kCodeDelete, // Delete - в тройке Ctrl+Alt+Delete
-    0x3a,        // F1 - обычный режим
-    0x3b,        // F2 - стрелки как Kempston
-    0x3c,        // F3 - дисководы A и B местами
-    0x43,        // F10 - остановка музыки
-    0x3d,        // F4..F9 - профили геймпадов, по три на гнездо
-    0x3e,        0x3f, 0x40, 0x41, 0x42,
-};
-
-// Нажатые сигнальные клавиши и модификаторы - разрядами.
-using Signals                      = uint16_t;
-constexpr Signals kSigNmi          = 1u << 0;
-constexpr Signals kSigReset        = 1u << 1;
-constexpr Signals kSigDel          = 1u << 2;
-constexpr Signals kSigModeNormal   = 1u << 3;
-constexpr Signals kSigModeKempston = 1u << 4;
-constexpr Signals kSigSwapAB       = 1u << 5;
-constexpr Signals kSigMusicStop    = 1u << 6;
-constexpr Signals kSigPadProfile   = 1u << 7; // и пять следом
-constexpr Signals kSigCtrl         = 1u << 13;
-constexpr Signals kSigAlt          = 1u << 14;
-constexpr Signals kSigGui          = 1u << 15;
-static_assert(sizeof(kSignalCodes) == 13, "signal keys fill bits 0..12");
+constexpr std::array<uint8_t, kBitCtrl> signal_codes() {
+    std::array<uint8_t, kBitCtrl> c{};
+    c[kBitNmi]          = kHidF11;
+    c[kBitReset]        = kHidF12;
+    c[kBitDel]          = kHidDelete;
+    c[kBitModeNormal]   = kHidF1;
+    c[kBitModeKempston] = kHidF2;
+    c[kBitSwapAB]       = kHidF3;
+    c[kBitMusicStop]    = kHidF10;
+    for (uint8_t i = 0; i < 6; ++i) {
+        c[kBitPadProfile + i] = static_cast<uint8_t>(kHidF4 + i);
+    }
+    return c;
+}
+constexpr std::array<uint8_t, kBitCtrl> kSignalCodes = signal_codes();
 static_assert(kPadSlots * kPadProfiles == 6, "Win+F4..F9 cover every slot and profile");
 
 // Полный сброс - тройкой, как на ПК: одной клавишей такое не вешают.
@@ -361,7 +399,7 @@ KeyMode s_key_mode = KeyMode::Normal;
 // Клавиши действий джойстика, по строке на разряд порта. Код ноль - клавиши
 // нет.
 uint8_t s_joy_keys[kJoyKeyActions][kJoyKeySlots] = {
-    {0x4f, 0}, {0x50, 0}, {0x51, 0}, {0x52, 0}, {0x2c, 0x28}, {0, 0}, {0, 0}, {0, 0},
+    {kHidRight, 0}, {kHidLeft, 0}, {kHidDown, 0}, {kHidUp, 0}, {kHidSpace, kHidEnter}, {0, 0}, {0, 0}, {0, 0},
 };
 
 // Разряды Kempston для клавиши. Ноль - клавиша не из этих, идёт в матрицу
@@ -381,43 +419,24 @@ Signals s_signals = 0;
 
 // --- Захват клавиши для конфигуратора ---
 
+// Ждём, пока отпустят всё (нажатое при входе не берётся), затем первую
+// нажатую клавишу.
 enum class Capture : uint8_t { Off, WaitRelease, Listen, Done };
 Capture s_capture      = Capture::Off;
 uint8_t s_capture_code = 0;
-bool s_capture_seen    = false; // в отчёте была клавиша
 
 // Коды ниже 4 - не клавиши: пусто и переполнение.
 constexpr uint8_t kUsageFirstKey = 0x04;
 
-void capture_report_begin() {
-    s_capture_seen = false;
-}
-
-void capture_code(uint8_t code) {
-    if (code < kUsageFirstKey) return;
-    s_capture_seen = true;
-    if (s_capture == Capture::Listen) {
-        s_capture_code = code;
+// Целый отчёт клавиатуры: key - первая клавиша в нём, 0 - клавиш нет.
+// Оборванный переполнением отчёт сюда не попадает.
+void capture_feed(uint8_t key) {
+    if (s_capture == Capture::WaitRelease && key == 0) {
+        s_capture = Capture::Listen;
+    } else if (s_capture == Capture::Listen && key != 0) {
+        s_capture_code = key;
         s_capture      = Capture::Done;
     }
-}
-
-void capture_report_end() {
-    if (s_capture == Capture::WaitRelease && !s_capture_seen) s_capture = Capture::Listen;
-}
-
-// Не встраивается: зовётся из пяти мест.
-SOUNDSINTH_NOINLINE void set_key_mode(KeyMode mode) {
-    if (mode == s_key_mode) return;
-    s_key_mode = mode;
-    // Порт Kempston режим берёт при любой настройке геймпада: его включает
-    // пользователь, и нужен он там, где геймпада нет.
-    if (mode == KeyMode::KempstonArrows) {
-        joystick_keys_attach();
-    } else {
-        joystick_keys_detach();
-    }
-    debug_logf("hid: keyboard mode %s\n", mode == KeyMode::KempstonArrows ? "kempston arrows" : "normal");
 }
 
 // Сигнал взводится отпусканием: полный сброс перезапускает плату, и
@@ -425,7 +444,7 @@ SOUNDSINTH_NOINLINE void set_key_mode(KeyMode mode) {
 bool s_signals_armed = false;
 
 void note_signal(Signals& now, uint8_t code) {
-    for (uint32_t i = 0; i < sizeof(kSignalCodes); ++i) {
+    for (uint32_t i = 0; i < kSignalCodes.size(); ++i) {
         if (kSignalCodes[i] == code) now |= static_cast<Signals>(1u << i);
     }
 }
@@ -448,15 +467,15 @@ void fire_signals(Signals now) {
     // Сброс и NMI возвращают обычный режим клавиш: машина после них ждёт
     // клавиатуру. Снимается и при RESET_SIGNAL=0: нажатие - намерение
     // сбросить.
-    if (hard | config | reset | nmi) set_key_mode(KeyMode::Normal);
+    if (hard | config | reset | nmi) usb_map_set_key_mode(KeyMode::Normal);
     if (hard) hal::host_hard_reset_request();
     if (nmi) hal::host_nmi_request();
     if (config) hal::host_configurator_request();
     if (reset) hal::host_reset_request();
     // Смена режима - только с Win: одиночные F1 и F2 в матрице машины ничего
     // не значат, но занимать их молча всё равно нельзя.
-    if (rose(kSigGui | kSigModeNormal)) set_key_mode(KeyMode::Normal);
-    if (rose(kSigGui | kSigModeKempston)) set_key_mode(KeyMode::KempstonArrows);
+    if (rose(kSigGui | kSigModeNormal)) usb_map_set_key_mode(KeyMode::Normal);
+    if (rose(kSigGui | kSigModeKempston)) usb_map_set_key_mode(KeyMode::KempstonArrows);
     // Win+F4..F6 - профиль 1..3 первого геймпада, Win+F7..F9 - второго.
     for (uint8_t i = 0; i < kPadSlots * kPadProfiles; ++i) {
         if (!rose(static_cast<Signals>(kSigGui | (kSigPadProfile << i)))) continue;
@@ -480,7 +499,7 @@ void pad_action(uint8_t slot, PadAction a) {
         pad_slot_select(slot, n);
         return;
     }
-    set_key_mode(KeyMode::Normal);
+    usb_map_set_key_mode(KeyMode::Normal);
     if (a == PadAction::Nmi) hal::host_nmi_request();
     if (a == PadAction::Reset) hal::host_reset_request();
     if (a == PadAction::FullReset) hal::host_hard_reset_request();
@@ -496,18 +515,18 @@ int8_t clamp_i8(int32_t v) {
     return static_cast<int8_t>(v);
 }
 
-void press(uint8_t rows[kKeyboardRows], uint8_t key) {
+void press(uint8_t (&rows)[kKeyboardRows], uint8_t key) {
     if (key == kNoKey) return;
-    const uint8_t row = static_cast<uint8_t>(key >> 3);
-    const uint8_t bit = static_cast<uint8_t>(key & 0x07);
+    const uint8_t row = zx_row(key);
+    const uint8_t bit = zx_bit(key);
     rows[row]         = static_cast<uint8_t>(rows[row] & ~(1u << bit));
 }
 
-bool pressed(const uint8_t rows[kKeyboardRows], uint8_t key) {
-    return (rows[key >> 3] & (1u << (key & 0x07))) == 0u;
+bool pressed(const uint8_t (&rows)[kKeyboardRows], uint8_t key) {
+    return (rows[zx_row(key)] & (1u << zx_bit(key))) == 0u;
 }
 
-void press_role(uint8_t rows[kKeyboardRows], ModRole role) {
+void press_role(uint8_t (&rows)[kKeyboardRows], ModRole role) {
     if (role == ModRole::CapsShift) press(rows, kCapsShift);
     if (role == ModRole::SymbolShift) press(rows, kSymShift);
 }
@@ -516,7 +535,7 @@ void press_role(uint8_t rows[kKeyboardRows], ModRole role) {
 // верхнего знака, и только если её нет - обычная. Возвращает false на
 // признаке переполнения массива: что нажато на самом деле, из такого
 // отчёта не узнать.
-bool press_code(uint8_t rows[kKeyboardRows], uint8_t code, bool shifted) {
+bool press_code(uint8_t (&rows)[kKeyboardRows], uint8_t code, bool shifted) {
     if (code == 0u) return true;
     if (code == 1u) return false; // ErrorRollOver
     uint16_t index = code;
@@ -534,33 +553,21 @@ bool press_code(uint8_t rows[kKeyboardRows], uint8_t code, bool shifted) {
     return true;
 }
 
-// Модификатор в матрицу по настроенной роли. Левый Shift сюда не
-// попадает: он не клавиша, а выбор верхнего знака.
-void press_modifier(uint8_t rows[kKeyboardRows], uint8_t usage) {
-    switch (usage) {
-        case kUsageLeftCtrl:
-            press_role(rows, s_roles.left_ctrl);
-            break;
-        case kUsageLeftAlt:
-            press_role(rows, s_roles.left_alt);
-            break;
-        case kUsageRightCtrl:
-            press_role(rows, s_roles.right_ctrl);
-            break;
-        case kUsageRightShift:
-            press_role(rows, s_roles.right_shift);
-            break;
-        case kUsageRightAlt:
-            press_role(rows, s_roles.right_alt);
-            break;
-        default:
-            break; // клавиши Gui машине неизвестны
-    }
+// Модификатор в матрицу по настроенной роли, строка - usage -
+// kUsageLeftCtrl. Левый Shift сюда не попадает: он не клавиша, а выбор
+// верхнего знака; клавиши Gui машине неизвестны.
+constexpr ModRole ModifierRoles::*kRoleOf[kBootModifierCount] = {
+    &ModifierRoles::left_ctrl, nullptr, &ModifierRoles::left_alt, nullptr, &ModifierRoles::right_ctrl, &ModifierRoles::right_shift,
+    &ModifierRoles::right_alt, nullptr,
+};
+void press_modifier(uint8_t (&rows)[kKeyboardRows], uint8_t usage) {
+    const uint32_t i = static_cast<uint8_t>(usage - kUsageLeftCtrl);
+    if (i < kBootModifierCount && kRoleOf[i] != nullptr) press_role(rows, s_roles.*kRoleOf[i]);
 }
 
 // Нажатый модификатор: сигналы, выбор верхнего знака (левый Shift) или
 // роль в матрице.
-void apply_modifier(uint8_t rows[kKeyboardRows], Signals& signals, bool& shifted, uint8_t usage) {
+void apply_modifier(uint8_t (&rows)[kKeyboardRows], Signals& signals, bool& shifted, uint8_t usage) {
     if (usage == kUsageLeftCtrl || usage == kUsageRightCtrl) signals |= kSigCtrl;
     if (usage == kUsageLeftAlt || usage == kUsageRightAlt) signals |= kSigAlt;
     if (usage == kUsageLeftGui || usage == kUsageRightGui) signals |= kSigGui;
@@ -573,18 +580,17 @@ void apply_modifier(uint8_t rows[kKeyboardRows], Signals& signals, bool& shifted
 
 // Левый Shift, которому не нашлось верхнего знака, становится CAPS SHIFT.
 // С SYMBOL SHIFT он не складывается - это уже набранный знак.
-void finish_shift(uint8_t rows[kKeyboardRows], bool shifted) {
+void finish_shift(uint8_t (&rows)[kKeyboardRows], bool shifted) {
     if (shifted && !pressed(rows, kSymShift)) press(rows, kCapsShift);
 }
 
 // Код клавиши из отчёта: сигналы, Kempston на стрелках, матрица. false -
 // признак переполнения, отчёт пропускается.
-bool apply_key_code(uint8_t rows[kKeyboardRows], Signals& signals, uint8_t& joy, uint8_t code, bool shifted) {
-    if (s_capture != Capture::Off) capture_code(code);
+bool apply_key_code(uint8_t (&rows)[kKeyboardRows], Signals& signals, uint8_t& joy, uint8_t code, bool shifted) {
     note_signal(signals, code);
     // Тройка полного сброса в матрицу не идёт: Delete сам по себе
     // нужен, а в тройке он часть сигнала.
-    if (code == kCodeDelete && (signals & (kSigCtrl | kSigAlt)) == (kSigCtrl | kSigAlt)) return true;
+    if (code == kHidDelete && (signals & (kSigCtrl | kSigAlt)) == (kSigCtrl | kSigAlt)) return true;
     if (s_key_mode == KeyMode::KempstonArrows) {
         const uint8_t jb = kempston_bits(code);
         if (jb != 0) {
@@ -609,18 +615,20 @@ void keyboard_apply(const KeyboardMap& k, const uint8_t* report, uint16_t len) {
         if (report_button_read(k.modifier[i], report, len)) apply_modifier(rows, signals, shifted, k.modifier_usage[i]);
     }
 
-    bool any    = false;
-    uint8_t joy = 0;
+    bool any      = false;
+    uint8_t joy   = 0;
+    uint8_t first = 0; // первая клавиша отчёта, для захвата
     for (uint8_t slot = 0; slot < k.slot_count; ++slot) {
         uint8_t code = 0;
         if (!report_key_read(k, slot, report, len, code)) continue;
         any = true;
+        if (first == 0 && code >= kUsageFirstKey) first = code;
         if (!apply_key_code(rows, signals, joy, code, shifted)) return; // переполнение: отчёт пропускаем
     }
     // Ни один слот не прочитался - отчёт не этого устройства.
     if (!any) return;
 
-    if (s_capture != Capture::Off) capture_report_end();
+    capture_feed(first);
     if (s_key_mode == KeyMode::KempstonArrows) joystick_set_keys(joy);
     fire_signals(signals);
     finish_shift(rows, shifted);
@@ -631,7 +639,6 @@ void keyboard_apply(const KeyboardMap& k, const uint8_t* report, uint16_t len) {
 
 void usb_map_keyboard(const ReportMap& map, const uint8_t* report, uint16_t len) {
     if (report == nullptr) return;
-    capture_report_begin();
     // Загрузочная раскладка задана спецификацией и у всех одна. Карта
     // дескриптора нужна только тем, кто шлёт отчёты с номерами: там первый
     // байт номер, а не модификаторы. Так читаются и клавиатуры, которые не
@@ -641,10 +648,6 @@ void usb_map_keyboard(const ReportMap& map, const uint8_t* report, uint16_t len)
     } else if (len >= kBootKeyboardBytes) {
         keyboard_apply(kBootKeyboardMap, report, len);
     }
-}
-
-ModifierRoles usb_map_default_modifiers() {
-    return ModifierRoles{};
 }
 
 void usb_map_capture_arm() {
@@ -713,8 +716,18 @@ KeyMode usb_map_key_mode() {
     return s_key_mode;
 }
 
-void usb_map_set_key_mode(KeyMode mode) {
-    set_key_mode(mode);
+// Не встраивается: зовётся из пяти мест.
+SOUNDSINTH_NOINLINE void usb_map_set_key_mode(KeyMode mode) {
+    if (mode == s_key_mode) return;
+    s_key_mode = mode;
+    // Порт Kempston режим берёт при любой настройке геймпада: его включает
+    // пользователь, и нужен он там, где геймпада нет.
+    if (mode == KeyMode::KempstonArrows) {
+        joystick_keys_attach();
+    } else {
+        joystick_keys_detach();
+    }
+    debug_logf("hid: keyboard mode %s\n", mode == KeyMode::KempstonArrows ? "kempston arrows" : "normal");
 }
 
 void usb_map_keyboard_release_all() {
@@ -730,6 +743,58 @@ void usb_map_keyboard_release_all() {
 void usb_map_mouse_tick() {
     autoswap_check(platform::mono_us());
 }
+
+namespace {
+
+// Абсолютные оси (abs_x, abs_y): положение в dx, dy -> ход от прошлого
+// положения. Первое положение - точка отсчёта, хода нет. Без скорости
+// MOUSE_SPEED: весь диапазон поля и так ровно 256 отсчётов, иначе курсор
+// не доходил бы до краёв или упирался раньше.
+void absolute_to_delta(const ReportMap& map, bool abs_x, bool abs_y, int32_t& dx, int32_t& dy) {
+    const bool seen    = s_ms.abs_seen;
+    int32_t ax         = 0;
+    int32_t ay         = 0;
+    const bool valid_x = abs_x && absolute_delta(map.field(Axis::X), dx, s_ms.abs_x, ax);
+    const bool valid_y = abs_y && absolute_delta(map.field(Axis::Y), dy, s_ms.abs_y, ay);
+    if (!seen) {
+        s_ms.abs_x += ax;
+        s_ms.abs_y += ay;
+        ax          = 0;
+        ay          = 0;
+    }
+    if (abs_x) dx = ax;
+    if (abs_y) dy = ay;
+    s_ms.abs_seen = seen || valid_x || valid_y;
+}
+
+// Кнопки Kempston-мыши (ноль - нажата) по нажатым HID: левая, правая,
+// средняя; левая и правая - с обменом из настройки.
+uint8_t zx_buttons_of(bool down_0, bool down_1, bool down_2) {
+    const uint8_t first  = s_mouse.swap_buttons ? kMouseButtonRight : kMouseButtonLeft;
+    const uint8_t second = s_mouse.swap_buttons ? kMouseButtonLeft : kMouseButtonRight;
+    uint8_t b            = kMouseButtonsIdle;
+    if (down_0) b &= static_cast<uint8_t>(~first);
+    if (down_1) b &= static_cast<uint8_t>(~second);
+    if (down_2) b &= static_cast<uint8_t>(~kMouseButtonMiddle);
+    return b;
+}
+
+uint32_t pace_add(uint32_t budget, uint32_t add) {
+    return kPaceFull - budget < add ? kPaceFull : budget + add;
+}
+
+// Запас скорости по осям пополняется по прошедшему времени, не дольше окна.
+void refill_budget() {
+    const uint32_t now = platform::mono_us();
+    uint32_t elapsed   = now - s_ms.pace_us;
+    s_ms.pace_us       = now;
+    elapsed            = elapsed < kPaceWindowUs ? elapsed : kPaceWindowUs;
+    const uint32_t add = elapsed * kPaceRate;
+    s_ms.budget_x      = pace_add(s_ms.budget_x, add);
+    s_ms.budget_y      = pace_add(s_ms.budget_y, add);
+}
+
+} // namespace
 
 void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len, uint8_t source) {
     // Пустой отчёт (ZLP) - не "всё отпущено": перетаскивание не рвётся.
@@ -747,54 +812,22 @@ void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len, ui
     int32_t dy       = 0;
     const bool got_x = report_field_read(map.field(Axis::X), report, len, dx);
     const bool got_y = report_field_read(map.field(Axis::Y), report, len, dy);
-    // Абсолютная ось - без скорости MOUSE_SPEED: весь диапазон поля и так
-    // ровно 256 отсчётов, иначе курсор не доходил бы до краёв или
-    // упирался раньше.
-    const bool abs_x = got_x && map.absolute != 0 && map.is_absolute(Axis::X);
-    const bool abs_y = got_y && map.absolute != 0 && map.is_absolute(Axis::Y);
-    if (abs_x || abs_y) {
-        const bool seen    = s_ms.abs_seen;
-        int32_t ax         = 0;
-        int32_t ay         = 0;
-        const bool valid_x = abs_x && absolute_delta(map.field(Axis::X), dx, s_ms.abs_x, ax);
-        const bool valid_y = abs_y && absolute_delta(map.field(Axis::Y), dy, s_ms.abs_y, ay);
-        if (!seen) {
-            // Первое положение - точка отсчёта, хода нет.
-            s_ms.abs_x += ax;
-            s_ms.abs_y += ay;
-            ax          = 0;
-            ay          = 0;
-        }
-        if (abs_x) dx = ax;
-        if (abs_y) dy = ay;
-        s_ms.abs_seen = seen || valid_x || valid_y;
-    }
+    const bool abs_x = got_x && map.is_absolute(Axis::X);
+    const bool abs_y = got_y && map.is_absolute(Axis::Y);
+    if (abs_x || abs_y) absolute_to_delta(map, abs_x, abs_y, dx, dy);
 
     // Жест смотрит нажатое на самом деле, до обмена: иначе он опознавался бы
     // по тому, что сам и меняет.
     note_both_buttons(down_0 && down_1);
 
-    const uint8_t first  = s_mouse.swap_buttons ? kMouseButtonRight : kMouseButtonLeft;
-    const uint8_t second = s_mouse.swap_buttons ? kMouseButtonLeft : kMouseButtonRight;
-    uint8_t zx_buttons   = kMouseButtonsIdle;
-    if (down_0) zx_buttons &= static_cast<uint8_t>(~first);
-    if (down_1) zx_buttons &= static_cast<uint8_t>(~second);
-    if (down_2) zx_buttons &= static_cast<uint8_t>(~kMouseButtonMiddle);
-
-    mouse_set_buttons(zx_buttons, source);
+    mouse_set_buttons(zx_buttons_of(down_0, down_1, down_2), source);
     // Y у Kempston растёт вверх, у USB вниз. Приращение - в пределах запаса
     // скорости, он же держит его в байте.
     if (!abs_x) dx = scale_with_remainder(dx, s_ms.rem_x);
     if (!abs_y) dy = scale_with_remainder(dy, s_ms.rem_y);
-    const uint32_t now = platform::mono_us();
-    uint32_t elapsed   = now - s_ms.pace_us;
-    s_ms.pace_us       = now;
-    elapsed            = elapsed < kPaceWindowUs ? elapsed : kPaceWindowUs;
-    const uint32_t add = elapsed * kPaceRate;
-    s_ms.budget_x      = kPaceFull - s_ms.budget_x < add ? kPaceFull : s_ms.budget_x + add;
-    s_ms.budget_y      = kPaceFull - s_ms.budget_y < add ? kPaceFull : s_ms.budget_y + add;
-    const int32_t mx   = pace(dx, s_ms.budget_x);
-    const int32_t my   = pace(-dy, s_ms.budget_y);
+    refill_budget();
+    const int32_t mx = pace(dx, s_ms.budget_x);
+    const int32_t my = pace(-dy, s_ms.budget_y);
     // Абсолютная ось помнит выданное, а не положение: излишек сверх запаса
     // выйдет следующими отчётами.
     if (abs_x) s_ms.abs_x += mx;

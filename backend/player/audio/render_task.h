@@ -15,17 +15,12 @@
 
 namespace player::audio {
 
-// Задача, которая рендерит bus в pool до stop().
+// Задача, которая рендерит bus в pool до stop(). Время render() копится в
+// state::g_render_busy_us: без ожидания свободного буфера, делённое на
+// прошедшее время - доля ядра на аудио. Разрушать - только после stop().
 class RenderTask {
 public:
-    // busy_us_counter - необязательный счётчик микросекунд, когда ядро считало
-    // звук. Копится только время render(), без ожидания свободного буфера:
-    // делённое на прошедшее время - доля ядра на аудио.
-    //
-    // Указателем, а не полем: RenderTask пересоздаётся на каждый трек, а
-    // счётчик должен пережить смену и быть виден другому ядру.
-    RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool, std::atomic<uint32_t>* busy_us_counter = nullptr);
-    ~RenderTask();
+    RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool);
 
     RenderTask(const RenderTask&)            = delete;
     RenderTask& operator=(const RenderTask&) = delete;
@@ -56,14 +51,12 @@ private:
 
     soundsinth::audio::MixBus& bus_;
     BufferPool& pool_;
-    std::atomic<uint32_t>* busy_us_counter_ = nullptr;
     // Пишет задача рендера, читает app_task для строк diag - отсюда atomic.
     std::atomic<uint32_t> worst_render_us_{0};
     std::atomic<uint32_t> worst_gap_us_{0};
     std::atomic<uint32_t> worst_gap_render_us_{0};
     std::atomic<uint32_t> worst_gap_wait_us_{0};
     std::atomic<uint32_t> worst_gap_push_us_{0};
-    bool stopped_ = false;
 };
 
 } // namespace player::audio

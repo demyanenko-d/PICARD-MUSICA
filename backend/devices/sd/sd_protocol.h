@@ -34,6 +34,7 @@ inline constexpr uint8_t kAcmd41 = 41; // SD_SEND_OP_COND
 // Первый байт кадра команды: старшие биты 01, дальше номер.
 inline constexpr uint8_t kCmdStartMask  = 0xc0;
 inline constexpr uint8_t kCmdStartValue = 0x40;
+inline constexpr uint8_t kCmdIndexMask  = 0x3fu; // номер команды в первом байте
 
 // --- Размеры ---
 
@@ -73,6 +74,8 @@ inline constexpr uint8_t kTokenErrorMask = 0xf0;
 inline constexpr uint32_t kOpCondHcsBit = 0x40000000u; // ACMD41/CMD1: хост понимает SDHC
 inline constexpr uint8_t kOcrPowerUpBit = 0x80;        // старший байт OCR: питание поднято
 inline constexpr uint8_t kOcrCcsBit     = 0x40;        // старший байт OCR: карта SDHC/SDXC
+// Окно напряжений OCR: 2.7-3.6 В (разряды 15..23).
+inline constexpr uint32_t kOcrVoltageWindow = 0x00ff8000u;
 // CMD8: напряжение 2.7-3.6 В и проверочный узор; карта возвращает оба в R7.
 inline constexpr uint8_t kIfCondVoltage = 0x01;
 inline constexpr uint8_t kIfCondPattern = 0xaa;

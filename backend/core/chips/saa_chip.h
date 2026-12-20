@@ -106,8 +106,8 @@ private:
         uint64_t next;
     };
     struct Env {
-        bool enabled, ended, looping, invert, external, pending;
-        uint8_t form, phase, pos, phases, res, next_data;
+        bool enabled, ended, invert, external, pending;
+        uint8_t form, phase, pos, res, next_data;
         uint8_t level[2];
     };
 
@@ -117,7 +117,12 @@ private:
     void catch_up();
     void update_activity();
     void set_period(Osc& o) const { o.period = static_cast<uint32_t>(511u - o.off) << (7u - o.oct); }
-    void noise_shift(Noise& n);
+    void latch_pitch(Osc& o) const;
+    void write_frequency(Osc& o, uint8_t data);
+    void write_octaves(uint32_t pair, uint8_t data);
+    void write_mix(uint8_t bit, uint8_t data);
+    void write_noise_modes(uint8_t data);
+    void write_control(uint8_t data);
     void env_control(Env& e, uint8_t data);
     void env_tick(Env& e);
     void env_load(Env& e, uint8_t data);

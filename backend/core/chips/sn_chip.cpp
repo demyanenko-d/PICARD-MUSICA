@@ -64,8 +64,24 @@ void SnChip::update_activity() {
 // Неслышные каналы догоняются здесь: тон - разом, чётностью перепадов (период
 // меняется только записью), шум - по шагам, без выхода.
 void SnChip::catch_up() {
-    for (const uint32_t p = period(kNoise); !on_[kNoise] && !noise_mean_ && next_[kNoise] <= now_; next_[kNoise] += p) {
-        noise_step();
+    if (!on_[kNoise] && !noise_mean_ && next_[kNoise] <= now_) {
+        const uint32_t p  = period(kNoise);
+        uint64_t k        = (now_ - next_[kNoise]) / p + 1u;
+        next_[kNoise]    += k * p;
+        if (tap1_ == 1u && (regs_[6] & kNoiseWhite) == 0) {
+            // Периодический шум с отводом в младшем разряде - вращение регистра
+            // width разрядов: k шагов - сдвиг по кругу на k % width.
+            const uint32_t r = static_cast<uint32_t>(k % v_.width);
+            if (r != 0) {
+                const uint32_t mask = (feedback_ << 1) - 1u;
+                lfsr_               = ((lfsr_ >> r) | (lfsr_ << (v_.width - r))) & mask;
+            }
+            bit_[kNoise] = static_cast<uint8_t>(lfsr_ & 1u);
+        } else {
+            for (; k != 0; --k) {
+                noise_step();
+            }
+        }
     }
     for (uint32_t c = 0; c < kTones; ++c) {
         if (on_[c] || next_[c] > now_) continue;
@@ -119,25 +135,38 @@ int32_t SnChip::level(uint32_t c) const {
     return v_.negate ? -y : y;
 }
 
+// Сначала уровни, позиция ступеньки - только при смене: шаг шума с тем же
+// младшим разрядом уровень не меняет.
 void SnChip::emit(uint64_t t) {
+    const uint32_t n = noise_mean_ ? kTones : kChannels;
+    int32_t y[kChannels];
+    bool changed = false;
+    for (uint32_t c = 0; c < n; ++c) {
+        y[c]     = level(c);
+        changed |= y[c] != out_.level(c);
+    }
+    if (!changed) return;
     const auto p = out_.at(t);
-    for (uint32_t c = 0; c < (noise_mean_ ? kTones : kChannels); ++c) {
-        out_.put(p, c, level(c));
+    for (uint32_t c = 0; c < n; ++c) {
+        out_.put(p, c, y[c]);
     }
 }
 
 // Не встраивается: иначе run_to несёт вторую копию цикла.
 SOUNDSINTH_NOINLINE void SnChip::step_to(uint64_t t) {
+    // Граница отсчёта: среднее шума за отсчёт перед ней. Меняется только с
+    // edge_ (flat_put): деление в first() - раз на отсчёт, не на событие.
+    const auto edge_at = [this] { return noise_mean_ && edge_ < batch_ ? out_.first(edge_) : kNever; };
+    uint64_t edge      = edge_at();
     for (;;) {
         uint64_t e = kNever;
         for (uint32_t c = 0; c < kChannels; ++c) {
             if (on_[c] && next_[c] < e) e = next_[c];
         }
-        // Граница отсчёта: среднее шума за отсчёт перед ней.
-        const uint64_t edge = noise_mean_ && edge_ < batch_ ? out_.first(edge_) : kNever;
         if (edge <= e) {
             if (edge > t) break;
             flat_put(edge, edge_++);
+            edge = edge_at();
             continue;
         }
         if (e > t) break;
@@ -169,30 +198,35 @@ void SnChip::run_to(uint64_t units) {
 void SnChip::write(uint8_t data) {
     catch_up();
     if (noise_mean_) flat_put(now_, out_.at(now_).idx + 1u);
-    uint32_t r = latch_;
-    if (data & 0x80u) {
-        r      = (data >> 4) & 7u;
-        latch_ = static_cast<uint8_t>(r);
-        if (v_.ncr && r == 6 && (data & kNoiseWhite) != (regs_[6] & kNoiseWhite)) lfsr_ = feedback_;
+    const bool latch = (data & 0x80u) != 0;
+    if (latch) {
+        latch_ = static_cast<uint8_t>((data >> 4) & 7u);
+        // NCR: смена вида шума сбрасывает LFSR; regs_[6] - ещё прежний.
+        if (v_.ncr && latch_ == 6 && (data & kNoiseWhite) != (regs_[6] & kNoiseWhite)) lfsr_ = feedback_;
+    }
+    const uint32_t r = latch_;
+    // Байт с защёлкой и байт данных шума и громкости - младшая тетрада
+    // регистра; байт данных тона - старшие 6 разрядов периода.
+    if (!latch && (r == 0 || r == 2 || r == 4)) {
+        regs_[r] = static_cast<uint16_t>((regs_[r] & 0x0fu) | ((data & 0x3fu) << 4));
+    } else {
         regs_[r] = static_cast<uint16_t>((regs_[r] & 0x3f0u) | (data & 0x0fu));
     }
-    const uint32_t c = r >> 1;
     switch (r) {
         case 0:
         case 2:
-        case 4:
-            if (!(data & 0x80u)) regs_[r] = static_cast<uint16_t>((regs_[r] & 0x0fu) | ((data & 0x3fu) << 4));
-            period_[c] = (regs_[r] != 0 || !v_.freq0_max) ? regs_[r] : 0x400u;
+        case 4: {
+            const uint32_t c = r >> 1;
+            period_[c]       = (regs_[r] != 0 || !v_.freq0_max) ? regs_[r] : 0x400u;
             set_period(c);
             if (r == 4 && (regs_[6] & kNoiseRateMask) == kNoiseRateTone2) period_[kNoise] = period_[2] << 1;
             break;
+        }
         case 6:
-            if (!(data & 0x80u)) regs_[6] = static_cast<uint16_t>((regs_[6] & 0x3f0u) | (data & 0x0fu));
             period_[kNoise] = (regs_[6] & kNoiseRateMask) == kNoiseRateTone2 ? period_[2] << 1 : 1u << (5u + (regs_[6] & kNoiseRateMask));
             if (!v_.ncr) lfsr_ = feedback_;
             break;
-        default: // громкость: младшая тетрада байта, и с защёлкой, и без
-            regs_[r] = static_cast<uint16_t>((regs_[r] & 0x3f0u) | (data & 0x0fu));
+        default: // громкость: пересчитывать нечего
             break;
     }
     update_activity();

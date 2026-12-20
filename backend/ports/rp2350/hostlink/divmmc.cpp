@@ -13,7 +13,6 @@
 #include "hardware/structs/timer.h"
 
 #include "platform/log.h"
-#include "platform/compiler.h"
 #include "platform/config_flash.h"
 
 #include "player/config/rom_areas.h"
@@ -39,20 +38,27 @@ namespace {
 constexpr uint32_t kBanks = kPageTabBanks;
 // Начало региона 1 (ОЗУ DivMMC, 0x2000-0x3FFF).
 constexpr uint16_t kRegion1Base = 0x2000;
+// Регионы таблицы страниц: 0x0000-0x1FFF (ПЗУ DivMMC или MAPRAM) и 0x2000-0x3FFF (банк ОЗУ).
+constexpr uint32_t kRegionRom = 0;
+constexpr uint32_t kRegionRam = 1;
+static_assert(kRegionRam + 1u == kPageTabRegions, "DivMMC uses both regions of the page table");
 static_assert((kBanks & (kBanks - 1u)) == 0, "the bank number is masked out of port 0xE3");
 static_assert(kBanks == std::size(bus_divmmc_ram), "the linker script reserves 16 banks");
 constexpr auto& s_ram        = bus_divmmc_ram;
 constexpr uint32_t kRamBytes = sizeof(s_ram);
 
 bool s_by_port = false; // CONMEM, бит 7 порта 0xE3
-// Подстановка по трапам выборки: трапы ставит цепочка DMA без ядра, последнее
-// сработавшее слово - вход или выход - знает её канал.
-__force_inline bool by_trap() {
-    return rom_emu_trap_entered();
-}
-// Подставлено ли: по порту (CONMEM) или по трапу.
+// Подставлено ли: по порту (CONMEM) или по трапу. Трапы выборки ставит
+// цепочка DMA без ядра; последнее сработавшее слово - вход или выход - знает
+// её канал (rom_emu_trap_entered).
 __force_inline bool mapped() {
-    return s_by_port || by_trap();
+    return s_by_port || rom_emu_trap_entered();
+}
+// То же с перечитыванием s_by_port из памяти. Обязательно после ожидания
+// цикла и после записи варианта: между чтениями мог сработать трап.
+__force_inline bool mapped_reread() {
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    return *const_cast<volatile bool*>(&s_by_port) || rom_emu_trap_entered();
 }
 // Разряды порта 0xE3: CONMEM, MAPRAM; младшие - номер банка.
 constexpr uint8_t kE3Conmem = 0x80u;
@@ -74,13 +80,18 @@ uint32_t s_remaps = 0; // повторы смены подстановки из 
 // След переключений DivMMC: память не обнуляется при старте, следующая
 // загрузка печатает, что делал esxDOS перед падением машины. Трапы идут
 // цепочкой DMA мимо ядра и в след не попадают.
-#if SOUNDSINTH_DIVMMC_TRACE
 enum class TraceKind : uint8_t { None, Port, Reset, Lost };
+#if SOUNDSINTH_DIVMMC_TRACE
+// Поле state события - после него.
+constexpr uint8_t kTraceBankMask = 0x0fu;
+constexpr uint8_t kTraceByPort   = 0x10u;
+constexpr uint8_t kTraceByTrap   = 0x20u;
+constexpr uint8_t kTraceMapram   = 0x40u;
 struct TraceEvent {
     uint32_t t_us;
     uint16_t addr; // значение порта 0xE3
     TraceKind kind;
-    uint8_t state; // биты 0-3 банк, 4 по порту, 5 по трапу, 6 MAPRAM - после события
+    uint8_t state; // kTrace*: банк, по порту, по трапу, MAPRAM
 };
 constexpr uint32_t kTraceMagic = 0x44565454u; // смена раскладки - новый ключ
 // 128 событий - последние доли секунды перед остановкой: записей в 0xE3 на
@@ -97,14 +108,13 @@ Trace __uninitialized_ram(s_trace);
 __force_inline void trace_event(TraceKind kind, uint16_t addr) {
     const uint32_t h = s_trace.head;
     TraceEvent& e    = s_trace.ev[h & (kTraceLen - 1u)];
-    e.t_us           = timer_hw->timerawl;
+    e.t_us           = time_us_32();
     e.addr           = addr;
     e.kind           = kind;
-    e.state          = static_cast<uint8_t>(s_bank | (s_by_port ? 0x10u : 0u) | (by_trap() ? 0x20u : 0u) | (s_mapram ? 0x40u : 0u));
-    s_trace.head     = h + 1u;
+    e.state = static_cast<uint8_t>(s_bank | (s_by_port ? kTraceByPort : 0u) | (rom_emu_trap_entered() ? kTraceByTrap : 0u) | (s_mapram ? kTraceMapram : 0u));
+    s_trace.head = h + 1u;
 }
 #else
-enum class TraceKind : uint8_t { None, Port, Reset, Lost };
 __force_inline void trace_event(TraceKind, uint16_t) {}
 #endif
 
@@ -119,16 +129,16 @@ constexpr uint16_t kExitLast     = 0x1fffu;
 void build_trap_map() {
     rom_emu_trap_clear();
     for (const uint16_t a : kEnterTraps) {
-        rom_emu_trap_set(a, TrapKind::Enter);
+        rom_emu_trap_set(a, kTrapEnter);
     }
     for (uint16_t a = kExitFirst; a <= kExitLast; ++a) {
-        rom_emu_trap_set(a, TrapKind::Exit);
+        rom_emu_trap_set(a, kTrapExit);
     }
 #if SOUNDSINTH_DIVMMC_TRDOS_TRAP
     // Всё окно 3D00-3DFF, а не две точки входа TR-DOS, как у divIDE:
     // betadisk.sys может поставить обработчики где угодно в окне. Вход при
     // стоящей подстановке кладёт тот же вариант.
-    rom_emu_trap_set(static_cast<uint16_t>(kBdiWindow), TrapKind::Enter);
+    rom_emu_trap_set(static_cast<uint16_t>(kBdiWindow), kTrapEnter);
 #endif
 
     // Самопроверка двухуровневой раскладки: ошибка индекса - panic на
@@ -199,30 +209,49 @@ void build_rom() {
 //
 // Номер считается, а не хранится: на горячем пути меняется только он,
 // одним словом в очередь детектора.
-constexpr uint32_t variant_of(bool on, bool mapram, uint32_t bank) {
-    if (!on) return 2u * bank + 1u;
+// Подстановки нет, банк bank.
+constexpr uint32_t variant_unmapped(uint32_t bank) {
+    return 2u * bank + 1u;
+}
+// Подставлено, банк bank; mapram - на 0x0000-0x1FFF банк 3 вместо образа ПЗУ.
+constexpr uint32_t variant_mapped(bool mapram, uint32_t bank) {
     return 2u * (mapram ? kBanks + bank : bank);
 }
-static_assert(variant_of(true, true, kBanks - 1u) < kPageTabVariants, "the variant layout");
-static_assert(variant_of(false, false, kBanks - 1u) < kPageTabVariants, "the variant layout");
+static_assert(variant_mapped(true, kBanks - 1u) < kPageTabVariants, "the variant layout");
+static_assert(variant_unmapped(kBanks - 1u) < kPageTabVariants, "the variant layout");
 // Нечётные варианты старше 2 * kBanks - дыры с картами трапов: выбор такого
 // отдал бы детектору чужие слова как записи страниц.
-static_assert(!pagetab_is_hole(variant_of(false, false, kBanks - 1u)) && !pagetab_is_hole(variant_of(true, true, kBanks - 1u)),
+static_assert(!pagetab_is_hole(variant_unmapped(kBanks - 1u)) && !pagetab_is_hole(variant_mapped(true, kBanks - 1u)),
               "a DivMMC variant falls into a page table hole");
-static_assert(variant_of(false, false, 0) % 2u == 1u && variant_of(true, false, 0) % 2u == 0u && variant_of(true, true, 0) % 2u == 0u,
+static_assert(variant_unmapped(0) % 2u == 1u && variant_mapped(false, 0) % 2u == 0u && variant_mapped(true, 0) % 2u == 0u,
               "the parity of the variant is ROM_BLK_N");
+
+// Каждый вариант, кроме дыр, получает одна из трёх форм build_pagetabs:
+// других записей таблица не получает, а нулевая запись .busmem - ROM_BLK_N
+// = 0, погашенное ПЗУ машины.
+constexpr bool variants_cover_pagetabs() {
+    bool got[kPageTabVariants] = {};
+    for (uint32_t b = 0; b < kBanks; ++b) {
+        got[variant_unmapped(b)] = got[variant_mapped(false, b)] = got[variant_mapped(true, b)] = true;
+    }
+    for (uint32_t v = 0; v < kPageTabVariants; ++v) {
+        if (!got[v] && !pagetab_is_hole(v)) return false;
+    }
+    return true;
+}
+static_assert(variants_cover_pagetabs(), "build_pagetabs leaves a page table variant unfilled");
 
 // Ветка раньше чтения s_mapram: так обработчики шины короче на команды.
 __force_inline uint32_t pagetab_variant(bool on) {
-    if (!on) return variant_of(false, false, s_bank);
-    return variant_of(true, s_mapram, s_bank);
+    if (!on) return variant_unmapped(s_bank);
+    return variant_mapped(s_mapram, s_bank);
 }
 
 // Слова, которые кладут трапы: вход - подстановка с текущими банком и
 // MAPRAM; выход - снятие, но CONMEM держит подстановку и после него.
 void __not_in_flash_func(update_trap_variants)() {
-    const uint32_t on = variant_of(true, s_mapram, s_bank);
-    rom_emu_trap_variants(on, s_by_port ? on : variant_of(false, false, s_bank));
+    const uint32_t on = variant_mapped(s_mapram, s_bank);
+    rom_emu_trap_variants(on, s_by_port ? on : variant_unmapped(s_bank));
 }
 
 // Заполнить все варианты. Один раз, при сбросе; в работе меняется только
@@ -231,18 +260,19 @@ void build_pagetabs() {
     for (uint32_t b = 0; b < kBanks; ++b) {
         // Подстановки нет: всё машине, кроме выборки из окна BDI 0x3D00-0x3DFF.
         // Окно в регионе 1, поэтому и этот вариант зависит от банка.
-        for (uint32_t r = 0; r < 2u; ++r) {
-            rom_emu_fill_pages(variant_of(false, false, b), r, nullptr);
+        for (uint32_t r = 0; r < kPageTabRegions; ++r) {
+            rom_emu_fill_pages(variant_unmapped(b), r, nullptr);
         }
 #if SOUNDSINTH_DIVMMC_TRDOS_TRAP
-        rom_emu_set_fetch_page(variant_of(false, false, b), kBdiWindow >> 8, &s_ram[b][kBdiWindow - kRegion1Base]);
+        rom_emu_set_fetch_page(variant_unmapped(b), kBdiWindow >> 8, &s_ram[b][kBdiWindow - kRegion1Base]);
 #endif
 
         // --- Подставлены ---
         for (uint32_t m = 0; m < 2u; ++m) {
-            const uint32_t v = variant_of(true, m != 0u, b);
-            rom_emu_fill_pages(v, 0, m ? static_cast<const void*>(&s_ram[kMapramBank][0]) : static_cast<const void*>(s_rom));
-            rom_emu_fill_pages(v, 1, &s_ram[b][0]);
+            const bool mapram = m != 0u;
+            const uint32_t v  = variant_mapped(mapram, b);
+            rom_emu_fill_pages(v, kRegionRom, mapram ? static_cast<const void*>(&s_ram[kMapramBank][0]) : static_cast<const void*>(s_rom));
+            rom_emu_fill_pages(v, kRegionRam, &s_ram[b][0]);
         }
     }
 }
@@ -268,16 +298,10 @@ void __not_in_flash_func(apply_mapping_from_port)(bool bank_only) {
     // одна, а чтение 0x2000-0x3FFF следующей командой (out (e3),a / ld a,(hl))
     // обязано видеть новый банк через ~1 мкс, ожидание съело бы половину.
     if (!bank_only) wait_memory_read_end();
-    // Подставлено ли, с перечитыванием s_by_port из памяти: после ожидания
-    // и после записи варианта, когда между чтениями мог сработать трап.
-    auto mapped_fresh = [] {
-        std::atomic_signal_fence(std::memory_order_seq_cst);
-        return *const_cast<volatile bool*>(&s_by_port) || by_trap();
-    };
-    bool on = mapped_fresh();
+    bool on = mapped_reread();
     rom_emu_select_pages(pagetab_variant(on));
     for (;;) {
-        const bool now = mapped_fresh();
+        const bool now = mapped_reread();
         if (now == on) return;
         on = now;
         ++s_remaps;
@@ -353,33 +377,21 @@ void __not_in_flash_func(divmmc_on_bus_write)(uint32_t raw) {
     trace_event(TraceKind::Port, data);
 }
 
-bool divmmc_mapped() {
-    return mapped();
-}
-uint8_t divmmc_bank() {
-    return s_bank;
-}
-
 #if SOUNDSINTH_DIVMMC_TRACE
 // Из bus_wr_isr (SRAM), на RXSTALL.
 void __not_in_flash_func(divmmc_note_lost)(uint32_t drained) {
     trace_event(TraceKind::Lost, static_cast<uint16_t>(drained));
 }
 #endif
-uint32_t divmmc_remaps() {
-    return s_remaps;
-}
 
 void divmmc_log_stats() {
     // divmmc: подстановка (1 - ПЗУ машины закрыто), банк, адрес записи
     // таблицы последнего чтения памяти ниже 0x4000. Без эмуляции ПЗУ этих
     // чисел нет.
     if (rom_emu_enabled()) {
-        debug_logf("divmmc: mapped %d, bank %u | fetch %08" PRIX32 " | E3 repeats %" PRIu32 " | queue peak %" PRIu32 "/8\n", static_cast<int>(divmmc_mapped()),
-                   static_cast<unsigned>(divmmc_bank()), last_memory_read_ptr(), divmmc_remaps(), bus_wr_peak());
+        debug_logf("divmmc: mapped %d, bank %u | fetch %08" PRIX32 " | E3 repeats %" PRIu32 " | queue peak %" PRIu32 "\n", static_cast<int>(mapped()),
+                   static_cast<unsigned>(s_bank), last_memory_read_ptr(), s_remaps, bus_wr_peak());
     }
-    // Ноль - ни одна отметка опоздания не потеряна.
-    debug_logf("bus: late queue full %" PRIu32 "\n", bus_measurements().serve_late_full);
 }
 
 #if SOUNDSINTH_DIVMMC_TRACE
@@ -395,8 +407,8 @@ void divmmc_trace_report() {
             const TraceEvent& e = s_trace.ev[i & (kTraceLen - 1u)];
             const uint8_t k     = static_cast<uint8_t>(e.kind);
             std::printf("  -%lu ms %s %04X | bank %u%s%s%s\n", static_cast<unsigned long>((last_t - e.t_us) / 1000u),
-                        k < std::size(kKindNames) ? kKindNames[k] : "?", static_cast<unsigned>(e.addr), static_cast<unsigned>(e.state & 0x0fu),
-                        (e.state & 0x10u) ? " by port" : "", (e.state & 0x20u) ? " by trap" : "", (e.state & 0x40u) ? " MAPRAM" : "");
+                        k < std::size(kKindNames) ? kKindNames[k] : "?", static_cast<unsigned>(e.addr), static_cast<unsigned>(e.state & kTraceBankMask),
+                        (e.state & kTraceByPort) ? " by port" : "", (e.state & kTraceByTrap) ? " by trap" : "", (e.state & kTraceMapram) ? " MAPRAM" : "");
         }
     }
     s_trace.magic = kTraceMagic;

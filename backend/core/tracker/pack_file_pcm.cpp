@@ -2,10 +2,14 @@
 #include "core/tracker/pack_file_pcm.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
+
+#include "util/service.h"
 
 #include "core/codec/loop_unroll.h"
 #include "core/tracker/binary_reader.h"
+#include "core/tracker/load_stats.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/sample_pack.h"
 
@@ -14,10 +18,6 @@ namespace soundsinth::tracker {
 namespace {
 
 char s_reason_buf[kLoadReasonBytes];
-
-// Обслуживание цикла Core1: ставит плеер, на ПК nullptr.
-util::ServiceFn s_service = nullptr;
-void* s_service_user      = nullptr;
 
 // Сырой кусок файла -> int16 для SamplePacker. Raw8 хранит 8-битную шкалу
 // как есть, без *256: 8-битные отсчёты остаются в [-128, 127].
@@ -54,7 +54,12 @@ void convert_chunk(const uint8_t* raw, uint32_t count, model::SampleEncoding enc
 
 } // namespace
 
-char* load_reason_buffer() {
+const char* load_reason_format(const char* plain, const char* fmt, ...) {
+    if (g_tracker_load_stats.first_failure == s_reason_buf) return plain;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(s_reason_buf, sizeof(s_reason_buf), fmt, args);
+    va_end(args);
     return s_reason_buf;
 }
 
@@ -62,15 +67,12 @@ bool resident_pages_fit(const memory::TrackMemory& mem, const model::SampleDescr
     return memory::psram_free_page_count(mem.psram) >= codec::resident_pages(sd.resident_encoding, sd.length_samples);
 }
 
-void pack_file_pcm_set_service(util::ServiceFn fn, void* user) {
-    s_service      = fn;
-    s_service_user = user;
-}
-
 bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::SampleDescriptor& sd, uint16_t sample_index, const char** reason_out) {
+    // Отказ одного сэмпла: буфер сценария к этому месту не занят (или взять
+    // его не удалось). scratch_release_all - только у отказа всей загрузки:
+    // при догрузке она сняла бы буфер чужого владельца (ревербератор трека).
     auto fail = [&](const char* msg) {
         if (reason_out) *reason_out = msg;
-        memory::scratch_release_all(mem.scratch); // при отказе буфер сценария возвращается арене
         return false;
     };
     // Внутри цикла причина ставится без выхода: после первой add_samples
@@ -129,10 +131,10 @@ bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::Sampl
             // Числа отличают сэмпл за концом файла (разбор заголовков) от
             // короткого чтения (шина).
             if (reason_out) {
-                std::snprintf(s_reason_buf, sizeof(s_reason_buf), "read broke off: sample at %lu, %lu bytes total, %lu left, file %lu",
-                              static_cast<unsigned long>(sd.file_offset), static_cast<unsigned long>(sd.source_length_samples) * bytes_per_sample,
-                              static_cast<unsigned long>(remaining) * bytes_per_sample, static_cast<unsigned long>(r.size()));
-                *reason_out = s_reason_buf;
+                *reason_out =
+                    load_reason_format("read broke off", "read broke off: sample at %lu, %lu bytes total, %lu left, file %lu",
+                                       static_cast<unsigned long>(sd.file_offset), static_cast<unsigned long>(sd.source_length_samples) * bytes_per_sample,
+                                       static_cast<unsigned long>(remaining) * bytes_per_sample, static_cast<unsigned long>(r.size()));
             }
             ok = false;
             break;
@@ -144,13 +146,35 @@ bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::Sampl
             break;
         }
         remaining -= chunk;
-        // Кусок закодирован - обслужить цикл Core1.
-        if (s_service != nullptr) s_service(s_service_user);
+        // Кусок закодирован - обслужить цикл Core1 (без него большой сэмпл держит его до 4.5 с).
+        util::serve_long_work();
     }
     // !ok: пропускается только этот сэмпл, он остаётся нерезидентным, файл
     // грузится дальше.
     memory::scratch_leave(mem.scratch, memory::Scratch::SampleRepack);
     return codec::finish_and_publish(packer, ok, mem.psram, mem.sample_cache, sample_index, reason_out);
+}
+
+bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out) {
+    if (sample_index >= song.sample_count) {
+        if (reason_out) *reason_out = "sample number outside the song";
+        return false;
+    }
+    BinaryReader r(src);
+    return pack_file_pcm(mem, r, song.samples[sample_index], sample_index, reason_out);
+}
+
+void load_all_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song) {
+    for (uint32_t i = 0; i < song.sample_count; ++i) {
+        const model::SampleDescriptor& sd = song.samples[i];
+        if (!model::sample_is_resident(sd)) continue;
+        // Свой reader на сэмпл: обрыв одного сэмпла не гасит остальные.
+        BinaryReader r(src);
+        const char* reason = nullptr;
+        if (!pack_file_pcm(mem, r, sd, static_cast<uint16_t>(i), &reason)) {
+            note_sample_failed(static_cast<uint16_t>(i), reason);
+        }
+    }
 }
 
 } // namespace soundsinth::tracker

@@ -14,14 +14,12 @@ constexpr int16_t kPcmTable[8]       = {0, 16, 48, 112, 240, 496, 1008, 2032};
 
 } // namespace
 
-void C140::init(uint32_t clock, uint8_t type, ReadFn read, void* ctx) {
+void C140::init(uint32_t clock, uint8_t type, RomRead rom) {
     *this               = C140{};
     const uint32_t base = clock < 1000000u ? clock : clock / 384u;
     rate_               = base;
-    pbase_              = static_cast<float>(base) * 2.0f / static_cast<float>(base);
     type_               = type;
-    read_               = read;
-    ctx_                = ctx;
+    rom_                = rom;
 }
 
 // Байт сэмпла: адрес через банки платы.
@@ -40,7 +38,7 @@ int8_t C140::sample(uint32_t voice, int32_t start, int32_t bank, int32_t pos) co
             at = (regs_[kBanks219[voice / 4u]] & 3) * 0x20000 + adrs;
             break;
     }
-    return static_cast<int8_t>(read_(ctx_, static_cast<uint32_t>(at + pos)));
+    return static_cast<int8_t>(rom_(static_cast<uint32_t>(at + pos)));
 }
 
 void C140::next(int32_t& l, int32_t& r) {
@@ -52,7 +50,7 @@ void C140::next(int32_t& l, int32_t& r) {
         if (!v.key) continue;
         const int32_t freq = vr[2] * 256 + vr[3];
         if (freq == 0) continue;
-        const int32_t step = static_cast<int32_t>(static_cast<float>(freq) * pbase_);
+        const int32_t step = freq * 2; // шаг позиции на отсчёт: у MAME base * 2 / base, ровно 2
         const int32_t lvol = (vr[1] * 32) / 24, rvol = (vr[0] * 32) / 24;
         const int32_t size  = v.end - v.start;
         v.offset           += step;

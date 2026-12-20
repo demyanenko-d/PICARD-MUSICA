@@ -5,14 +5,13 @@
 
 namespace soundsinth::chips {
 
-void SegaPcm::init(uint32_t intf, ReadFn read, SizeFn size, void* ctx) {
+void SegaPcm::init(uint32_t intf, RomRead rom, SizeFn size) {
     std::memset(ram_, 0xff, sizeof(ram_));
     std::memset(low_, 0, sizeof(low_));
     intf_       = intf;
     bank_shift_ = intf & 0xffu;
-    read_       = read;
+    rom_        = rom;
     size_       = size;
-    ctx_        = ctx;
     rom_size_   = 0;
     set_masks(0x7ffff);
 }
@@ -25,7 +24,7 @@ void SegaPcm::set_masks(uint32_t rmask) {
 
 // Маски по длине образа: она известна, когда пришёл блок ПЗУ.
 void SegaPcm::masks() {
-    const uint32_t size = size_ != nullptr ? size_(ctx_) : 0u;
+    const uint32_t size = size_ != nullptr ? size_(rom_.ctx) : 0u;
     if (size == 0 || size == rom_size_) return;
     rom_size_      = size;
     uint32_t rmask = 1;
@@ -53,9 +52,9 @@ void SegaPcm::next(int32_t& l, int32_t& r) {
             }
             addr = loop;
         }
-        const int32_t v  = static_cast<int32_t>(read_(ctx_, base + ((addr >> 8) & rgn_mask_))) - 0x80;
-        l               += v * (regs[kChVolL] & 0x7f);
-        r               += v * (regs[kChVolR] & 0x7f);
+        const int32_t v  = static_cast<int32_t>(rom_(base + ((addr >> 8) & rgn_mask_))) - 0x80;
+        l               += v * (regs[kChVolL] & 0x7fu);
+        r               += v * (regs[kChVolR] & 0x7fu);
         addr             = (addr + regs[kChStep]) & 0xffffffu;
         regs[kChPosLo]   = static_cast<uint8_t>(addr >> 8);
         regs[kChPosHi]   = static_cast<uint8_t>(addr >> 16);

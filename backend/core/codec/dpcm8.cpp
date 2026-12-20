@@ -17,19 +17,34 @@ uint8_t quantize_sample(int16_t sample, const Dpcm8State& state) {
     uint8_t best_scale = 0;
     int32_t best_value = 0;
     int32_t best_err   = -1;
-    // Перебор 8 масштабов: в каждом округление к ближайшему кратному уже
-    // оптимально (шаг регулярный), минимум по 8 масштабам равен минимуму
-    // по всем 256 кодам.
-    for (size_t s = 0; s < std::size(kScaleTable); ++s) {
+    // В каждом масштабе округление к ближайшему кратному уже оптимально (шаг
+    // регулярный), лучший из масштабов - лучший из 256 кодов. Ничья - меньшему.
+    auto offer = [&](size_t s) {
         const int32_t v    = util::clamp_i32(round_div(residual, kScaleTable[s]), kCodeValueMin, kCodeValueMax);
         const int32_t diff = residual - v * kScaleTable[s];
         const int32_t err  = diff < 0 ? -diff : diff;
         if (best_err < 0 || err < best_err) {
             best_err   = err;
-            best_scale = s;
+            best_scale = static_cast<uint8_t>(s);
             best_value = v;
         }
+    };
+    // s0 - наименьший масштаб, где округлённое значение не обрезается до
+    // kCodeValueMin..kCodeValueMax. Лучший код - среди s0 - 1, s0 и
+    // старшего: тот же, что у перебора всех восьми (сверено на всех остатках
+    // -65535..65535, байты закреплены в test_dpcm8). Масштабов считается в
+    // среднем 1.7 вместо 8.
+    constexpr size_t kScales = std::size(kScaleTable);
+    const bool negative      = residual < 0;
+    const int32_t magnitude  = negative ? -residual : residual;
+    const int32_t span       = negative ? 1 - kCodeValueMin : kCodeValueMax + 1;
+    size_t s0                = 0;
+    while (s0 < kScales && magnitude >= span * kScaleTable[s0] - kScaleTable[s0] / 2) {
+        ++s0;
     }
+    if (s0 > 0) offer(s0 - 1);
+    if (s0 < kScales) offer(s0);
+    if (s0 + 1 < kScales) offer(kScales - 1);
     return static_cast<uint8_t>((best_scale << kCodeScaleLsb) | (static_cast<uint8_t>(best_value) & kCodeValueBits));
 }
 

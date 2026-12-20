@@ -18,23 +18,16 @@
 ;; Второй файл: 700 байт с 4000 - по 0xAD00, 2 сектора с 8192 - по 0xB000.
 
         .module test_file
-        .globl  _sd_init
-        .globl  _fat_mount
-        .globl  _fat_dir_open_root
+        .globl  tc_open_root
         .globl  _fat_dir_next
         .globl  _fat_ent_name
         .globl  _fat_open
         .globl  _fat_seek
         .globl  _fat_read_sectors
         .globl  _fat_read_bytes
-        .globl  _fat_read_dest
         .globl  _fat_file_size
         .globl  _fat_file_pos
         .globl  _fat_file_ext_count
-        .globl  _fat_page_check
-        .globl  _fat_page_work
-        .globl  _fat_page_dir
-        .globl  _fat_port_shadow
         .globl  start
 
 RESULT  .equ    0xA000
@@ -53,34 +46,10 @@ FAR2POS .equ    8192            ; ровно начало третьего от�
 start::
         ld      sp, #0x9F00
 
-        ld      a, #0x10
-        ld      (_fat_port_shadow), a
         ld      a, #1
-        ld      (_fat_page_work), a
-        ld      a, #4
-        ld      (_fat_page_dir), a
-        call    _fat_page_check
-        jr      nc, tf_pages_ok
-        ld      a, #3
-        jp      tf_fail
-tf_pages_ok:
-
-        call    _sd_init
-        jr      nc, tf_init_ok
-        ld      a, #1
-        jp      tf_fail
-tf_init_ok:
-        call    _fat_mount
-        jr      nc, tf_mount_ok
-        ld      a, #2
-        jp      tf_fail
-tf_mount_ok:
-
-        call    _fat_dir_open_root
-        jr      nc, tf_root_ok
-        ld      a, #4
-        jp      tf_fail
-tf_root_ok:
+        ld      b, #4
+        call    tc_open_root
+        jp      c, tf_fail
 
         ld      hl, #tf_name
         call    tf_find
@@ -105,8 +74,6 @@ tf_open_ok:
         call    tf_copy4
 
 ;; -- Быстрый режим: четыре сектора с начала --
-        xor     a
-        ld      (_fat_read_dest), a     ; в память
         ld      ix, #FASTBUF
         ld      bc, #4
         call    _fat_read_sectors
@@ -178,8 +145,6 @@ tf_cross_ok:
         ld      de, #0
         ld      hl, #FAR2POS
         call    _fat_seek
-        xor     a
-        ld      (_fat_read_dest), a
         ld      ix, #FAR2BUF
         ld      bc, #2
         call    _fat_read_sectors

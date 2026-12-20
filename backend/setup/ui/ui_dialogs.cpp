@@ -34,6 +34,7 @@ void mark_row(Pen& p, const Box& b, uint32_t y) {
 void ListDialog::open(const ConfigUi& ui, uint8_t f) {
     field_                            = f;
     sel_                              = 0;
+    divmmc_rom_                       = ui.divmmc_rom_;
     const player::config::NameTable t = player::config::names_of(player::config::config_field_info(f).kind);
     const uint8_t v                   = player::config::config_field_value(ui.shown_, f);
     count_                            = static_cast<uint8_t>(t.count);
@@ -45,7 +46,7 @@ void ListDialog::open(const ConfigUi& ui, uint8_t f) {
 }
 
 const char* ListDialog::option(uint32_t n) const {
-    return player::config::config_choice_name(player::config::config_field_info(field_).kind, n);
+    return player::config::config_choice_name(player::config::config_field_info(field_).kind, n, divmmc_rom_);
 }
 
 bool ListDialog::key(ConfigUi& ui, uint8_t k) {
@@ -61,7 +62,7 @@ bool ListDialog::key(ConfigUi& ui, uint8_t k) {
         const player::config::NameTable t = player::config::names_of(kind);
         if (t.items == nullptr || sel_ >= t.count) return true;
         // Недоступный вариант не выбирается, окно остаётся.
-        if (!player::config::config_choice_allowed(kind, t.items[sel_].value)) return false;
+        if (!player::config::config_choice_allowed(kind, t.items[sel_].value, divmmc_rom_)) return false;
         ui.set_value(field_, t.items[sel_].value);
         return true;
     } else if (k == kToolKeyEsc || k == kToolKeyDel) {
@@ -231,7 +232,7 @@ void ToolDialog::open(ToolArea* a, uint8_t tool) {
 // Нажатие инструменту: ячейка кольца, потом счётчик. Кольцо полно -
 // нажатие теряется.
 void ToolDialog::send(uint8_t k) {
-    volatile ToolArea& a = *area_;
+    ToolArea& a = *area_;
     if (static_cast<uint8_t>(a.req - a.ack) >= kToolKeySlots) return;
     a.keys[a.req % kToolKeySlots] = k;
     // Инструмент, его состояние и ячейка видны потребителю раньше счётчика.
@@ -241,7 +242,7 @@ void ToolDialog::send(uint8_t k) {
 
 // ESC закрывает экран, пока плата не занята; занятой уходит ей.
 bool ToolDialog::key(ConfigUi&, uint8_t k) {
-    if (k == kToolKeyEsc && static_cast<volatile ToolArea*>(area_)->state != static_cast<uint8_t>(ToolState::Busy)) {
+    if (k == kToolKeyEsc && area_->state != static_cast<uint8_t>(ToolState::Busy)) {
         send(kToolKeyClose);
         return true;
     }
@@ -251,13 +252,13 @@ bool ToolDialog::key(ConfigUi&, uint8_t k) {
 
 // Плата сама закрыла экран.
 bool ToolDialog::poll(ConfigUi&) {
-    return static_cast<volatile ToolArea*>(area_)->state == static_cast<uint8_t>(ToolState::Closed);
+    return area_->state == static_cast<uint8_t>(ToolState::Closed);
 }
 
 bool ToolDialog::title(char* out, uint32_t cap) const {
     std::atomic_thread_fence(std::memory_order_acquire);
-    const volatile ToolArea& a = *area_;
-    uint32_t n                 = 0;
+    const ToolArea& a = *area_;
+    uint32_t n        = 0;
     for (; n + 1u < cap && n < kToolTitleMax && a.title[n] != 0; ++n) {
         out[n] = a.title[n];
     }
@@ -266,7 +267,7 @@ bool ToolDialog::title(char* out, uint32_t cap) const {
 }
 
 ToolFile ToolDialog::file_asked() const {
-    return static_cast<ToolFile>(static_cast<volatile ToolArea*>(area_)->file_op);
+    return static_cast<ToolFile>(area_->file_op);
 }
 
 uint8_t ToolDialog::file_kind() const {
@@ -284,7 +285,7 @@ constexpr uint32_t kStampUpdShift   = 16;
 constexpr uint32_t kStampStateShift = 24;
 
 uint32_t ToolDialog::stamp() const {
-    const volatile ToolArea& a = *area_;
+    const ToolArea& a = *area_;
     return (static_cast<uint32_t>(a.upd) << kStampUpdShift) + (static_cast<uint32_t>(a.state) << kStampStateShift);
 }
 
@@ -293,8 +294,8 @@ uint32_t ToolDialog::stamp() const {
 const char* ToolDialog::render(const ConfigUi&, Pen& p, const char*) const {
     // Пара барьеру publish у писателя экрана: upd прочитан в stamp.
     std::atomic_thread_fence(std::memory_order_acquire);
-    const volatile ToolArea& a = *area_;
-    auto row                   = [](uint32_t i) { return i < kToolBodyLines ? kRowList + 2u + i : kRowHelp + i - kToolBodyLines; };
+    const ToolArea& a = *area_;
+    auto row          = [](uint32_t i) { return i < kToolBodyLines ? kRowList + 2u + i : kRowHelp + i - kToolBodyLines; };
     for (uint32_t i = 0; i < kToolLines; ++i) {
         p.attr = a.attr[i];
         p.at(kFrameX, row(i));

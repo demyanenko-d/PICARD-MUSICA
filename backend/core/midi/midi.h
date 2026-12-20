@@ -50,7 +50,7 @@ void set_forced_grid(uint8_t rows_per_beat, uint8_t ticks_per_row);
 // общая громкость (их пишет загрузчик, а не конвертер). nullptr - выключено.
 struct ConvertTrace {
     void (*event)(void* user, uint8_t status, uint8_t d1, uint8_t d2, uint8_t delay) = nullptr;
-    void (*row_done)(void* user, const soundsinth::model::PatternCell* cells)        = nullptr;
+    void (*row_done)(void* user, const model::PatternCell* cells)                    = nullptr;
     void* user                                                                       = nullptr;
     uint32_t row_effects                                                             = 0;
     uint16_t drum_mask = 0; // ударные каналы файла (бит на канал), GS/XG SysEx учтён
@@ -101,12 +101,12 @@ uint32_t replay_row_count();
 void replay_rewind();
 // Следующая строка: ровно kMaxChannels ячеек, живут до следующего вызова.
 // nullptr - строки кончились или .mid не загружен.
-const soundsinth::model::PatternCell* replay_next_row();
+const model::PatternCell* replay_next_row();
 
 // Строка по номеру от начала трека: ровно channels ячеек в out. Вперёд -
 // догоном, назад - прогоном с начала (состояние каналов иначе не
 // восстановить). За концом трека ячейки остаются как были.
-void replay_row_at(uint32_t abs_row, soundsinth::model::PatternCell* out, uint8_t channels);
+void replay_row_at(uint32_t abs_row, model::PatternCell* out, uint8_t channels);
 
 // Длительность трека в выходных отсчётах, по темпу каждой строки. 0 - .mid
 // не загружен.
@@ -118,8 +118,8 @@ uint16_t order_positions_in_frames(uint32_t frames);
 
 // metadata_only - без распаковки сэмплов банка в PSRAM: для быстрого опроса
 // длительности.
-bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, const bank::Bank& bank, soundsinth::model::Song& out,
-          const char** error_out = nullptr, bool metadata_only = false);
+bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, const bank::Bank& bank, model::Song& out, const char** error_out = nullptr,
+          bool metadata_only = false);
 
 // Догрузка одного сэмпла из банка. Номер сэмпла банка лежит в
 // SampleDescriptor::file_offset (у .mid поле про файл смысла не имеет).
@@ -129,7 +129,6 @@ bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, co
 // при игре только читается. Нехватка страниц - kSamplesDoNotFit, места в
 // каталоге - memory::kSampleCatalogFull.
 inline constexpr char kSamplesDoNotFit[] = "bank samples do not fit PSRAM";
-bool load_sample_from_bank(memory::TrackMemory& mem, const bank::Bank& bank, const soundsinth::model::Song& song, uint16_t index,
-                           const char** error_out = nullptr);
+bool load_sample_from_bank(memory::TrackMemory& mem, const bank::Bank& bank, const model::Song& song, uint16_t index, const char** error_out = nullptr);
 
 } // namespace soundsinth::midi

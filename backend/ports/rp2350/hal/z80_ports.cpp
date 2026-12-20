@@ -12,7 +12,6 @@
 
 #include "hostlink/bus.h"
 #include "hw_config.h"
-#include "pentagon.pio.h" // IRQ_DOS
 
 SOUNDSINTH_HOT_PATH_ATTR("z80_port_set_read")
 void devices::hal::z80_port_set_read(uint8_t port, uint8_t value) {
@@ -76,7 +75,7 @@ SOUNDSINTH_BDI_CODE("z80_port_dos_route") void devices::hal::z80_port_dos_route(
 
 // С пути шины Beta Disk: в его банках, не во флеше.
 SOUNDSINTH_BDI_CODE("z80_dos_active") bool devices::hal::z80_dos_active() {
-    return (rp2350::hostlink::kPioDetect->irq & (1u << IRQ_DOS)) != 0u;
+    return (rp2350::hostlink::kPioDetect->irq & (1u << rp2350::hostlink::kPio0IrqDos)) != 0u;
 }
 
 // С потока Beta Disk: в его банках, не во флеше.

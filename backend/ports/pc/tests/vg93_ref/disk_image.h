@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "devices/bdi/disk.h" // ImageFormat, Arena
+#include "devices/bdi/disk.h" // ImageFormat
+
+#include "arena.h"
 
 #include "slot_drive.h"
 

@@ -61,7 +61,6 @@ soundsinth_no_exceptions(soundsinth_devices)
 add_library(soundsinth_bdi STATIC
     bdi/vg93.cpp
     bdi/disk.cpp
-    bdi/drive.cpp
 )
 target_link_libraries(soundsinth_bdi PUBLIC soundsinth_devices)
 target_link_libraries(soundsinth_devices PUBLIC soundsinth_bdi)

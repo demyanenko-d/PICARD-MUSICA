@@ -17,8 +17,11 @@
 #include "machine/core1_diag.h" // чем занято ядро в самый долгий промежуток
 
 #include "bus.h"
+#include "bus_setup.h" // s_protocol
 
 namespace rp2350::hostlink {
+
+using machine::protocol::HostProtocol;
 
 namespace {
 
@@ -26,10 +29,7 @@ namespace {
 // вызове, без ограничения.
 constexpr uint32_t kDiagIntervalUs = 20000; // 50 раз в секунду
 
-machine::protocol::HostProtocol* s_protocol = nullptr;
-
-// Отметка последней печати диагностики; service_and_wait() идёт через
-// service(), таймер один.
+// Отметка последней печати диагностики.
 uint32_t s_last_diag_us = 0;
 
 // Наибольший промежуток между опросами протокола за период: его хост видит
@@ -45,20 +45,14 @@ uint8_t s_poll_gap_phase = 0;
 constexpr uint8_t kProtocolDiagDrainPerPass = 8;
 
 // Буфер строк здоровья шины. Статический, а не на стеке: печать зовётся и
-// из service_and_wait() посреди загрузки, на самом глубоком стеке Core1.
+// из serve_and_wait (hal::host_service) посреди загрузки, на самом
+// глубоком стеке Core1.
 // Только основной поток Core1.
 char s_out[192];
 
 // Сводка шины - раз в 10 с, а не по изменению: каждая строка лога - тоже
 // нагрузка.
-constexpr uint32_t kBusSummaryPeriodMs = 10000;
-
-// Наибольший промежуток опроса за период, со сбросом.
-uint32_t take_poll_gap_max() {
-    const uint32_t gap = s_poll_gap_max_us;
-    s_poll_gap_max_us  = 0;
-    return gap;
-}
+constexpr uint32_t kBusSummaryPeriodUs = 10000000;
 
 // Потери шины - сразу, как появились.
 SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const PioStats& st, const BusMeasurements& bm) {
@@ -87,13 +81,13 @@ SOUNDSINTH_NOINLINE void log_bus_losses_on_change(const PioStats& st, const BusM
 SOUNDSINTH_NOINLINE void log_bus_summary(const PioStats& st, const BusMeasurements& bm, uint32_t gap_us, uint8_t gap_phase) {
     // Счётчика чтений нет: ответ выдаёт PIO из таблицы, ISR готовит
     // следующее слово. serve_late - байт не выставлен (RD_N уже высокий),
-    // lost - потерянные записи bus_wr, должно быть 0.
-    const GenericPortsState g = generic_ports_state();
+    // serve_late_full - опрос застал очередь отметок полной (ноль - ни одна
+    // не потеряна), lost - потерянные записи bus_wr, должно быть 0.
     snprintf(s_out, sizeof(s_out),
              "proto: command bytes %" PRIu32 ", data bytes %" PRIu32 " | porttab[CMD]=%08" PRIX32 " val=%02X porttab[DAT]=%08" PRIX32
-             " val=%02X serve_late=%" PRIu32 " lost=%" PRIu32 "\n",
-             st.cmd_bytes, st.dat_bytes, g.tab_cmd, static_cast<unsigned>(g.val_cmd), g.tab_dat, static_cast<unsigned>(g.val_dat), g.serve_late,
-             st.wr_fifo_overruns);
+             " val=%02X serve_late=%" PRIu32 " serve_late_full=%" PRIu32 " lost=%" PRIu32 "\n",
+             st.cmd_bytes, st.dat_bytes, bm.port_tab_cmd, static_cast<unsigned>(bm.port_val_cmd), bm.port_tab_dat, static_cast<unsigned>(bm.port_val_dat),
+             bm.serve_late, bm.serve_late_full, st.wr_fifo_overruns);
     debug_log(s_out);
     // Очереди трапов: потери в норме нули, простои склейщиков - нет (стоял
     // на полной RX, слово ушло позже). Печатаются и когда нули - иначе по
@@ -116,11 +110,15 @@ SOUNDSINTH_NOINLINE void log_bus_summary(const PioStats& st, const BusMeasuremen
         snprintf(s_out, sizeof(s_out), "trdos: DOS_N=%u state=%s\n", static_cast<unsigned>(bm.trdos_level), bm.trdos_asserted ? "asserted" : "released");
         debug_log(s_out);
     }
-    // Фронты линий хоста: в простое приращения нулевые.
-    snprintf(s_out, sizeof(s_out),
-             "signal: edge polls (fall/rise) dos %" PRIu32 "/%" PRIu32 " nmi %" PRIu32 "/%" PRIu32 " romblk %" PRIu32 "/%" PRIu32 " reset %" PRIu32 "/%" PRIu32
-             "\n",
-             bm.sig_edges[0], bm.sig_edges[1], bm.sig_edges[2], bm.sig_edges[3], bm.sig_edges[4], bm.sig_edges[5], bm.sig_edges[6], bm.sig_edges[7]);
+    // Фронты линий хоста: в простое приращения нулевые. Строка не длиннее
+    // 30 + 4 x 29 знаков - в буфер входит.
+    static constexpr const char* kLineNames[] = {"dos", "nmi", "romblk", "reset"}; // порядок HostLine
+    static_assert(std::size(kLineNames) == kHostLines);
+    int n = snprintf(s_out, sizeof(s_out), "signal: edge polls (fall/rise)");
+    for (size_t i = 0; i < kHostLines; ++i) {
+        n += snprintf(s_out + n, sizeof(s_out) - n, " %s %" PRIu32 "/%" PRIu32, kLineNames[i], bm.sig_edges[i].fall, bm.sig_edges[i].rise);
+    }
+    snprintf(s_out + n, sizeof(s_out) - n, "\n");
     debug_log(s_out);
     for (int i = 0; devices::bdi::bdi_log_line(i, s_out, sizeof(s_out)); ++i) {
         debug_log(s_out);
@@ -136,8 +134,8 @@ SOUNDSINTH_NOINLINE void log_bus_summary(const PioStats& st, const BusMeasuremen
 // Снимок протокола. Хост не опрашивает (armed, ack=1, байты не растут),
 // плата ждёт окна (data=1) или выставлять нечего (всё нули) - по сводке
 // шины одинаковы.
-SOUNDSINTH_NOINLINE void log_protocol_state(const machine::protocol::HostProtocol& protocol, uint32_t now_ms) {
-    const machine::protocol::HostProtocol::StateSnapshot ps = protocol.state_snapshot();
+SOUNDSINTH_NOINLINE void log_protocol_state(const HostProtocol& protocol, uint32_t now_ms) {
+    const HostProtocol::StateSnapshot ps = protocol.state_snapshot();
     snprintf(s_out, sizeof(s_out),
              "proto: t=%" PRIu32 " armed=0x%02X ack=%u ready=%u q=%u data=%u pos=%u dirty=0x%02X"
              " overruns=%" PRIu32 " unknown=%" PRIu32 " short=%" PRIu32 "/%" PRIu32 "\n",
@@ -148,126 +146,120 @@ SOUNDSINTH_NOINLINE void log_protocol_state(const machine::protocol::HostProtoco
 }
 
 // Здоровье шины: потери - при изменении; сводка и снимок протокола - раз в
-// kBusSummaryPeriodMs. Не встраивается: снимки счётчиков легли бы в кадр
-// service_and_wait.
-SOUNDSINTH_NOINLINE void print_bus_health(const machine::protocol::HostProtocol& protocol) {
-    static uint32_t s_last_report_ms = 0;
+// kBusSummaryPeriodUs. Не встраивается: снимки счётчиков легли бы в кадр
+// serve_and_wait (hal::host_service).
+SOUNDSINTH_NOINLINE void print_bus_health(const HostProtocol& protocol, uint32_t now_us) {
+    static uint32_t s_last_report_us = 0;
     const PioStats st                = bus_stats();
     const BusMeasurements bm         = bus_measurements();
     log_bus_losses_on_change(st, bm);
 
-    // От 64-битного счётчика: миллисекунды из time_us_32() прыгают на ноль
-    // раз в 71.6 минуты.
-    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-    if (now_ms - s_last_report_ms < kBusSummaryPeriodMs) return;
-    s_last_report_ms = now_ms;
-    log_bus_summary(st, bm, take_poll_gap_max(), s_poll_gap_phase);
-    log_protocol_state(protocol, now_ms);
+    if (now_us - s_last_report_us < kBusSummaryPeriodUs) return;
+    s_last_report_us      = now_us;
+    const uint32_t gap_us = s_poll_gap_max_us; // наибольший за период, со сбросом
+    s_poll_gap_max_us     = 0;
+    log_bus_summary(st, bm, gap_us, s_poll_gap_phase);
+    // Время снимка - от 64-битного счётчика: миллисекунды из time_us_32()
+    // прыгают на ноль раз в 71.6 минуты.
+    log_protocol_state(protocol, to_ms_since_boot(get_absolute_time()));
+}
+
+const char* transport_op_name(uint8_t op) {
+    using Op = machine::protocol::TransportOp;
+    switch (static_cast<Op>(op)) {
+        case Op::None:
+            return "none";
+        case Op::PauseToggle:
+            return "pause";
+        case Op::SeekForward:
+            return "seek forward";
+        case Op::SeekBackward:
+            return "seek backward";
+    }
+    return "?";
+}
+
+// Подписи точек здесь, на плате: у плагина каждый байт на счету (слот
+// 16 КБ), плагин шлёт только номер. Номера обязаны совпадать с TRACE_* в
+// frontend/common/bus_client.h; синхронизация ручная, цена ошибки - неверная
+// подпись в логе.
+const char* plugin_trace_name(uint8_t code) {
+    static constexpr const char* kNames[] = {
+        "?",                       // 0
+        "plugin entry",            // 1  a, b = высота и ширина окна
+        "board probed",            // 2  a = 1 нашлась, 0 нет
+        "session opened",          // 3  a, b = размер файла (мл./ст. слово)
+        "track loaded",            // 4  a = 1 успех, 0 отказ
+        "waiting for key release", // 5
+        "keys released",           // 6
+        "main loop",               // 7  a = exit_code по умолчанию
+        "heartbeat",               // 8  a = круги цикла, b = bus_state (0 загрузка, 1 играет, 2 доиграл)
+        "entering halt",           // 9
+        "loop exit",               // 10 a = exit_code
+        "plugin end",              // 11 a = exit_code
+    };
+    return code < std::size(kNames) ? kNames[code] : "?";
+}
+
+// Строка события в buf. Неизвестный вид - пустая строка, а не прошлая.
+void format_debug_event(const HostProtocol::DebugEvent& e, char* buf, size_t size) {
+    using Kind = HostProtocol::DebugEventKind;
+    buf[0]     = '\0';
+    switch (e.kind) {
+        case Kind::Reset:
+            snprintf(buf, size, "proto: reset\n");
+            break;
+        case Kind::SessionStart:
+            snprintf(buf, size, "proto: session start len=%" PRIu32 " sector=%u tflags=0x%02X order=%u\n", e.arg2, e.arg1 & HostProtocol::kSessionSectorMask,
+                     static_cast<unsigned>(e.arg0), static_cast<unsigned>(e.arg1) >> HostProtocol::kSessionOrderShift);
+            break;
+        case Kind::SessionReady:
+            snprintf(buf, size, "proto: session ready\n");
+            break;
+        // Старт с размером сектора вне 0..3: хост ждал бы готовности вечно.
+        case Kind::SessionRejected:
+            snprintf(buf, size, "proto: session start REJECTED, sector size code %u\n", static_cast<unsigned>(e.arg0));
+            break;
+        // Хост не разобрал кадр: ноль таких - канал к хосту чист. arg1 - NAK
+        // подряд, arg2: 1 - по неподтверждённой команде, 0 - по
+        // подтверждённой (такой NAK глотает retry_armed).
+        case Kind::Nak:
+            snprintf(buf, size, "proto: host did not parse frame 0x%02X, %u in a row, %s\n", static_cast<unsigned>(e.arg0), static_cast<unsigned>(e.arg1),
+                     e.arg2 ? "unacked" : "already acked");
+            break;
+        case Kind::EndedDelivered:
+            snprintf(buf, size, "proto: Ended delivered to the host at %02X:%02X\n", static_cast<unsigned>(e.arg0), static_cast<unsigned>(e.arg1));
+            break;
+        case Kind::NakGiveup:
+            snprintf(buf, size, "proto: GAVE UP on frame 0x%02X -- retries exhausted\n", static_cast<unsigned>(e.arg0));
+            break;
+        // Управление от хоста: пауза, перемотка.
+        case Kind::Transport:
+            snprintf(buf, size, "proto: transport %s\n", transport_op_name(e.arg0));
+            break;
+        case Kind::PluginTrace:
+            snprintf(buf, size, "plugin: [%u] %s a=%u b=%u\n", static_cast<unsigned>(e.arg0), plugin_trace_name(e.arg0), static_cast<unsigned>(e.arg1),
+                     static_cast<unsigned>(e.arg2));
+            break;
+    }
 }
 
 // Кольцо событий разбирается всегда: без разбора оно переполняется, и
-// потери связи в строке "window check" растут ложно. Не встраивается:
-// буфер строки иначе лёг бы в кадр service_and_wait на самом глубоком стеке
-// Core1.
-SOUNDSINTH_NOINLINE void drain_protocol_diag(machine::protocol::HostProtocol& protocol) {
-    using Kind = machine::protocol::HostProtocol::DebugEventKind;
-
-    machine::protocol::HostProtocol::DebugEvent e;
-    for (uint8_t i = 0; i < kProtocolDiagDrainPerPass; ++i) {
-        if (!protocol.try_pop_debug_event(e)) break;
-        // Пустая строка до разбора: необработанный вид события иначе отдал бы
-        // в журнал неинициализированный буфер.
-        char m[128] = {};
-        switch (e.kind) {
-            case Kind::Reset:
-                snprintf(m, sizeof(m), "proto: reset\n");
-                break;
-            case Kind::SessionStart: {
-                const uint32_t length = e.arg2;
-                const unsigned sector = e.arg1 & 0x0fffu;
-                const unsigned order  = e.arg1 >> 12;
-                const unsigned tflags = e.arg0;
-                snprintf(m, sizeof(m), "proto: session start len=%" PRIu32 " sector=%u tflags=0x%02X order=%u\n", length, sector, tflags, order);
-                break;
-            }
-            case Kind::SessionReady:
-                snprintf(m, sizeof(m), "proto: session ready\n");
-                break;
-            // Старт с размером сектора вне 0..3: хост ждал бы готовности вечно.
-            case Kind::SessionRejected:
-                snprintf(m, sizeof(m), "proto: session start REJECTED, sector size code %u\n", static_cast<unsigned>(e.arg0));
-                break;
-            // Хост не разобрал кадр: ноль таких - канал к хосту чист. arg1 -
-            // NAK подряд, arg2: 1 - по неподтверждённой команде, 0 - по
-            // подтверждённой (такой NAK глотает retry_armed).
-            case Kind::Nak:
-                snprintf(m, sizeof(m), "proto: host did not parse frame 0x%02X, %u in a row, %s\n", static_cast<unsigned>(e.arg0),
-                         static_cast<unsigned>(e.arg1), e.arg2 ? "unacked" : "already acked");
-                break;
-            case Kind::EndedDelivered:
-                snprintf(m, sizeof(m), "proto: Ended delivered to the host at %02X:%02X\n", static_cast<unsigned>(e.arg0), static_cast<unsigned>(e.arg1));
-                break;
-            case Kind::NakGiveup:
-                snprintf(m, sizeof(m), "proto: GAVE UP on frame 0x%02X -- retries exhausted\n", static_cast<unsigned>(e.arg0));
-                break;
-            // Управление от хоста: пауза, перемотка.
-            case Kind::Transport: {
-                using Op = machine::protocol::TransportOp;
-                // Неизвестное значение - "?".
-                // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores)
-                const char* op = "?";
-                switch (static_cast<Op>(e.arg0)) {
-                    case Op::None:
-                        op = "none";
-                        break;
-                    case Op::PauseToggle:
-                        op = "pause";
-                        break;
-                    case Op::SeekForward:
-                        op = "seek forward";
-                        break;
-                    case Op::SeekBackward:
-                        op = "seek backward";
-                        break;
-                }
-                snprintf(m, sizeof(m), "proto: transport %s\n", op);
-                break;
-            }
-            case Kind::PluginTrace: {
-                // Подписи точек здесь, на плате: у плагина каждый байт на счету
-                // (слот 16 КБ), плагин шлёт только номер. Номера обязаны совпадать
-                // с TRACE_* в frontend/common/bus_client.h; синхронизация ручная,
-                // цена ошибки - неверная подпись в логе.
-                static constexpr const char* kNames[] = {
-                    "?",                       // 0
-                    "plugin entry",            // 1  a, b = высота и ширина окна
-                    "board probed",            // 2  a = 1 нашлась, 0 нет
-                    "session opened",          // 3  a, b = размер файла (мл./ст. слово)
-                    "track loaded",            // 4  a = 1 успех, 0 отказ
-                    "waiting for key release", // 5
-                    "keys released",           // 6
-                    "main loop",               // 7  a = exit_code по умолчанию
-                    "heartbeat",               // 8  a = круги цикла, b = bus_state (0 загрузка, 1 играет, 2 доиграл)
-                    "entering halt",           // 9
-                    "loop exit",               // 10 a = exit_code
-                    "plugin end",              // 11 a = exit_code
-                };
-                const char* name = (e.arg0 < std::size(kNames)) ? kNames[e.arg0] : "?";
-                snprintf(m, sizeof(m), "plugin: [%u] %s a=%u b=%u\n", static_cast<unsigned>(e.arg0), name, static_cast<unsigned>(e.arg1),
-                         static_cast<unsigned>(e.arg2));
-                break;
-            }
-        }
-        debug_log(m);
+// потери связи в строке "window check" растут ложно. Строка - в s_out, не
+// на стеке: зовётся из serve_and_wait на самом глубоком стеке Core1.
+SOUNDSINTH_NOINLINE void drain_protocol_diag(HostProtocol& protocol) {
+    HostProtocol::DebugEvent e;
+    for (uint8_t i = 0; i < kProtocolDiagDrainPerPass && protocol.try_pop_debug_event(e); ++i) {
+        format_debug_event(e, s_out, sizeof(s_out));
+        debug_log(s_out);
     }
 }
 
 } // namespace
 
-void init(machine::protocol::HostProtocol& protocol, const Callbacks& callbacks) {
-    s_protocol = &protocol;
+void init(HostProtocol& protocol, const Callbacks& callbacks) {
     protocol.set_callbacks(callbacks);
-    plugin_ports_init(protocol);
+    plugin_ports_init(protocol); // ставит s_protocol
 }
 
 void __not_in_flash_func(service)() {
@@ -283,16 +275,9 @@ void __not_in_flash_func(service)() {
     }
     s_last_poll_us = now;
     if (now - s_last_diag_us < kDiagIntervalUs) return;
-    print_bus_health(*s_protocol);
+    print_bus_health(*s_protocol, now);
     drain_protocol_diag(*s_protocol);
     s_last_diag_us = now;
-}
-
-void __not_in_flash_func(service_and_wait)() {
-    service();
-    // Ждать прерывания, а не крутить пустой цикл: данные приходят в ISR,
-    // прерывание и есть сигнал.
-    __wfi();
 }
 
 void set_file_info(uint8_t minutes, uint8_t seconds, uint16_t num_samples, uint16_t num_patterns, uint16_t num_instruments) {

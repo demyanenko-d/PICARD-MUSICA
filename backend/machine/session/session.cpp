@@ -12,11 +12,9 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 #include "platform/usb_host.h"
+#include "util/service.h"
 
 #include "core/sample_rate.h"
-#if SOUNDSINTH_WITH_TRACKER
-#include "core/tracker/pack_file_pcm.h"
-#endif
 
 #include "devices/bdi/bdi.h" // bdi_poll
 #include "devices/sd/card_protocol.h"
@@ -88,6 +86,10 @@ bool load_planned_sample(void* user, uint16_t idx, const char** reason_out) {
 // байт протокола, GS) или срок - флаги другого ядра (позиция, конец трека)
 // ждут не дольше.
 constexpr uint32_t kSleepMaxUs = 1000;
+// Сон ожидания данных от хоста (serve_and_wait): чтение статуса хостом
+// прерывания не даёт, и без предела ядро после разобранной команды спало бы
+// до чужого прерывания, а хост, не видя запроса, уходил бы в HALT на кадр.
+constexpr uint32_t kServeSleepMaxUs = 100;
 
 // Шаг повторного прохода по плану - не чаще: 4 записи плана за шаг, план
 // до 810 записей - полный круг около 4 с, а упреждение у .mid 10 с.
@@ -378,7 +380,8 @@ bool SOUNDSINTH_HOT_PATH(load_next_planned_sample)(SessionOrchestrator& orch, bo
 void SOUNDSINTH_HOT_PATH(serve_and_wait)(void* user) {
     count_core1_loop();
     devices::sd::sd_spi_task();
-    hal::host_service_and_wait();
+    hal::host_service();
+    hal::idle_wait(kServeSleepMaxUs);
     watch_core0(platform::mono_us());
     platform::usb_host_task_in_wait();
     devices::zcontroller::zcontroller_tick();
@@ -469,14 +472,10 @@ void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
     // обслуживания заказы карты и шина всё это время ждут.
     player::state::g_flash_bank.serve = &serve_without_wait;
     devices::storage::storage_set_host_yield(&yield_storage_to_host, nullptr);
-    // Долгие проходы разбора: без обслуживания проход длительности держит
-    // виток Core1 секундами, и заказ сектора от esxDOS ждёт всё это время.
-    player::load::session_loader_set_service(&serve_without_wait, nullptr);
-    // И перекодировка сэмпла: кодирование между окнами хоста шину не
-    // обслуживает, а самый долгий шаг - до 4.5 с.
-#if SOUNDSINTH_WITH_TRACKER
-    soundsinth::tracker::pack_file_pcm_set_service(&serve_without_wait, nullptr);
-#endif
+    // Долгая работа ядра: проход длительности держит виток Core1 секундами,
+    // перекодировка сэмпла - до 4.5 с, и заказ сектора от esxDOS ждёт всё это
+    // время.
+    util::set_long_work_service(&serve_without_wait, nullptr);
     devices::sd::sd_card_set_wait_service(&serve_bus_while_card_waits, nullptr);
     // То же для флешки: её сектор идёт миллисекунды, и всё это время машина
     // ждёт ответа на шине.

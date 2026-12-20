@@ -21,6 +21,7 @@
 #include <cstdint>
 
 #include "core/audio/sound_source.h"
+
 #include "devices/gs/gs_device.h"
 
 namespace machine::gs {
@@ -35,13 +36,13 @@ public:
         return &iface_;
     }
 
-    // Откуда брать байты сэмплов и чья таблица их описывает. Смещения в
-    // FxSample считаются от base. ready - сколько байт области уже лежит
-    // по base: длину сэмпла автомат знает с #D2, а байты переносит основной
-    // поток позже. Запуск ждёт, пока сэмпл не ляжет целиком. nullptr -
-    // байты уже на месте.
-    void attach(const devices::gs::GsDevice* dev, const uint8_t* base, const std::atomic<uint32_t>* ready = nullptr) {
-        dev_   = dev;
+    // Откуда брать байты сэмплов: смещения в FxStart считаются от base
+    // (nullptr - области нет, запусков нет). ready - сколько байт области
+    // уже лежит по base: длину сэмпла автомат знает с #D2, а байты переносит
+    // основной поток позже. Запуск ждёт, пока сэмпл не ляжет целиком.
+    // nullptr - байты уже на месте. Рендер видит base по барьеру заявки
+    // запуска (pending_mask_).
+    void attach(const uint8_t* base, const std::atomic<uint32_t>* ready = nullptr) {
         base_  = base;
         ready_ = ready;
     }
@@ -95,9 +96,13 @@ private:
     void render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n_frames);
     void apply_requests();
     void apply_changes();
+    // Голос c дошёл до конца: снят, номер его запуска - в ended_.
+    void end_voice(uint8_t c) {
+        ch_[c].active = false;
+        ended_[c].store(ch_[c].seq, std::memory_order_relaxed);
+    }
 
     soundsinth::audio::SoundSource iface_{};
-    const devices::gs::GsDevice* dev_                      = nullptr;
     const uint8_t* base_                                   = nullptr;
     const std::atomic<uint32_t>* ready_                    = nullptr;
     std::atomic<uint16_t> ended_[devices::gs::kFxChannels] = {};

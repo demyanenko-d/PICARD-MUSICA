@@ -4,8 +4,8 @@
 #include "platform/boot_mode.h"
 
 #include "core/audio/mixbus.h"
-
 #include "core/chips/ay_chip.h"
+
 #include "player/base/config.h"
 #include "player/config/config_service.h"
 #include "player/state/track.h"

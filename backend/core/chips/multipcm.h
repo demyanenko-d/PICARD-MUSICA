@@ -20,7 +20,7 @@ namespace soundsinth::chips {
 class MultiPcm {
 public:
     // read - байт ПЗУ по адресу как есть, masked - по маске степени двух.
-    void init(uint32_t clock, ReadFn read, ReadFn masked, void* ctx);
+    void init(uint32_t clock, RomRead rom, ReadFn masked);
     void write(uint8_t port, uint8_t data);
     // Банк Sega: разряд 0 - левый, 1 - правый, data - номер 64 КБ.
     void bank(uint8_t which, uint16_t data);
@@ -63,18 +63,18 @@ private:
     void write_slot(Slot& s, uint32_t reg, uint8_t data);
     void eg_calc(Slot& s) const;
     int32_t eg_update(Slot& s) const;
+    int32_t slot_sample(Slot& s);
     void lfo_step(Lfo& lfo, uint32_t freq) const;
 
     Slot slots_[28];
-    uint32_t cur_            = 0;
-    uint32_t address_        = 0;
-    uint32_t bank_           = 0;
-    uint32_t bank_l_         = 0;
-    uint32_t bank_r_         = 0;
-    float rate_              = 0;
-    ReadFn read_             = nullptr;
-    ReadFn masked_           = nullptr;
-    void* ctx_               = nullptr;
+    uint32_t cur_     = 0;
+    uint32_t address_ = 0;
+    uint32_t bank_    = 0;
+    uint32_t bank_l_  = 0;
+    uint32_t bank_r_  = 0;
+    float rate_       = 0;
+    RomRead rom_;
+    ReadFn masked_           = nullptr; // то же ПЗУ (rom_.ctx) с маской адреса
     uint32_t ar_step_[64]    = {};
     uint32_t dr_step_[64]    = {};
     int32_t tl_steps_[2]     = {};

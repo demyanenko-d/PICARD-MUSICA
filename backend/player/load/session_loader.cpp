@@ -18,6 +18,7 @@
 #include "core/tracker/mod.h"
 #include "core/tracker/s3m.h"
 #include "core/tracker/xm.h"
+#include "core/tracker/pack_file_pcm.h"
 #endif
 #include "player/load/sample_prefetch.h"
 
@@ -40,9 +41,6 @@ struct Loader {
 // Указатель: Bank - вид на блоб, который живёт снаружи; на ПК банк ставит
 // ключ --bank.
 const soundsinth::midi::bank::Bank* s_bank = nullptr;
-
-util::ServiceFn s_service = nullptr;
-void* s_service_user      = nullptr;
 
 #if SOUNDSINTH_WITH_MIDI
 // Переходник под общую сигнатуру таблицы. У MIDI своё: размер файла
@@ -99,9 +97,9 @@ constexpr Loader kLoaders[] = {
 #endif
 #if SOUNDSINTH_WITH_TRACKER
     {TrackFormat::It, "IT", &soundsinth::tracker::it::load, &soundsinth::tracker::it::load_sample_pcm},
-    {TrackFormat::Xm, "XM", &soundsinth::tracker::xm::load, &soundsinth::tracker::xm::load_sample_pcm},
-    {TrackFormat::S3m, "S3M", &soundsinth::tracker::s3m::load, &soundsinth::tracker::s3m::load_sample_pcm},
-    {TrackFormat::Mod, "MOD", &soundsinth::tracker::mod::load, &soundsinth::tracker::mod::load_sample_pcm},
+    {TrackFormat::Xm, "XM", &soundsinth::tracker::xm::load, &soundsinth::tracker::load_sample_pcm},
+    {TrackFormat::S3m, "S3M", &soundsinth::tracker::s3m::load, &soundsinth::tracker::load_sample_pcm},
+    {TrackFormat::Mod, "MOD", &soundsinth::tracker::mod::load, &soundsinth::tracker::load_sample_pcm},
 #else
     {TrackFormat::It, "IT", &not_built, &not_built_sample},     {TrackFormat::Xm, "XM", &not_built, &not_built_sample},
     {TrackFormat::S3m, "S3M", &not_built, &not_built_sample},   {TrackFormat::Mod, "MOD", &not_built, &not_built_sample},
@@ -150,29 +148,28 @@ bool fail(SessionLoadResult& result) {
 // Встроен: кадр run_session_load - самый глубокий путь стека Core1.
 SOUNDSINTH_ALWAYS_INLINE void measure_and_plan(soundsinth::model::Song& out_song, memory::TrackMemory& mem, SessionLoadResult& result, const PlanArrays& plan,
                                                UseMap* use_map_out) {
-    uint8_t* walk = memory::scratch_take(mem.scratch, memory::Scratch::DurationPass, memory::kDurationPassBytes);
+    uint8_t* duration_scratch = memory::scratch_take(mem.scratch, memory::Scratch::DurationPass, memory::kDurationPassBytes);
     PlanCollector collector;
     // Сэмплов больше ёмкости массивов - плана нет: массивы last_use и
     // first_use идут по номеру сэмпла, и запись ушла бы за буфер
     // загрузчика (за ним PsramStore). Такой трек грузится целиком.
-    const bool collect = plan.indices != nullptr && plan.capacity != 0 && out_song.sample_count <= plan.capacity;
+    const bool collect = plan.indices != nullptr && out_song.sample_count <= kProgressiveSamplesMax;
     if (collect) {
-        plan_collect_begin(collector, out_song, plan.indices, plan.capacity, plan.last_use, plan.first_use);
+        plan_collect_begin(collector, out_song, plan.indices, kProgressiveSamplesMax, plan.last_use, plan.first_use);
         if (use_map_out != nullptr && take_use_map(mem.psram, out_song, *use_map_out)) collector.use_map = use_map_out;
     }
-    // Не влезло - длительность неизвестна (0): трек играет, конец
-    // определяется по song_ended.
-    result.total_frames = walk != nullptr
-                              ? soundsinth::engine::compute_song_total_frames(out_song, mem.psram, walk, memory::kDurationPassBytes, &result.duration,
-                                                                              collect ? &plan_collect_row : nullptr, &collector, s_service, s_service_user)
-                              : 0u;
-    if (walk != nullptr) {
+    // Буфер не влез - прохода нет, длительность неизвестна (0): трек играет,
+    // конец определяется по song_ended.
+    const bool walked = duration_scratch != nullptr;
+    if (walked) {
+        result.total_frames = soundsinth::engine::compute_song_total_frames(out_song, mem.psram, duration_scratch, memory::kDurationPassBytes, &result.duration,
+                                                                            collect ? &plan_collect_row : nullptr, &collector);
         memory::scratch_leave(mem.scratch, memory::Scratch::DurationPass);
     }
     // Проход неполон - план неполон: сэмплы непройденного хвоста в нём не
     // отмечены, и вытеснение сочло бы их отыгравшими.
     result.plan_usable =
-        collect && walk != nullptr &&
+        collect && walked &&
         (result.duration.stop == soundsinth::engine::DurationStop::Repeat || result.duration.stop == soundsinth::engine::DurationStop::SongEnd);
     result.plan_count = result.plan_usable ? collector.count : 0u;
     if (!result.plan_usable && use_map_out != nullptr) *use_map_out = UseMap{};
@@ -186,11 +183,6 @@ const char* session_loader_name(uint8_t i) {
 
 void session_loader_set_bank(const soundsinth::midi::bank::Bank* bank) {
     s_bank = bank;
-}
-
-void session_loader_set_service(util::ServiceFn fn, void* user) {
-    s_service      = fn;
-    s_service_user = user;
 }
 
 bool run_session_load(soundsinth::io::ByteSource src, memory::TrackMemory& mem, soundsinth::model::Song& out_song, SessionLoadResult& result,

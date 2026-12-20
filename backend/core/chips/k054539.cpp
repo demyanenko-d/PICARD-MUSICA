@@ -38,13 +38,28 @@ void K054539::make_tables() {
     }
 }
 
-void K054539::init(uint32_t clock, uint8_t flags, ReadFn read, void* ctx) {
+void K054539::init(uint32_t clock, uint8_t flags, RomRead rom) {
     *this = K054539{};
     make_tables();
-    clock_ = clock < 1000000u ? clock * 384u : clock;
+    clock_ = k054539_input_clock(clock);
     flags_ = flags;
-    read_  = read;
-    ctx_   = ctx;
+    rom_   = rom;
+}
+
+// Громкости канала по регистрам b1: стороны по панораме и посыл в
+// реверберацию (громкость плюс добавка, не больше 255).
+K054539::Mix K054539::mix_of(const uint8_t* b1) const {
+    const uint32_t vol  = b1[3];
+    const uint32_t bval = vol + b1[4] > 255u ? 255u : vol + b1[4];
+    int32_t pan         = b1[5];
+    if (pan >= 0x81 && pan <= 0x8f) {
+        pan -= 0x81;
+    } else if (pan >= 0x11 && pan <= 0x1f) {
+        pan -= 0x11;
+    } else {
+        pan = 0x18 - 0x11;
+    }
+    return {std::fmin(vol_[vol] * pan_[pan], kVolCap), std::fmin(vol_[vol] * pan_[0xe - pan], kVolCap), std::fmin(vol_[bval] / 2.0f, kVolCap)};
 }
 
 void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
@@ -60,23 +75,14 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
         reverb_[reverb_pos_] = 0;
         for (uint32_t c = 0; c < kChannels; c++) {
             if ((regs_[kRegKeys] & (1u << c)) == 0) continue;
-            uint8_t* const b1   = regs_ + kChStride * c;
-            uint8_t* const b2   = regs_ + kChMode + 2u * c;
-            Channel& ch         = ch_[c];
-            int32_t delta       = b1[0] | (b1[1] << 8) | (b1[2] << 16);
-            const uint32_t vol  = b1[3];
-            const uint32_t bval = vol + b1[4] > 255u ? 255u : vol + b1[4];
-            int32_t pan         = b1[5];
-            if (pan >= 0x81 && pan <= 0x8f) {
-                pan -= 0x81;
-            } else if (pan >= 0x11 && pan <= 0x1f) {
-                pan -= 0x11;
-            } else {
-                pan = 0x18 - 0x11;
-            }
-            const float lvol      = std::fmin(vol_[vol] * pan_[pan], kVolCap);
-            const float rvol      = std::fmin(vol_[vol] * pan_[0xe - pan], kVolCap);
-            const float rbvol     = std::fmin(vol_[bval] / 2.0f, kVolCap);
+            uint8_t* const b1     = regs_ + kChStride * c;
+            uint8_t* const b2     = regs_ + kChMode + 2u * c;
+            Channel& ch           = ch_[c];
+            int32_t delta         = b1[0] | (b1[1] << 8) | (b1[2] << 16);
+            const Mix mix         = mix_of(b1);
+            const float lvol      = mix.l;
+            const float rvol      = mix.r;
+            const float rbvol     = mix.reverb;
             const uint32_t rdelta = (((b1[6] | (b1[7] << 8)) >> 3) + reverb_pos_) & 0x3fffu;
             uint32_t pos          = b1[0x0c] | (b1[0x0d] << 8) | (b1[0x0e] << 16);
             int32_t fdelta = -0x10000, pdelta = 1;
@@ -95,16 +101,21 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
             }
             const uint32_t loop = b1[8] | (b1[9] << 8) | (b1[10] << 16);
             switch (b2[0] & 0xcu) {
-                case 0x0: // 8 разрядов
+                case 0x0:   // 8 разрядов
+                case 0x4: { // 16 разрядов
+                    const bool wide = (b2[0] & 0xcu) == 0x4u;
+                    // Отсчёт ПЗУ в шкале 16 разрядов; -32768 - метка конца.
+                    auto fetch = [&](uint32_t at) { return wide ? static_cast<int16_t>(rom(at) | (rom(at + 1u) << 8)) : static_cast<int16_t>(rom(at) << 8); };
+                    if (wide) pdelta *= 2;
                     pfrac += delta;
                     while ((pfrac & ~0xffff) != 0) {
                         pfrac += fdelta;
                         pos   += static_cast<uint32_t>(pdelta);
                         pval   = val;
-                        val    = static_cast<int16_t>(rom(pos) << 8);
+                        val    = fetch(pos);
                         if (val == -32768 && (b2[1] & 1u) != 0) {
                             pos = loop;
-                            val = static_cast<int16_t>(rom(pos) << 8);
+                            val = fetch(pos);
                         }
                         if (val == -32768) {
                             if (reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
@@ -113,29 +124,11 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
                         }
                     }
                     break;
-                case 0x4: // 16 разрядов
-                    pdelta *= 2;
-                    pfrac  += delta;
-                    while ((pfrac & ~0xffff) != 0) {
-                        pfrac += fdelta;
-                        pos   += static_cast<uint32_t>(pdelta);
-                        pval   = val;
-                        val    = static_cast<int16_t>(rom(pos) | (rom(pos + 1u) << 8));
-                        if (val == -32768 && (b2[1] & 1u) != 0) {
-                            pos = loop;
-                            val = static_cast<int16_t>(rom(pos) | (rom(pos + 1u) << 8));
-                        }
-                        if (val == -32768) {
-                            if (reg_update()) regs_[kRegKeys] &= static_cast<uint8_t>(~(1u << c));
-                            val = 0;
-                            break;
-                        }
-                    }
-                    break;
+                }
                 case 0x8: // DPCM 4 разряда, место - в полубайтах
                     pos   <<= 1;
                     pfrac <<= 1;
-                    if ((pfrac & 0x10000) != 0) {
+                    if ((pfrac & 0x10000u) != 0) {
                         pfrac &= 0xffff;
                         pos   |= 1u;
                     }
@@ -167,12 +160,13 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
             }
             lval += static_cast<float>(val) * lvol;
             rval += static_cast<float>(val) * rvol;
-            reverb_[(rdelta + reverb_pos_) & 0x1fffu] =
-                static_cast<int16_t>(reverb_[(rdelta + reverb_pos_) & 0x1fffu] + static_cast<int16_t>(static_cast<float>(val) * rbvol));
-            ch.pos   = pos;
-            ch.pfrac = static_cast<uint32_t>(pfrac);
-            ch.pval  = pval;
-            ch.val   = val;
+            // Отвод в кольцо: rdelta уже со сдвигом reverb_pos_, второй сдвиг - как у MAME.
+            const uint32_t reverb_tap = (rdelta + reverb_pos_) & 0x1fffu;
+            reverb_[reverb_tap]       = static_cast<int16_t>(reverb_[reverb_tap] + static_cast<int16_t>(static_cast<float>(val) * rbvol));
+            ch.pos                    = pos;
+            ch.pfrac                  = static_cast<uint32_t>(pfrac);
+            ch.pval                   = pval;
+            ch.val                    = val;
             if (reg_update()) {
                 b1[0x0c] = static_cast<uint8_t>(pos);
                 b1[0x0d] = static_cast<uint8_t>(pos >> 8);

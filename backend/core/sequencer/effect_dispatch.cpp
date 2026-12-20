@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core/sequencer/effect_dispatch.h"
 
-#include <cmath>
 #include <iterator>
 
 #include "platform/compiler.h"
@@ -114,18 +113,34 @@ bool split_fine_slide(uint8_t& param) {
     return false;
 }
 
-// Слайд шкалы 0..64 (громкость, громкость канала) с памятью "00" и тонким
-// вариантом в параметре (S3M, IT): тонкий - разово на тике 0 (без
-// fine_on_tick0 пропадает), обычный взводит active на тики 1..speed-1.
-// it_rules - правило IT: слайд с двумя ненулевыми ниблами не идёт.
-void row_slide(uint8_t& value, uint8_t& memory, bool& active, const EffectCommand& effect, bool fine_in_param, bool down_priority, bool it_rules,
-               bool fine_on_tick0) {
+// Правила слайдов шкалы 0..64 по квиркам песни.
+struct SlideRules {
+    bool fine_in_param; // тонкий вариант в параметре, split_fine_slide (S3M, IT)
+    bool down_priority; // оба нибла ненулевые - вниз (S3M)
+    bool it_rules;      // оба нибла ненулевые - слайда нет (IT)
+    bool fast;          // быстрые слайды ST3 (kQuirkS3mFastVolSlides)
+};
+
+SOUNDSINTH_ALWAYS_INLINE SlideRules slide_rules(QuirkFlags quirks) {
+    return {(quirks & soundsinth::model::kQuirkFineSlideInParam) != 0, (quirks & soundsinth::model::kQuirkS3mVolSlideDownPriority) != 0,
+            soundsinth::model::is_it_rules(quirks), (quirks & soundsinth::model::kQuirkS3mFastVolSlides) != 0};
+}
+
+// Слайд шкалы 0..64 (громкость, громкость канала) с памятью "00": тонкий -
+// разово на тике 0 (без fine_on_tick0 пропадает), обычный взводит active на
+// тики 1..speed-1. note_volume - слайд громкости ноты (Dxy, Kxy, Lxy): у S3M и
+// IT D0F и DF0 сдвигают на 15 и на тике 0, при быстрых слайдах ST3 - любой
+// обычный слайд (OpenMPT VolumeSlide); громкость канала (Nxy) так не делает.
+void row_slide(uint8_t& value, uint8_t& memory, bool& active, const EffectCommand& effect, SlideRules rules, bool fine_on_tick0, bool note_volume) {
     uint8_t param   = recall(effect.param, memory);
-    const bool fine = fine_in_param && split_fine_slide(param);
+    const bool fine = rules.fine_in_param && split_fine_slide(param);
     if (!fine && effect.rate == SlideRate::PerTick) {
-        active = !it_ignores_slide(it_rules, param);
+        active = !it_ignores_slide(rules.it_rules, param);
+        if (note_volume && active && rules.fine_in_param && (rules.fast || param == 0x0fu || param == 0xf0u)) {
+            apply_bounded_slide_delta(value, param, rules.down_priority);
+        }
     } else if (fine_on_tick0) {
-        apply_bounded_slide_delta(value, param, down_priority);
+        apply_bounded_slide_delta(value, param, rules.down_priority);
     }
 }
 
@@ -133,11 +148,11 @@ void row_slide(uint8_t& value, uint8_t& memory, bool& active, const EffectComman
 // XM). У S3M и IT ниблы наоборот: P0x - вправо, Px0 - влево; оба ненулевые -
 // у S3M вправо, у IT слайда нет, как у OpenMPT.
 inline uint8_t pan_slide_param(uint8_t param, QuirkFlags quirks) {
-    if ((quirks & soundsinth::model::kQuirkFineSlideInParam) == 0) return param;
+    if (!soundsinth::model::is_s3m_or_it_rules(quirks)) return param;
     const uint8_t left  = static_cast<uint8_t>(param >> 4);
     const uint8_t right = static_cast<uint8_t>(param & 0x0fu);
     if (left != 0 && right != 0) {
-        return (quirks & soundsinth::model::kQuirkItEffectBeforeVolColumn) != 0 ? 0 : static_cast<uint8_t>(right << 4);
+        return soundsinth::model::is_it_rules(quirks) ? 0 : static_cast<uint8_t>(right << 4);
     }
     return static_cast<uint8_t>((right << 4) | left);
 }
@@ -162,28 +177,47 @@ void step_toward(T& value, T target, T speed) {
 // бы обратно и стоял.
 void tone_porta_step(ChannelState& cs, bool amiga_pitch) {
     if (amiga_pitch) {
-        step_toward<uint16_t>(cs.period, cs.tone_porta_target, cs.porta_memory);
+        step_toward<uint32_t>(cs.period, cs.tone_porta_target, cs.porta_memory);
     } else {
         step_toward<int32_t>(cs.linear_pitch, cs.linear_tone_porta_target, cs.porta_memory);
     }
 }
 
-// Сдвиг высоты канала на дельту в его модели. Amiga - период с
-// ограничением clamp_amiga_period: 113..856 при kQuirkAmigaLimits, иначе
-// только в пределах 16 бит. Linear - linear_pitch без ограничения: он не
-// привязан к таблице.
-void porta_step(ChannelState& cs, int16_t delta, bool amiga_pitch, bool amiga_limits) {
-    if (amiga_pitch) {
-        cs.period = soundsinth::model::clamp_amiga_period(static_cast<int32_t>(cs.period) + delta, amiga_limits);
+// Модель высоты канала по песне.
+struct PitchModel {
+    bool amiga;  // период (Amiga), иначе linear_pitch (Linear)
+    bool limits; // границы kQuirkAmigaLimits
+    soundsinth::model::PeriodTable table;
+    const SampleDescriptor* samples; // finetune сэмпла для границ MOD
+};
+
+SOUNDSINTH_ALWAYS_INLINE PitchModel pitch_model(const Song& song) {
+    return {song.frequency_model == FrequencyModel::Amiga, (song.quirks & soundsinth::model::kQuirkAmigaLimits) != 0, period_table(song.quirks), song.samples};
+}
+
+// Finetune канала: подмена S2x/E5x или свой у сэмпла.
+int8_t effective_finetune(const ChannelState& cs, int8_t sample_finetune) {
+    return cs.finetune_override_active ? cs.finetune_override : sample_finetune;
+}
+
+// Сдвиг высоты канала на дельту в его модели. Amiga - период в пределах 16
+// бит, при limits - в границах amiga_limit_bounds. Linear - linear_pitch
+// без ограничения: он не привязан к таблице.
+void porta_step(ChannelState& cs, int16_t delta, PitchModel pitch) {
+    if (pitch.amiga) {
+        soundsinth::model::PeriodBounds bounds = soundsinth::model::kNoPeriodBounds;
+        if (pitch.limits) bounds = soundsinth::model::amiga_limit_bounds(pitch.table, effective_finetune(cs, pitch.samples[cs.sample_index].finetune));
+        cs.period = soundsinth::model::clamp_period(static_cast<int32_t>(cs.period) + delta, bounds);
     } else {
         cs.linear_pitch += delta;
     }
 }
 
-// Скорость портаменто в единицах модели: Amiga - период как есть, Linear -
-// 1/64 полутона, вчетверо больше.
+// Скорость портаменто в единицах модели: параметр * 4 - четверти периода
+// Paula (единица OpenMPT, в периоде канала ещё kPeriodFracBits) или 1/64
+// полутона.
 uint16_t porta_units(uint32_t speed, bool amiga_pitch) {
-    return static_cast<uint16_t>(amiga_pitch ? speed : speed * 4);
+    return static_cast<uint16_t>((speed * 4) << (amiga_pitch ? soundsinth::model::kPeriodFracBits : 0));
 }
 
 // "00 повторяет последнюю ненулевую": скорость портаменто в шкале модели,
@@ -209,11 +243,9 @@ int16_t porta_signed(int32_t amount, bool is_up, bool amiga_pitch) {
 }
 
 // Шаг тонкого портаменто: тонкий - та же величина, что обычный слайд за
-// тик; сверхтонкий - вчетверо мельче, в модели Amiga округляется до целого
-// периода (X11 и EE1 не сдвигают).
+// тик; сверхтонкий - вчетверо мельче.
 int32_t fine_porta_step(uint32_t amount, bool extra, bool amiga_pitch) {
-    if (!extra) return porta_units(amount, amiga_pitch);
-    return amiga_pitch ? static_cast<int32_t>((amount + 2) / 4) : static_cast<int32_t>(amount);
+    return extra ? static_cast<int32_t>(amount << (amiga_pitch ? soundsinth::model::kPeriodFracBits : 0)) : porta_units(amount, amiga_pitch);
 }
 
 // Верхняя нота сетки.
@@ -227,14 +259,14 @@ constexpr uint8_t kExtraFinePortaPrefix = 0xe0u;
 // параметре, память хранит сырой байт, тонкость решается после неё. true -
 // байт тонкого вида: шаг применён разово на тике 0, а EF0 и EE0 не делают
 // ничего; false - обычный слайд, скорость в raw.
-bool apply_raw_fine_porta(ChannelState& cs, uint8_t& raw, bool is_up, bool amiga_pitch, bool amiga_limits) {
+bool apply_raw_fine_porta(ChannelState& cs, uint8_t& raw, bool is_up, PitchModel pitch) {
     raw                  = recall(raw, cs.porta_raw_memory);
     const uint8_t prefix = raw & kPortaPrefixMask;
     if (prefix != kFinePortaPrefix && prefix != kExtraFinePortaPrefix) return false;
     const uint8_t amount = raw & 0x0fu;
     if (amount != 0) {
-        const int32_t step = fine_porta_step(amount, prefix == kExtraFinePortaPrefix, amiga_pitch);
-        porta_step(cs, porta_signed(step, is_up, amiga_pitch), amiga_pitch, amiga_limits);
+        const int32_t step = fine_porta_step(amount, prefix == kExtraFinePortaPrefix, pitch.amiga);
+        porta_step(cs, porta_signed(step, is_up, pitch.amiga), pitch);
     }
     return true;
 }
@@ -293,28 +325,6 @@ int32_t lfo_waveform_value(uint8_t waveform, uint8_t phase) {
     }
 }
 
-// Таблица IT (ITSinusTable, сверена побайтово с ITTECH.TXT): 256 точек,
-// амплитуда +-64 - не 64 точки и +-255, как kVibratoSineTable. Индекс -
-// полная фаза 0..255; фаза продвигается на 4*vibrato_speed за тик.
-constexpr int8_t kItVibratoSineTable[256] = {
-    0,   2,   3,   5,   6,   8,   9,   11,  12,  14,  16,  17,  19,  20,  22,  23,  // 0-15
-    24,  26,  27,  29,  30,  32,  33,  34,  36,  37,  38,  39,  41,  42,  43,  44,  // 16-31
-    45,  46,  47,  48,  49,  50,  51,  52,  53,  54,  55,  56,  56,  57,  58,  59,  // 32-47
-    59,  60,  60,  61,  61,  62,  62,  62,  63,  63,  63,  64,  64,  64,  64,  64,  // 48-63
-    64,  64,  64,  64,  64,  64,  63,  63,  63,  62,  62,  62,  61,  61,  60,  60,  // 64-79
-    59,  59,  58,  57,  56,  56,  55,  54,  53,  52,  51,  50,  49,  48,  47,  46,  // 80-95
-    45,  44,  43,  42,  41,  39,  38,  37,  36,  34,  33,  32,  30,  29,  27,  26,  // 96-111
-    24,  23,  22,  20,  19,  17,  16,  14,  12,  11,  9,   8,   6,   5,   3,   2,   // 112-127
-    0,   -2,  -3,  -5,  -6,  -8,  -9,  -11, -12, -14, -16, -17, -19, -20, -22, -23, // 128-143
-    -24, -26, -27, -29, -30, -32, -33, -34, -36, -37, -38, -39, -41, -42, -43, -44, // 144-159
-    -45, -46, -47, -48, -49, -50, -51, -52, -53, -54, -55, -56, -56, -57, -58, -59, // 160-175
-    -59, -60, -60, -61, -61, -62, -62, -62, -63, -63, -63, -64, -64, -64, -64, -64, // 176-191
-    -64, -64, -64, -64, -64, -64, -63, -63, -63, -62, -62, -62, -61, -61, -60, -60, // 192-207
-    -59, -59, -58, -57, -56, -56, -55, -54, -53, -52, -51, -50, -49, -48, -47, -46, // 208-223
-    -45, -44, -43, -42, -41, -39, -38, -37, -36, -34, -33, -32, -30, -29, -27, -26, // 224-239
-    -24, -23, -22, -20, -19, -17, -16, -14, -12, -11, -9,  -8,  -6,  -5,  -3,  -2,  // 240-255
-};
-
 // LFO для IT, как у OpenMPT: диапазон +-64, прямоугольник 0..64
 // (асимметричен), случайная [-64, 63], фаза 0..255.
 int32_t it_lfo_waveform_value(uint8_t waveform, uint8_t phase) {
@@ -326,21 +336,24 @@ int32_t it_lfo_waveform_value(uint8_t waveform, uint8_t phase) {
         case 3:
             return it_lfo_next_random(); // равномерно [-64, 63]
         default:
-            return kItVibratoSineTable[phase];
+            return kItSine[phase];
     }
 }
 
 // Делитель вибрато со знаком; в Linear минус - высота сначала вниз. Как у OpenMPT:
-// - Amiga - 512: таблица * нибл / 128 периода, как ProTracker и FT2; рост
-//   периода - высота вниз. Для таблицы IT в Amiga не сверялся: IT почти
-//   всегда играет в модели Linear;
+// - Amiga, период в четвертях Paula - 128: таблица * нибл / 32, как
+//   ProTracker и FT2 (нибл / 128 периода Paula); рост периода - высота
+//   вниз. Таблица IT - делитель Linear с обратным знаком: у OpenMPT слайд
+//   IT в Amiga идёт по частоте;
 // - Linear, единица 1/64 полутона: IT - 64 (таблица IT +-64), сначала
 //   вверх, с Old Effects -32; XM - -128, как FT2: (таблица 0..255 * нибл) >>
 //   5; .mid - 64, под эту шкалу конвертер считает глубину CC1.
 int32_t vibrato_divisor(QuirkFlags quirks, bool amiga_pitch) {
-    if (amiga_pitch) return 512;
-    if ((quirks & soundsinth::model::kQuirkXmVolColumnBeforeEffect) != 0) return -128;
-    return (quirks & soundsinth::model::kQuirkItOldEffects) != 0 ? -32 : 64;
+    const bool it_table = (quirks & soundsinth::model::kQuirkItVibratoTable) != 0;
+    if (amiga_pitch && !it_table) return 128;
+    if (soundsinth::model::is_xm_rules(quirks)) return -128;
+    const int32_t it_div = (quirks & soundsinth::model::kQuirkItOldEffects) != 0 ? -32 : 64;
+    return amiga_pitch ? -it_div : it_div;
 }
 
 // LFO вибрато, тремоло и панбрелло: значение формы в текущей фазе, затем шаг
@@ -355,45 +368,31 @@ SOUNDSINTH_NOINLINE int32_t SOUNDSINTH_HOT_PATH(lfo_step)(uint8_t waveform, uint
     return value;
 }
 
-// Finetune канала: подмена S2x/E5x или свой у сэмпла.
-int8_t effective_finetune(const ChannelState& cs, int8_t sample_finetune) {
-    return cs.finetune_override_active ? cs.finetune_override : sample_finetune;
-}
-
-// period * 2^(-finetune/128/12) с округлением - непрерывная формула libxmp в
-// модели Amiga: период обратно пропорционален частоте, поэтому степень
-// отрицательная.
-uint16_t period_with_finetune(uint16_t period, int8_t finetune) {
-    const double fine   = finetune;
-    const double factor = std::pow(2.0, -fine / 128.0 / 12.0);
-    return static_cast<uint16_t>(period * factor + 0.5);
-}
-
 // Сдвиг linear_pitch на finetune: linear_pitch - в 1/64 полутона,
 // finetune - в 1/128, отсюда *64/128.
 int32_t linear_finetune_units(int8_t finetune) {
     return (static_cast<int32_t>(finetune) * kLinearAmountUnitsPerSemitone) / 128;
 }
 
-// Период ноты с finetune - та же формула, что на Note-Trigger.
-uint16_t amiga_period_with_finetune(uint8_t note, int8_t finetune) {
-    const uint16_t period = soundsinth::model::amiga_note_to_period(note);
-    if (finetune == 0) return period;
-    return period_with_finetune(period, finetune);
+// Период ноты канала: таблица формата, finetune и C5 канала - та же
+// формула у Note-Trigger, цели TonePorta и арпеджио.
+uint32_t channel_note_period(const Song& song, const ChannelState& cs, uint8_t note) {
+    const SampleDescriptor& sd = song.samples[cs.sample_index];
+    return soundsinth::model::note_period(period_table(song.quirks), note > kTopNote ? kTopNote : note, channel_pitch_finetune(song.quirks, cs, sd.finetune),
+                                          channel_c5(song.quirks, cs, sd.c5_speed));
 }
 
 // Arpeggio: эффективная нота по tick%3 - 0 база, 1 +arpeggio_x, 2
 // +arpeggio_y полутонов (схема MOD/S3M/XM/IT, как в libxmp). Amiga берёт
-// периоды нот, посчитанные на строке с finetune канала: период нелинеен по
-// ноте, дельтой не выразить. Linear - offset*64 (полутон = 64 единицы).
-// Возвращает смещение высоты этого тика.
-int32_t arpeggio_offset(const ChannelState& cs, uint16_t tick_in_row, bool amiga_pitch) {
+// период ноты с finetune и C5 канала, как Note-Trigger и OpenMPT: период
+// нелинеен по ноте, дельтой не выразить. Linear - offset*64 (полутон = 64
+// единицы). Возвращает смещение высоты этого тика.
+int32_t arpeggio_offset(const Song& song, const ChannelState& cs, uint16_t tick_in_row, bool amiga_pitch) {
     const uint8_t phase  = static_cast<uint8_t>(tick_in_row % 3);
     const uint8_t offset = phase == 1 ? cs.arpeggio_x : (phase == 2 ? cs.arpeggio_y : 0);
     if (!amiga_pitch) return static_cast<int32_t>(offset) * kLinearAmountUnitsPerSemitone;
     if (offset == 0) return 0;
-    const int32_t target = phase == 1 ? cs.arpeggio_period_x : cs.arpeggio_period_y;
-    return target - cs.period;
+    return static_cast<int32_t>(channel_note_period(song, cs, static_cast<uint8_t>(cs.effective_note + offset))) - static_cast<int32_t>(cs.period);
 }
 
 // Tremolo: та же синус-таблица, что Vibrato, но на громкости и без <<2 у
@@ -464,19 +463,26 @@ SOUNDSINTH_NOINLINE uint8_t SOUNDSINTH_HOT_PATH(evaluate_envelope)(const Envelop
     // Огибающая включена, но без точек - у настоящих файлов не бывает.
     if (env.point_count == 0) return kEnvelopeNeutral;
     if (tick <= env.points[0].tick) return static_cast<uint8_t>(env.points[0].value);
-    for (uint8_t i = 1; i < env.point_count; ++i) {
-        if (tick <= env.points[i].tick) {
-            const auto& a = env.points[i - 1];
-            const auto& b = env.points[i];
-            if (b.tick == a.tick) return static_cast<uint8_t>(b.value);
-            const int32_t span  = b.tick - a.tick;
-            const int32_t pos   = tick - a.tick;
-            const int32_t from  = a.value;
-            const int32_t value = from + (b.value - from) * pos / span;
-            return static_cast<uint8_t>(value);
+    // Первая точка i >= 1 с tick <= points[i].tick двоичным поиском: тики
+    // точек не убывают (sanitize_tracker_envelope, конвертер .mid).
+    uint32_t lo = 1, hi = env.point_count;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (tick <= env.points[mid].tick) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
         }
     }
-    return static_cast<uint8_t>(env.points[env.point_count - 1].value);
+    if (lo == env.point_count) return static_cast<uint8_t>(env.points[env.point_count - 1].value);
+    const auto& a = env.points[lo - 1u];
+    const auto& b = env.points[lo];
+    if (b.tick == a.tick) return static_cast<uint8_t>(b.value);
+    const int32_t span  = b.tick - a.tick;
+    const int32_t pos   = tick - a.tick;
+    const int32_t from  = a.value;
+    const int32_t value = from + (b.value - from) * pos / span;
+    return static_cast<uint8_t>(value);
 }
 
 // Правила позиции огибающей, битами. kEnvItSustainLoop - петля удержания IT.
@@ -523,28 +529,25 @@ void SOUNDSINTH_HOT_PATH(advance_envelope_tick)(uint16_t& tick, bool key_release
 // ноты канала - у 640 из 9661 файлов IT. SetGlobalVolume и GlobalVolumeSlide -
 // песенного уровня (ctx->ps). Прочие команды здесь ничего не делают.
 SOUNDSINTH_NOINLINE void apply_channel_effect(DispatchContext* ctx, ChannelState& cs, const EffectCommand& effect) {
-    const QuirkFlags quirks         = ctx->song->quirks;
-    const bool down_priority        = (quirks & soundsinth::model::kQuirkS3mVolSlideDownPriority) != 0;
-    const bool fine_in_param        = (quirks & soundsinth::model::kQuirkFineSlideInParam) != 0;
-    const bool effect_before_volcol = (quirks & soundsinth::model::kQuirkItEffectBeforeVolColumn) != 0;
+    const QuirkFlags quirks = ctx->song->quirks;
+    const SlideRules slide  = slide_rules(quirks);
     switch (effect.type) {
         case Effect::SetChannelVolume:
             cs.channel_volume = effect.param > kVolumeMax ? kVolumeMax : effect.param;
             break;
         case Effect::ChannelVolumeSlide:
-            row_slide(cs.channel_volume, cs.channel_volume_slide_memory, cs.channel_volume_slide_active, effect, fine_in_param, down_priority,
-                      effect_before_volcol, true);
+            row_slide(cs.channel_volume, cs.channel_volume_slide_memory, cs.channel_volume_slide_active, effect, slide, true, false);
             break;
         case Effect::SetGlobalVolume:
             ctx->ps->global_volume = effect.param > kGlobalVolumeMax ? kGlobalVolumeMax : effect.param;
             break;
         case Effect::GlobalVolumeSlide: {
             uint8_t param     = recall(effect.param, ctx->ps->global_volume_slide_memory);
-            const bool fine   = fine_in_param && split_fine_slide(param);
-            const int8_t step = global_volume_slide_step(param, down_priority, effect_before_volcol);
+            const bool fine   = slide.fine_in_param && split_fine_slide(param);
+            const int8_t step = global_volume_slide_step(param, slide.down_priority, slide.it_rules);
             if (!fine && effect.rate == SlideRate::PerTick) {
                 // на тиках 1..speed-1
-                ctx->ps->global_volume_slide_active = !it_ignores_slide(effect_before_volcol, param);
+                ctx->ps->global_volume_slide_active = !it_ignores_slide(slide.it_rules, param);
                 ctx->ps->global_volume_slide_step   = step;
             } else {
                 apply_global_volume_step(ctx->ps->global_volume, step); // Fine - разово, тик 0
@@ -556,10 +559,14 @@ SOUNDSINTH_NOINLINE void apply_channel_effect(DispatchContext* ctx, ChannelState
             // param - байт 0..255, в шкалу 0..64 делится на 4.
             if ((quirks & soundsinth::model::kQuirkModIgnorePanning) != 0) break;
             uint32_t param = effect.param;
-            if ((quirks & soundsinth::model::kQuirkMod7BitPanning) != 0) {
+            if ((quirks & soundsinth::model::kQuirk7BitPanning) != 0) {
                 if (param == 0xa4) { // 7-битный surround, как S91
                     cs.surround = true;
                     cs.pan      = kPanCenter;
+                    break;
+                }
+                if (param > 0x80 && soundsinth::model::is_s3m_or_it_rules(quirks)) { // S3M: вне шкалы панорама стоит
+                    cs.surround = false;
                     break;
                 }
                 param = param * 2 > 255 ? 255 : param * 2;
@@ -724,13 +731,9 @@ void process_volume_column(ChannelState& cs, const VolumeColumnCommand& vc, cons
 
 } // namespace
 
-int8_t it_sine(uint8_t phase) {
-    return kItVibratoSineTable[phase];
-}
-
 SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(advance_envelope_and_fadeout)(ChannelState& cs, bool amiga_pitch, QuirkFlags quirks,
                                                                            uint32_t envelope_time_step_q8) {
-    const bool exponential_fadeout = (quirks & soundsinth::model::kQuirkFadeoutExponential) != 0;
+    const bool exponential_fadeout = soundsinth::model::is_midi_rules(quirks);
     const bool it_envelopes        = (quirks & soundsinth::model::kQuirkItEnvelopeSustainLoop) != 0;
     const bool stop_at_silent_end  = (quirks & soundsinth::model::kQuirkItSilentEnvelopeEndStops) != 0;
     // Сколько тиков огибающих и затухания приходится на этот тик движка: у
@@ -915,13 +918,13 @@ void apply_midi_trigger_filter(ChannelState& cs, const Song& song, const Instrum
 // пуст, resolved_note - нота после keymap. Поля Song, которые он читает, -
 // у DispatchContext::song.
 void trigger_note(DispatchContext* ctx, uint8_t ch, const PatternCell& cell, uint16_t sample_idx, uint8_t resolved_note) {
-    const Song& song                = *ctx->song;
-    ChannelState& cs                = ctx->channels[ch];
-    const Instrument& ins           = song.instruments[cell.instrument - 1];
-    const SampleDescriptor& sample  = song.samples[sample_idx];
-    const bool fine_in_param        = (song.quirks & soundsinth::model::kQuirkFineSlideInParam) != 0;
-    const bool effect_before_volcol = (song.quirks & soundsinth::model::kQuirkItEffectBeforeVolColumn) != 0;
-    const bool amiga_pitch          = song.frequency_model == FrequencyModel::Amiga;
+    const Song& song               = *ctx->song;
+    ChannelState& cs               = ctx->channels[ch];
+    const Instrument& ins          = song.instruments[cell.instrument - 1];
+    const SampleDescriptor& sample = song.samples[sample_idx];
+    const bool s3m_or_it_rules     = soundsinth::model::is_s3m_or_it_rules(song.quirks);
+    const bool it_rules            = soundsinth::model::is_it_rules(song.quirks);
+    const bool amiga_pitch         = song.frequency_model == FrequencyModel::Amiga;
     // NNA: прямо перед перезаписью cs, пока в ней ещё старый голос.
     // Может увести старый голос в фон (Continue/Off/Fade) - фон получает свою
     // копию заранее, а cs и голос канала код ниже перезапишет как обычно.
@@ -940,7 +943,7 @@ void trigger_note(DispatchContext* ctx, uint8_t ch, const PatternCell& cell, uin
     // Настоящий ретриггер сбрасывает фазы, кроме форм с битом 0x04; тремоло
     // у IT не сбрасывается никогда, как у OpenMPT. TonePorta сюда не попадает.
     if ((cs.vibrato_waveform & 0x04u) == 0) cs.vibrato_phase = 0;
-    if ((cs.tremolo_waveform & 0x04u) == 0 && !effect_before_volcol) cs.tremolo_phase = 0;
+    if ((cs.tremolo_waveform & 0x04u) == 0 && !it_rules) cs.tremolo_phase = 0;
     cs.glissando_porta = false;
     // Автовибрато сэмпла - с нуля на каждый настоящий триггер, как у OpenMPT.
     cs.auto_vib_pos   = 0;
@@ -982,7 +985,7 @@ void trigger_note(DispatchContext* ctx, uint8_t ch, const PatternCell& cell, uin
     // Счёт ретриггера у S3M - от ноты; у IT нота его не сбрасывает, только
     // Qxy на её строке; у XM Rxy не сбрасывает вовсе (у MOD он и так заново
     // на каждой строке).
-    if (fine_in_param && !effect_before_volcol) cs.retrig_counter = 0;
+    if (s3m_or_it_rules && !it_rules) cs.retrig_counter = 0;
     cs.fadeout_level           = kQ16One;
     cs.instrument_fadeout_rate = ins.fadeout_rate;
     // Instrument::global_volume (только IT) - статический множитель инструмента.
@@ -1017,37 +1020,83 @@ void trigger_note(DispatchContext* ctx, uint8_t ch, const PatternCell& cell, uin
     // Arpeggio - периоды нот арпеджио (Amiga).
     cs.effective_note = soundsinth::model::apply_relative_note(resolved_note, sample.relative_note);
     if (amiga_pitch) {
-        cs.period = soundsinth::model::amiga_note_to_period(cs.effective_note);
+        cs.period = channel_note_period(song, cs, cs.effective_note);
     } else {
         const int32_t reference = linear_reference_note(song.quirks);
         cs.linear_pitch         = (cs.effective_note - reference) * kLinearAmountUnitsPerSemitone;
     }
 }
 
+// Нота без номера инструмента играет инструментом канала, но через
+// trigger_note не сбрасывает громкость и панораму, а у XM - и огибающие с
+// затуханием: их сохраняют до запуска и возвращают после.
+struct KeptNoteState {
+    uint8_t volume;
+    uint8_t pan;
+    bool surround;
+    decltype(ChannelState::envelope_tick) envelope_tick;
+    decltype(ChannelState::envelope_volume) envelope_volume;
+    decltype(ChannelState::pan_envelope_tick) pan_envelope_tick;
+    decltype(ChannelState::pan_envelope_value) pan_envelope_value;
+    decltype(ChannelState::pitch_envelope_tick) pitch_envelope_tick;
+    decltype(ChannelState::pitch_envelope_offset) pitch_envelope_offset;
+    decltype(ChannelState::fadeout_level) fadeout_level;
+    bool note_fading;
+};
+
+KeptNoteState keep_note_state(const ChannelState& cs) {
+    return {cs.volume,
+            cs.pan,
+            cs.surround,
+            cs.envelope_tick,
+            cs.envelope_volume,
+            cs.pan_envelope_tick,
+            cs.pan_envelope_value,
+            cs.pitch_envelope_tick,
+            cs.pitch_envelope_offset,
+            cs.fadeout_level,
+            cs.note_fading};
+}
+
+void restore_note_state(ChannelState& cs, const KeptNoteState& k, bool with_envelopes) {
+    cs.volume   = k.volume;
+    cs.pan      = k.pan;
+    cs.surround = k.surround;
+    if (!with_envelopes) return;
+    cs.envelope_tick         = k.envelope_tick;
+    cs.envelope_volume       = k.envelope_volume;
+    cs.pan_envelope_tick     = k.pan_envelope_tick;
+    cs.pan_envelope_value    = k.pan_envelope_value;
+    cs.pitch_envelope_tick   = k.pitch_envelope_tick;
+    cs.pitch_envelope_offset = k.pitch_envelope_offset;
+    cs.fadeout_level         = k.fadeout_level;
+    cs.note_fading           = k.note_fading;
+}
+
 // Ячейка канала ch поверх его состояния: Note-Trigger, колонки ноты,
 // громкости и эффекта. NoteDelay здесь не перехватывается. Не встраивается:
 // разбор ячейки один на проход строки и доигрыш NoteDelay.
 SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const PatternCell& cell) {
-    const Song& song         = *ctx->song;
-    ChannelState& cs         = ctx->channels[ch];
-    const bool down_priority = (song.quirks & soundsinth::model::kQuirkS3mVolSlideDownPriority) != 0;
-    // S3M/IT прячут тонкий вариант слайда в параметре - split_fine_slide.
-    const bool fine_in_param = (song.quirks & soundsinth::model::kQuirkFineSlideInParam) != 0;
+    const Song& song       = *ctx->song;
+    ChannelState& cs       = ctx->channels[ch];
+    const SlideRules slide = slide_rules(song.quirks);
     // Amiga и Linear - разные шкалы: период против единиц 1/64 полутона.
-    // Porta/TonePorta/Vibrato ниже ветвятся по этому флагу.
-    const bool amiga_pitch  = song.frequency_model == FrequencyModel::Amiga;
-    const bool amiga_limits = (song.quirks & soundsinth::model::kQuirkAmigaLimits) != 0;
+    // Porta/TonePorta/Vibrato ниже ветвятся по pitch.amiga.
+    const PitchModel pitch  = pitch_model(song);
+    const bool amiga_pitch  = pitch.amiga;
     const bool it_envelopes = (song.quirks & soundsinth::model::kQuirkItEnvelopeSustainLoop) != 0;
     // Порядок колонок по формату: у IT эффект раньше колонки громкости
     // (kQuirkItEffectBeforeVolColumn), у XM и остальных - наоборот.
     const bool effect_before_volcol    = (song.quirks & soundsinth::model::kQuirkItEffectBeforeVolColumn) != 0;
+    const bool it_rules                = soundsinth::model::is_it_rules(song.quirks);
+    const bool s3m_or_it_rules         = soundsinth::model::is_s3m_or_it_rules(song.quirks);
+    const bool xm_rules                = soundsinth::model::is_xm_rules(song.quirks);
     const bool gxx_shares_porta_memory = (song.quirks & soundsinth::model::kQuirkGxxSharesPortaMemory) != 0;
-    const bool xm_fine_memory          = (song.quirks & soundsinth::model::kQuirkXmVolColumnBeforeEffect) != 0;
     const bool fine_combined_slides    = (song.quirks & soundsinth::model::kQuirkS3mIgnoreCombinedFineSlides) == 0;
     // Номер инструмента без ноты возвращает громкость сэмпла: MOD, S3M, IT. У
     // XM к этому ещё сброс огибающих и затухания - не сделан; у .mid таких
     // ячеек нет.
-    const bool lone_instrument_volume = (song.quirks & (soundsinth::model::kQuirkXmVolColumnBeforeEffect | soundsinth::model::kQuirkFadeoutExponential)) == 0;
+    const bool lone_instrument_volume = !xm_rules && !soundsinth::model::is_midi_rules(song.quirks);
 
     // TonePorta/TonePortaVolSlide: если голос уже играет, нота на строке не
     // ретриггерит сэмпл, а задаёт новую цель, к которой сходится период.
@@ -1063,10 +1112,16 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     // слайд, затем ударить тем же сэмплом без перезапуска): громкость -
     // умолчание сэмпла, как у OpenMPT и libxmp; колонка громкости строки
     // ниже её перебьёт. У MOD и S3M - сэмпл инструмента, если в нём есть
-    // данные; у IT - только тот же инструмент, играющий сэмпл (другой
-    // номер у OpenMPT перезапускает ноту).
+    // данные; у IT - только тот же инструмент, играющий сэмпл: другой номер и
+    // доигравший сэмпл у IT перезапускают ноту ещё до этой функции
+    // (lone_instrument_cell). kQuirkLoneInstrumentSwap (IT от ModPlug, S3M из
+    // ST3 с SoundBlaster и IT): другой сэмпл подменяет сэмпл голоса с той же
+    // позиции, огибающие инструмента не меняются. Не сделано, как у OpenMPT:
+    // MOD - сэмпл с петлёй после доигравшего оживает с начала и смена сэмпла
+    // на конце петли (kMODSampleSwap).
     if (lone_instrument_volume && cell.instrument != 0 && cell.note == soundsinth::model::kNoteNone && cs.voice_active) {
-        if (effect_before_volcol) {
+        const bool swap = (song.quirks & soundsinth::model::kQuirkLoneInstrumentSwap) != 0;
+        if (it_rules && !swap) {
             if (cell.instrument == cs.last_instrument) cs.volume = song.samples[cs.sample_index].default_volume;
         } else {
             uint16_t sample_idx   = 0;
@@ -1074,6 +1129,13 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             if (resolve_sample_index(song, cell.instrument, cs.last_note, &sample_idx, &resolved_note) == SampleLookup::Found &&
                 song.samples[sample_idx].length_samples > 0) {
                 cs.volume = song.samples[sample_idx].default_volume;
+                if (swap && sample_idx != cs.sample_index) {
+                    cs.swap_from_decimated  = song.samples[cs.sample_index].decimated;
+                    cs.sample_index         = sample_idx;
+                    cs.sample_global_volume = song.samples[sample_idx].global_volume;
+                    cs.last_instrument      = cell.instrument;
+                    cs.sample_swap_pending  = true;
+                }
             }
         }
     }
@@ -1096,6 +1158,19 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             // портаменто. Явная колонка громкости этой строки перезапишет cs.volume
             // ниже.
             if (playable) cs.volume = song.samples[sample_idx].default_volume;
+            // IT, Compatible Gxx: номер инструмента с TonePorta перезапускает
+            // огибающие (OpenMPT kITEnvelopeReset, EnvReset.it). С carry -
+            // только после смены инструмента, затухания или Key-Off.
+            if (playable && it_rules && (song.quirks & soundsinth::model::kQuirkItCompatGxx) != 0) {
+                const bool all   = cell.instrument != cs.last_instrument || cs.key_released || cs.note_fading || cs.fadeout_level == 0;
+                const auto reset = [all](const Envelope* env, uint16_t& tick) {
+                    if (all || env == nullptr || !env->carry) tick = 0;
+                };
+                reset(cs.volume_envelope, cs.envelope_tick);
+                reset(cs.panning_envelope, cs.pan_envelope_tick);
+                reset(cs.pitch_envelope, cs.pitch_envelope_tick);
+                reset(cs.filter_envelope, cs.filter_envelope_tick);
+            }
         } else if (playable) {
             trigger_note(ctx, ch, cell, sample_idx, resolved_note);
         } else if (cs.voice_active) {
@@ -1120,31 +1195,9 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             song.samples[sample_idx].length_samples > 0) {
             PatternCell with_instrument = cell;
             with_instrument.instrument  = cs.last_instrument;
-            const uint8_t volume        = cs.volume;
-            const uint8_t pan           = cs.pan;
-            const bool surround         = cs.surround;
-            const auto env_tick         = cs.envelope_tick;
-            const auto env_vol          = cs.envelope_volume;
-            const auto pan_tick         = cs.pan_envelope_tick;
-            const auto pan_value        = cs.pan_envelope_value;
-            const auto pit_tick         = cs.pitch_envelope_tick;
-            const auto pit_value        = cs.pitch_envelope_offset;
-            const auto fadeout          = cs.fadeout_level;
-            const bool fading           = cs.note_fading;
+            const KeptNoteState kept    = keep_note_state(cs);
             trigger_note(ctx, ch, with_instrument, sample_idx, resolved_note);
-            cs.volume   = volume;
-            cs.pan      = pan;
-            cs.surround = surround;
-            if (xm_fine_memory) {
-                cs.envelope_tick         = env_tick;
-                cs.envelope_volume       = env_vol;
-                cs.pan_envelope_tick     = pan_tick;
-                cs.pan_envelope_value    = pan_value;
-                cs.pitch_envelope_tick   = pit_tick;
-                cs.pitch_envelope_offset = pit_value;
-                cs.fadeout_level         = fadeout;
-                cs.note_fading           = fading;
-            }
+            restore_note_state(cs, kept, xm_rules);
         }
     }
 
@@ -1168,6 +1221,14 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     // огибающая и затухание ни при чём - как Effect::NoteCut.
     if (cs.voice_active && cell.note == soundsinth::model::kNoteCut) {
         stop_voice(cs);
+    }
+    // IT: Key-Off, затухание и обрыв в колонке ноты стирают память ноты канала
+    // (OpenMPT kITClearOldNoteAfterCut, с той же версии, что перезапуск по номеру
+    // инструмента): номер инструмента без ноты после них ничего не перезапускает.
+    // Обрыв эффектом SCx память не трогает.
+    if ((song.quirks & soundsinth::model::kQuirkItLoneInstrumentNewRetrig) != 0 &&
+        (cell.note == soundsinth::model::kNoteOff || cell.note == soundsinth::model::kNoteFade || cell.note == soundsinth::model::kNoteCut)) {
+        cs.last_note = soundsinth::model::kNoteNone;
     }
 
     // TonePorta/TonePortaVolSlide: цель обновляется, если на строке есть нота;
@@ -1223,7 +1284,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 cs.volume = effect.param > kVolumeMax ? kVolumeMax : effect.param;
                 break;
             case Effect::VolumeSlide:
-                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, fine_in_param, down_priority, effect_before_volcol, true);
+                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, slide, true, true);
                 break;
             case Effect::PortaUp:
             case Effect::PortaDown: {
@@ -1232,12 +1293,12 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 // porta_memory хранит уже отмасштабированную скорость - её же берут
                 // ветка Fine и TonePorta.
                 uint16_t param = effect.param;
-                if (fine_in_param && effect.rate == SlideRate::PerTick) {
+                if (slide.fine_in_param && effect.rate == SlideRate::PerTick) {
                     uint8_t raw = effect.param;
-                    if (apply_raw_fine_porta(cs, raw, is_up, amiga_pitch, amiga_limits)) break;
+                    if (apply_raw_fine_porta(cs, raw, is_up, pitch)) break;
                     param = raw; // обычный слайд: сырой байт из памяти, дальше общий путь
                 }
-                if (xm_fine_memory && effect.rate != SlideRate::PerTick) {
+                if (xm_rules && effect.rate != SlideRate::PerTick) {
                     // XM E1x/E2x и X1x/X2x, как FT2 и OpenMPT: своя память у каждой
                     // пары, по нибблу на направление, с 1xx/2xx/3xx не общая;
                     // сверхтонкий вчетверо мельче тонкого. В модели Amiga
@@ -1252,7 +1313,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                     }
                     if (amount != 0) {
                         const int32_t step = fine_porta_step(amount, extra, amiga_pitch);
-                        porta_step(cs, porta_signed(step, is_up, amiga_pitch), amiga_pitch, amiga_limits);
+                        porta_step(cs, porta_signed(step, is_up, amiga_pitch), pitch);
                     }
                     break;
                 }
@@ -1265,7 +1326,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                     cs.porta_active = true; // на тиках 1..speed-1
                 } else {
                     // Fine (MOD E1x/E2x) - разово на тике 0.
-                    porta_step(cs, signed_delta, amiga_pitch, amiga_limits);
+                    porta_step(cs, signed_delta, pitch);
                 }
                 break;
             }
@@ -1288,8 +1349,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 cs.glissando_porta   = true;
                 // Слайд - тот же, что Dxy, как у OpenMPT; настоящий ST3 тонкий вариант
                 // здесь не играет.
-                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, fine_in_param, down_priority, effect_before_volcol,
-                          fine_combined_slides);
+                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, slide, fine_combined_slides, true);
                 break;
             case Effect::Vibrato:
             case Effect::FineVibrato: {
@@ -1305,28 +1365,17 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 cs.vibrato_active = true;
                 // Слайд - тот же, что Dxy, как у OpenMPT; настоящий ST3 тонкий вариант
                 // здесь не играет.
-                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, fine_in_param, down_priority, effect_before_volcol,
-                          fine_combined_slides);
+                row_slide(cs.volume, cs.volume_slide_memory, cs.volume_slide_active, effect, slide, fine_combined_slides, true);
                 break;
             case Effect::Arpeggio:
                 // S3M и IT: J00 повторяет прошлое арпеджио, как у OpenMPT (у MOD и XM
                 // 000 до диспетчера не доходит).
-                if (!(fine_in_param && effect.param == 0)) {
+                if (!(s3m_or_it_rules && effect.param == 0)) {
                     cs.arpeggio_x = static_cast<uint8_t>(effect.param >> 4);
                     cs.arpeggio_y = static_cast<uint8_t>(effect.param & 0x0fu);
                 }
                 // pitch_offset считается в apply_continuous_effects каждый тик, включая тик 0.
                 cs.arpeggio_active = true;
-                if (amiga_pitch) {
-                    // Периоды нот арпеджио - с finetune канала, как у Note-Trigger и
-                    // OpenMPT: иначе интервалы шире или уже на finetune сэмпла.
-                    const int8_t finetune = effective_finetune(cs, song.samples[cs.sample_index].finetune);
-                    const uint8_t base    = cs.effective_note;
-                    cs.arpeggio_period_x =
-                        amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_x > kTopNote ? kTopNote : base + cs.arpeggio_x), finetune);
-                    cs.arpeggio_period_y =
-                        amiga_period_with_finetune(static_cast<uint8_t>(base + cs.arpeggio_y > kTopNote ? kTopNote : base + cs.arpeggio_y), finetune);
-                }
                 break;
             case Effect::Tremolo: {
                 // От модели частоты не зависит; depth без <<2, в отличие от вибрато.
@@ -1385,9 +1434,9 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             }
             case Effect::PanningSlide: {
                 uint8_t param = recall(effect.param, cs.pan_slide_memory);
-                if (fine_in_param && split_fine_slide(param)) {
+                if (slide.fine_in_param && split_fine_slide(param)) {
                     // PFx - тонко вправо, PxF - влево, разово на тике 0.
-                    apply_bounded_slide_delta(cs.pan, pan_slide_param(param, song.quirks), down_priority);
+                    apply_bounded_slide_delta(cs.pan, pan_slide_param(param, song.quirks), slide.down_priority);
                     break;
                 }
                 cs.pan_slide_step   = pan_slide_param(param, song.quirks);
@@ -1416,7 +1465,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 // у него нет.
                 uint8_t param = effect.param;
                 // IT и S3M, как у OpenMPT: Q00 повторяет прошлый параметр.
-                if (fine_in_param) param = recall(param, cs.retrig_memory);
+                if (s3m_or_it_rules) param = recall(param, cs.retrig_memory);
                 cs.retrig_type         = static_cast<uint8_t>(param >> 4);
                 const uint8_t interval = static_cast<uint8_t>(param & 0x0fu);
                 // 0 трактуется как 1, бесконечного интервала не бывает.
@@ -1425,7 +1474,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 // MOD и XM: отсчёт заново с каждой строки, тик 0 не считается. IT и
                 // S3M: счётчик переходит через строки и сбрасывается нотой, тик 0
                 // строки без ноты тоже считается.
-                if (!fine_in_param || cs.triggered_this_row) {
+                if (!s3m_or_it_rules || cs.triggered_this_row) {
                     cs.retrig_counter = 0;
                 } else if (cs.voice_active && ++cs.retrig_counter >= cs.retrig_interval) {
                     cs.retrig_counter = 0;
@@ -1486,10 +1535,13 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
             case Effect::SetFinetune: {
                 // param - знаковый нибл -8..7 (как байт finetune у MOD-инструмента),
                 // приходит замаскированным в 0..15. *16 переводит в шкалу 128 единиц на
-                // полутон (SampleDescriptor::finetune), как у libxmp.
+                // полутон (SampleDescriptor::finetune), как у libxmp. У S3M и IT нибл
+                // выбирает C5 из таблицы ST3 (channel_c5), и период ноты звучащего
+                // канала пересчитывается сразу, как у OpenMPT.
                 const int8_t signed_nibble  = effect.param > 7 ? static_cast<int8_t>(effect.param) - 16 : static_cast<int8_t>(effect.param);
                 cs.finetune_override        = static_cast<int8_t>(signed_nibble * 16);
                 cs.finetune_override_active = true;
+                if (amiga_pitch && s3m_or_it_rules && !cs.triggered_this_row) cs.period = channel_note_period(song, cs, cs.effective_note);
                 break;
             }
             default:
@@ -1501,27 +1553,24 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     if (!voice) return;
 
     // SetFinetune применяется после switch, чтобы S2x/E5x на строке с
-    // Note-Trigger подействовал на этот же триггер. Период и linear_pitch выше
-    // посчитаны без finetune, здесь досчитывается непрерывная поправка, если
-    // эффективный finetune (подмена или свой у сэмпла) ненулевой; при нуле
-    // значения остаются табличными побитово.
+    // Note-Trigger подействовал на этот же триггер. Период Note-Trigger уже с
+    // finetune сэмпла, подмена пересчитывает его; linear_pitch выше посчитан
+    // без finetune, здесь досчитывается поправка.
     if (cs.triggered_this_row) {
-        const int8_t finetune = effective_finetune(cs, song.samples[cs.sample_index].finetune);
-        if (finetune != 0) {
-            if (amiga_pitch) {
-                cs.period = period_with_finetune(cs.period, finetune);
-            } else {
-                cs.linear_pitch += linear_finetune_units(finetune);
-            }
+        if (amiga_pitch) {
+            if (cs.finetune_override_active) cs.period = channel_note_period(song, cs, cs.effective_note);
+        } else {
+            const int8_t finetune = channel_pitch_finetune(song.quirks, cs, song.samples[cs.sample_index].finetune);
+            if (finetune != 0) cs.linear_pitch += linear_finetune_units(finetune);
         }
     }
     // Цель TonePorta - с finetune канала, как Note-Trigger: иначе нота после
     // портаменто стоит расстроенной до следующей ноты.
     if (porta_target_note >= 0) {
-        const int8_t finetune = effective_finetune(cs, song.samples[cs.sample_index].finetune);
+        const int8_t finetune = channel_pitch_finetune(song.quirks, cs, song.samples[cs.sample_index].finetune);
         const uint8_t note    = static_cast<uint8_t>(porta_target_note);
         if (amiga_pitch) {
-            cs.tone_porta_target = amiga_period_with_finetune(note, finetune);
+            cs.tone_porta_target = channel_note_period(song, cs, note);
         } else {
             const int32_t reference     = linear_reference_note(song.quirks);
             cs.linear_tone_porta_target = (note - reference) * kLinearAmountUnitsPerSemitone + linear_finetune_units(finetune);
@@ -1529,22 +1578,40 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
     }
 }
 
+// IT: номер инструмента без ноты заново запускает последнюю ноту канала,
+// если инструмент другой или сэмпл доиграл - как OpenMPT (Snd_fx.cpp,
+// kITInstrWithoutNote, kITMultiSampleInstrumentNumber). Иначе ячейка та же:
+// громкость сэмпла у живого голоса ставит dispatch_cell. tmp - копия с нотой.
+const PatternCell& lone_instrument_cell(const DispatchContext* ctx, uint8_t ch, const PatternCell& cell, PatternCell& tmp) {
+    constexpr QuirkFlags kRetrig = soundsinth::model::kQuirkItLoneInstrumentNewRetrig | soundsinth::model::kQuirkItLoneInstrumentEndRetrig;
+    const QuirkFlags q           = ctx->song->quirks;
+    if ((q & kRetrig) == 0 || cell.instrument == 0 || cell.note != soundsinth::model::kNoteNone) return cell;
+    const ChannelState& cs = ctx->channels[ch];
+    if (!note_is_real(cs.last_note) || cell.instrument > ctx->song->instrument_count) return cell;
+    const bool other = (q & soundsinth::model::kQuirkItLoneInstrumentNewRetrig) != 0 && cell.instrument != cs.last_instrument;
+    const bool ended = (q & soundsinth::model::kQuirkItLoneInstrumentEndRetrig) != 0 && ctx->voice_playing != nullptr && !ctx->voice_playing(ctx->nna_user, ch);
+    if (!other && !ended) return cell;
+    tmp      = cell;
+    tmp.note = cs.last_note;
+    return tmp;
+}
+
 // Доигрыш отложенной ячейки: сброс строки канала и ячейка. Во флеше:
 // dispatch_delayed_notes в SRAM зовёт её одним вызовом.
 SOUNDSINTH_NOINLINE void dispatch_delayed_cell(DispatchContext* ctx, uint8_t ch) {
     ChannelState& cs = ctx->channels[ch];
     begin_row(cs);
-    dispatch_cell(ctx, ch, cs.delayed_cell);
+    PatternCell tmp;
+    dispatch_cell(ctx, ch, lone_instrument_cell(ctx, ch, cs.delayed_cell, tmp));
 }
 
 } // namespace
 
 void dispatch_row_effects(DispatchContext* ctx, const PatternCell* cells, uint8_t channel_count) {
     const QuirkFlags quirks = ctx->song->quirks;
-    // S3M/IT прячут тонкий вариант слайда в параметре, у IT эффект раньше
-    // колонки громкости - по ним разбирается NoteDelay с нулём.
-    const bool fine_in_param            = (quirks & soundsinth::model::kQuirkFineSlideInParam) != 0;
-    const bool effect_before_volcol     = (quirks & soundsinth::model::kQuirkItEffectBeforeVolColumn) != 0;
+    // NoteDelay с нулём разбирается по правилам S3M и IT.
+    const bool s3m_or_it_rules          = soundsinth::model::is_s3m_or_it_rules(quirks);
+    const bool it_rules                 = soundsinth::model::is_it_rules(quirks);
     ctx->ps->global_volume_slide_active = false;
     for (uint8_t ch = 0; ch < channel_count; ++ch) {
         ChannelState& cs = ctx->channels[ch];
@@ -1556,8 +1623,8 @@ void dispatch_row_effects(DispatchContext* ctx, const PatternCell* cells, uint8_
         const PatternCell* cell = &cells[ch];
         if (cell->effect.type == Effect::NoteDelay) {
             uint8_t delay = cell->effect.param;
-            if (delay == 0 && fine_in_param) {
-                if (effect_before_volcol) {
+            if (delay == 0 && s3m_or_it_rules) {
+                if (it_rules) {
                     delay = 1;
                 } else {
                     cell = &kEmptyCell;
@@ -1570,42 +1637,38 @@ void dispatch_row_effects(DispatchContext* ctx, const PatternCell* cells, uint8_
             }
         }
         begin_row(cs);
-        dispatch_cell(ctx, ch, *cell);
+        PatternCell tmp;
+        dispatch_cell(ctx, ch, lone_instrument_cell(ctx, ch, *cell, tmp));
     }
 }
 
-uint16_t glissando_amiga_period(const ChannelState& cs, int8_t sample_finetune, bool nearest) {
-    const int8_t finetune = effective_finetune(cs, sample_finetune);
-    if (finetune == 0) return soundsinth::model::amiga_snap_period(cs.period, nearest);
-    // Сетка нот сдвинута на finetune: период ноты n - round(P_n * factor), как
-    // на Note-Trigger и у цели TonePorta. Поиск прямо по ней: обратное деление
-    // на множитель на границе даёт период на 1 меньше и ноту на полутон
-    // выше. Граница как у amiga_snap_period: nearest - среднее геометрическое
-    // соседних периодов, иначе первая нота не ниже звучащей высоты.
-    const float fine   = finetune;
-    const float factor = std::exp2(-fine / 1536.0f);
-    auto note_period   = [factor](uint32_t n) -> uint64_t {
-        const uint16_t period = soundsinth::model::amiga_note_to_period(static_cast<uint8_t>(n > kTopNote ? kTopNote : n));
-        return static_cast<uint16_t>(period * factor + 0.5f);
+soundsinth::model::PeriodTable period_table(QuirkFlags quirks) {
+    using soundsinth::model::PeriodTable;
+    if ((quirks & soundsinth::model::kQuirkPeriodsInHertz) != 0) return PeriodTable::It;
+    if (soundsinth::model::is_s3m_or_it_rules(quirks)) return PeriodTable::S3m;
+    if (soundsinth::model::is_xm_rules(quirks)) return PeriodTable::Xm;
+    return PeriodTable::ProTracker;
+}
+
+int8_t channel_pitch_finetune(QuirkFlags quirks, const ChannelState& cs, int8_t sample_finetune) {
+    return soundsinth::model::is_s3m_or_it_rules(quirks) ? 0 : effective_finetune(cs, sample_finetune);
+}
+
+uint32_t channel_c5(QuirkFlags quirks, const ChannelState& cs, uint32_t sample_c5) {
+    if (!cs.finetune_override_active || !soundsinth::model::is_s3m_or_it_rules(quirks)) return sample_c5;
+    return soundsinth::model::s3m_finetune_c5(static_cast<uint8_t>(cs.finetune_override >> 4));
+}
+
+uint32_t glissando_amiga_period(const ChannelState& cs, soundsinth::model::PeriodTable table, int8_t finetune, uint32_t c5_speed, bool nearest) {
+    // Поиск прямо по сетке периодов нот той же формулой, что Note-Trigger и
+    // цель TonePorta.
+    auto note_period = [table, finetune, c5_speed](uint32_t n) -> uint64_t {
+        return soundsinth::model::note_period(table, static_cast<uint8_t>(n > kTopNote ? kTopNote : n), finetune, c5_speed);
     };
-    const uint64_t p2 = static_cast<uint64_t>(cs.period) * cs.period;
-    uint32_t lo = 0, count = 120;
-    while (count > 0) {
-        const uint32_t step = count / 2, mid = lo + step;
-        const uint64_t pm = note_period(mid);
-        const bool below  = nearest ? pm * note_period(mid + 1) <= p2 : pm <= cs.period;
-        if (!below) {
-            lo     = mid + 1;
-            count -= step + 1;
-        } else {
-            count = step;
-        }
-    }
-    return static_cast<uint16_t>(note_period(lo));
+    return static_cast<uint32_t>(note_period(soundsinth::model::snap_note(cs.period, nearest, soundsinth::model::kNoteMapSize, note_period)));
 }
 
-int32_t glissando_linear_pitch(const ChannelState& cs, int8_t sample_finetune, bool nearest) {
-    const int8_t finetune   = effective_finetune(cs, sample_finetune);
+int32_t glissando_linear_pitch(const ChannelState& cs, int8_t finetune, bool nearest) {
     constexpr int32_t kUnit = kLinearAmountUnitsPerSemitone;
     const int32_t offset    = linear_finetune_units(finetune); // та же формула, что на Note-Trigger
     // У FT2 граница - полтона ниже ноты. Деление вниз и для отрицательных.
@@ -1627,17 +1690,18 @@ void SOUNDSINTH_HOT_PATH(dispatch_delayed_notes)(DispatchContext* ctx, uint16_t 
 }
 
 // Каждый тик - поэтому в SRAM. dispatch_row_effects (раз на строку) во флеше: SRAM на всё не хватает.
-void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* channels, uint8_t channel_count, QuirkFlags quirks,
-                                                   FrequencyModel frequency_model, uint32_t envelope_time_step_q8, bool tick_slides) {
-    const bool amiga_pitch = frequency_model == FrequencyModel::Amiga;
+void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* channels, uint8_t channel_count, const Song& song,
+                                                   uint32_t envelope_time_step_q8, bool tick_slides) {
+    const QuirkFlags quirks = song.quirks;
+    const PitchModel pitch  = pitch_model(song);
+    const bool amiga_pitch  = pitch.amiga;
     // Vibrato/Arpeggio/Tremolo/Tremor/Panbrello, бенд и огибающие - исключение
     // из правила "слайды с тика 1": работают и на тике 0 (особый случай
     // ProTracker на первом тике ноты не воспроизводится). Отдельный проход до
     // общего return ниже. Фаза вибрато и тремоло на тике 0 стоит у MOD, S3M, XM и IT
     // с Old Effects, как у OpenMPT и libxmp; IT и .mid двигают её каждый тик.
-    const bool it_lfo = (quirks & soundsinth::model::kQuirkItVibratoTable) != 0;
-    const bool lfo_every_tick =
-        (it_lfo && (quirks & soundsinth::model::kQuirkItOldEffects) == 0) || (quirks & soundsinth::model::kQuirkFadeoutExponential) != 0;
+    const bool it_lfo         = (quirks & soundsinth::model::kQuirkItVibratoTable) != 0;
+    const bool lfo_every_tick = (it_lfo && (quirks & soundsinth::model::kQuirkItOldEffects) == 0) || soundsinth::model::is_midi_rules(quirks);
     const bool lfo_advance    = ps.tick_in_row != 0 || lfo_every_tick;
     const int32_t vibrato_div = vibrato_divisor(quirks, amiga_pitch);
     for (uint8_t ch = 0; ch < channel_count; ++ch) {
@@ -1656,29 +1720,29 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
         if (cs.voice_active) {
             int32_t offset = 0;
             if (cs.arpeggio_active) {
-                offset = arpeggio_offset(cs, ps.tick_in_row, amiga_pitch);
+                offset = arpeggio_offset(song, cs, ps.tick_in_row, amiga_pitch);
             }
             // Вибрато - временное отклонение: period и linear_pitch не трогаются.
             if (cs.vibrato_active) {
                 const int32_t raw  = lfo_step(cs.vibrato_waveform, cs.vibrato_phase, cs.vibrato_speed, it_lfo, lfo_advance) * cs.vibrato_depth;
-                offset            += raw / vibrato_div;
+                offset            += (raw / vibrato_div) * (amiga_pitch ? static_cast<int32_t>(soundsinth::model::kPeriodOne) : 1);
             }
             cs.pitch_offset = offset;
-        }
-        if (cs.voice_active && cs.tremolo_active) {
-            apply_tremolo_tick(cs, it_lfo, lfo_advance);
-        } else if (cs.voice_active) {
-            cs.volume_offset = 0; // тремоло нет - громкость равна чистому volume
-        }
-        if (cs.voice_active && cs.tremor_active) {
-            apply_tremor_tick(cs);
-        } else if (cs.voice_active) {
-            cs.tremor_muted = false; // tremor нет - канал не глушится
-        }
-        if (cs.voice_active && cs.panbrello_active) {
-            apply_panbrello_tick(cs);
-        } else if (cs.voice_active) {
-            cs.pan_offset = 0; // панбрелло нет - панорама равна чистому pan с огибающей
+            if (cs.tremolo_active) {
+                apply_tremolo_tick(cs, it_lfo, lfo_advance);
+            } else {
+                cs.volume_offset = 0; // тремоло нет - громкость равна чистому volume
+            }
+            if (cs.tremor_active) {
+                apply_tremor_tick(cs);
+            } else {
+                cs.tremor_muted = false; // tremor нет - канал не глушится
+            }
+            if (cs.panbrello_active) {
+                apply_panbrello_tick(cs);
+            } else {
+                cs.pan_offset = 0; // панбрелло нет - панорама равна чистому pan с огибающей
+            }
         }
         // Огибающие и затухание - общая с фоновыми хвостами NNA функция.
         advance_envelope_and_fadeout(cs, amiga_pitch, quirks, envelope_time_step_q8);
@@ -1694,20 +1758,22 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
 
     for (uint8_t ch = 0; ch < channel_count; ++ch) {
         ChannelState& cs = channels[ch];
-        if (cs.voice_active && cs.volume_slide_active) {
+        // Слайды - только звучащему каналу; ни один из них голос не снимает.
+        if (!cs.voice_active) continue;
+        if (cs.volume_slide_active) {
             apply_bounded_slide_delta(cs.volume, cs.volume_slide_memory, down_priority);
         }
-        if (cs.voice_active && cs.porta_active) {
-            porta_step(cs, cs.porta_delta, amiga_pitch, (quirks & soundsinth::model::kQuirkAmigaLimits) != 0);
+        if (cs.porta_active) {
+            porta_step(cs, cs.porta_delta, pitch);
         }
-        if (cs.voice_active && cs.tone_porta_active) tone_porta_step(cs, amiga_pitch);
-        if (cs.voice_active && cs.pan_slide_active) {
+        if (cs.tone_porta_active) tone_porta_step(cs, amiga_pitch);
+        if (cs.pan_slide_active) {
             apply_bounded_slide_delta(cs.pan, cs.pan_slide_step, down_priority);
         }
-        if (cs.voice_active && cs.channel_volume_slide_active) {
+        if (cs.channel_volume_slide_active) {
             apply_bounded_slide_delta(cs.channel_volume, cs.channel_volume_slide_memory, down_priority);
         }
-        if (cs.voice_active && cs.retrig_active) {
+        if (cs.retrig_active) {
             ++cs.retrig_counter;
             if (cs.retrig_counter >= cs.retrig_interval) {
                 cs.retrig_counter = 0;

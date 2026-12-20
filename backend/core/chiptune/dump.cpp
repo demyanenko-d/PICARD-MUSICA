@@ -222,8 +222,17 @@ uint32_t Dump::need(const uint8_t* d, uint32_t size) {
     if (is_ym_lha(d, size, size)) return le32(d + 0x0b);
     if (!is_ym_raw(d, size, size) && is_vtx(d, size, fresh)) return vtx_unpacked(d, fresh);
     if (is_ayc(d, size, size)) return le16(d) * kAySoundRegs + kAycRing;
-    if (mym_unpack(d, size, nullptr)) return mym_stride(mym_frames(d, size)) * kAySoundRegs;
+    if (mym_unpack(d, size, nullptr)) return mym_need(d, size);
     return 0;
+}
+
+uint32_t Dump::mym_need(const uint8_t* d, uint32_t size) {
+    return mym_stride(mym_frames(d, size)) * kAySoundRegs;
+}
+
+bool Dump::open_mym_known(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
+    *this = Dump();
+    return open_mym(d, size, buf, cap);
 }
 
 bool Dump::open_matrix(const uint8_t* d, uint32_t size, bool interleaved, uint32_t columns) {

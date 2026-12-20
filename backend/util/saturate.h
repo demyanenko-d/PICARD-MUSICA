@@ -11,6 +11,9 @@
 
 namespace util {
 
+inline constexpr int32_t kInt16Max = 32767;
+inline constexpr int32_t kInt16Min = -32768;
+
 // v, ограниченное отрезком [lo, hi].
 constexpr int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -18,7 +21,7 @@ constexpr int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
 
 // v, ограниченное шкалой int16.
 constexpr int32_t clamp_s16(int32_t v) {
-    return clamp_i32(v, -32768, 32767);
+    return clamp_i32(v, kInt16Min, kInt16Max);
 }
 
 // То же в горячем цикле: на ARM одна команда SSAT без ветвлений (сравнения

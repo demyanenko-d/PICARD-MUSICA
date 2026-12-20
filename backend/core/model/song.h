@@ -337,11 +337,18 @@ inline SampleLookup resolve_sample_index(const Song& song, uint16_t instrument_1
     uint16_t idx          = ins.default_sample_index;
     uint8_t resolved_note = note;
     if (ins.note_to_sample_ranges != nullptr && note <= kNoteMax) {
-        const KeymapRange* range = nullptr;
-        for (uint8_t r = 0; r < ins.note_to_sample_range_count; ++r) {
-            if (keymap_range_start(ins.note_to_sample_ranges[r]) > note) break; // дальше только диапазоны правее note
-            range = &ins.note_to_sample_ranges[r];
+        // Последний диапазон со start <= note двоичным поиском: диапазоны
+        // по возрастанию start (у банка .mid их до 255).
+        uint32_t lo = 0, hi = ins.note_to_sample_range_count; // первый со start > note
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2u;
+            if (keymap_range_start(ins.note_to_sample_ranges[mid]) > note) {
+                hi = mid;
+            } else {
+                lo = mid + 1u;
+            }
         }
+        const KeymapRange* const range = lo != 0 ? &ins.note_to_sample_ranges[lo - 1u] : nullptr;
         if (range != nullptr) {
             idx           = range->sample_index;
             resolved_note = keymap_range_note(*range, note);

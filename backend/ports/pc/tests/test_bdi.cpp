@@ -21,6 +21,7 @@
 #include "vg93_ref/mfm.h"
 
 using namespace devices::bdi;
+using devices::hal::MediaExtent;
 namespace nav      = machine::nav;
 namespace nav_page = machine::nav::page;
 
@@ -169,6 +170,8 @@ struct ImageArena {
     std::vector<uint8_t> mem = std::vector<uint8_t>(4u << 20);
     Arena arena;
     ImageArena() { arena = Arena{mem.data(), mem.size(), 0}; }
+    // Буферы образа на носителе (MediaDisk).
+    uint8_t* bufs() { return static_cast<uint8_t*>(arena.take(MediaDisk::kArenaBytes)); }
 };
 
 void test_image_trd() {
@@ -687,6 +690,22 @@ void test_beta_disk() {
     CHECK((b.fdc().status() & 1) == 0);
 }
 
+// Часы шины для BdiHost: g_now, после каждого взятия + g_step.
+namespace test_clock {
+uint64_t g_now  = 0;
+uint64_t g_step = 0;
+uint64_t now() {
+    const uint64_t t  = g_now;
+    g_now            += g_step;
+    return t;
+}
+} // namespace test_clock
+
+uint64_t service_at(BdiHost& h, uint64_t t) {
+    test_clock::g_now = t;
+    return h.service();
+}
+
 // Шина глазами Z80 при BdiHost: чтения - из ячеек, поток приходит не чаще
 // раза в lag полупериодов (так на плате отстаёт поток от шины), чтения его
 // не будят. Цикл TR-DOS: #FF раз в 12 мкс, DRQ - чтение или запись DATA.
@@ -699,11 +718,11 @@ struct HostBus {
     void tick(uint64_t halves) {
         now += halves;
         if (now < next) return;
-        h.service(now);
+        service_at(h, now);
         next = now + lag;
     }
     uint8_t in(uint8_t port) {
-        if (lag == 0) h.service(now);
+        if (lag == 0) service_at(h, now);
         const uint8_t v = *h.cell(port);
         h.bus_read_done(port, static_cast<uint32_t>(now));
         tick(24);
@@ -749,7 +768,7 @@ bool bdi_host_run(uint64_t start, uint64_t lag, bool status = false) {
     static DiskImage img;
     CHECK(img.open(ImageFormat::Trd, trd.data(), trd.size(), a.arena));
     static BdiHost h;
-    h.init(start);
+    h.init(start, &test_clock::now);
     static ImageTracks src;
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, static_cast<uint32_t>(start));
@@ -787,7 +806,7 @@ bool bdi_host_dal() {
     static DiskImage img;
     CHECK(img.open(ImageFormat::Trd, trd.data(), trd.size(), a.arena));
     static BdiHost h;
-    h.init(1000);
+    h.init(1000, &test_clock::now);
     static ImageTracks src;
     src = ImageTracks(&img, &a.arena);
     h.insert(0, &src, 1000);
@@ -817,7 +836,7 @@ bool bdi_host_pause() {
     static DiskImage img;
     CHECK(img.open(ImageFormat::Trd, trd.data(), trd.size(), a.arena));
     static BdiHost h;
-    h.init(1000);
+    h.init(1000, &test_clock::now);
     h.use_pause(+[] { return g_bdi_paused; });
     static ImageTracks src;
     src = ImageTracks(&img, &a.arena);
@@ -899,7 +918,7 @@ bool bdi_host_late_read() {
     // Z80 видит DRQ в ячейке и читает #7F, пока поток в разборе.
     late_read::g_armed = true;
     const uint32_t ev0 = h.stats().events;
-    h.service(z.now);
+    h.service();
     std::printf("  late read: extra %u, cell %02X, events %u, vg sys %02X\n", (unsigned)late_read::g_extra, *h.cell(0xff), (unsigned)(h.stats().events - ev0),
                 h.vg93().sys());
     return late_read::g_extra == 10 && (*h.cell(0xff) & 0x40) == 0;
@@ -924,15 +943,16 @@ void test_bdi_host() {
     }
 
     // Обращение с меткой после now: обработчик шины вытеснил поток, когда
-    // тот уже взял время. Поток откладывает его до следующего захода, а не
-    // считает срок около 2^64 (на плате - Core1 в потоке навсегда).
+    // тот уже взял время. Поток берёт время заново, пока метка не пройдена,
+    // а не считает срок около 2^64 (на плате - Core1 в потоке навсегда).
     static BdiHost h;
-    h.init(1000);
+    h.init(1000, &test_clock::now);
     h.bus_write(0xff, 0x3c, 9000);
-    CHECK(h.service(5000) != 0);
-    CHECK_EQ(h.stats().events, 0u);
-    h.service(9500);
+    test_clock::g_step = 100;
+    CHECK(service_at(h, 5000) != 0);
+    test_clock::g_step = 0;
     CHECK_EQ(h.stats().events, 1u);
+    CHECK(test_clock::g_now >= 9000);
 }
 
 // Кольцо 64: чтению с последствием не отдаются последние 16 мест, записи -
@@ -940,10 +960,10 @@ void test_bdi_host() {
 void test_bdi_host_ring() {
     std::printf("test_bdi_host_ring\n");
     static BdiHost h;
-    h.init(1000);
+    h.init(1000, &test_clock::now);
     h.bus_write(0xff, 0x3c, 1000);
     h.bus_write(0x1f, 0xd8, 1100);
-    h.service(2000);
+    service_at(h, 2000);
     CHECK((*h.cell(0xff) & kSysIntrqBit) != 0);
     for (int i = 0; i < 48; i++) {
         h.bus_write(0x3f, static_cast<uint8_t>(i), 2000);
@@ -958,7 +978,7 @@ void test_bdi_host_ring() {
     h.bus_write(0x3f, 0x77, 2000);
     CHECK_EQ(h.stats().lost, 2u);
     const uint32_t ev = h.stats().events;
-    h.service(3000);
+    service_at(h, 3000);
     CHECK_EQ(h.stats().events, ev + 64u);
     CHECK_EQ(*h.cell(0x3f), 15);
 }
@@ -995,22 +1015,30 @@ struct Media {
 
 // Образ на носителе против того же образа в памяти: все цилиндры, запись
 // сектора - в файл на своё место, запись каталога SCL - в память.
-// Арена образа ровно kArenaBytes: open проходит; на байт меньше - отказ.
-// Размер блока дисковода на плате берётся из той же константы.
+// Буферы образа - ровно kArenaBytes: все цилиндры читаются, байты за
+// концом буфера не тронуты. Размер блока дисковода на плате берётся из той
+// же константы.
 void test_media_image_arena() {
     std::printf("test_bdi_media_image_arena\n");
     std::vector<uint8_t> trd(655360, 0xe5);
     static Media media;
     media = Media{};
     media.put(trd);
-    for (const size_t bytes : {MediaDisk::kArenaBytes, MediaDisk::kArenaBytes - 1u}) {
-        std::vector<uint8_t> mem(bytes);
-        Arena arena{mem.data(), mem.size(), 0};
-        MediaDisk m;
-        const bool ok =
-            m.open(ImageFormat::Trd, devices::hal::SectorIo{&Media::rd, &Media::wr, &media}, media.ext, 3, static_cast<uint32_t>(trd.size()), false, arena);
-        CHECK_EQ(ok, bytes == MediaDisk::kArenaBytes);
+    constexpr size_t kTail = 64;
+    std::vector<uint8_t> mem(MediaDisk::kArenaBytes + kTail, 0xa5);
+    MediaDisk m;
+    CHECK(m.open(ImageFormat::Trd, devices::hal::SectorIo{&Media::rd, &Media::wr, &media}, media.ext, 3, static_cast<uint32_t>(trd.size()), false, mem.data()));
+    for (int cyl = 0; cyl < m.cylinders(); cyl++) {
+        for (int k = 0; k < 4 && m.cylinder(cyl) == nullptr; k++) {
+            m.service();
+        }
+        CHECK(m.cylinder(cyl) != nullptr);
     }
+    bool tail = true;
+    for (size_t i = 0; i < kTail; i++) {
+        tail = tail && mem[MediaDisk::kArenaBytes + i] == 0xa5;
+    }
+    CHECK(tail);
 }
 
 void test_media_image() {
@@ -1061,7 +1089,7 @@ void test_media_image() {
         std::vector<uint8_t> copy = file;
         CHECK(ref.open(fmt, copy.data(), copy.size(), a.arena));
         MediaDisk m;
-        CHECK(m.open(fmt, devices::hal::SectorIo{&Media::rd, &Media::wr, &media}, media.ext, 3, static_cast<uint32_t>(file.size()), false, a.arena));
+        CHECK(m.open(fmt, devices::hal::SectorIo{&Media::rd, &Media::wr, &media}, media.ext, 3, static_cast<uint32_t>(file.size()), false, a.bufs()));
         int ok = 0;
         for (int cyl = 0; cyl < 80; cyl++) {
             CHECK(m.cylinder(cyl) == nullptr);
@@ -1162,7 +1190,7 @@ void test_media_image_set() {
     place(big, big_ext, 2);
     {
         MediaDisk m;
-        CHECK(m.open(ImageFormat::Trd, io, big_ext, 2, static_cast<uint32_t>(big.size()), false, a.arena));
+        CHECK(m.open(ImageFormat::Trd, io, big_ext, 2, static_cast<uint32_t>(big.size()), false, a.bufs()));
         CHECK_EQ(m.cylinders(), 128);
         const uint32_t last = 128u * 32 - 1;
         const uint8_t* s    = sector(m, last);
@@ -1185,7 +1213,7 @@ void test_media_image_set() {
     place(f3, e3, 2);
     {
         MediaDisk m;
-        CHECK(m.open_set(io, a.arena));
+        CHECK(m.open_set(io, a.bufs()));
         CHECK(m.add("music.pt3", 300, nullptr, e1, 1));
         CHECK(!m.add("boot.$B", 273, nullptr, e2, 1)); // Hobeta без заголовка
         CHECK(m.add("boot.$B", 273, f2.data(), e2, 1));
@@ -1228,7 +1256,7 @@ void test_media_image_set() {
     // повтор; короткое имя - счётчик за ним.
     {
         MediaDisk m;
-        CHECK(m.open_set(io, a.arena));
+        CHECK(m.open_set(io, a.bufs()));
         for (const char* n : {"Karbofos - Banana.pt3", "Karbofos - Cucumber.pt3", "Karbofos - Tomato.pt3", "Karbofos.mod", "Bony.pt3", "Bony.pt3"}) {
             CHECK(m.add(n, 300, nullptr, e1, 1));
         }
@@ -1245,7 +1273,7 @@ void test_media_image_set() {
     // Пределы: 128 файлов; 4080 секторов - диск на 128 цилиндров.
     {
         MediaDisk m;
-        CHECK(m.open_set(io, a.arena));
+        CHECK(m.open_set(io, a.bufs()));
         int ok = 0;
         for (int i = 0; i < 129; i++) {
             ok += m.add("a.b", 100, nullptr, e1, 1);
@@ -1254,7 +1282,7 @@ void test_media_image_set() {
     }
     {
         MediaDisk m;
-        CHECK(m.open_set(io, a.arena));
+        CHECK(m.open_set(io, a.bufs()));
         int ok = 0;
         for (int i = 0; i < 17; i++) {
             ok += m.add("a.b", 65280, nullptr, e3, 2);

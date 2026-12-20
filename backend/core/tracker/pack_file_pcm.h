@@ -6,9 +6,8 @@
 
 #include <cstdint>
 
-#include "util/service.h"
-
-#include "core/model/instrument.h"
+#include "core/io/byte_source.h"
+#include "core/model/song.h"
 
 namespace soundsinth::tracker {
 class BinaryReader;
@@ -19,16 +18,14 @@ struct TrackMemory;
 
 namespace soundsinth::tracker {
 
-// Буфер под причину с числами: reason_out - const char*, а текст
-// собирается на лету. Писатель один - загрузчик (на плате Core1, на ПК
-// однопоточно).
+// Причина отказа с числами (формат printf) в общем буфере на
+// kLoadReasonBytes: reason_out - const char*, а текст собирается на лету.
+// Пока буфер держит причину первого отказа загрузки
+// (g_tracker_load_stats.first_failure), возвращается plain без чисел - иначе
+// следующий отказ переписал бы первую причину. Писатель один - загрузчик (на
+// плате Core1, на ПК однопоточно).
 inline constexpr uint32_t kLoadReasonBytes = 192;
-char* load_reason_buffer();
-
-// Обслуживание цикла Core1 (шина, эмулятор карты) раз на кусок в 4096
-// отсчётов: без него перекодировка большого сэмпла держит Core1 до 4.5 с.
-// nullptr - обслуживать нечем (ПК).
-void pack_file_pcm_set_service(util::ServiceFn fn, void* user);
+const char* load_reason_format(const char* plain, const char* fmt, ...);
 
 // Чтение с sd.file_offset кусками по 4096 отсчётов, перевод по sd.encoding
 // (Pcm8, Pcm16 - по sd.signed_pcm; XmDelta8, XmDelta16 - сумма дельт с
@@ -41,5 +38,15 @@ bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::Sampl
 // конца страниц, а повтор после вытеснения - заново (по шине это перемотка файла).
 inline constexpr char kPsramFull[] = "PSRAM exhausted";
 bool resident_pages_fit(const memory::TrackMemory& mem, const model::SampleDescriptor& sd);
+
+// PCM одного сэмпла MOD, S3M или XM в PSRAM с публикацией в каталоге - для
+// догрузки после load(metadata_only). Повторный вызов займёт вторую цепочку
+// страниц; false - сэмпл остался нерезидентным, трек играет дальше. У IT
+// своя it::load_sample_pcm: сжатые сэмплы.
+bool load_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song, uint16_t sample_index, const char** reason_out = nullptr);
+
+// PCM всех резидентных сэмплов песни, свой reader на сэмпл: обрыв одного не
+// гасит остальные, отказ - в g_tracker_load_stats. S3M и XM.
+void load_all_sample_pcm(io::ByteSource src, memory::TrackMemory& mem, const model::Song& song);
 
 } // namespace soundsinth::tracker

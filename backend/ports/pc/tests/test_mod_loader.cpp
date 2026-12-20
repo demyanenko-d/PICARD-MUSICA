@@ -10,6 +10,7 @@
 #include "core/tracker/load_stats.h"
 #include "core/model/song.h"
 #include "core/tracker/mod.h"
+#include "core/tracker/pack_file_pcm.h"
 #include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
@@ -89,16 +90,16 @@ void test_panning_heuristics() {
     struct Case {
         uint8_t loop_words; // 1 - петли нет, как пишет ProTracker; 0 - файл не для Amiga
         uint8_t fx1, param1, fx2, param2;
-        QuirkFlags expected; // среди kQuirkModIgnorePanning | kQuirkMod7BitPanning | kQuirkGlissandoPtMode
+        QuirkFlags expected; // среди kQuirkModIgnorePanning | kQuirk7BitPanning | kQuirkGlissandoPtMode
     };
     const Case cases[] = {
         {1, 0x8, 0x10, 0x0, 0x00, kQuirkModIgnorePanning | kQuirkGlissandoPtMode},
         {1, 0xe, 0x82, 0x8, 0x20, kQuirkModIgnorePanning | kQuirkGlissandoPtMode}, // E82 -> 0x20, всё ещё метки
-        {1, 0x8, 0x00, 0x8, 0x80, kQuirkMod7BitPanning | kQuirkGlissandoPtMode},
+        {1, 0x8, 0x00, 0x8, 0x80, kQuirk7BitPanning | kQuirkGlissandoPtMode},
         {1, 0x8, 0x00, 0x8, 0xc0, kQuirkGlissandoPtMode}, // байтовая шкала
         {0, 0x8, 0x10, 0x0, 0x00, 0},                     // петля длиной 0: не ProTracker
     };
-    constexpr QuirkFlags kMask = kQuirkModIgnorePanning | kQuirkMod7BitPanning | kQuirkGlissandoPtMode;
+    constexpr QuirkFlags kMask = kQuirkModIgnorePanning | kQuirk7BitPanning | kQuirkGlissandoPtMode;
     for (const Case& c : cases) {
         std::vector<uint8_t> file        = build_synthetic_mod();
         file[20 + 29]                    = c.loop_words;
@@ -145,12 +146,27 @@ void test_amiga_period_extended_octaves() {
     CHECK_EQ(amiga_period_to_note(0), soundsinth::model::kNoteNone);
     CHECK_EQ(amiga_period_to_note(0xfff), soundsinth::model::kNoteNone);
 
-    using soundsinth::model::clamp_amiga_period;
-    CHECK_EQ(clamp_amiga_period(57, true), static_cast<uint16_t>(113));
-    CHECK_EQ(clamp_amiga_period(1712, true), static_cast<uint16_t>(856));
-    CHECK_EQ(clamp_amiga_period(57, false), static_cast<uint16_t>(57));
-    CHECK_EQ(clamp_amiga_period(-5, false), static_cast<uint16_t>(1));
-    CHECK_EQ(clamp_amiga_period(70000, false), static_cast<uint16_t>(0xffff));
+    // Периоды нот и границы по таблицам OpenMPT, в единицах OpenMPT * 16.
+    using soundsinth::model::PeriodTable;
+    constexpr uint32_t k = soundsinth::model::kPeriodOne;
+    using soundsinth::model::amiga_limit_bounds;
+    using soundsinth::model::clamp_period;
+    using soundsinth::model::note_period;
+    CHECK_EQ(note_period(PeriodTable::ProTracker, 48, 0, 8287), 1712u * k);
+    CHECK_EQ(note_period(PeriodTable::ProTracker, 48, -128, 8287), 1814u * k); // строка finetune -8
+    CHECK_EQ(note_period(PeriodTable::S3m, 48, 0, 8363), 1712u * k);
+    CHECK_EQ(note_period(PeriodTable::S3m, 48, 0, 16726), 856u * k); // C5 входит в период
+    CHECK_EQ(note_period(PeriodTable::S3m, 47, 0, 8232), 1842u * k); // B-4: 8363 * (907 << 5) / (8232 << 4)
+    CHECK_EQ(note_period(PeriodTable::Xm, 48, 0, 8363), 1712u * k);
+    CHECK_EQ(note_period(PeriodTable::Xm, 48, 127, 8363), 1622u * k); // finetune 120, между 814 и 808
+    CHECK_EQ(note_period(PeriodTable::It, 48, 0, 8363), 1712u * k);
+    CHECK_EQ(note_period(PeriodTable::It, 48, 0, 19888), 11518u); // 8363 * 1712 * 16 / 19888, не целый период
+    const soundsinth::model::PeriodBounds mod = amiga_limit_bounds(PeriodTable::ProTracker, 0);
+    CHECK_EQ(clamp_period(57 * 4 * 16, mod), 453u * k); // 907 / 2
+    CHECK_EQ(clamp_period(1712 * 4 * 16, mod), 3424u * k);
+    CHECK_EQ(clamp_period(100 * 16, amiga_limit_bounds(PeriodTable::S3m, 0)), 452u * k);
+    CHECK_EQ(clamp_period(-5, soundsinth::model::kNoPeriodBounds), k);
+    CHECK_EQ(clamp_period(0x7fffffff, soundsinth::model::kNoPeriodBounds), soundsinth::model::kMaxPeriod);
 }
 
 void test_synthetic_exact() {
@@ -241,14 +257,14 @@ void test_synthetic_exact() {
 
 // Паттернов - по всем 128 позициям, а не по длине песни: иначе сэмплы
 // читаются со сдвигом на 1 КБ. Файл короток для них - по длине песни. 0x80
-// обрывает счёт.
+// пропускается, как у OpenMPT.
 void test_patterns_past_song_length() {
     std::printf("test_mod_loader_patterns_past_song_length\n");
     const struct {
         bool second_pattern;
         uint8_t order1, order2;
         uint16_t patterns;
-    } cases[] = {{true, 1, 0, 2}, {false, 1, 0, 1}, {true, 0x80, 1, 1}};
+    } cases[] = {{true, 1, 0, 2}, {false, 1, 0, 1}, {true, 0x80, 1, 2}};
     for (const auto& c : cases) {
         std::vector<uint8_t> file = build_synthetic_mod();
         if (c.second_pattern) file.insert(file.begin() + 1084 + 1024, 1024, 0);
@@ -414,9 +430,10 @@ void test_signatures_and_header() {
         CHECK((m.song.quirks & soundsinth::model::kQuirkModTempoOnSecondTick) == 0);
     }
     {
-        ModLoaded m(build_mod("M.K.", 4, 856, {0, 0x80, 0})); // список order обрывается на байте > 0x7F
+        ModLoaded m(build_mod("M.K.", 4, 856, {0, 0x80, 0})); // байт > 0x7F - пропуск позиции, как у OpenMPT
         CHECK(m.ok);
-        CHECK_EQ(m.song.order_count, static_cast<uint16_t>(1));
+        CHECK_EQ(m.song.order_count, static_cast<uint16_t>(3));
+        CHECK_EQ(m.song.order[1], soundsinth::model::kOrderSkip);
     }
     for (uint8_t restart : {uint8_t(0x78), uint8_t(0x7f), uint8_t(1)}) {
         ModLoaded m(build_mod("M.K.", 4, 856, {0}, restart)); // 0x78, >= 0x7F и за order_count - с начала
@@ -603,7 +620,7 @@ void test_sample_fail_reasons() {
         const uint32_t free_before = memory::psram_free_page_count(mem.psram);
         const char* reason         = nullptr;
         const uint16_t index       = c == Case::BadIndex ? song.sample_count : 0;
-        CHECK(!tracker::mod::load_sample_pcm(src.as_byte_source(), mem, song, index, &reason));
+        CHECK(!tracker::load_sample_pcm(src.as_byte_source(), mem, song, index, &reason));
         CHECK(reason != nullptr);
         if (reason != nullptr) {
             const char* want = c == Case::NoPsram       ? "PSRAM exhausted"
@@ -642,6 +659,24 @@ void test_full_load_counts_failures() {
     }
 }
 
+// Два отказа сэмплов подряд с причиной в общем буфере: первая причина
+// остаётся текстом первого отказа, второй достаётся причина без чисел.
+// Новая загрузка буфер освобождает.
+void test_first_failure_kept() {
+    std::printf("test_mod_first_failure_kept\n");
+    using soundsinth::tracker::g_tracker_load_stats;
+    g_tracker_load_stats = soundsinth::tracker::TrackerLoadStats{};
+    const char* first    = tracker::load_reason_format("plain one", "first %d", 1);
+    soundsinth::tracker::note_sample_failed(3, first);
+    const char* second = tracker::load_reason_format("plain two", "second %d", 2);
+    soundsinth::tracker::note_sample_failed(4, second);
+    CHECK(std::strcmp(g_tracker_load_stats.first_failure, "first 1") == 0);
+    CHECK(std::strcmp(second, "plain two") == 0);
+    CHECK_EQ(g_tracker_load_stats.samples_failed, static_cast<uint16_t>(2));
+    g_tracker_load_stats = soundsinth::tracker::TrackerLoadStats{};
+    CHECK(std::strcmp(tracker::load_reason_format("plain", "again %d", 3), "again 3") == 0);
+}
+
 // Конец файла по заголовкам: у MOD длины сэмплов точные, поэтому сумма
 // смещения и длины последнего сэмпла равна длине файла байт в байт. По этому
 // числу поток GS видит недобор, которого не видят ни кольцо приёма, ни
@@ -668,6 +703,7 @@ void test_source_end_matches_file_size() {
 void run_mod_loader_tests() {
     test_source_end_matches_file_size();
     test_full_load_counts_failures();
+    test_first_failure_kept();
     test_sample_fail_reasons();
     test_signatures_and_header();
     test_preamp_and_period_round_trip();

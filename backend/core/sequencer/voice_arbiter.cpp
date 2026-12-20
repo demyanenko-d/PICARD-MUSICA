@@ -65,12 +65,12 @@ uint8_t VoiceArbiter::pick_slot(int32_t killed) const {
 }
 
 uint8_t VoiceArbiter::to_background(uint8_t channel) {
-    // Не больше одного хвоста NNA на канал (итого не больше двух голосов на
-    // канал). Без этого канал с частыми ретриггерами при nna != Cut копил бы
-    // хвосты до исчерпания всего пула. Ограничение ресурсное, не из IT: старый
-    // хвост музыкально менее важен нового, глушится без разбора громкости.
+    // Трекеры: хвостов на канал сколько угодно, как у OpenMPT; наложение
+    // частых нот с nna != Cut - часть звука. При полном пуле pick_slot
+    // отбирает самый тихий слот. У .mid (wave_tail_) - не больше одного
+    // хвоста на канал: повтор клавиши иначе забивает пул.
     int32_t killed = -1;
-    for (uint8_t i = 0; i < kPool; ++i) {
+    for (uint8_t i = 0; wave_tail_ && i < kPool; ++i) {
         if (slots_[i].active && slots_[i].origin_channel == channel) {
             stop_slot(static_cast<uint8_t>(channel_count_ + i));
             killed = i;
@@ -123,15 +123,20 @@ void VoiceArbiter::cull_over_budget() {
     // Считается раз: за время сброса хвосты не кончаются.
     const uint8_t fading = link_->fading_count();
 
+    // Порог "тихого" живого голоса - доля самого громкого живого. Меняется
+    // только после сброса голоса яруса MainLive: хвост NNA в максимум не
+    // входит, тихий живой максимумом не бывает (или максимум и так 0).
+    int64_t loudest_live = 0;
+    bool loudest_stale   = true;
     while (static_cast<uint16_t>(link_->list_size()) + fading > budget_) {
-        // Порог "тихого" живого голоса - доля самого громкого живого. Считается на
-        // каждом шаге заново: убрали голос - картина поменялась.
-        int64_t loudest_live = 0;
-        for (uint8_t k = 0; k < link_->list_size(); ++k) {
-            const uint8_t idx = link_->list_at(k);
-            if (!link_->playing(idx) || idx >= channel_count_) continue;
-            const int64_t l = link_->loudness(idx);
-            if (l > loudest_live) loudest_live = l;
+        if (loudest_stale) {
+            loudest_live = 0;
+            for (uint8_t k = 0; k < link_->list_size(); ++k) {
+                const uint8_t idx = link_->list_at(k);
+                if (!link_->playing(idx) || idx >= channel_count_) continue;
+                const int64_t l = link_->loudness(idx);
+                if (l > loudest_live) loudest_live = l;
+            }
         }
         const int64_t quiet_limit = (loudest_live * SOUNDSINTH_VOICE_CULL_QUIET_NUM) / SOUNDSINTH_VOICE_CULL_QUIET_DEN;
 
@@ -171,6 +176,7 @@ void VoiceArbiter::cull_over_budget() {
         stop_slot(idx);
         link_->list_remove_at(static_cast<uint8_t>(victim_k));
         ++culled_;
+        loudest_stale = victim_tier == CullTier::MainLive;
     }
 }
 

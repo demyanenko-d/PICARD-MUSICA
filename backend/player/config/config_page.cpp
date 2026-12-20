@@ -43,9 +43,9 @@ const char* config_field_text(const Settings& s, uint32_t i) {
 PageFieldInfo config_field_info(uint32_t i) {
     if (i >= kTextFieldFirst) {
         const TextDesc& t = kTextKeys[i - kTextFieldFirst];
-        return {t.name, Kind::Number, PageKind::Text, static_cast<uint8_t>(t.secret ? 1u : 0u), t.max};
+        return {t.name, Kind::Number, PageKind::Text, 0, t.max, t.secret};
     }
-    if (i >= kKeyCount) return {kJoyKeyFieldNames[i - kKeyCount], Kind::Key, PageKind::Key, 0, 0};
+    if (i >= kKeyCount) return {kJoyKeyFieldNames[i - kKeyCount], Kind::Key, PageKind::Key, 0, 0, false};
     const KeyDesc& k = kKeys[i];
     PageKind pk      = PageKind::Number;
     if (k.kind == Kind::Key) {
@@ -55,8 +55,17 @@ PageFieldInfo config_field_info(uint32_t i) {
     } else if (names_of(k.kind).items != nullptr) {
         pk = PageKind::Choice;
     }
-    return {k.name, k.kind, pk, k.kind == Kind::Flag ? uint8_t{0} : k.min, k.kind == Kind::Flag ? uint8_t{1} : k.max};
+    return {k.name, k.kind, pk, k.min, k.max, false};
 }
+
+// Флаг в таблице - 0..1: границы поля берутся из неё как есть.
+constexpr bool flags_are_0_1() {
+    for (const KeyDesc& k : kKeys) {
+        if (k.kind == Kind::Flag && (k.min != 0 || k.max != 1)) return false;
+    }
+    return true;
+}
+static_assert(flags_are_0_1(), "a flag in kKeys spans 0..1");
 
 uint8_t config_field_by_name(const char* name) {
     if (name == nullptr) return kNoField;
@@ -66,20 +75,20 @@ uint8_t config_field_by_name(const char* name) {
     return kNoField;
 }
 
-bool config_choice_allowed(Kind kind, uint8_t value) {
+bool config_choice_allowed(Kind kind, uint8_t value, bool divmmc_rom) {
     if (kind != Kind::DiskSys || value != static_cast<uint8_t>(DiskSys::DivMmc)) return true;
-    return rom_image(RomArea::Divmmc) != nullptr || rom_stage_name(RomArea::Divmmc) != nullptr;
+    return divmmc_rom || rom_stage_name(RomArea::Divmmc) != nullptr;
 }
 
 // Вместо SLOT1 и SLOT2 - имя прошитого в область файла: в списке выбора
 // ПЗУ человек ищет файл, а не номер. Недоступный вариант - с причиной.
-const char* config_choice_name(Kind kind, uint32_t n) {
+const char* config_choice_name(Kind kind, uint32_t n, bool divmmc_rom) {
     const NameTable t = names_of(kind);
-    if (t.items != nullptr && n < t.count && !config_choice_allowed(kind, t.items[n].value)) return "DIVMMC: NO ROM";
+    if (t.items != nullptr && n < t.count && !config_choice_allowed(kind, t.items[n].value, divmmc_rom)) return "DIVMMC: NO ROM";
     // В файле TRDOS_EXT, в меню - словами.
     if (kind == Kind::DiskSys && t.items != nullptr && n < t.count && t.items[n].value == static_cast<uint8_t>(DiskSys::TrDosExt)) return "TRDOS EXT BDI";
     if (kind == Kind::Rom && n != 0 && n <= kRomSlots) {
-        if (const char* f = rom_name(static_cast<RomArea>(static_cast<uint32_t>(RomArea::Slot1) + n - 1u)); f[0] != 0) return f;
+        if (const char* f = rom_name(platform::rom_slot_area(n)); f[0] != 0) return f;
     }
     return t.items != nullptr && n < t.count ? t.items[n].name : nullptr;
 }

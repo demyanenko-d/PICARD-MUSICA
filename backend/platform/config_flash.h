@@ -40,6 +40,10 @@ inline constexpr uint32_t kRomAreaBytes[kRomAreas] = {8192, kRomSlotBytes, kRomS
 constexpr uint32_t rom_area_bytes(RomArea a) {
     return kRomAreaBytes[static_cast<uint32_t>(a)];
 }
+// Область своего ПЗУ по номеру слота, 1..kRomSlots.
+constexpr RomArea rom_slot_area(uint32_t slot) {
+    return static_cast<RomArea>(static_cast<uint32_t>(RomArea::Slot1) + slot - 1u);
+}
 // Область на чтение по месту; nullptr - платформа не умеет.
 const uint8_t* rom_area_view(RomArea a);
 // Стереть и записать гранулу sector области a.

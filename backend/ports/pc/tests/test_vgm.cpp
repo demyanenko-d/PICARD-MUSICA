@@ -129,7 +129,7 @@ void test_vgm_header() {
     CHECK(info.chips[0].kind == Chip::Sn76489 && !info.chips[0].second && info.chips[0].cmd == 0x50 && info.chips[1].second && info.chips[1].cmd == 0x30);
     CHECK(info.chips[0].sn.taps == 3 && info.chips[0].sn.width == 15 && info.chips[0].sn.freq0_max && info.chips[0].sn.divide8);
     CHECK(info.chips[2].kind == Chip::Opl3 && info.chips[2].clock == 14318180 && info.chips[2].cmd == 0x5e);
-    CHECK(info.chips[3].kind == Chip::Ay8910 && info.chips[3].ym && info.chips[3].clock == 1000000 && info.chips[4].second);
+    CHECK(info.chips[3].kind == Chip::Ay8910 && info.chips[3].variant && info.chips[3].clock == 1000000 && info.chips[4].second);
     CHECK(info.chips[5].kind == Chip::Saa1099);
     CHECK(info.unsupported != nullptr && std::strcmp(info.unsupported, "YMF278B") == 0);
     // Версия 1.50: заголовок 0x40 байт, полей чипов дальше него нет.
@@ -585,6 +585,17 @@ void test_vgm_track() {
         const char* error = nullptr;
         CHECK(soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr);
     }
+    // Испорченная длина в хвосте (ISIZE) - отказ до выделения, с причиной.
+    for (const uint32_t isize : {0u, 0x3fu, 0x7fffffffu}) {
+        std::vector<uint8_t> bad = gz;
+        for (int i = 0; i < 4; i++) {
+            bad[bad.size() - 4 + i] = static_cast<uint8_t>(isize >> (8 * i));
+        }
+        soundsinth::io::MemoryByteSource src(bad.data(), static_cast<uint32_t>(bad.size()));
+        const char* error = nullptr;
+        CHECK(soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error) == nullptr && error != nullptr &&
+              std::strcmp(error, "the gzip tail is damaged") == 0);
+    }
     std::vector<uint8_t> junk(0x100, 0x55);
     std::memcpy(junk.data(), "Vgm ", 4);
     soundsinth::io::MemoryByteSource src(junk.data(), static_cast<uint32_t>(junk.size()));
@@ -620,7 +631,7 @@ void test_vgm_ym2612() {
     f.wait(2000).end();
     Info info;
     CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
-    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2612 && info.chips[0].ym && info.chips[0].clock == 7670453 && info.unsupported == nullptr);
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2612 && info.chips[0].variant && info.chips[0].clock == 7670453 && info.unsupported == nullptr);
     const Sound s = play(f, 2000, 64);
     CHECK(!silent(s.l, 100, 2000) && silent(s.r, 0, 2000));
     int32_t peak = 0;
@@ -735,7 +746,7 @@ void test_vgm_vrc7() {
     const File opll = note(3579545), vrc7 = note(3579545 | 0x80000000u);
     Info info;
     CHECK(soundsinth::vgm::parse(vrc7.b.data(), static_cast<uint32_t>(vrc7.b.size()), info));
-    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2413 && info.chips[0].ym && info.chips[0].clock == 3579545);
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2413 && info.chips[0].variant && info.chips[0].clock == 3579545);
     const Sound a = play(opll, 4000, 64), b = play(vrc7, 4000, 64);
     CHECK(!silent(a.l, 500, 4000) && !silent(b.l, 500, 4000));
     uint32_t differ = 0;
@@ -932,7 +943,7 @@ void test_vgm_ym2610() {
     a.wait(2000).end();
     Info info;
     CHECK(soundsinth::vgm::parse(a.b.data(), static_cast<uint32_t>(a.b.size()), info));
-    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2610 && !info.chips[0].ym && info.chips[0].clock == 8000000 && info.unsupported == nullptr);
+    CHECK(info.count == 1 && info.chips[0].kind == Chip::Ym2610 && !info.chips[0].variant && info.chips[0].clock == 8000000 && info.unsupported == nullptr);
     CHECK(info.chips[0].volume == 0x200 && info.chips[0].ssg_volume == 0x100);
     const Sound sa = play(a, 2000, 64);
     CHECK(!silent(sa.l, 200, 2000) && sa.l == sa.r);
@@ -1034,37 +1045,22 @@ void test_vgm_ym2608() {
     CHECK(!silent(play(drum, 2000, 64).l, 100, 2000));
     soundsinth::vgm::set_rhythm_rom(nullptr);
 
-    // Образ от загрузки трека (на плате - файл на карте): зовётся только у
-    // файла с YM2608; nullptr - ритм молчит.
-    static int s_asked           = 0;
-    static const uint8_t* s_give = nullptr;
-    auto give                    = [](soundsinth::memory::TrackMemory&) -> const uint8_t* {
-        ++s_asked;
-        return s_give;
-    };
+    // Образ, поставленный до загрузки трека (на плате - область флеша): звучит
+    // через загрузчик; nullptr - ритм молчит.
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
     auto drum_via_load = [&](const File& f) {
         soundsinth::io::MemoryByteSource src(f.b.data(), static_cast<uint32_t>(f.b.size()));
         const char* error = nullptr;
-        Player* const p   = soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error, nullptr, nullptr, give);
+        Player* const p   = soundsinth::vgm::load_track(src.as_byte_source(), *mem, &error);
         std::vector<int32_t> l(2000), r(2000);
         CHECK(p != nullptr && p->render_add(l.data(), r.data(), 2000));
         return l;
     };
-    s_give = rom;
+    soundsinth::vgm::set_rhythm_rom(rom);
     CHECK(!silent(drum_via_load(drum), 100, 2000));
-    CHECK_EQ(s_asked, 1);
-    s_give = nullptr;
+    soundsinth::vgm::set_rhythm_rom(nullptr);
     CHECK(silent(drum_via_load(drum), 0, 2000));
-    CHECK_EQ(s_asked, 2);
-    File other;
-    other.put32(0x0c, 3579545); // SN76489
-    other.cmd({0x50, 0x90}).wait(100).end();
-    soundsinth::io::MemoryByteSource osrc(other.b.data(), static_cast<uint32_t>(other.b.size()));
-    const char* oerr = nullptr;
-    CHECK(soundsinth::vgm::load_track(osrc.as_byte_source(), *mem, &oerr, nullptr, nullptr, give) != nullptr);
-    CHECK_EQ(s_asked, 2);
     soundsinth::vgm::set_rhythm_rom(nullptr);
     soundsinth::memory::track_memory_destroy(*mem);
     delete mem;

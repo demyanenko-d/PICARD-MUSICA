@@ -55,6 +55,8 @@ bool areas(const uint8_t* d, uint32_t size, uint32_t& base) {
                 break;
             }
             if (data_addr == 0 && w != 0) data_addr = w;
+            // Следующее 0xFFFF - не раньше at + 6, базе нужно data_addr >= at + 8.
+            if (data_addr != 0 && data_addr < at + 8u) break;
         }
     }
     const uint32_t pos = area_size(a, Positions), smp = area_size(a, Samples), orn = area_size(a, Ornaments);

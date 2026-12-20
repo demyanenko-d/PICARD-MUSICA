@@ -764,7 +764,7 @@ void midi_file_over_the_bridge() {
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     const std::string log = g_test_log;
-    CHECK(log_has(log, "gs: midi accepted - # B, ppqn #, tracks # of #, first at # | len field #, skipped #, stop at #, frame # B\n"));
+    CHECK(log_has(log, "gs: midi accepted - # B, ppqn #, tracks # of #, first at # | len field #, skipped #, stop at #, frame # B, parse # us\n"));
     CHECK(log_has(log, "gs: midi not offered - no bank in flash, nothing would sound\n"));
     // Приём закончен: опрос больше не гоняет пустой перенос из кольца.
     CHECK(!machine::gs::bridge::s_stats.module_started);

@@ -111,42 +111,54 @@ void GbApu::tick_envelope(Sound& s) {
     }
 }
 
+// Счётчик частоты прыжком до перехода через 0x7FF, а не по шагу на 4 такта:
+// между перепадами duty состояние не меняется.
 void GbApu::square(Sound& s, uint32_t cycles) {
     if (!s.on) return;
-    cycles        += s.cycles_left;
-    s.cycles_left  = 0;
-    while (cycles >= 4) {
-        cycles         -= 4;
-        s.freq_counter  = (s.freq_counter + 1u) & 0x7ffu;
-        if (s.freq_counter == 0) {
-            s.duty_count   = (s.duty_count + 1u) & 7u;
-            s.signal       = kDuty[s.duty][s.duty_count];
-            s.freq_counter = s.frequency;
-        }
+    cycles              += s.cycles_left;
+    s.cycles_left        = cycles & 3u;
+    uint32_t steps       = cycles >> 2;
+    const uint32_t dist  = 0x800u - s.freq_counter;
+    if (steps < dist) {
+        s.freq_counter += steps;
+        return;
     }
-    s.cycles_left = cycles;
+    steps                 -= dist;
+    const uint32_t period  = 0x800u - s.frequency;
+    s.duty_count           = (s.duty_count + 1u + steps / period) & 7u;
+    s.signal               = kDuty[s.duty][s.duty_count];
+    s.freq_counter         = s.frequency + steps % period;
 }
 
+// Волна - по переходам, а не по шагу на 2 такта. sample_reading - был ли
+// переход последним шагом; у DMG offset растёт при проходе через 0x7FF.
 void GbApu::wave(Sound& s, uint32_t cycles) {
     if (!s.on) return;
-    cycles        += s.cycles_left;
-    s.cycles_left  = 0;
-    while (cycles >= 2) {
-        cycles           -= 2;
-        s.freq_counter    = (s.freq_counter + 1u) & 0x7ffu;
-        s.sample_reading  = false;
-        if (!cgb_ && s.freq_counter == 0x7ff) s.offset = (s.offset + 1u) & 0x1fu;
-        if (s.freq_counter == 0) {
+    cycles         += s.cycles_left;
+    s.cycles_left   = cycles & 1u;
+    uint32_t steps  = cycles >> 1;
+    if (steps == 0) return;
+    for (;;) {
+        const uint32_t dist = 0x800u - s.freq_counter;
+        if (steps < dist) {
+            if (!cgb_ && s.freq_counter < 0x7ffu && s.freq_counter + steps >= 0x7ffu) s.offset = (s.offset + 1u) & 0x1fu;
+            s.freq_counter   += steps;
+            s.sample_reading  = false;
+            return;
+        }
+        if (!cgb_ && s.freq_counter < 0x7ffu) s.offset = (s.offset + 1u) & 0x1fu;
+        steps -= dist;
+        if (cgb_) s.offset = (s.offset + 1u) & 0x1fu;
+        uint32_t v = regs_[kWaveRam + s.offset / 2u];
+        if ((s.offset & 1u) == 0) v >>= 4;
+        s.current      = (static_cast<int32_t>(v & 0x0fu) - 8) * 2;
+        s.signal       = s.level != 0 ? s.current / (1 << (s.level - 1u)) : 0;
+        s.freq_counter = s.frequency;
+        if (steps == 0) {
             s.sample_reading = true;
-            if (cgb_) s.offset = (s.offset + 1u) & 0x1fu;
-            uint32_t v = regs_[kWaveRam + s.offset / 2u];
-            if ((s.offset & 1u) == 0) v >>= 4;
-            s.current      = (static_cast<int32_t>(v & 0x0fu) - 8) * 2;
-            s.signal       = s.level != 0 ? s.current / (1 << (s.level - 1u)) : 0;
-            s.freq_counter = s.frequency;
+            return;
         }
     }
-    s.cycles_left = cycles;
 }
 
 uint32_t GbApu::noise_period() const {
@@ -310,6 +322,18 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
     auto length_trigger = [&](Sound& s) {
         if (s.length == 0 && s.length_enabled && next_step_skips_length(cycles_)) tick_length(s);
     };
+    // Запуск канала (NRx4, разряд 7): длина из NRx1 (маска - ширина поля).
+    auto start = [&](Sound& s, uint8_t length_mask) {
+        s.on              = true;
+        s.length          = s.reg[1] & length_mask;
+        s.length_counting = true;
+    };
+    // Огибающая с начала по NRx2.
+    auto start_envelope = [&](Sound& s) {
+        s.env_enabled = true;
+        s.env_value   = s.reg[2] >> 4;
+        s.env_count   = s.env_time;
+    };
     auto envelope = [&](Sound& s) {
         s.reg[2]    = data;
         s.env_value = data >> 4;
@@ -342,59 +366,51 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
             break;
         case kNr13:
             s1_.reg[3] = data;
-            if (!s1_.sweep_enabled) s1_.frequency = ((s1_.reg[4] & 7u) << 8) | s1_.reg[3];
+            if (!s1_.sweep_enabled) s1_.frequency = reg_frequency(s1_);
             break;
         case kNr14:
             s1_.reg[4] = data;
             length_on(s1_);
             s1_.frequency = ((regs_[kNr14] & 7u) << 8) | s1_.reg[3];
             if ((data & 0x80u) != 0) {
-                Sound& s          = s1_;
-                s.on              = true;
-                s.env_enabled     = true;
-                s.env_value       = s.reg[2] >> 4;
-                s.env_count       = s.env_time;
-                s.sweep_count     = s.sweep_time;
-                s.sweep_neg_used  = false;
-                s.signal          = 0;
-                s.length          = s.reg[1] & 0x3fu;
-                s.length_counting = true;
-                s.frequency       = ((s.reg[4] & 7u) << 8) | s.reg[3];
-                s.freq_counter    = s.frequency;
-                s.cycles_left     = 0;
-                s.duty_count      = 0;
-                s.sweep_enabled   = s.sweep_shift != 0 || s.sweep_time != 0;
+                Sound& s = s1_;
+                start(s, 0x3fu);
+                start_envelope(s);
+                s.sweep_count    = s.sweep_time;
+                s.sweep_neg_used = false;
+                s.signal         = 0;
+                s.frequency      = reg_frequency(s);
+                s.freq_counter   = s.frequency;
+                s.cycles_left    = 0;
+                s.duty_count     = 0;
+                s.sweep_enabled  = s.sweep_shift != 0 || s.sweep_time != 0;
                 if (!dac(s)) s.on = false;
                 if (s.sweep_shift > 0) next_sweep(s);
                 length_trigger(s);
             } else if (!s1_.sweep_enabled) {
-                s1_.frequency = ((s1_.reg[4] & 7u) << 8) | s1_.reg[3];
+                s1_.frequency = reg_frequency(s1_);
             }
             break;
         case kNr23:
             s2_.reg[3]    = data;
-            s2_.frequency = ((s2_.reg[4] & 7u) << 8) | s2_.reg[3];
+            s2_.frequency = reg_frequency(s2_);
             break;
         case kNr24:
             s2_.reg[4] = data;
             length_on(s2_);
             if ((data & 0x80u) != 0) {
-                Sound& s          = s2_;
-                s.on              = true;
-                s.env_enabled     = true;
-                s.env_value       = s.reg[2] >> 4;
-                s.env_count       = s.env_time;
-                s.frequency       = ((s.reg[4] & 7u) << 8) | s.reg[3];
-                s.freq_counter    = s.frequency;
-                s.cycles_left     = 0;
-                s.duty_count      = 0;
-                s.signal          = 0;
-                s.length          = s.reg[1] & 0x3fu;
-                s.length_counting = true;
+                Sound& s = s2_;
+                start(s, 0x3fu);
+                start_envelope(s);
+                s.frequency    = reg_frequency(s);
+                s.freq_counter = s.frequency;
+                s.cycles_left  = 0;
+                s.duty_count   = 0;
+                s.signal       = 0;
                 if (!dac(s)) s.on = false;
                 length_trigger(s);
             } else {
-                s2_.frequency = ((s2_.reg[4] & 7u) << 8) | s2_.reg[3];
+                s2_.frequency = reg_frequency(s2_);
             }
             break;
         case kNr30:
@@ -412,7 +428,7 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
             break;
         case kNr33:
             s3_.reg[3]    = data;
-            s3_.frequency = ((s3_.reg[4] & 7u) << 8) | s3_.reg[3];
+            s3_.frequency = reg_frequency(s3_);
             break;
         case kNr34:
             s3_.reg[4] = data;
@@ -420,20 +436,18 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
             if ((data & 0x80u) != 0) {
                 Sound& s = s3_;
                 if (s.on && s.freq_counter == 0x7ff) corrupt_wave();
-                s.on              = true;
-                s.offset          = 0;
-                s.duty            = 1;
-                s.duty_count      = 0;
-                s.length          = s.reg[1];
-                s.length_counting = true;
-                s.frequency       = ((s.reg[4] & 7u) << 8) | s.reg[3];
-                s.freq_counter    = s.frequency;
-                s.cycles_left     = 6;
-                s.sample_reading  = false;
+                start(s, 0xffu);
+                s.offset         = 0;
+                s.duty           = 1;
+                s.duty_count     = 0;
+                s.frequency      = reg_frequency(s);
+                s.freq_counter   = s.frequency;
+                s.cycles_left    = 6;
+                s.sample_reading = false;
                 if (!dac(s)) s.on = false;
                 length_trigger(s);
             } else {
-                s3_.frequency = ((s3_.reg[4] & 7u) << 8) | s3_.reg[3];
+                s3_.frequency = reg_frequency(s3_);
             }
             break;
         case kNr43:
@@ -444,17 +458,13 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
             s4_.reg[4] = data;
             length_on(s4_);
             if ((data & 0x80u) != 0) {
-                Sound& s          = s4_;
-                s.on              = true;
-                s.env_enabled     = true;
-                s.env_value       = s.reg[2] >> 4;
-                s.env_count       = s.env_time;
-                s.freq_counter    = 0;
-                s.cycles_left     = noise_period();
-                s.signal          = -1;
-                s.lfsr            = 0x7fff;
-                s.length          = s.reg[1] & 0x3fu;
-                s.length_counting = true;
+                Sound& s = s4_;
+                start(s, 0x3fu);
+                start_envelope(s);
+                s.freq_counter = 0;
+                s.cycles_left  = noise_period();
+                s.signal       = -1;
+                s.lfsr         = 0x7fff;
                 if (!dac(s)) s.on = false;
                 length_trigger(s);
             }

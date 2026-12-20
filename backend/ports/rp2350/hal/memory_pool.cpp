@@ -13,7 +13,8 @@
 #include <cstring>
 
 #include "hardware/sync.h" // __dsb, __isb
-#include "pico.h"          // panic()
+#include "hardware/xip_cache.h"
+#include "pico.h" // panic()
 
 #include "platform/psram_tune.h"
 
@@ -92,19 +93,14 @@ void psram_base_release(uint8_t* /*base*/) {
     // PSRAM не освобождается: QMI настроен на всё время работы.
 }
 
-// Строки выбрасываются по адресу (операция 2 окна обслуживания кэша), не
-// по set/way. Кэш общий у обоих ядер.
+// Строки выбрасываются по адресу, не по set/way. Кэш общий у обоих ядер.
 uint8_t* __not_in_flash_func(psram_write_alias)(uint8_t* p, size_t bytes) {
-    const uintptr_t offset                   = reinterpret_cast<uintptr_t>(p) - XIP_BASE;
-    constexpr uintptr_t kInvalidateByAddress = 2u;
-    constexpr uintptr_t kLineBytes           = 8u;
-    // От начала строки: иначе при невыровненном начале последняя задетая
-    // строка остаётся в кэше со старыми байтами.
-    for (uintptr_t o = offset & ~(kLineBytes - 1u); o < offset + bytes; o += kLineBytes) {
-        *reinterpret_cast<volatile uint8_t*>(XIP_MAINTENANCE_BASE + o + kInvalidateByAddress) = 0;
-    }
-    __dsb();
-    __isb();
+    constexpr uintptr_t kLineMask = XIP_CACHE_LINE_SIZE - 1u;
+    const uintptr_t offset        = reinterpret_cast<uintptr_t>(p) - XIP_BASE;
+    // Задетые строки целиком: невыровненный край оставил бы в кэше старые байты.
+    const uintptr_t start = offset & ~kLineMask;
+    const uintptr_t end   = (offset + bytes + kLineMask) & ~kLineMask;
+    xip_cache_invalidate_range(start, end - start);
     return reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(p) + rp2350::psram::kXipNocacheOffset);
 }
 

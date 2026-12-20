@@ -53,6 +53,21 @@ uint32_t pcm_read(void*, uint32_t offset, uint8_t* dst, uint32_t bytes) {
     return got;
 }
 
+// Быстрый поиск FatFs: карта кластеров файла - в зоне таблиц за ними (зона
+// с запасом, никем больше не занята). Без карты переход назад идёт по
+// цепочке FAT от начала файла. Не влезла - прежний путь.
+void link_map(uint8_t* tables, uint32_t used) {
+    constexpr uint32_t kMapWordsMax = 4096;
+    const uint32_t at               = (used + 3u) & ~3u;
+    const uint32_t room             = (soundsinth::memory::kBankTableBytes - at) / sizeof(devices::storage::FileMapWord);
+    auto* const map                 = reinterpret_cast<devices::storage::FileMapWord*>(tables + at);
+    map[0]                          = room < kMapWordsMax ? room : kMapWordsMax;
+    s_file.cltbl                    = map;
+    const FRESULT r                 = f_lseek(&s_file, CREATE_LINKMAP);
+    debug_logf("boot: bank cluster map %" PRIu32 " words%s\n", static_cast<uint32_t>(map[0]), r == FR_OK ? "" : ", too many fragments - plain seek");
+    if (r != FR_OK) s_file.cltbl = nullptr;
+}
+
 } // namespace
 
 void bank_sd_set_service(util::ServiceFn service, void* user) {
@@ -137,6 +152,7 @@ bool bank_sd_open(soundsinth::midi::bank::Bank& out) {
     }
     s_pcm_base     = head.pcm_offset;
     out.pcm_source = midi_bank::BankPcmSource{pcm_read, nullptr};
+    link_map(tables, head.pcm_offset);
 
     // Десятые мегабайта целыми: без плавающей точки в объекте.
     const uint32_t tenths_mb = head.total_bytes / (1048576u / 10u);

@@ -12,24 +12,14 @@
 namespace devices::gs {
 
 void GsDevice::reset() {
-    status_       = kStatusIdle;
-    last_cmd_     = 0;
-    ex_           = Exchange{};
-    stream_       = Stream::None;
-    stream_bytes_ = 0;
-    blob_restart();
-    midi_     = Midi{};
-    resident_ = Resident{};
+    abort_exchange();
+    last_cmd_ = 0;
     std::memset(midi_state_, 0, sizeof(midi_state_));
-    std::memset(resident_.served_note, 0xff, sizeof(resident_.served_note)); // первая выдача будет "сменилась"
-    hx_busy_           = false;
     cur_fx_            = 0;
     fx_count_          = 0;
-    fx_loading_        = kFxNone;
     fx_active_         = 0;
     fx_stop_mask_      = 0;
     fx_pending_handle_ = 0;
-    pending_event_     = Event::None;
     fx_start_          = FxStart{};
     std::memset(fx_ch_priority_, 0, sizeof(fx_ch_priority_));
     // Таблица сэмплов не стирается: читают её только через fx_slot, а тот
@@ -43,7 +33,7 @@ void GsDevice::reset() {
 }
 
 void GsDevice::abort_exchange() {
-    drop_pending_exchange();
+    status_       = kStatusIdle;
     ex_           = Exchange{};
     stream_       = Stream::None;
     stream_bytes_ = 0;
@@ -51,7 +41,7 @@ void GsDevice::abort_exchange() {
     blob_restart();
     midi_     = Midi{};
     resident_ = Resident{};
-    std::memset(resident_.served_note, 0xff, sizeof(resident_.served_note));
+    std::memset(resident_.served_note, kNoteNeverServed, sizeof(resident_.served_note)); // первая выдача будет "сменилась"
     hx_busy_       = false;
     pending_event_ = Event::None;
 }
@@ -68,7 +58,7 @@ void GsDevice::respond(const uint8_t* bytes, uint8_t n) {
     std::memcpy(ex_.resp, bytes, n);
     ex_.resp_n   = n;
     ex_.resp_pos = 0;
-    refresh_data_status(); // софт ждёт на бите данных (WN)
+    set_status_from_exchange(); // софт ждёт на бите данных (WN)
 }
 
 void GsDevice::respond_u24(uint32_t v) {
@@ -110,7 +100,7 @@ bool GsDevice::write_data(uint8_t value) {
     // Бит данных взведён до следующей команды (замер ПЗУ 1.08; Z-Player 5.1
     // опознаёт по нему карту, #D1E8).
     ex_.data_pending = true;
-    refresh_data_status();
+    set_status_from_exchange();
     return false;
 }
 
@@ -138,20 +128,9 @@ void GsDevice::set_telemetry(uint8_t order, uint8_t row, const uint8_t notes[kMo
 
 // Очередной байт хвоста команды.
 void GsDevice::take_tail(uint8_t value) {
-    const bool first_tail_byte = ex_.tail_left == kBlockTailBytes;
     --ex_.tail_left;
-    // Хвост прямого запуска: по руководству сперва нота, потом громкость.
-    // Событие отсюда уходит отложенным - у записи в регистр данных своего
-    // возврата нет, его забирает платформа через take_event().
     if ((last_cmd_ & kDirectPlayMask) == kDirectPlayCode) {
-        if ((last_cmd_ & kWithNoteBit) != 0 && fx_start_.note == kFxKeepDefault) {
-            fx_start_.note = clamp_u8(value, kNoteMax);
-        } else {
-            fx_start_.volume = clamp_u8(value, kModuleVolumeMax);
-        }
-        if (ex_.tail_left == 0) {
-            pending_event_ = arm_fx_start(fx_start_.channel, fx_pending_handle_, fx_start_.note, fx_start_.volume);
-        }
+        direct_play_tail(value);
         return;
     }
     switch (last_cmd_) {
@@ -161,14 +140,14 @@ void GsDevice::take_tail(uint8_t value) {
             break;
         case kCmdLoadBlock:
         case kCmdGetBlock:
-            // Первый байт хвоста - LEN.H, адрес не нужен.
-            if (first_tail_byte) ex_.tail_word = make_word(static_cast<uint8_t>(ex_.tail_word), value);
+            // Первый байт хвоста (счёт уже уменьшен) - LEN.H, адрес не нужен.
+            if (ex_.tail_left == kBlockTailBytes - 1) ex_.tail_word = make_word(static_cast<uint8_t>(ex_.tail_word), value);
             if (ex_.tail_left == 0) {
                 if (last_cmd_ == kCmdLoadBlock) {
                     ex_.sink_left = ex_.tail_word;
                 } else {
                     ex_.zeros_left = ex_.tail_word;
-                    refresh_data_status();
+                    set_status_from_exchange();
                 }
             }
             break;
@@ -238,7 +217,7 @@ uint8_t GsDevice::read_data() {
     } else if (ex_.resp_pos < ex_.resp_n) {
         ex_.out_reg = ex_.resp[ex_.resp_pos++];
     }
-    refresh_data_status();
+    set_status_from_exchange();
     return byte;
 }
 
@@ -360,11 +339,12 @@ Event GsDevice::dispatch_command(uint8_t value) {
     //
     // Пробу #02 при залитом, но не запущенном блобе ПЗУ 1.08 не обслуживает;
     // ответ не нулём - плеер обходится без MIDI.
+    Event event = Event::None;
     if (midi_.active && value != kCmdStreamClose) {
-        const Event e = midi_command(value);
-        if (midi_.active) return e;
+        if (midi_command(value, &event)) return event;
         // Чужой код завершает блоб - дальше команду обслуживает прошивка.
         // Так же устроен и сам блоб.
+        midi_.active = false;
     } else if (blob_.midi_loaded && value == kMidiCmdReady) {
         respond_u8(kMidiNotReady);
         return Event::None;
@@ -373,8 +353,7 @@ Event GsDevice::dispatch_command(uint8_t value) {
     // Залит резидент: пока он жив, команды разбирает он, а не прошивка.
     if (resident_.active && resident_command(value)) return Event::None;
 
-    Event event = Event::None;
-    if (!fx_command(value, event)) event = (value >= kCmdJump && value <= kCmdPeek20) ? card_memory_command(value) : firmware_command(value);
+    if (!fx_command(value, &event)) event = (value >= kCmdJump && value <= kCmdPeek20) ? card_memory_command(value) : firmware_command(value);
     return event;
 }
 

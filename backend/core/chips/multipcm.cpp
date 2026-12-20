@@ -3,6 +3,8 @@
 
 #include <cmath>
 
+#include "platform/compiler.h"
+
 namespace soundsinth::chips {
 
 namespace {
@@ -45,11 +47,10 @@ inline uint32_t fix(float v) {
 
 } // namespace
 
-void MultiPcm::init(uint32_t clock, ReadFn read, ReadFn masked, void* ctx) {
+void MultiPcm::init(uint32_t clock, RomRead rom, ReadFn masked) {
     *this   = MultiPcm{};
-    read_   = read;
+    rom_    = rom;
     masked_ = masked;
-    ctx_    = ctx;
     rate_   = static_cast<float>(static_cast<float>(clock) / 180.0);
     // Громкость и панорама: TL по -24/64 дБ на шаг, панорама по -3 дБ на шаг,
     // крайний шаг - тишина стороны; всё делится на 4.
@@ -102,7 +103,7 @@ void MultiPcm::init(uint32_t clock, ReadFn read, ReadFn masked, void* ctx) {
 MultiPcm::Sample MultiPcm::sample(uint32_t id) const {
     uint8_t b[12];
     for (uint32_t i = 0; i < 12; i++) {
-        b[i] = read_(ctx_, id * 12u + i);
+        b[i] = rom_(id * 12u + i);
     }
     Sample s;
     s.start  = (static_cast<uint32_t>(b[0]) << 16) | (static_cast<uint32_t>(b[1]) << 8) | b[2];
@@ -267,41 +268,47 @@ void MultiPcm::bank(uint8_t which, uint16_t data) {
     bank_ = bank_r_ != 0 ? bank_r_ : bank_l_;
 }
 
+// Отсчёт звучащего слота с огибающей, до панорамы; шаг позиции, вибрато,
+// тремоло и огибающая - на отсчёт вперёд.
+SOUNDSINTH_ALWAYS_INLINE int32_t MultiPcm::slot_sample(Slot& s) {
+    const uint32_t vol = (s.tl >> kShift) | (s.pan << 7);
+    if (vol != s.vol_key) {
+        const float tl = tl_gain_[vol & 0x7fu];
+        s.pan_l        = static_cast<int32_t>(fix(pan_gain_[s.pan][0] * tl));
+        s.pan_r        = static_cast<int32_t>(fix(pan_gain_[s.pan][1] * tl));
+        s.vol_key      = vol;
+    }
+    const uint32_t adr    = s.offset >> kShift;
+    uint32_t step         = s.step;
+    const int32_t csample = static_cast<int8_t>(masked_(rom_.ctx, s.base + adr)) * 256;
+    const int32_t fpart   = static_cast<int32_t>(s.offset & ((1u << kShift) - 1u));
+    int32_t smp           = (csample * fpart + s.prev * ((1 << kShift) - fpart)) >> kShift;
+    if ((s.regs[6] & 7u) != 0) {
+        // Вибрато: множитель в 1/256, умножение в 32 разрядах без знака.
+        s.plfo.phase    = static_cast<uint16_t>(s.plfo.phase + s.plfo.step);
+        const int32_t p = 256 + pscale_[s.plfo.depth][static_cast<uint32_t>(plfo_tri((s.plfo.phase >> 8) & 0xffu) + 128)];
+        step            = (step * static_cast<uint32_t>(p << (kShift - 8))) >> kShift;
+    }
+    s.offset += step;
+    if (s.offset >= (s.smp.end << kShift)) s.offset = s.smp.loop << kShift;
+    if ((adr ^ (s.offset >> kShift)) != 0) s.prev = csample;
+    if ((s.tl >> kShift) != s.dst_tl) s.tl += static_cast<uint32_t>(s.tl_step);
+    if ((s.regs[7] & 7u) != 0) {
+        s.alfo.phase    = static_cast<uint16_t>(s.alfo.phase + s.alfo.step);
+        const int32_t a = 256 - ascale_[s.alfo.depth][static_cast<uint32_t>(alfo_tri((s.alfo.phase >> 8) & 0xffu))];
+        smp             = (smp * (a << (kShift - 8))) >> kShift;
+    }
+    return (smp * eg_update(s)) >> 10;
+}
+
 void MultiPcm::generate(int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         int32_t sl = 0, sr = 0;
         for (Slot& s : slots_) {
             if (!s.playing) continue;
-            const uint32_t vol = (s.tl >> kShift) | (s.pan << 7);
-            if (vol != s.vol_key) {
-                const float tl = tl_gain_[vol & 0x7fu];
-                s.pan_l        = static_cast<int32_t>(fix(pan_gain_[s.pan][0] * tl));
-                s.pan_r        = static_cast<int32_t>(fix(pan_gain_[s.pan][1] * tl));
-                s.vol_key      = vol;
-            }
-            const uint32_t adr    = s.offset >> kShift;
-            uint32_t step         = s.step;
-            const int32_t csample = static_cast<int8_t>(masked_(ctx_, s.base + adr)) * 256;
-            const int32_t fpart   = static_cast<int32_t>(s.offset & ((1u << kShift) - 1u));
-            int32_t smp           = (csample * fpart + s.prev * ((1 << kShift) - fpart)) >> kShift;
-            if ((s.regs[6] & 7u) != 0) {
-                // Вибрато: множитель в 1/256, умножение в 32 разрядах без знака.
-                s.plfo.phase    = static_cast<uint16_t>(s.plfo.phase + s.plfo.step);
-                const int32_t p = 256 + pscale_[s.plfo.depth][static_cast<uint32_t>(plfo_tri((s.plfo.phase >> 8) & 0xffu) + 128)];
-                step            = (step * static_cast<uint32_t>(p << (kShift - 8))) >> kShift;
-            }
-            s.offset += step;
-            if (s.offset >= (s.smp.end << kShift)) s.offset = s.smp.loop << kShift;
-            if ((adr ^ (s.offset >> kShift)) != 0) s.prev = csample;
-            if ((s.tl >> kShift) != s.dst_tl) s.tl += static_cast<uint32_t>(s.tl_step);
-            if ((s.regs[7] & 7u) != 0) {
-                s.alfo.phase    = static_cast<uint16_t>(s.alfo.phase + s.alfo.step);
-                const int32_t a = 256 - ascale_[s.alfo.depth][static_cast<uint32_t>(alfo_tri((s.alfo.phase >> 8) & 0xffu))];
-                smp             = (smp * (a << (kShift - 8))) >> kShift;
-            }
-            smp  = (smp * eg_update(s)) >> 10;
-            sl  += (s.pan_l * smp) >> kShift;
-            sr  += (s.pan_r * smp) >> kShift;
+            const int32_t smp  = slot_sample(s);
+            sl                += (s.pan_l * smp) >> kShift;
+            sr                += (s.pan_r * smp) >> kShift;
         }
         l[i] = sl;
         r[i] = sr;

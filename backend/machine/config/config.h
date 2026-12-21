@@ -12,7 +12,7 @@
 
 #include "platform/config_flash.h"
 
-namespace player::config {
+namespace machine::config {
 
 // Номер формата. Поднимать, когда меняется смысл уже записанного поля или
 // его место: блок с чужим номером считается непригодным, и на его месте
@@ -209,7 +209,7 @@ struct Settings {
 
     // Цифровой звук машины (Dac), на шину не отвечает. Covox - #FB в оба
     // канала; Soundrive 1.05 режима 1 - #0F, #1F слева, #4F, #5F справа.
-    // Бипер - ключ сборки SOUNDSINTH_BEEPER.
+    // Бипер - ключ сборки SOUNDSINTH_BEEPER (machine/build_config.h).
     uint8_t dac = static_cast<uint8_t>(Dac::None);
 
     // Сброс машины останавливает музыку, играющую без хоста: GS (карта
@@ -302,4 +302,4 @@ void settings_preset(Settings& s, Preset p);
 // приводятся к единственному годному значению; правила одни для файла и экрана.
 void settings_clamp(Settings& s);
 
-} // namespace player::config
+} // namespace machine::config

@@ -7,7 +7,7 @@
 
 #include "devices/sd/card_protocol.h"
 
-#include "player/config/config_service.h"
+#include "machine/config/config_service.h"
 
 namespace setup::tools {
 
@@ -15,8 +15,8 @@ using namespace ui;
 
 namespace hal = devices::hal;
 namespace sd  = devices::sd;
-using player::config::kSdSpeedCount;
-using player::config::kSdSpeedHz;
+using machine::config::kSdSpeedCount;
+using machine::config::kSdSpeedHz;
 
 namespace {
 
@@ -33,7 +33,7 @@ constexpr uint32_t kLcgInc = 12345u;
 } // namespace
 
 void tool_sd_clock_restore() {
-    (void)sd::sd_card_set_speed(kSdSpeedHz[player::config::settings().sd_speed]);
+    (void)sd::sd_card_set_speed(kSdSpeedHz[machine::config::settings().sd_speed]);
 }
 
 // Частоты с row вверх, которые карта не приняла (High Speed нет), - строка
@@ -71,7 +71,7 @@ void SpeedTool::open(ToolScreen& scr) {
     has_ref_     = false;
     drawn_ms_    = 0;
     SpeedView& v = view_;
-    v.setting    = player::config::settings().sd_speed;
+    v.setting    = machine::config::settings().sd_speed;
     v.present    = hal::media_state(hal::Medium::Card).present && sd::sd_card_info().sector_count > kToolRunSectors;
     v.running    = v.present;
     v.total      = kSdSpeedCount * kSpeedSteps;

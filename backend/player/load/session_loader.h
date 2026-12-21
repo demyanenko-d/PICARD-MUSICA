@@ -45,7 +45,7 @@ struct SessionLoadResult {
     TrackFormat format = TrackFormat::None;
     // Один проход песни в выходных отсчётах, до повтора (order_pos, row):
     // секвенсор песню сам не заканчивает. По ней вызывающий видит конец трека
-    // и время для хоста.
+    // и время для клиента.
     uint32_t total_frames = 0;
     soundsinth::engine::DurationStats duration; // как кончился проход длительности
     // Отказ: причина последнего загрузчика.

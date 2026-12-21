@@ -15,7 +15,7 @@
 #include "platform/log.h"
 #include "platform/config_flash.h"
 
-#include "player/config/rom_areas.h"
+#include "machine/config/rom_areas.h"
 
 #include "bus_setup.h"
 // SOUNDSINTH_DIVMMC_TRDOS_TRAP (без него окно 3D00 выпадает молча) и
@@ -193,7 +193,7 @@ alignas(256) SOUNDSINTH_BUSMEM("rom") uint8_t s_rom[kZ80BankBytes];
 // Без прошитого ПЗУ DivMMC подстановка не включается вовсе.
 void build_rom() {
     static_assert(platform::rom_area_bytes(platform::RomArea::Divmmc) == sizeof(s_rom), "the DivMMC ROM area is one Z80 bank");
-    const uint8_t* const image = config_rom_enabled() ? kConfigRom : player::config::rom_image(platform::RomArea::Divmmc);
+    const uint8_t* const image = config_rom_enabled() ? kConfigRom : machine::config::rom_image(platform::RomArea::Divmmc);
     if (image != nullptr) std::memcpy(s_rom, image, sizeof(s_rom));
 }
 

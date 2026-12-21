@@ -151,10 +151,11 @@ add_library(platform_rp2350 STATIC
     backend/ports/rp2350/hostlink/hostlink.cpp
     backend/ports/rp2350/hal/z80_ports.cpp
     backend/ports/rp2350/hal/host_link.cpp
+    backend/ports/rp2350/hal/live_clock.cpp
     backend/ports/rp2350/hal/bus_worker.cpp
 )
 target_link_libraries(platform_rp2350
-    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player soundsinth_machine soundsinth_setup freertos_kernel freertos_config
+    PUBLIC platform soundsinth_core soundsinth_player soundsinth_host soundsinth_setup freertos_kernel freertos_config
     PRIVATE fatfs hardware_pio hardware_dma hardware_irq hardware_clocks hardware_xip_cache hardware_uart hardware_spi hardware_pwm pico_multicore pico_sync
 )
 # Реализации контрактов platform/ и devices/hal лежат здесь, а зовут их ядро

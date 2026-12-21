@@ -19,7 +19,7 @@ ParkedTask s_task;
 
 RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool) : bus_(bus), pool_(pool) {
     if (!s_task.created()) {
-        s_task.create<RenderTask>(platform::TaskRole::Render, "render_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
+        s_task.create<RenderTask, &RenderTask::run>(platform::TaskRole::Render, "render_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
     }
     s_task.launch(this);
 }

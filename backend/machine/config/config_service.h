@@ -23,10 +23,10 @@
 
 #include "core/memory/track_memory.h"
 
-#include "player/config/config.h"
-#include "player/config/config_page.h"
+#include "machine/config/config.h"
+#include "machine/config/config_page.h"
 
-namespace player::config {
+namespace machine::config {
 
 struct BootReport {
     bool flash_valid  = false; // во флеше был годный блок
@@ -75,4 +75,4 @@ const uint8_t* pads_stored(uint32_t* bytes_out = nullptr);
 // журнал; сама ничего не печатает.
 BootReport config_boot(soundsinth::memory::TrackScratch& scratch);
 
-} // namespace player::config
+} // namespace machine::config

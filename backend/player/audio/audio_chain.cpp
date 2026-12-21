@@ -19,8 +19,8 @@
 #include "core/sequencer/tracker_engine.h"
 #include "core/voice/voice.h" // счётчики голоса для диагностики
 
-#include "player/config/config_service.h"
 #include "player/hal/audio_out.h"
+#include "player/settings.h"
 #include "player/hal/flash_cache.h"
 #include "player/state/playback.h"
 #include "player/state/telemetry.h"
@@ -28,6 +28,7 @@
 #include "player/audio/buffer_pool.h"
 #include "player/audio/render_task.h"
 #include "player/audio/sequencer_task.h"
+#include "player/audio/sound_provider.h"
 #include "player/base/config.h"
 #include "player/live/live_session.h"
 #include "player/audio/test_tone.h"
@@ -35,23 +36,42 @@
 namespace player::audio {
 namespace {
 
-// Машины нет: цепочка играет только трек.
-void no_attach(soundsinth::audio::MixBus&) {}
-void no_chips(bool) {}
-void no_rate(uint64_t, uint32_t) {}
-uint32_t no_count() {
-    return 0;
+// Поставщики звука рядом с треком: заполняются до старта задачи, дальше
+// только читаются. Обход - по всей таблице с пропуском пустых: длина
+// constexpr, цикл разворачивается без счётчика.
+const SoundProvider* s_providers[kSoundProvidersMax];
+
+uint32_t providers_heard() {
+    uint32_t n = 0;
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr) n += p->heard();
+    }
+    return n;
 }
-bool no_active() {
+bool providers_active() {
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr && p->active()) return true;
+    }
     return false;
 }
-uint16_t unity_gain() {
-    return soundsinth::audio::kTrackGainUnity;
+// Холодные: раз на трек или на смену уровней.
+SOUNDSINTH_NOINLINE uint32_t providers_track_gain() {
+    uint32_t g = soundsinth::audio::kTrackGainUnity;
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr) g = (g * p->track_gain()) >> soundsinth::audio::kTrackGainShift;
+    }
+    return g;
 }
-const MachineSound kNoMachine = {&no_attach, &no_chips, &no_rate, &no_count, &no_active, &unity_gain};
-// Нуль - в .bss: audio_chain_task ставит kNoMachine, если прошивка машину не
-// дала.
-const MachineSound* s_machine = nullptr;
+SOUNDSINTH_NOINLINE void providers_on(bool on) {
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr) p->sources_on(on);
+    }
+}
+SOUNDSINTH_NOINLINE void providers_set_out_rate() {
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr) p->set_out_rate(hal::audio_out_rate_millihz(), soundsinth::kSampleRateHz);
+    }
+}
 
 // --- Движок и задача рендера без кучи ---
 //
@@ -71,8 +91,8 @@ alignas(BufferPool) uint8_t s_pool_storage[sizeof(BufferPool)];
 // кадре, а кадр этот самый глубокий у app_task. Живёт он всё время работы,
 // как и пул.
 alignas(soundsinth::audio::MixBus) uint8_t s_mix_storage[sizeof(soundsinth::audio::MixBus)];
-// Измеритель выхода шины: пики и снимок под спектр. Считается, когда хост
-// заказал VU или спектр.
+// Измеритель выхода микшера: пики и снимок под спектр. Считается, когда
+// клиент заказал VU или спектр.
 soundsinth::audio::Meter s_meter;
 
 // Средняя полифония за период опроса телеметрии. Копятся сумма и число
@@ -82,7 +102,7 @@ soundsinth::audio::Meter s_meter;
 // чипы выключены). Писатель один - load и store, без ldrex/strex. Во
 // флеше: зовётся раз в тик или раз в буфер потока, место в SRAM дороже.
 SOUNDSINTH_NOINLINE void count_voices(uint32_t voices) {
-    voices += s_machine->heard();
+    voices += providers_heard();
     util::single_writer_add(state::g_voice_count_ticks, 1);
     util::single_writer_add(state::g_voice_count_sq_sum, voices * voices);
     // Пик: "поднять, если больше", без цикла compare-exchange: гонка безобидна,
@@ -162,7 +182,7 @@ struct AudioChain {
     Track track      = Track::None;
     CullIndicator cull;
     SeekWait seek; // пишет только эта задача
-    uint32_t held_ms = 0; // последний проход, когда шина стояла (меню NMI, пауза) - таймер тишины живого MIDI от него
+    uint32_t held_ms = 0; // последний проход под приглушением или паузой - таймер тишины живого MIDI от него
     // Уровни трека на шине (apply_levels): лимитер и насыщение - по формату;
     // у трека из файла ещё авторегулировка и конец, их меняют на ходу.
     bool limiter      = false;
@@ -213,7 +233,7 @@ void set_track_levels(soundsinth::audio::MixBus& mix, bool limiter, bool soft_cl
     mix.set_highpass_hz(soundsinth::audio::MixBus::kHighpassHz, soundsinth::kSampleRateHz);
 }
 
-// Громкость Ugly Player по шагу 1..7, q12; шаг 0 - не задана.
+// Громкость клиента по шагу 1..7, q12; шаг 0 - не задана.
 constexpr uint16_t kUserGain[state::kUserVolumeStepMask + 1u] = {4096, 205, 410, 819, 1434, 2048, 2867, 4096};
 
 uint16_t user_gain(uint8_t user) {
@@ -221,7 +241,7 @@ uint16_t user_gain(uint8_t user) {
 }
 
 // Уровни трека по полям цепочки. У трека из файла конец и затухание - из
-// загрузки, авторегулировка - из Ugly Player, не задал - из настроек; у
+// загрузки, авторегулировка - от клиента, не задал - из настроек; у
 // остальных их нет.
 void apply_levels(AudioChain& chain) {
     const uint8_t user = state::g_user_volume.load(std::memory_order_relaxed);
@@ -230,7 +250,7 @@ void apply_levels(AudioChain& chain) {
         set_track_levels(*chain.mix, chain.limiter, chain.soft_clip, false, 0, 0);
         return;
     }
-    const bool autov = user != 0 ? (user & state::kUserVolumeAutoBit) != 0 : config::settings().auto_volume != 0;
+    const bool autov = user != 0 ? (user & state::kUserVolumeAutoBit) != 0 : player::settings().auto_volume != 0;
     set_track_levels(*chain.mix, chain.limiter, chain.soft_clip, autov, state::g_track_end_frame.load(std::memory_order_relaxed),
                      state::g_track_end_fade.load(std::memory_order_relaxed));
 }
@@ -242,12 +262,12 @@ void set_levels(AudioChain& chain, bool limiter, bool soft_clip, bool file_track
     apply_levels(chain);
 }
 
-// Усиление трека: громкость Ugly Player (у движка - только трека из файла),
-// у движка ещё и усиление машиной.
+// Усиление трека: громкость клиента (у движка - только трека из файла),
+// у движка ещё и усиление поставщиками звука.
 uint16_t track_gain(const AudioChain& chain) {
     const uint8_t user = state::g_user_volume.load(std::memory_order_relaxed);
     if (chain.track == Track::Stream) return user_gain(user);
-    return static_cast<uint16_t>((s_machine->track_gain() * user_gain(chain.file_track ? user : 0u)) >> soundsinth::audio::kTrackGainShift);
+    return static_cast<uint16_t>((providers_track_gain() * user_gain(chain.file_track ? user : 0u)) >> soundsinth::audio::kTrackGainShift);
 }
 
 // Паузы между проходами цикла. Потолок холостой паузы задаёт кольцо записей
@@ -255,7 +275,7 @@ uint16_t track_gain(const AudioChain& chain) {
 // ёмкости кольца теряет его начало.
 constexpr uint32_t kPollBriskMs = 5;
 constexpr uint32_t kPollIdleMs  = kAudioPollIdleMs;
-// VU и спектр хосту - раз в кадр экрана Спектрума, максимум полос за период.
+// VU и спектр клиенту - раз в 20 мс (кадр экрана), максимум полос за период.
 // Спектр - раз в 10 мс по окну 11.6 мс, без пропусков. Задача цикла
 // приоритетом ниже рендера и звук не задерживает.
 constexpr uint32_t kMeterPeriodMs = 20;
@@ -284,11 +304,11 @@ void publish_meter_values() {
                                        std::memory_order_relaxed);
         }
     }
-    // Ядро 1 отправляет хосту по смене счётчика, без своего таймера.
+    // Клиент забирает по смене счётчика, без своего таймера.
     util::single_writer_add(state::g_meter_seq, 1u, std::memory_order_release);
 }
 
-// Измерители выхода - другому ядру, пока их заказывает хост. Возвращает,
+// Измерители выхода - другому ядру, пока их заказывает клиент. Возвращает,
 // через сколько мс следующий срок.
 uint32_t publish_meters(uint32_t ms) {
     static uint32_t s_due_ms = 0;
@@ -526,7 +546,7 @@ bool start_render(AudioChain& chain) {
     chain.render_task = new (s_render_task_storage) RenderTask(*chain.mix, *chain.pool);
     if (chain.out_started) return false;
     hal::audio_out_start(*chain.pool, soundsinth::kSampleRateHz);
-    s_machine->set_out_rate(hal::audio_out_rate_millihz(), soundsinth::kSampleRateHz);
+    providers_set_out_rate();
     chain.out_started = true;
     return true;
 }
@@ -536,12 +556,12 @@ bool start_render(AudioChain& chain) {
 // выключенным, чтобы тесты и pc_player оставались побитово
 // воспроизводимыми. row - строки живого потока, у трека из файла nullptr.
 void make_engine(AudioChain& chain, soundsinth::engine::TrackerEngine::LiveRowFn row, void* row_user) {
-    const auto& s        = config::settings();
-    const bool live      = row != nullptr;
-    const uint32_t start = live ? 0u : state::g_start_order.load(std::memory_order_relaxed);
-    const bool mod_steps = s.mod_interpolation == 0;
-    chain.engine         = new (s_engine_storage) soundsinth::engine::TrackerEngine(state::g_song, state::g_track_memory, s.mod_panning, mod_steps, start);
-    chain.track          = Track::Engine;
+    const PlayerSettings& s = player::settings();
+    const bool live         = row != nullptr;
+    const uint32_t start    = live ? 0u : state::g_start_order.load(std::memory_order_relaxed);
+    const bool mod_steps    = s.mod_interpolation == 0;
+    chain.engine            = new (s_engine_storage) soundsinth::engine::TrackerEngine(state::g_song, state::g_track_memory, s.mod_panning, mod_steps, start);
+    chain.track             = Track::Engine;
     chain.engine->set_tick_observer(&publish_tick_state, chain.engine);
     // Сброс лишних голосов при перегрузке: если рендер не успевает, DMA
     // повторяет прошлый буфер и заикается вся музыка (filt_ace-light.it - до
@@ -558,7 +578,7 @@ void make_engine(AudioChain& chain, soundsinth::engine::TrackerEngine::LiveRowFn
 #endif
 }
 
-// Рендер без трека для источников машины (живые чипы, эффекты GS): без него
+// Рендер без трека для поставщиков звука (живые чипы, эффекты GS): без него
 // им некуда играть, пока трека нет. Сборка движка его снимает, снос - снова
 // заводит.
 void idle_render_start(AudioChain& chain) {
@@ -566,7 +586,7 @@ void idle_render_start(AudioChain& chain) {
     set_levels(chain, false, false, false);
     chain.track = Track::Idle;
     start_render(chain);
-    debug_log("app_task: render without a track for the machine sources\n");
+    debug_log("app_task: render without a track for the sound providers\n");
 }
 
 void idle_render_stop(AudioChain& chain) {
@@ -618,7 +638,7 @@ struct TeardownStats {
 // вставший рендер или прерывание снос не подвешивают.
 void wait_fade_out(AudioChain& chain) {
     chain.mix->fade_out();
-    // И звук машины: ниже выход глушится целиком. Вернёт его set_muted
+    // И поставщики звука: ниже выход глушится целиком. Вернёт его set_muted
     // следующего трека или рендера без трека - нарастанием.
     chain.mix->set_muted(true);
     // Между шагами разбираются записи в порт A AY: вход в живой режим идёт с
@@ -673,7 +693,7 @@ void log_track_end(const AudioChain& chain) {
 // delete: память статическая (s_engine_storage).
 void destroy_track(AudioChain& chain, TeardownStats& st) {
     chain.mix->remove_source(chain.track == Track::Stream ? &s_stream.source : chain.engine->as_sound_source());
-    if (chain.track == Track::Stream && !s_stream.live_back) s_machine->chips_on(true);
+    if (chain.track == Track::Stream && !s_stream.live_back) providers_on(true);
     chain.render_task->~RenderTask();
     // Секвенсор - после рендера: пока тот жив, он ждёт от него тика.
     if (chain.sequencer_task != nullptr) {
@@ -694,7 +714,7 @@ void destroy_track(AudioChain& chain, TeardownStats& st) {
     chain.seek = SeekWait{};
 }
 
-// Снос движка по смене трека. g_teardown_requested взводят сброс от хоста и
+// Снос движка по смене трека. g_teardown_requested взводят сброс клиента и
 // загрузка, которой мешает движок, безусловно: ESC тоже должен заглушить
 // звук.
 // RenderTask останавливается до remove_source() и добавления нового
@@ -747,10 +767,10 @@ void serve_live_session(AudioChain& chain) {
     // миллисекунды после ноты, выглядел бы успевшим. Время - после разбора.
     if (chain.track == Track::Engine) live::note_missing(*chain.engine);
     const uint32_t ms = platform::mono_ms();
-    // Под меню NMI и паузой шина стоит и события не выходят: тишина
-    // считается от их конца, иначе меню дольше таймаута снесло бы сеанс с
+    // Под приглушением и паузой события не приходят: тишина считается от
+    // их конца, иначе приглушение дольше таймаута снесло бы сеанс с
     // программами каналов.
-    if (state::g_nmi_mute.load(std::memory_order_relaxed) || state::g_playback_paused.load(std::memory_order_relaxed)) chain.held_ms = ms;
+    if (state::g_muted.load(std::memory_order_relaxed) || state::g_playback_paused.load(std::memory_order_relaxed)) chain.held_ms = ms;
     const bool loading = state::g_song_generation.load(std::memory_order_acquire) != chain.seen_generation;
     const bool silent  = live::silent_ms(ms) >= SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS && ms - chain.held_ms >= SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS;
     if (!loading && !silent) return;
@@ -816,7 +836,7 @@ void build_stream(AudioChain& chain, soundsinth::audio::StreamTrack* track) {
     uint64_t hit               = 0;
     hal::flash_cache_take(acc, hit); // итог трека - с нуля
     // Живые чипы под потоком стоят: нужные журналу VGM плеер заводит свои.
-    s_machine->chips_on(false);
+    providers_on(false);
     chain.mix->start_track();
     chain.mix->add_source(&s_stream.source);
     set_levels(chain, false, false, true);
@@ -872,7 +892,7 @@ uint32_t apply_transport(AudioChain& chain) {
     } else {
         chain.mix->set_paused(state::g_playback_paused.load(std::memory_order_relaxed) || seek != 0);
     }
-    chain.mix->set_muted(state::g_nmi_mute.load(std::memory_order_relaxed));
+    chain.mix->set_muted(state::g_muted.load(std::memory_order_relaxed));
     return seek_due(chain, seek) ? seek : 0;
 }
 
@@ -891,7 +911,7 @@ void publish_stream_state() {
 void return_live_after_stream() {
     if (!s_stream.ended || s_stream.live_back) return;
     s_stream.live_back = true;
-    s_machine->chips_on(true);
+    providers_on(true);
     live::session_reset();
     debug_log("track: the stream ended, live chips and MIDI are back\n");
 }
@@ -902,7 +922,7 @@ void build_engine_if_ready(AudioChain& chain) {
     if (gen == chain.seen_generation || has_track(chain)) return;
     if (!state::try_mark_engine_alive()) return; // идёт загрузка
 
-    // Песню этого поколения бросил сброс хоста или переписала загрузка,
+    // Песню этого поколения бросил сброс клиента или переписала загрузка,
     // закончившаяся отказом: собирать нечего до следующего поколения.
     if (gen == state::g_stale_generation.load(std::memory_order_relaxed)) {
         state::g_engine_alive.store(false, std::memory_order_release);
@@ -987,23 +1007,30 @@ void seek_track(AudioChain& chain, uint32_t seek) {
 
 } // namespace
 
-void audio_chain_set_machine(const MachineSound& m) {
-    s_machine = &m;
+bool add_sound_provider(const SoundProvider& p) {
+    for (const SoundProvider*& slot : s_providers) {
+        if (slot == nullptr) {
+            slot = &p;
+            return true;
+        }
+    }
+    return false;
 }
 
 void audio_chain_task([[maybe_unused]] void* user) {
     debug_log("app_task: entered\n");
 
-    if (s_machine == nullptr) s_machine = &kNoMachine;
     AudioChain chain;
     chain.pool = new (s_pool_storage) BufferPool();
     debug_log("app_task: BufferPool ready\n");
 
     soundsinth::audio::MixBus& mix = *new (s_mix_storage) soundsinth::audio::MixBus();
     chain.mix                      = &mix;
-    // Звук машины - свои источники, один раз на всю работу.
-    s_machine->attach(mix);
-    // Живые источники машины - в задаче у вывода, приоритетом выше
+    // Источники поставщиков звука - один раз на всю работу.
+    for (const SoundProvider* p : s_providers) {
+        if (p != nullptr) p->attach(mix);
+    }
+    // Живые источники поставщиков - в задаче у вывода, приоритетом выше
     // рендера. Индикатор их не видит: он для плеера, а плеер живых чипов не
     // играет.
     chain.pool->start_live_mix(
@@ -1034,7 +1061,7 @@ void audio_chain_task([[maybe_unused]] void* user) {
             if (!live::session_active()) build_engine_if_ready(chain);
             poll_live(chain);
         }
-        // AUTO VOLUME из Ugly Player сменили на ходу - уровни трека заново.
+        // AUTO VOLUME клиент сменил на ходу - уровни трека заново.
         if (has_track(chain) && chain.file_track && state::g_user_volume.load(std::memory_order_relaxed) != chain.user_seen) apply_levels(chain);
         const uint32_t meter_wait = publish_meters(platform::mono_ms());
         if (has_track(chain)) {
@@ -1053,16 +1080,16 @@ void audio_chain_task([[maybe_unused]] void* user) {
             if (chain.track == Track::Engine) log_diag(chain);
 #endif
         }
-        const bool machine = s_machine->active() || test_tone_on();
+        const bool extra = providers_active() || test_tone_on();
         // Частота вывода - за генератором: он считает сигнал под неё. Выключен -
         // снова 44100.
         if (chain.out_started) hal::audio_out_set_rate(test_tone_rate());
         // Заведённый остаётся до трека: эффекты идут подряд, заводить на каждый
         // накладно.
-        if (chain.track == Track::None && machine) idle_render_start(chain);
-        // Меню NMI: звук машины без трека смолкает так же, как с треком.
+        if (chain.track == Track::None && extra) idle_render_start(chain);
+        // Приглушение: источники без трека смолкают так же, как с треком.
         if (chain.track == Track::Idle) {
-            chain.mix->set_muted(state::g_nmi_mute.load(std::memory_order_relaxed));
+            chain.mix->set_muted(state::g_muted.load(std::memory_order_relaxed));
 #if SOUNDSINTH_AUDIO_DIAG >= 1
             log_underruns(0, chain.pool->live_mix_missed());
 #endif

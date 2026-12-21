@@ -101,8 +101,8 @@ struct State {
     char req[kPathMax + 160];
     Http http;
     char rx[kLineMax]; // начатая строка переживает срок: следующий вызов её продолжит
-    char ssid[player::config::kWifiSsidMax + 1];
-    char pass[player::config::kWifiPassMax + 1];
+    char ssid[machine::config::kWifiSsidMax + 1];
+    char pass[machine::config::kWifiPassMax + 1];
     // Последняя строка ответа модуля, кроме OK и ERROR: причина отказа
     // ("ALREADY CONNECTED", "busy p...") для журнала.
     char last_line[40];
@@ -953,7 +953,7 @@ uint32_t esp_link_stack_free() {
     return s_task != nullptr ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_task)) * sizeof(StackType_t) : 0u;
 }
 
-void esp_link_start(const player::config::Settings& s) {
+void esp_link_start(const machine::config::Settings& s) {
     // Без блока состояния нет: start() скажет об этом строкой и не запустит.
     if (s_st != nullptr) {
         std::memcpy(s_st->ssid, s.wifi_ssid, sizeof(s_st->ssid));

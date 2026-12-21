@@ -146,7 +146,7 @@ bool FileDialog::name_key(uint8_t k) {
             close();
             return true;
         }
-    } else if (player::config::ascii_printable(k) && std::strchr("\\/:*?\"<>|", k) == nullptr && name_len_ < kNameMax) {
+    } else if (machine::config::ascii_printable(k) && std::strchr("\\/:*?\"<>|", k) == nullptr && name_len_ < kNameMax) {
         name_[name_len_++] = static_cast<char>(k);
         name_[name_len_]   = 0;
         replace_           = false;

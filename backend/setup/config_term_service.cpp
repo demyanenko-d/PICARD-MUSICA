@@ -5,7 +5,7 @@
 
 #include "devices/hid/usb_map.h"
 
-#include "player/config/config_service.h"
+#include "machine/config/config_service.h"
 
 namespace setup {
 
@@ -48,7 +48,7 @@ bool config_term_begin(uint8_t* page) {
     tool_area_reset(page);
     s_mem = new (s_mem) TermMem();
     s_on  = true;
-    s_mem->ui.start(player::config::settings(), kHost, reinterpret_cast<ToolArea*>(page + kToolOffset));
+    s_mem->ui.start(machine::config::settings(), kHost, reinterpret_cast<ToolArea*>(page + kToolOffset));
     s_mem->force_redraw();
     s_mem->rendered   = s_mem->drawn; // grid ещё не построен
     s_mem->rom_starts = page[kTermStartsAt];
@@ -87,7 +87,7 @@ ConfigUiExit config_term_serve(uint8_t* page) {
     return ui.exit();
 }
 
-const player::config::Settings& config_term_draft() {
+const machine::config::Settings& config_term_draft() {
     return s_mem->ui.draft();
 }
 

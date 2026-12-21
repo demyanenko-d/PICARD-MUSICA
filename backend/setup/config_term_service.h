@@ -6,7 +6,7 @@
 
 #include <cstdint>
 
-#include "player/config/config_page.h"
+#include "machine/config/config_page.h"
 #include "setup/config_ui.h"
 
 namespace setup {
@@ -26,6 +26,6 @@ bool config_term_on();
 
 // Нажатия, захват клавиши, кадр. Возвращает выход, который выбрали.
 ConfigUiExit config_term_serve(uint8_t* page);
-const player::config::Settings& config_term_draft();
+const machine::config::Settings& config_term_draft();
 
 } // namespace setup

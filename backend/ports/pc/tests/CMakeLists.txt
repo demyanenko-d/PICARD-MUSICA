@@ -106,7 +106,7 @@ add_executable(soundsinth_tests
     test_zxart.cpp
     third_party/libxmp_itsex.cpp
 )
-target_link_libraries(soundsinth_tests PRIVATE platform_pc soundsinth_net libxmp::xmp_static)
+target_link_libraries(soundsinth_tests PRIVATE platform_pc_host soundsinth_net libxmp::xmp_static)
 
 # Эмулятор карты, её протокол и порты Z-Controller приходят из библиотеки
 # устройств. Тест реализует их контракты сам: шину SPI (на том конце линии

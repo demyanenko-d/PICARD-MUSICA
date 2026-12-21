@@ -25,7 +25,7 @@ enum class MenuItemType : uint8_t {
     Header,   // шапка таблицы клавиш, не выбирается
     Tool,     // экран инструмента; номер ui::ToolId - в menu
     RomImage, // образ ПЗУ: диалог файла; platform::RomArea - в menu
-    Preset,   // готовый набор в черновик; player::config::Preset - в menu
+    Preset,   // готовый набор в черновик; machine::config::Preset - в menu
 };
 
 // Вид экрана: список или таблица клавиш.

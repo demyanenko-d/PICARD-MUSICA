@@ -12,7 +12,7 @@
 #include "devices/storage/fat_check.h"
 #include "devices/storage/storage.h"
 
-#include "player/config/config_service.h"
+#include "machine/config/config_service.h"
 
 #include "setup/tools/info_view.h"
 #include "setup/tools/tool_speed.h"

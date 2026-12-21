@@ -12,9 +12,9 @@
 
 #include <cstdint>
 
-#include "player/config/config.h"
+#include "machine/config/config.h"
 
-namespace player::config {
+namespace machine::config {
 
 // Размер блока - гранула стирания флеша, 4 КБ. Занято около 2.5 КБ, из
 // них 2.2 КБ - запись геймпадов.
@@ -100,4 +100,4 @@ struct NextWrite {
 };
 NextWrite store_next(const uint8_t* page0, const uint8_t* page1);
 
-} // namespace player::config
+} // namespace machine::config

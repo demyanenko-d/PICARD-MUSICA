@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/config.h"
+#include "machine/config/config.h"
 
 #include <cstring>
 
-#include "player/config/config_fields.h"
+#include "machine/config/config_fields.h"
 
-namespace player::config {
+namespace machine::config {
 namespace {
 
 // Значение за концом перечисления: его писала прошивка новее.
@@ -119,4 +119,4 @@ void settings_clamp(Settings& s) {
     if (divmmc_selected(s) && !device_on(s.divmmc_card1) && !device_on(s.divmmc_card2)) s.divmmc_card1 = static_cast<uint8_t>(Media::Sd);
 }
 
-} // namespace player::config
+} // namespace machine::config

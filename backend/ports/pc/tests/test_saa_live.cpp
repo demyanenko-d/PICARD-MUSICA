@@ -10,10 +10,11 @@
 #include <vector>
 
 #include "core/memory/track_memory.h"
+#include "pc/live_clock_pc.h"
 #include "machine/live/live_clock.h"
 #include "machine/live/live_tap.h"
 #include "machine/live/saa_live.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
 extern char g_test_log[8192];
 
@@ -22,9 +23,6 @@ namespace {
 using machine::live::TapPort;
 
 uint64_t g_bus_clock = 0;
-uint64_t test_clock() {
-    return g_bus_clock;
-}
 
 constexpr uint64_t kBusHz = 2000000;
 constexpr uint32_t kRate  = 44100;
@@ -100,7 +98,7 @@ bool stats_say(const char* want) {
 // Регистры записаны, такта нет - тишина; #F7 в #FFFD даёт такт, и тон
 // звучит своей высотой с обеих сторон; #FF снимает такт.
 void saa_waits_for_the_clock() {
-    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
+    machine::live::saa_live_configure(true, player::track_memory().resident);
     constexpr uint64_t kBase = 1000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -126,7 +124,7 @@ void saa_waits_for_the_clock() {
 // Сброс машины снимает такт и обнуляет регистры: чип молчит и после #F7,
 // пока программа не запишет регистры заново.
 void saa_machine_reset_stops_the_clock() {
-    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
+    machine::live::saa_live_configure(true, player::track_memory().resident);
     constexpr uint64_t kBase = 20000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -153,7 +151,7 @@ void saa_machine_reset_stops_the_clock() {
 // из неё не доходит, тон после сброса - с частотой 0. Два запроса сброса
 // до рендера - один сброс.
 void saa_machine_reset_drops_waiting_writes() {
-    machine::live::saa_live_configure(true, player::state::g_track_memory.resident);
+    machine::live::saa_live_configure(true, player::track_memory().resident);
     constexpr uint64_t kBase = 30000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -185,7 +183,7 @@ void saa_machine_reset_drops_waiting_writes() {
 
 // SAA1099=0: источник молчит и записей не разбирает.
 void saa_off_stays_silent() {
-    machine::live::saa_live_configure(false, player::state::g_track_memory.resident);
+    machine::live::saa_live_configure(false, player::track_memory().resident);
     constexpr uint64_t kBase = 40000000;
     std::vector<Ev> ev;
     tone(ev, kBase + 1000);
@@ -199,12 +197,12 @@ void run_saa_live_tests() {
     std::printf("player: live SAA1099 from the bus\n");
     // Чип берёт память в начале арены трека: арена обязана быть, и без
     // метаданных трека.
-    if (player::state::g_track_memory.resident.base == nullptr) soundsinth::memory::track_memory_create(player::state::g_track_memory);
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
-    machine::live::live_clock_set(&test_clock);
+    if (player::track_memory().resident.base == nullptr) soundsinth::memory::track_memory_create(player::track_memory());
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
+    pc::g_live_clock = &g_bus_clock;
     saa_waits_for_the_clock();
     saa_machine_reset_stops_the_clock();
     saa_machine_reset_drops_waiting_writes();
     saa_off_stays_silent();
-    machine::live::live_clock_set(nullptr);
+    pc::g_live_clock = nullptr;
 }

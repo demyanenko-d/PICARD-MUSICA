@@ -12,10 +12,10 @@
 
 #include <cstdint>
 
-#include "player/config/config.h"
-#include "player/config/config_fields.h"
+#include "machine/config/config.h"
+#include "machine/config/config_fields.h"
 
-namespace player::config {
+namespace machine::config {
 
 inline constexpr uint32_t kConfigPageBytes = 8192;
 
@@ -58,4 +58,4 @@ const char* config_choice_name(Kind kind, uint32_t n, bool divmmc_rom);
 // выбранным к записи ПЗУ DivMMC.
 bool config_choice_allowed(Kind kind, uint8_t value, bool divmmc_rom);
 
-} // namespace player::config
+} // namespace machine::config

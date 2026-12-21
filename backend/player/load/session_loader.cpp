@@ -61,8 +61,8 @@ bool midi_load(soundsinth::io::ByteSource src, memory::TrackMemory& mem, soundsi
     return soundsinth::midi::load(src, len, mem, *s_bank, out, error_out, metadata_only);
 }
 
-// Догрузка сэмпла .mid из банка, ByteSource не нужен, хост не
-// участвует.
+// Догрузка сэмпла .mid из банка, ByteSource не нужен, источник
+// трека не участвует.
 //
 // Плата грузит трек в две фазы, метаданные отдельно от PCM, и сэмплы .mid
 // попадают в PSRAM только через этот вызов.

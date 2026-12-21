@@ -12,7 +12,7 @@
 
 #include "platform/mono_time.h"
 
-#include "player/state/playback.h"
+#include "player/status.h"
 
 #include "firmware_config.h"
 #include "hw_config.h"
@@ -156,7 +156,7 @@ inline void __not_in_flash_func(refill_channel)(I2sSinkState& s, uint chan, cons
         // буфер, сыгранный до играющего сейчас (порядок A B A C), - для
         // одиночной заминки мягче щелчка в ноль.
         ++s.underrun;
-        if (player::state::g_background_loading.load(std::memory_order_relaxed)) ++s.underrun_bg;
+        if (player::playback().background_loading.load(std::memory_order_relaxed)) ++s.underrun_bg;
         addr = held;
     }
 #if SOUNDSINTH_RP2350_I2S_PHASE_TEST

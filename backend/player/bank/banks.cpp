@@ -43,7 +43,7 @@ void banks_open(const uint8_t* flash_blob, uint32_t flash_bytes) {
         // некому.
         soundsinth::memory::psram_set_track_bytes(state::g_track_memory.psram, soundsinth::memory::kBankTableOffset);
         // Треку - всё ниже таблиц, кроме постоянных блоков (кэш носителей,
-        // Beta Disk, диск ZX-Art, кольца): печатается остаток, а не граница.
+        // блоки клиента, кольца): печатается остаток, а не граница.
         const auto& psram   = state::g_track_memory.psram;
         const uint32_t left = (soundsinth::memory::psram_sample_page_count(psram) + psram.track.pages) * soundsinth::memory::kPsramPageBytes;
         debug_logf("boot: track storage %" PRIu32 " KB below bank tables at %" PRIu32 " KB%s\n", left / 1024u, soundsinth::memory::kBankTableOffset / 1024u,

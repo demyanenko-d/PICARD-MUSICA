@@ -20,8 +20,9 @@ using StopWaitFn = void (*)(uint32_t waited_ms);
 //
 // Семафоры тоже одни на все треки: их владелец - задача, а не трек.
 //
-// T - объект трека с методом run(): тело одного трека, выход из него - по
-// stop_requested().
+// Body - метод объекта трека T: тело одного трека, выход из него - по
+// stop_requested(). Метод может быть закрытым: адрес берёт сам T, вызов из
+// задачи - прямой.
 class ParkedTask {
 public:
     // Порция ожидания остановки: on_slow зовётся раз в столько миллисекунд.
@@ -30,12 +31,12 @@ public:
     bool created() const { return start_ != nullptr; }
 
     // Завести семафоры и задачу. Один раз, из первого конструктора трека.
-    template <class T>
+    template <class T, void (T::*Body)()>
     void create(platform::TaskRole role, const char* name, uint32_t priority) {
         start_          = platform::os_sem_create(start_place_, 0, 1);
         finished_       = platform::os_sem_create(finished_place_, 0, 1);
         stop_requested_ = platform::os_sem_create(stop_place_, 0, 1);
-        platform::os_task_create_static(role, &task_fn<T>, this, name, priority);
+        platform::os_task_create_static(role, &task_fn<T, Body>, this, name, priority);
     }
 
     // Пустить задачу по объекту трека. Просьба остановки с прошлого трека не
@@ -68,13 +69,13 @@ public:
     }
 
 private:
-    template <class T>
+    template <class T, void (T::*Body)()>
     static void task_fn(void* arg) {
         ParkedTask& t = *static_cast<ParkedTask*>(arg);
         for (;;) {
             platform::os_sem_wait(t.start_);
             T* const self = static_cast<T*>(t.current_);
-            if (self != nullptr) self->run();
+            if (self != nullptr) (self->*Body)();
             platform::os_sem_post(t.finished_);
         }
     }

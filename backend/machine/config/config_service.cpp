@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/config_service.h"
+#include "machine/config/config_service.h"
 
 #include <cstring>
 #include <iterator>
@@ -15,11 +15,11 @@
 
 #include "devices/storage/volumes.h"
 
-#include "player/config/config_ini.h"
-#include "player/config/config_store.h"
-#include "player/config/rom_areas.h"
+#include "machine/config/config_ini.h"
+#include "machine/config/config_store.h"
+#include "machine/config/rom_areas.h"
 
-namespace player::config {
+namespace machine::config {
 namespace {
 
 constexpr const char* kSetPath = "set_config.txt";
@@ -209,4 +209,4 @@ BootReport config_boot(soundsinth::memory::TrackScratch& scratch) {
     return rep;
 }
 
-} // namespace player::config
+} // namespace machine::config

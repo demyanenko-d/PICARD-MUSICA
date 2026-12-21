@@ -8,6 +8,7 @@
 #include "hardware/uart.h"
 
 #include "platform/log.h"
+#include "platform/log_rings.h"
 #include "platform/mono_time.h"
 #include "util/crc32.h"
 
@@ -20,13 +21,21 @@
 namespace rp2350 {
 namespace {
 
-constexpr uint32_t kLineMax  = 128; // fd: номер, CRC и 48 байт hex
-constexpr uint32_t kKeyMs    = 100; // нажатие key без срока
-constexpr uint32_t kTypeMs   = 80;  // знак type: столько нажат, столько отпущен
-constexpr uint32_t kRowIdle  = 0xffffffffu;
-constexpr uint8_t kNoKey     = 0xff;
-constexpr uint32_t kNavVars  = 0x800; // N0: s_count, s_first, s_top, s_cur ПЗУ навигатора по 2 байта
-constexpr uint32_t kNavGapUs = 6000;
+constexpr uint32_t kLineMax       = 128;
+constexpr uint32_t kKeyMs         = 100; // нажатие key без срока
+constexpr uint32_t kTypeMs        = 80;  // знак type: столько нажат, столько отпущен
+constexpr uint32_t kRowIdle       = 0xffffffffu;
+constexpr uint8_t kNoKey          = 0xff;
+constexpr uint32_t kNavVars       = 0x800; // N0: s_count, s_first, s_top, s_cur ПЗУ навигатора по 2 байта
+constexpr uint32_t kNavGapUs      = 6000;
+constexpr uint32_t kBlockGapUs    = 30000;    // fb: пауза внутри блока - обрыв
+constexpr uint32_t kBlockFirstUs  = 300000;   // fb: первый байт блока после готовности
+constexpr uint8_t kBlockGo        = 0x06;     // fb: готов к блоку - байт мимо журнала
+constexpr uint32_t kQuietUs       = 20000;    // после обрыва: столько тишины - снова строки
+constexpr uint32_t kBaudSwitchUs  = 500000;   // fbaud: ответ не ушёл за столько - переход всё равно
+constexpr uint32_t kBaudSilenceUs = 10000000; // fbaud: столько без строк - назад на kLogUartBaud
+constexpr uint32_t kBaudMin       = 9600;
+constexpr uint32_t kBaudMax       = 4000000;
 
 struct State {
     char line[kLineMax];
@@ -53,6 +62,10 @@ struct Files {
     uint8_t vol;
     char path[96]; // настоящее имя; временное - с "~" в конце
     uint32_t size, got, crc, seq;
+    uint32_t baud;      // скорость порта сейчас
+    uint32_t baud_want; // fbaud ждёт ухода ответа; 0 - нет
+    uint32_t baud_at;   // fbaud: срок перехода; иначе - последняя строка
+    uint8_t block[kRemoteBlockBytes];
 };
 static_assert(sizeof(State) + sizeof(Files) <= kRemoteFilesBytes, "the remote file state fits its block");
 
@@ -226,40 +239,94 @@ void cmd_fput(const char* p) {
     debug_logf("remote: fput %s %d\n", s_fs->open ? "ok" : "fail", static_cast<int>(r));
 }
 
-// fd номер crc hex: кусок по порядку; повтор прошлого номера - снова ok.
-void cmd_fd(const char* p) {
-    const char *w, *c, *h;
+// Принятое до kQuietUs тишины - прочь: хвост оборванного блока не должен
+// стать строками команд.
+void drain_quiet() {
+    uint32_t last = platform::mono_us();
+    while (platform::mono_us() - last < kQuietUs) {
+        if (uart_is_readable(uart0)) {
+            (void)uart_getc(uart0);
+            last = platform::mono_us();
+        }
+    }
+}
+
+// n байт блока из порта. Плотным циклом: FIFO приёма - 32 байта, на 921600
+// бод это 0.35 мс, а виток USB бывает длиннее. Поэтому ПК шлёт блок только
+// после kBlockGo: он уходит прямо в порт, когда цикл уже ждёт. Пауза
+// kBlockGapUs (до первого байта - kBlockFirstUs) - обрыв.
+uint32_t receive_block(uint32_t n) {
+    uint32_t got = 0, last = platform::mono_us();
+    uart_putc_raw(uart0, static_cast<char>(kBlockGo));
+    while (got < n) {
+        if (uart_is_readable(uart0)) {
+            s_fs->block[got++] = static_cast<uint8_t>(uart_getc(uart0));
+            last               = platform::mono_us();
+        } else if (platform::mono_us() - last > (got == 0 ? kBlockFirstUs : kBlockGapUs)) {
+            break;
+        }
+    }
+    return got;
+}
+
+// fb номер длина crc: за строкой - блок. Принимается всегда, иначе его
+// байты пошли бы командами; повтор прошлого номера - снова ok.
+void cmd_fb(const char* p) {
+    const char *w, *l, *c;
     word(p, w);
+    word(p, l);
     word(p, c);
-    const uint32_t hn  = word(p, h);
-    const uint32_t seq = number(w, 10);
+    const uint32_t seq = number(w, 10), n = number(l, 10);
+    if (n == 0 || n > kRemoteBlockBytes) {
+        drain_quiet();
+        debug_logf("remote: fb %u bad length\n", static_cast<unsigned>(seq));
+        return;
+    }
+    if (receive_block(n) != n) {
+        drain_quiet();
+        debug_logf("remote: fb %u bad short\n", static_cast<unsigned>(seq));
+        return;
+    }
     if (!s_fs->open) {
-        debug_log("remote: fd fail not open\n");
+        debug_log("remote: fb fail not open\n");
         return;
     }
     if (seq + 1u == s_fs->seq) {
-        debug_logf("remote: fd %u ok\n", static_cast<unsigned>(seq));
+        debug_logf("remote: fb %u ok\n", static_cast<unsigned>(seq));
         return;
     }
-    uint8_t buf[kLineMax / 2];
-    const uint32_t bytes = hn / 2u;
-    for (uint32_t i = 0; i < bytes; ++i) {
-        const char two[3] = {h[2 * i], h[2 * i + 1], 0};
-        buf[i]            = static_cast<uint8_t>(number(two, 16));
-    }
-    if (seq != s_fs->seq || hn % 2u != 0 || (util::crc32(buf, bytes) ^ 0xffffffffu) != number(c, 16)) {
-        debug_logf("remote: fd %u bad\n", static_cast<unsigned>(seq));
+    if (seq != s_fs->seq || (util::crc32(s_fs->block, n) ^ 0xffffffffu) != number(c, 16)) {
+        debug_logf("remote: fb %u bad\n", static_cast<unsigned>(seq));
         return;
     }
     UINT put = 0;
-    if (f_write(&s_fs->fil, buf, bytes, &put) != FR_OK || put != bytes) {
-        debug_logf("remote: fd %u fail write\n", static_cast<unsigned>(seq));
+    if (f_write(&s_fs->fil, s_fs->block, n, &put) != FR_OK || put != n) {
+        debug_logf("remote: fb %u fail write\n", static_cast<unsigned>(seq));
         return;
     }
-    s_fs->crc  = util::crc32_update(s_fs->crc, buf, bytes);
-    s_fs->got += bytes;
+    s_fs->crc  = util::crc32_update(s_fs->crc, s_fs->block, n);
+    s_fs->got += n;
     ++s_fs->seq;
-    debug_logf("remote: fd %u ok\n", static_cast<unsigned>(seq));
+    debug_logf("remote: fb %u ok\n", static_cast<unsigned>(seq));
+}
+
+// fbaud бод: ответ - на прежней скорости, переход - в step(), когда он ушёл.
+void cmd_fbaud(const char* p) {
+    const uint32_t baud = number(p, 10);
+    if (baud < kBaudMin || baud > kBaudMax) {
+        debug_log("remote: fbaud fail rate\n");
+        return;
+    }
+    debug_logf("remote: fbaud %u\n", static_cast<unsigned>(baud));
+    s_fs->baud_want = baud;
+    s_fs->baud_at   = platform::mono_us() + kBaudSwitchUs;
+    s_busy          = true;
+}
+
+void baud_set(uint32_t baud, uint32_t now) {
+    uart_set_baudrate(uart0, baud);
+    s_fs->baud    = baud;
+    s_fs->baud_at = now;
 }
 
 // fend crc: длина и CRC всего файла сходятся - временный файл на место.
@@ -360,8 +427,10 @@ void run_line() {
         debug_log("remote: reboot\n");
     } else if (s_fs != nullptr && is("fput")) {
         cmd_fput(arg);
-    } else if (s_fs != nullptr && is("fd")) {
-        cmd_fd(arg);
+    } else if (s_fs != nullptr && is("fb")) {
+        cmd_fb(arg);
+    } else if (s_fs != nullptr && is("fbaud")) {
+        cmd_fbaud(arg);
     } else if (s_fs != nullptr && is("fend")) {
         cmd_fend(arg);
     } else if (s_fs != nullptr && is("fdel")) {
@@ -377,6 +446,7 @@ void receive() {
     while (uart_is_readable(uart0)) {
         const char c = static_cast<char>(uart_getc(uart0));
         if (c == '\r' || c == '\n') {
+            if (s_fs != nullptr && s_fs->baud_want == 0 && s_st->len != 0) s_fs->baud_at = platform::mono_us();
             run_line();
             s_st->len = 0;
         } else if (s_st->len + 1u < kLineMax) {
@@ -424,6 +494,15 @@ void step(uint32_t now) {
             }
         }
     }
+    if (s_fs != nullptr && s_fs->baud_want != 0) {
+        busy = true;
+        // Ответ ушёл: кольцо журнала пусто и передатчик стоит.
+        const bool sent = !platform::log_pending() && (uart_get_hw(uart0)->fr & UART_UARTFR_BUSY_BITS) == 0;
+        if (sent || static_cast<int32_t>(now - s_fs->baud_at) >= 0) {
+            baud_set(s_fs->baud_want, now);
+            s_fs->baud_want = 0;
+        }
+    }
     if (s_fs != nullptr && s_fs->listing) {
         busy = true;
         if (static_cast<int32_t>(now - s_st->line_at) >= 0) {
@@ -448,13 +527,24 @@ void remote_init(uint8_t* mem, bool files) {
     if (mem == nullptr) return;
     s_st          = new (mem) State{};
     s_st->nav_row = kRowIdle;
-    if (files) s_fs = new (mem + sizeof(State)) Files{};
+    if (files) {
+        s_fs       = new (mem + sizeof(State)) Files{};
+        s_fs->baud = kLogUartBaud;
+    }
 }
 
 void remote_poll() {
     if (s_st == nullptr) return;
     if (uart_is_readable(uart0)) receive();
     if (s_busy) step(platform::mono_us());
+    // Захват на ПК пропал на чужой скорости - журнал назад на свою.
+    if (s_fs != nullptr && s_fs->baud != kLogUartBaud && s_fs->baud_want == 0) {
+        const uint32_t now = platform::mono_us();
+        if (now - s_fs->baud_at > kBaudSilenceUs) {
+            baud_set(kLogUartBaud, now);
+            debug_logf("remote: fbaud back %u, no lines\n", static_cast<unsigned>(kLogUartBaud));
+        }
+    }
 }
 
 } // namespace rp2350

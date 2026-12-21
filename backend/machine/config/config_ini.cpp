@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/config_ini.h"
+#include "machine/config/config_ini.h"
 
 #include <cstring>
 
-#include "player/config/config_fields.h"
+#include "machine/config/config_fields.h"
 
-namespace player::config {
+namespace machine::config {
 namespace {
 
 // Виден и не пробел.
@@ -363,4 +363,4 @@ uint32_t ini_render(const Settings& s, char* out, uint32_t cap) {
     return o.len;
 }
 
-} // namespace player::config
+} // namespace machine::config

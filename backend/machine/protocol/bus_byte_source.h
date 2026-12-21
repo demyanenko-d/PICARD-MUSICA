@@ -33,6 +33,8 @@ public:
     void on_reset() { aborted_ = true; }
 
     bool aborted() const { return aborted_; }
+    // Тот же признак - для плеера, который читает источник.
+    const bool* aborted_flag() const { return &aborted_; }
 
     // Сколько раз окно не накрыло запрошенное место. Выход оттуда даёт
     // короткое чтение молча, и без этого числа "хост сдался" не отличить

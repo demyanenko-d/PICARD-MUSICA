@@ -105,7 +105,6 @@ add_library(platform_pc STATIC
     fatfs_diskio.cpp
     fatfs_byte_source.cpp
     usb_host_stub.cpp
-    bus_worker_stub.cpp
     config_flash_stub.cpp
     boot_mode_stub.cpp
     log_stdout.cpp
@@ -116,12 +115,23 @@ target_link_libraries(platform_pc
     # PUBLIC: backend/ports/pc/app сам создаёт свою верхнюю FreeRTOS-задачу и
     # вызывает vTaskStartScheduler() (см. main.cpp), поэтому ему тоже
     # нужны заголовки FreeRTOS напрямую.
-    PUBLIC platform soundsinth_core soundsinth_devices soundsinth_player soundsinth_machine soundsinth_setup fatfs freertos_kernel freertos_config
+    PUBLIC platform soundsinth_core soundsinth_media soundsinth_player fatfs freertos_kernel freertos_config
     PRIVATE SDL2::SDL2-static
 )
 
+# Плеер без хоста (project_docs/architecture_tz.md, этап 1): pc_player и
+# инструменты линкуют только platform_pc. Устройства ZX, связь с машиной и
+# конфигуратор - отдельно, для тестов: сборка pc_player падает, если плеер
+# начнёт звать хост.
+add_library(platform_pc_host STATIC
+    bus_worker_stub.cpp
+    live_clock_pc.cpp
+)
+target_link_libraries(platform_pc_host PUBLIC platform_pc soundsinth_host soundsinth_setup)
+
 if(SOUNDSINTH_BUILD_PC_APP)
     add_subdirectory(app)
+    add_subdirectory(standalone)
 endif()
 
 if(SOUNDSINTH_BUILD_TESTS)

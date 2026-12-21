@@ -7,11 +7,9 @@
 
 namespace machine {
 
-struct SessionOrchestrator;
-
 // Core0 не крутит app_task.
 void watch_core0(uint32_t now);
 // Трек играет, а отыгранное не растёт.
-void watch_playback(const SessionOrchestrator& orch, uint32_t now);
+void watch_playback(uint32_t now);
 
 } // namespace machine

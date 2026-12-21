@@ -20,7 +20,7 @@ SequencerTask::SequencerTask(soundsinth::engine::TrackerEngine& engine) : engine
     if (!s_task.created()) {
         s_go   = platform::os_sem_create(s_go_place, 0, 1);
         s_done = platform::os_sem_create(s_done_place, 0, 1);
-        s_task.create<SequencerTask>(platform::TaskRole::Sequencer, "sequencer_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
+        s_task.create<SequencerTask, &SequencerTask::run>(platform::TaskRole::Sequencer, "sequencer_task", SOUNDSINTH_RENDER_TASK_PRIORITY);
     }
     // Тик с прошлого трека не переносится: остаток обернулся бы пропущенным
     // тиком. Сбрасывается здесь, а не в задаче: задача сейчас заведомо стоит

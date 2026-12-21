@@ -11,9 +11,10 @@
 #include <vector>
 
 #include "core/memory/track_memory.h"
+#include "pc/live_clock_pc.h"
 #include "machine/live/dac_live.h"
 #include "machine/live/live_clock.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
 extern char g_test_log[8192];
 
@@ -22,9 +23,6 @@ namespace {
 using machine::live::DacPort;
 
 uint64_t g_bus_clock = 0;
-uint64_t test_clock() {
-    return g_bus_clock;
-}
 
 constexpr uint64_t kBusHz = 2000000;
 constexpr uint32_t kRate  = 44100;
@@ -85,7 +83,7 @@ uint32_t sample_of(uint64_t x) {
 // Covox: байт 0xC0 - ступенька +64 * 64 в обе стороны, середина ступеньки
 // BLEP на 8 отсчётов позже записи.
 void covox_step_lands_in_time_on_both_sides() {
-    machine::live::dac_live_configure(true, false, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
     constexpr uint64_t kBase = 1000000, kAt = 20000;
     std::vector<int32_t> r;
     const std::vector<int32_t> l = run({{kBase + kAt, DacPort::Covox, 0xc0}}, kBase, kRate / 5u, &r);
@@ -102,7 +100,7 @@ void covox_step_lands_in_time_on_both_sides() {
 // полуоборота штампа она выглядит записью из будущего. После простоя она
 // ложится сразу, а не через 0.2 с.
 void record_through_render_gap() {
-    machine::live::dac_live_configure(true, false, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
     constexpr uint64_t kBase = 30000000;
     run({{kBase + 5000, DacPort::Covox, 0xc0}}, kBase, 512);
     const uint64_t resume        = kBase + 11610 + kBusHz * 3u / 10u;
@@ -115,7 +113,7 @@ void record_through_render_gap() {
 // Soundrive: #0F и #1F только слева, #4F и #5F только справа; два ЦАП
 // стороны складываются.
 void soundrive_sides() {
-    machine::live::dac_live_configure(false, true, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(false, true, 0, player::track_memory().resident);
     constexpr uint64_t kBase = 10000000;
     std::vector<int32_t> r;
     std::vector<int32_t> l = run({{kBase + 1000, DacPort::SdA, 0xa0}, {kBase + 1000, DacPort::SdB, 0xa0}}, kBase, kRate / 5u, &r);
@@ -124,7 +122,7 @@ void soundrive_sides() {
     CHECK(silent(r));
 
     // Левый уровень между прогонами не утёк: рендера не было. Заново.
-    machine::live::dac_live_configure(false, true, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(false, true, 0, player::track_memory().resident);
     constexpr uint64_t kRight = kBase + 4u * kBusHz;
     l                         = run({{kRight + 1000, DacPort::SdC, 0x60}, {kRight + 1000, DacPort::SdD, 0x80}}, kRight, kRate / 5u, &r);
     CHECK(silent(l));
@@ -133,13 +131,13 @@ void soundrive_sides() {
 
 // Бипер 48K: MIC один - 1638, EAR - 15759, оба - 16384 (ULA Issue 3).
 void beeper_levels() {
-    machine::live::dac_live_configure(false, false, 2, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(false, false, 2, player::track_memory().resident);
     constexpr uint64_t kBase = 20000000;
     const uint32_t i         = sample_of(1000) + 14u;
     const uint8_t data[3]    = {0x08, 0x10, 0x18};
     const int32_t want[3]    = {1638, 15759, 16384};
     for (uint32_t k = 0; k < 3; ++k) {
-        machine::live::dac_live_configure(false, false, 2, player::state::g_track_memory.resident);
+        machine::live::dac_live_configure(false, false, 2, player::track_memory().resident);
         const uint64_t at            = kBase + k * 4u * kBusHz;
         const std::vector<int32_t> l = run({{at + 1000, DacPort::Beeper, data[k]}}, at, kRate / 5u);
         std::printf("  beeper %02x: %d (want %d)\n", data[k], l[i] / 256, want[k]);
@@ -150,7 +148,7 @@ void beeper_levels() {
 // Постоянный уровень утекает (ФВЧ 7 Гц), и источник замолкает совсем: не
 // трогает буфер и не считает.
 void dc_leaks_to_silence() {
-    machine::live::dac_live_configure(true, false, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
     constexpr uint64_t kBase     = 40000000;
     const std::vector<int32_t> l = run({{kBase + 1000, DacPort::Covox, 0xff}}, kBase, 2u * kRate);
     CHECK(l[sample_of(1000) + 20u] > 0);
@@ -159,7 +157,7 @@ void dc_leaks_to_silence() {
 
 // Без чтения кольцо переполняется: старое потеряно и посчитано.
 void ring_overflow_counts_lost() {
-    machine::live::dac_live_configure(true, false, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
     constexpr uint64_t kBase = 50000000;
     for (uint32_t i = 0; i < machine::live::kDacRing + 100u; ++i) {
         machine::live::g_dac_ring.push(static_cast<uint32_t>(kBase + i), static_cast<uint8_t>(DacPort::Covox), static_cast<uint8_t>(i));
@@ -170,7 +168,7 @@ void ring_overflow_counts_lost() {
 
 // Всё выключено: источник молчит и записей не разбирает.
 void off_stays_silent() {
-    machine::live::dac_live_configure(false, false, 0, player::state::g_track_memory.resident);
+    machine::live::dac_live_configure(false, false, 0, player::track_memory().resident);
     CHECK(!machine::live::dac_live_enabled());
     constexpr uint64_t kBase = 60000000;
     CHECK(silent(run({{kBase + 1000, DacPort::Covox, 0xff}}, kBase, kRate / 5u)));
@@ -209,9 +207,9 @@ void out_rate_skew_follows_output() {
 void run_dac_live_tests() {
     out_rate_skew_follows_output();
     std::printf("player: live Covox, Soundrive and beeper from the bus\n");
-    if (player::state::g_track_memory.resident.base == nullptr) soundsinth::memory::track_memory_create(player::state::g_track_memory);
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
-    machine::live::live_clock_set(&test_clock);
+    if (player::track_memory().resident.base == nullptr) soundsinth::memory::track_memory_create(player::track_memory());
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
+    pc::g_live_clock = &g_bus_clock;
     covox_step_lands_in_time_on_both_sides();
     record_through_render_gap();
     soundrive_sides();
@@ -219,5 +217,5 @@ void run_dac_live_tests() {
     dc_leaks_to_silence();
     ring_overflow_counts_lost();
     off_stays_silent();
-    machine::live::live_clock_set(nullptr);
+    pc::g_live_clock = nullptr;
 }

@@ -21,10 +21,10 @@
 #include "devices/hid/usb_map.h"
 #include "devices/storage/storage_host.h"
 
-#include "player/base/config.h"
-#include "player/config/config_service.h"
-#include "player/state/playback.h"
+#include "player/status.h"
 
+#include "machine/build_config.h"
+#include "machine/config/config_service.h"
 #include "machine/events.h"
 #include "machine/gs/gs_bridge.h"
 #include "machine/live/ay_live.h"
@@ -80,7 +80,7 @@ SOUNDSINTH_NOINLINE void devices_after_machine_reset() {
     devices::bdi::bdi_machine_reset();
     machine::live::ay_live_machine_reset();
     machine::live::saa_live_machine_reset();
-    if (player::config::settings().stop_music_on_reset != 0) {
+    if (machine::config::settings().stop_music_on_reset != 0) {
         machine::music_stop_request(true);
     } else {
         machine::gs::bridge_machine_reset_light();
@@ -222,7 +222,7 @@ void SOUNDSINTH_HOT_PATH(host_signals_tick)() {
         devices_after_machine_reset();
     }
     // Меню навигатора: музыка ждёт выхода из него.
-    player::state::set_nmi_mute(rp2350::hostlink::nav_open());
+    player::mute(rp2350::hostlink::nav_open());
     if (s_nmi_held && expired(s_nmi_until)) {
         gpio_set_dir(rp2350::hostlink::kPinNmiN, GPIO_IN);
         s_nmi_held = false;

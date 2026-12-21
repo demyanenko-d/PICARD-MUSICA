@@ -3,48 +3,63 @@
 #include "player/state/telemetry.h"
 #include "player/state/track.h"
 
+#include "player/settings.h"
+
+namespace player {
+
+Telemetry detail::g_telemetry;
+PlaybackStatus detail::g_playback_status;
+soundsinth::memory::TrackMemory detail::g_track_memory;
+soundsinth::model::Song detail::g_song;
+PlayerSettings detail::g_settings;
+
+BankPresence bank_presence() {
+    if (!state::g_banks_ready.load(std::memory_order_acquire)) return {};
+    return {true, state::g_bank.valid(), state::g_flash_bank.valid()};
+}
+
+void restart_endless(uint16_t order) {
+    state::restart_song_endless(order);
+}
+
+void forget_built_track() {
+    state::forget_built_track();
+}
+
+void set_bank_service(util::ServiceFn fn) {
+    state::g_bank.serve       = fn;
+    state::g_flash_bank.serve = fn;
+}
+
+void image_hold(util::ServiceFn wait, void* user) {
+    state::track_load_begin(wait, user);
+}
+
+bool image_hold_try() {
+    return state::try_stop_engine_for_load();
+}
+
+void image_release() {
+    state::track_load_end();
+}
+
+void image_stage() {
+    state::stage_loaded_track();
+}
+
+} // namespace player
+
 namespace player::state {
 
-soundsinth::memory::TrackMemory g_track_memory;
 soundsinth::midi::bank::Bank g_bank;
 soundsinth::midi::bank::Bank g_flash_bank;
 std::atomic<bool> g_banks_ready{false};
-soundsinth::model::Song g_song;
-std::atomic<uint32_t> g_song_generation{0};
 std::atomic<uint32_t> g_stale_generation{0};
-std::atomic<uint32_t> g_app_task_loops{0};
-std::atomic<uint32_t> g_engine_generation{0};
 std::atomic<uint32_t> g_track_end_frame{0};
 std::atomic<soundsinth::audio::StreamTrack*> g_stream{nullptr};
 std::atomic<uint32_t> g_track_end_fade{0};
-std::atomic<bool> g_meter_wanted{false};
-std::atomic<uint32_t> g_vu{0};
-std::atomic<uint32_t> g_spectrum[kSpectrumWords];
-std::atomic<uint32_t> g_meter_seq{0};
-std::atomic<uint32_t> g_playback_frames{0};
 std::atomic<bool> g_teardown_requested{false};
-std::atomic<bool> g_song_ended{false};
-std::atomic<bool> g_playback_finished{false};
-std::atomic<bool> g_playback_paused{false};
-std::atomic<uint8_t> g_user_volume{0};
 std::atomic<uint16_t> g_start_order{0};
-std::atomic<bool> g_auto_volume_on{false};
-std::atomic<bool> g_stream_starved{false};
-std::atomic<bool> g_nmi_mute{false};
-std::atomic<uint32_t> g_seek_frames{0};
-std::atomic<uint16_t> g_order_pos{0};
-std::atomic<uint16_t> g_row_pos{0};
-std::atomic<uint8_t> g_channel_note[kTelemetryChannels]{};
-std::atomic<uint8_t> g_channel_volume[kTelemetryChannels]{};
-std::atomic<uint8_t> g_speed{0};
-std::atomic<bool> g_engine_alive{false};
-std::atomic<bool> g_load_in_progress{false};
-std::atomic<bool> g_background_loading{false};
-std::atomic<uint32_t> g_render_busy_us{0};
-std::atomic<uint32_t> g_voice_count_ticks{0};
-std::atomic<uint32_t> g_voice_count_sq_sum{0};
-std::atomic<uint32_t> g_voice_count_peak{0};
-std::atomic<uint32_t> g_voice_cull_level{0};
 std::atomic<uint32_t> g_samples_in_use[kSamplesInUseWords];
 
 bool try_stop_engine_for_load() {

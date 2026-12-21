@@ -4,7 +4,7 @@
 #include <atomic>
 #include <cstring>
 
-#include "player/config/config_fields.h"
+#include "machine/config/config_fields.h"
 
 #include "setup/config_ui.h"
 
@@ -32,12 +32,12 @@ void mark_row(Pen& p, const Box& b, uint32_t y) {
 // --- Список ---
 
 void ListDialog::open(const ConfigUi& ui, uint8_t f) {
-    field_                            = f;
-    sel_                              = 0;
-    divmmc_rom_                       = ui.divmmc_rom_;
-    const player::config::NameTable t = player::config::names_of(player::config::config_field_info(f).kind);
-    const uint8_t v                   = player::config::config_field_value(ui.shown_, f);
-    count_                            = static_cast<uint8_t>(t.count);
+    field_                             = f;
+    sel_                               = 0;
+    divmmc_rom_                        = ui.divmmc_rom_;
+    const machine::config::NameTable t = machine::config::names_of(machine::config::config_field_info(f).kind);
+    const uint8_t v                    = machine::config::config_field_value(ui.shown_, f);
+    count_                             = static_cast<uint8_t>(t.count);
     for (uint32_t n = 0; n < t.count; ++n) {
         if (t.items[n].value == v) sel_ = static_cast<uint8_t>(n);
     }
@@ -46,7 +46,7 @@ void ListDialog::open(const ConfigUi& ui, uint8_t f) {
 }
 
 const char* ListDialog::option(uint32_t n) const {
-    return player::config::config_choice_name(player::config::config_field_info(field_).kind, n, divmmc_rom_);
+    return machine::config::config_choice_name(machine::config::config_field_info(field_).kind, n, divmmc_rom_);
 }
 
 bool ListDialog::key(ConfigUi& ui, uint8_t k) {
@@ -58,11 +58,11 @@ bool ListDialog::key(ConfigUi& ui, uint8_t k) {
         // В начало и в конец списка.
         sel_ = k == kToolKeyLeft ? 0u : static_cast<uint8_t>(count_ - 1u);
     } else if (k == kToolKeyEnter || k == kToolKeySpace) {
-        const player::config::Kind kind   = player::config::config_field_info(field_).kind;
-        const player::config::NameTable t = player::config::names_of(kind);
+        const machine::config::Kind kind   = machine::config::config_field_info(field_).kind;
+        const machine::config::NameTable t = machine::config::names_of(kind);
         if (t.items == nullptr || sel_ >= t.count) return true;
         // Недоступный вариант не выбирается, окно остаётся.
-        if (!player::config::config_choice_allowed(kind, t.items[sel_].value, divmmc_rom_)) return false;
+        if (!machine::config::config_choice_allowed(kind, t.items[sel_].value, divmmc_rom_)) return false;
         ui.set_value(field_, t.items[sel_].value);
         return true;
     } else if (k == kToolKeyEsc || k == kToolKeyDel) {
@@ -111,8 +111,8 @@ const char* ListDialog::render(const ConfigUi&, Pen& p, const char* label) const
 // --- Число ---
 
 bool NumberDialog::key(ConfigUi& ui, uint8_t k) {
-    const player::config::PageFieldInfo fi = player::config::config_field_info(field_);
-    const uint32_t step                    = k == kToolKeyLeft || k == kToolKeyRight ? 1u : 10u;
+    const machine::config::PageFieldInfo fi = machine::config::config_field_info(field_);
+    const uint32_t step                     = k == kToolKeyLeft || k == kToolKeyRight ? 1u : 10u;
     if (k == kToolKeyRight || k == kToolKeyUp) {
         const uint32_t v = value_ + step;
         value_           = static_cast<uint8_t>(v > 255u || v > fi.max ? fi.max : v);
@@ -152,7 +152,7 @@ void TextDialog::open(uint8_t f, const char* t) {
 }
 
 bool TextDialog::key(ConfigUi& ui, uint8_t k) {
-    const player::config::PageFieldInfo fi = player::config::config_field_info(field_);
+    const machine::config::PageFieldInfo fi = machine::config::config_field_info(field_);
     if (k == kToolKeyEsc) return true;
     if (k == kToolKeyEnter) {
         text_[len_] = 0;
@@ -161,7 +161,7 @@ bool TextDialog::key(ConfigUi& ui, uint8_t k) {
     }
     if (k == kToolKeyDel) {
         if (len_ != 0) --len_;
-    } else if (player::config::ascii_printable(k) && len_ < fi.max && len_ < kTextMax) {
+    } else if (machine::config::ascii_printable(k) && len_ < fi.max && len_ < kTextMax) {
         text_[len_++] = static_cast<char>(k);
     }
     return false;
@@ -201,7 +201,7 @@ bool KeyDialog::key(ConfigUi& ui, uint8_t k) {
 bool KeyDialog::poll(ConfigUi& ui) {
     uint8_t code = 0;
     if (ui.host_.capture_take == nullptr || !ui.host_.capture_take(code)) return false;
-    if (code != player::config::kKeyEsc && code != player::config::kKeyBackspace) ui.set_value(field_, code);
+    if (code != machine::config::kKeyEsc && code != machine::config::kKeyBackspace) ui.set_value(field_, code);
     return true;
 }
 

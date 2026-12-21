@@ -15,8 +15,8 @@
 #include "devices/storage/fat_check.h"
 #include "devices/storage/volumes.h"
 
-#include "player/config/config.h"
-#include "player/config/config_service.h"
+#include "machine/config/config.h"
+#include "machine/config/config_service.h"
 
 #include "setup/tools/tool_speed.h"
 #include "setup/tools/tools_view.h"
@@ -59,7 +59,7 @@ void dump_sector(uint32_t lba, const uint8_t* s) {
         char a[16 + 1];
         hex_text(h, sizeof(h), s + off, 16);
         for (uint32_t i = 0; i < 16u; ++i) {
-            a[i] = player::config::ascii_printable(s[off + i]) ? static_cast<char>(s[off + i]) : '.';
+            a[i] = machine::config::ascii_printable(s[off + i]) ? static_cast<char>(s[off + i]) : '.';
         }
         a[16] = 0;
         debug_logf("cardtest:   %03" PRIX32 "  %s %s\n", off, h, a);
@@ -241,7 +241,7 @@ bool CardTest::step(FATFS& card_fs, uint8_t* buf) {
     if (!running() || platform::log_pending()) return false;
     if (step_ == kStepInit) {
         debug_logf("cardtest: ===== card test, firmware %s, card clock setting %" PRIu32 " kHz\n", SOUNDSINTH_VERSION_STR,
-                   player::config::kSdSpeedHz[player::config::settings().sd_speed] / 1000u);
+                   machine::config::kSdSpeedHz[machine::config::settings().sd_speed] / 1000u);
         health_  = sd::sd_card_health_mark();
         init_ok_ = sd::sd_card_init();
         sd::sd_card_log_handshake();
@@ -258,7 +258,7 @@ bool CardTest::step(FATFS& card_fs, uint8_t* buf) {
     } else if (step_ < kStepSummary) {
         if (init_ok_) clock_step(step_ - kStepClocks, buf);
     } else if (step_ == kStepSummary) {
-        (void)sd::sd_card_set_speed(player::config::kSdSpeedHz[player::config::settings().sd_speed]);
+        (void)sd::sd_card_set_speed(machine::config::kSdSpeedHz[machine::config::settings().sd_speed]);
         const bool ok = init_ok_ && sd::sd_card_read_sector(0, buf);
         debug_logf("cardtest: ---- driver read of sector 0 at the set clock: %s\n", ok ? "ok" : "FAILED");
         sd::sd_card_log_health_since(health_);

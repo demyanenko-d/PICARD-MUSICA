@@ -99,7 +99,7 @@ bool AtTerminal::key(uint8_t k) {
         in_[0] = 0;
         return true;
     }
-    if (!player::config::ascii_printable(k) || in_n_ >= kInputMax) return false;
+    if (!machine::config::ascii_printable(k) || in_n_ >= kInputMax) return false;
     uint32_t quotes = 0;
     for (uint32_t i = 0; i < in_n_; ++i) {
         quotes += in_[i] == '"' ? 1u : 0u;

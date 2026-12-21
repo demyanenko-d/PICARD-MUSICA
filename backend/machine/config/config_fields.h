@@ -14,9 +14,9 @@
 #include <cstdint>
 #include <iterator>
 
-#include "player/config/config.h"
+#include "machine/config/config.h"
 
-namespace player::config {
+namespace machine::config {
 
 enum class Kind : uint8_t { Flag, Number, Media, Layout, Mod, DiskSys, Key, Rom, SdSpeed, AyStereo, AyEmulation, PsramClock, PsramRx, Dac, Count };
 inline constexpr uint32_t kKindCount = static_cast<uint32_t>(Kind::Count);
@@ -308,4 +308,4 @@ inline const char* text_of(const Settings& s, const TextDesc& t) {
 inline constexpr uint32_t kTextFieldFirst = kKeyCount + kJoyKeyFields;
 inline constexpr uint32_t kPageFieldCount = kTextFieldFirst + kTextKeyCount;
 
-} // namespace player::config
+} // namespace machine::config

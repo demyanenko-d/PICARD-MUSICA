@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Общее у файлов сеанса: цикл, загрузка трека, журнал.
+// Общее у файлов сеанса хоста: цикл, журнал.
 #pragma once
 
 #include <cstdint>
@@ -35,14 +35,6 @@ SOUNDSINTH_ALWAYS_INLINE void mark_core1_step(Core1Step s) {
     g_core1_step.store(s, std::memory_order_relaxed);
 }
 
-// Прогресс загрузки сэмплов хосту (kStPsramStats): всего, в очереди, загружено.
-inline void publish_load_progress(SessionOrchestrator& orch) {
-    const uint16_t left = static_cast<uint16_t>(orch.track.plan.plan_count - orch.track.plan.plan_next);
-    orch.protocol.set_psram_stats(orch.track.plan.plan_count, left, orch.track.plan.plan_next);
-}
-
-// --- Цикл сеанса ---
-
 // Обслуживание карты и шины, пока загрузка ждёт данных от хоста. user -
 // SessionOrchestrator.
 //
@@ -50,56 +42,19 @@ inline void publish_load_progress(SessionOrchestrator& orch) {
 // интерфейса хост читает файл с нашей карты, и без обслуживания выходит
 // круговое ожидание - Z80 ждёт сектор, плата ждёт Z80.
 void serve_and_wait(void* user);
-// Шаг фоновой догрузки (логика в ядре). false - ждать позицию, план кончился
-// или источник закрыт: на false выходит цикл префетча.
-// prefetch - фаза C, звука ещё нет: вытеснения нет никогда. Кадры
-// g_playback_frames в это время - прошлого трека (обнуляет их публикация
-// нового), и запрет по ним зависел бы от длины предыдущей песни.
-bool load_next_planned_sample(SessionOrchestrator& orch, bool prefetch = false);
 
-// --- Загрузка трека ---
-
-// Снять источник и состояние трека: фоновая догрузка встаёт до сброса памяти
-// трека, иначе сброс разрушит то, во что она пишет. Разовая - во флеше.
-void close_session_source(SessionOrchestrator& orch);
-// Новая сессия хоста: снос прошлого трека, фазы A-D, хвост - фоном. true -
-// трек играет.
-bool run_session(SessionOrchestrator& orch);
+// Новая сессия хоста: прошлый трек снят, источник на шине и запрос плееру
+// готовы. Между ними цикл зовёт player::track_load - под загрузкой нет
+// кадра сеанса.
+void prepare_session(SessionOrchestrator& orch);
+// Итог загрузки - хосту. true - трек играет.
+bool finish_session(SessionOrchestrator& orch, player::LoadOutcome outcome);
 
 // --- Журнал сеанса ---
 
-// Отчёт об отказе загрузки: целиком со счётчиками, одним куском. Звать с
-// верхнего уровня цикла, где загрузка уже вернулась, - не из
-// загрузчика и не из serve_without_wait.
-void report_load_failure(SessionOrchestrator& orch);
-// Отказ загрузки сэмпла по плану.
-void log_load_failure(const SessionOrchestrator& orch, uint16_t idx, const char* reason);
-void log_tracker_load_stats();
-// Отказы загрузки без плана (сэмплов больше kProgressiveSamplesMax): одна
-// строка после цикла - первый отказ и сколько всего. Строка на каждый отказ
-// переполнила бы кольцо лога: сэмплов там сотни.
-struct UnplannedFailures {
-    uint32_t count           = 0;
-    uint16_t first           = 0;
-    const char* first_reason = nullptr;
-};
-void log_unplanned_failures(const UnplannedFailures& f, uint16_t total);
-void log_evictions(const SessionOrchestrator& orch, uint16_t pos);
 void log_session_link(const protocol::HostProtocol::Counters& c, const char* when);
-// План кончился: итог связи и догрузки.
-void finish_plan(SessionOrchestrator& orch);
 void log_host_presence(bool here);
-void log_duration(const SessionOrchestrator& orch, uint32_t phase_a_ms);
-void log_midi_stats();
-// Время до первой ноты по частям (снос движка, план, префетч) и отказы префетча - в журнал.
-struct PrefetchReport {
-    uint16_t samples;
-    uint16_t positions;
-    uint32_t prefetch_ms;
-    uint16_t failed;
-    uint32_t teardown_ms;
-    uint32_t plan_ms;
-};
-void log_prefetch(const SessionOrchestrator& orch, const PrefetchReport& r);
+// Счётчики протокола за сессию - в отчёт об отказе загрузки.
+void log_failure_counters(const protocol::HostProtocol::Counters& c);
 
 } // namespace machine

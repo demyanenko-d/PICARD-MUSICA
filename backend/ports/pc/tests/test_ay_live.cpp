@@ -11,11 +11,12 @@
 
 #include "core/midi/ay_midi.h"
 #include "core/memory/track_memory.h"
+#include "pc/live_clock_pc.h"
 #include "machine/live/ay_live.h"
 #include "machine/live/ay_port.h"
 #include "machine/live/live_clock.h"
 #include "machine/live/live_tap.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
 extern char g_test_log[8192];
 extern uint32_t g_port_page_sets[256];
@@ -29,10 +30,6 @@ uint64_t g_pc_bus_clock = 0;
 void push(uint32_t stamp, uint16_t write) {
     const bool sel = (write & soundsinth::midi::kAyWriteSelect) != 0;
     machine::live::tap_push(stamp, sel ? machine::live::TapPort::AySelect : machine::live::TapPort::AyData, static_cast<uint8_t>(write));
-}
-
-uint64_t test_clock() {
-    return g_pc_bus_clock;
 }
 
 constexpr uint64_t kBusHz = 2000000;
@@ -78,7 +75,7 @@ bool stats_say(const char* want) {
 
 // Тон TP = 100 на 1.75 МГц - 1093.75 Гц на выходе микшера.
 void live_tone_pitch() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     reg(ev, kBase + 1000, 0, 100);
     reg(ev, kBase + 1100, 7, 0x3e);
@@ -102,7 +99,7 @@ void live_tone_pitch() {
 // перепады идут ровно через 882 отсчёта, хотя рендер забегает вперёд, и
 // ни одна запись не опоздала.
 void live_writes_keep_their_moments() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     reg(ev, kBase + 500, 7, 0x3f);
     constexpr uint64_t kFrame = kBusHz / 50u;
@@ -129,7 +126,7 @@ void live_writes_keep_their_moments() {
 // Запись положена после того, как рендер прочитал часы: штамп моложе
 // часов. Она не опоздавшая, а будущая.
 void live_stamp_younger_than_the_clock() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     soundsinth::audio::SoundSource* src = machine::live::ay_live_source();
     std::vector<int32_t> l(256), r(256);
     g_pc_bus_clock = kBase;
@@ -147,7 +144,7 @@ void live_stamp_younger_than_the_clock() {
 // Одиночный чип: #FE в #FFFD - выбор несуществующего регистра, чип не
 // меняется, канал A первого звучит в полную долю.
 void live_single_chip_ignores_ts_select() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     ev.push_back({kBase + 100, static_cast<uint16_t>(soundsinth::midi::kAyWriteSelect | 0xfeu)});
     reg(ev, kBase + 200, 7, 0x3f);
@@ -155,12 +152,12 @@ void live_single_chip_ignores_ts_select() {
     const std::vector<int32_t> l = run(ev, kRate / 4, 0);
     CHECK_EQ(l.back(), 16384 * 256);
     CHECK(stats_say("turbosound selects 0"));
-    machine::live::ay_live_configure(0, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(0, 1750000, 0, player::track_memory().resident);
 }
 
 // TurboSound: записи второму чипу (#FE) не попадают в первый.
 void live_turbosound_keeps_chips_apart() {
-    machine::live::ay_live_configure(3, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(3, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     ev.push_back({kBase + 100, static_cast<uint16_t>(soundsinth::midi::kAyWriteSelect | 0xfeu)});
     reg(ev, kBase + 200, 7, 0x3f);
@@ -185,13 +182,13 @@ void live_turbosound_keeps_chips_apart() {
     CHECK_EQ(l.back(), want);
     CHECK_EQ(r.back(), want);
     CHECK(stats_say("turbosound selects 2"));
-    machine::live::ay_live_configure(0, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(0, 1750000, 0, player::track_memory().resident);
 }
 
 // Сброс машины: звучащий канал смолкает, запись, ждущая в кольце своей
 // задержки, выброшена, запись после сброса играет.
 void live_machine_reset_silences() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     reg(ev, kBase + 100, 7, 0x3f);
     reg(ev, kBase + 200, 8, 15);
@@ -249,7 +246,7 @@ void fm_tone(std::vector<Ev>& v, uint64_t bus) {
 // (#FB), и молчит при единице (#FF); записи регистров FM принимаются и без
 // звука.
 void live_tsfm_plays_fm() {
-    machine::live::ay_live_configure(4, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(4, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     control(ev, kBase + 500, 0xff);
     fm_tone(ev, kBase + 1000);
@@ -280,7 +277,7 @@ void live_tsfm_plays_fm() {
 // Сброс машины: FM-часть сброшена и выключена - после #FB без новой записи
 // регистров тишина.
 void live_tsfm_machine_reset() {
-    machine::live::ay_live_configure(4, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(4, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     control(ev, kBase + 500, 0xfb);
     fm_tone(ev, kBase + 1000);
@@ -294,7 +291,7 @@ void live_tsfm_machine_reset() {
 // Чип, которому в FM не писали, не считается; первая же нота после секунды
 // простоя играет своей высотой, а после снятия клавиши выход - снова ноль.
 void live_tsfm_plays_after_idle() {
-    machine::live::ay_live_configure(4, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(4, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     control(ev, kBase + 500, 0xfb);
     fm_tone(ev, kBase + kBusHz);
@@ -319,16 +316,16 @@ void live_tsfm_plays_after_idle() {
 // Остановка под журнал VGM и возврат по настройкам: остановленный чип
 // молчит, запись за время остановки пропадает, после возврата чип чист.
 void live_stop_and_restore() {
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     std::vector<Ev> ev;
     reg(ev, kBase + 100, 7, 0x3f);
     reg(ev, kBase + 200, 8, 15);
     CHECK(run(ev, kRate / 4, 0).back() != 0);
-    machine::live::ay_live_configure(0, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(0, 1750000, 0, player::track_memory().resident);
     ev.clear();
     reg(ev, kBase + 100, 9, 15);
     CHECK_EQ(run(ev, kRate / 4, 0).back(), 0);
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     ev.clear();
     CHECK_EQ(run(ev, kRate / 4, 0).back(), 0);
 }
@@ -349,7 +346,7 @@ void live_port_answers() {
     using machine::live::ay_port_write;
     // AY-3-8910: недоступные разряды нулями; ответ только при A15 = A14 = 1.
     const uint32_t sets = g_port_page_sets[0xfd];
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
     CHECK_EQ(g_port_page_sets[0xfd], sets + 1u);
     CHECK_EQ(port_read(), 0xffu); // регистр не выбран
     port_reg(1, 0xff);
@@ -363,7 +360,7 @@ void live_port_answers() {
     ay_port_write(true, 1);
     CHECK_EQ(port_read(), 0x0fu);
     // YM2149: как записано; порт A на вход читает единицы, на выход - защёлку.
-    machine::live::ay_live_configure(2, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(2, 1750000, 0, player::track_memory().resident);
     port_reg(1, 0xf5);
     CHECK_EQ(port_read(), 0xf5u);
     port_reg(14, 0x55);
@@ -372,7 +369,7 @@ void live_port_answers() {
     ay_port_write(true, 14);
     CHECK_EQ(port_read(), 0x55u);
     // TurboSound: регистры у каждого чипа свои.
-    machine::live::ay_live_configure(3, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(3, 1750000, 0, player::track_memory().resident);
     ay_port_write(true, 0xff);
     port_reg(0, 0x11);
     ay_port_write(true, 0xfe);
@@ -388,7 +385,7 @@ void live_port_answers() {
     ay_port_write(true, 0);
     CHECK_EQ(port_read(), 0u);
     // TurboSound FM: вне SSG ноль; разряд 1 управления в нуле - состояние.
-    machine::live::ay_live_configure(4, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(4, 1750000, 0, player::track_memory().resident);
     ay_port_write(true, 0xff);
     port_reg(0, 0x33);
     CHECK_EQ(port_read(), 0x33u);
@@ -402,11 +399,11 @@ void live_port_answers() {
     CHECK_EQ(port_read(), 0x33u);
     // Выключено: порт отдан машине, записи тень не трогают.
     const uint32_t clears = g_port_clears[0xfd];
-    machine::live::ay_live_configure(0, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(0, 1750000, 0, player::track_memory().resident);
     CHECK(g_port_clears[0xfd] > clears);
     port_reg(0, 0x44);
     CHECK_EQ(port_read(), 0x33u);
-    machine::live::ay_live_configure(1, 1750000, 0, player::state::g_track_memory.resident);
+    machine::live::ay_live_configure(1, 1750000, 0, player::track_memory().resident);
 }
 
 } // namespace
@@ -415,9 +412,9 @@ void run_ay_live_tests() {
     std::printf("player: live AY from the bus\n");
     // Чипы берут память в начале арены трека: арена обязана быть, и без
     // метаданных трека.
-    if (player::state::g_track_memory.resident.base == nullptr) soundsinth::memory::track_memory_create(player::state::g_track_memory);
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
-    machine::live::live_clock_set(&test_clock);
+    if (player::track_memory().resident.base == nullptr) soundsinth::memory::track_memory_create(player::track_memory());
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
+    pc::g_live_clock = &g_pc_bus_clock;
     live_tone_pitch();
     live_writes_keep_their_moments();
     live_stamp_younger_than_the_clock();
@@ -429,5 +426,5 @@ void run_ay_live_tests() {
     live_tsfm_plays_after_idle();
     live_stop_and_restore();
     live_port_answers();
-    machine::live::live_clock_set(nullptr);
+    pc::g_live_clock = nullptr;
 }

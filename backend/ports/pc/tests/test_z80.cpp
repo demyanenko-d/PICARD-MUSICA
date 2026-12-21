@@ -10,26 +10,22 @@
 #include "testing.h"
 #include "core/cpu/z80.h"
 
-namespace soundsinth::cpu {
-
-struct Z80Test {
-    static void exec0(Z80& z, uint8_t op) { z.exec0(op); }
-    static void exec(Z80& z, uint8_t op) { z.exec(op, Z80::kHl); }
-    static bool hidden_same(const Z80& a, const Z80& b) { return a.ei_delay_ == b.ei_delay_ && a.m1_ == b.m1_; }
-};
-
-} // namespace soundsinth::cpu
-
 namespace {
 
 using soundsinth::cpu::Z80;
-using soundsinth::cpu::Z80Test;
+
+// Пути декодера и скрытое состояние - через наследника (protected у Z80).
+struct Z80Probe : Z80 {
+    void exec0_op(uint8_t op) { exec0(op); }
+    void exec_hl_op(uint8_t op) { exec(op, kHl); }
+    bool hidden_same(const Z80Probe& o) const { return ei_delay_ == o.ei_delay_ && m1_ == o.m1_; }
+};
 
 constexpr uint32_t kMem    = 0x10000;
 constexpr uint32_t kStates = 64;
 
 struct Machine {
-    Z80 z;
+    Z80Probe z;
     std::vector<uint8_t> mem = std::vector<uint8_t>(kMem);
     uint32_t outs            = 0; // сумма записей в порты: адрес и значение
 };
@@ -89,11 +85,11 @@ void setup(Machine& m, uint32_t n) {
 }
 
 bool same(const Machine& x, const Machine& y) {
-    const Z80 &a = x.z, &b = y.z;
+    const Z80Probe &a = x.z, &b = y.z;
     return a.t == b.t && a.pc == b.pc && a.sp == b.sp && a.ix == b.ix && a.iy == b.iy && a.a == b.a && a.f == b.f && a.b == b.b && a.c == b.c && a.d == b.d &&
            a.e == b.e && a.h == b.h && a.l == b.l && a.a2 == b.a2 && a.f2 == b.f2 && a.b2 == b.b2 && a.c2 == b.c2 && a.d2 == b.d2 && a.e2 == b.e2 &&
            a.h2 == b.h2 && a.l2 == b.l2 && a.i == b.i && a.r == b.r && a.im == b.im && a.iff1 == b.iff1 && a.iff2 == b.iff2 && a.halted == b.halted &&
-           x.outs == y.outs && x.mem == y.mem && Z80Test::hidden_same(a, b);
+           x.outs == y.outs && x.mem == y.mem && a.hidden_same(b);
 }
 
 void test_exec0_matches_exec() {
@@ -105,8 +101,8 @@ void test_exec0_matches_exec() {
         for (uint32_t n = 0; n < kStates; ++n) {
             setup(fast, n);
             setup(slow, n);
-            Z80Test::exec0(fast.z, static_cast<uint8_t>(op));
-            Z80Test::exec(slow.z, static_cast<uint8_t>(op));
+            fast.z.exec0_op(static_cast<uint8_t>(op));
+            slow.z.exec_hl_op(static_cast<uint8_t>(op));
             if (!same(fast, slow)) {
                 if (differ < 8) std::printf("z80: exec0 and exec differ on op %02X, state %u\n", op, n);
                 ++differ;

@@ -20,7 +20,7 @@ namespace player::bank {
 // остальное работает. Звать после того, как поднята память трека.
 void banks_open(const uint8_t* flash_blob, uint32_t flash_bytes);
 
-// Обслуживание машины на долгом чтении банка с карты (секунды): звать до
+// Обслуживание остальных на долгом чтении банка с карты (секунды): звать до
 // banks_open. nullptr - нечего обслуживать.
 void banks_set_service(util::ServiceFn service, void* user);
 

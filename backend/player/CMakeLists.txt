@@ -1,14 +1,8 @@
 # Плеер: загрузка трека по фазам в память трека, звуковая цепочка (движок,
-# рендер, микшер, вывод), банки .mid, живой MIDI, настройки и общее
+# рендер, микшер, вывод), банки .mid, живой MIDI, настройки плеера и общее
 # состояние между ядрами. Платформонезависимо и без машины на шине: её
 # сеанс, устройства и звук - библиотека machine поверх плеера.
 add_library(soundsinth_player STATIC
-    config/config.cpp
-    config/config_store.cpp
-    config/config_ini.cpp
-    config/config_page.cpp
-    config/config_service.cpp
-    config/rom_areas.cpp
     audio/buffer_pool.cpp
     load/session_loader.cpp
     load/sample_prefetch.cpp
@@ -18,17 +12,15 @@ add_library(soundsinth_player STATIC
     audio/sequencer_task.cpp
     state/shared_state.cpp
     audio/audio_chain.cpp
+    session/track_session.cpp
+    session/track_stream.cpp
+    session/track_log.cpp
 )
-
-# Настройки - при загрузке, записи и в конфигураторе: по размеру, не по
-# скорости.
-set_source_files_properties(config/config.cpp config/config_store.cpp config/config_ini.cpp config/config_page.cpp config/config_service.cpp
-                            config/rom_areas.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
 # Корень включений - родительский каталог: пути вида
 # "player/state/playback.h" разрешаются от backend/.
 target_include_directories(soundsinth_player PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-# Носители - напрямую: банк с карты и настройки читают тома сами.
+# Носители - напрямую: банк с карты читает том сам.
 target_link_libraries(soundsinth_player PUBLIC platform soundsinth_core soundsinth_media)
 # FatFs - банку с карты: файл .ssb открывается через файловую систему.
 target_link_libraries(soundsinth_player PRIVATE fatfs)

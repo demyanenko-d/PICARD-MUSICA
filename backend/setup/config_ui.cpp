@@ -4,8 +4,8 @@
 #include <cstring>
 
 #include "devices/hid/pad_file.h"
-#include "player/config/config_fields.h"
-#include "player/config/rom_areas.h"
+#include "machine/config/config_fields.h"
+#include "machine/config/rom_areas.h"
 #include "setup/pages/menu.h"
 #include "setup/ui/term_draw.h"
 
@@ -30,7 +30,7 @@ const MenuItemDesc& item_of(uint8_t menu, uint8_t i) {
 }
 
 uint8_t item_field(const MenuItemDesc& it) {
-    return it.key == nullptr ? player::config::kNoField : player::config::config_field_by_name(it.key);
+    return it.key == nullptr ? machine::config::kNoField : machine::config::config_field_by_name(it.key);
 }
 
 // На пункт курсор встаёт: не пустая строка и не шапка.
@@ -39,14 +39,14 @@ bool stops(const MenuItemDesc& it) {
 }
 
 // Значение поля текстом.
-const char* value_text(const player::config::Settings& s, uint8_t f, char* buf, bool divmmc_rom) {
-    const player::config::PageFieldInfo fi = player::config::config_field_info(f);
-    const uint8_t v                        = player::config::config_field_value(s, f);
+const char* value_text(const machine::config::Settings& s, uint8_t f, char* buf, bool divmmc_rom) {
+    const machine::config::PageFieldInfo fi = machine::config::config_field_info(f);
+    const uint8_t v                         = machine::config::config_field_value(s, f);
     switch (fi.page_kind) {
-        case player::config::PageKind::Flag:
+        case machine::config::PageKind::Flag:
             return v != 0 ? "ON" : "OFF";
-        case player::config::PageKind::Text: {
-            const char* t = player::config::config_field_text(s, f);
+        case machine::config::PageKind::Text: {
+            const char* t = machine::config::config_field_text(s, f);
             if (t[0] == 0) return "-";
             if (!fi.secret) return t;
             // Секрет - звёздочками по длине.
@@ -55,13 +55,13 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf, 
             buf[n] = 0;
             return buf;
         }
-        case player::config::PageKind::Key:
+        case machine::config::PageKind::Key:
             if (v == 0) return "-";
             [[fallthrough]];
-        case player::config::PageKind::Choice: {
-            const player::config::NameTable t = player::config::names_of(fi.kind);
+        case machine::config::PageKind::Choice: {
+            const machine::config::NameTable t = machine::config::names_of(fi.kind);
             for (uint32_t n = 0; n < t.count; ++n) {
-                if (t.items[n].value == v) return player::config::config_choice_name(fi.kind, n, divmmc_rom);
+                if (t.items[n].value == v) return machine::config::config_choice_name(fi.kind, n, divmmc_rom);
             }
             break;
         }
@@ -71,34 +71,34 @@ const char* value_text(const player::config::Settings& s, uint8_t f, char* buf, 
     return number(v, buf);
 }
 
-player::config::RomArea area_of(const MenuItemDesc& it) {
-    return static_cast<player::config::RomArea>(it.menu);
+machine::config::RomArea area_of(const MenuItemDesc& it) {
+    return static_cast<machine::config::RomArea>(it.menu);
 }
 
 bool rom_staged(const MenuItemDesc& it) {
-    return player::config::rom_stage_name(area_of(it)) != nullptr;
+    return machine::config::rom_stage_name(area_of(it)) != nullptr;
 }
 
 // Образ ПЗУ: выбранный ждёт SAVE, иначе прошитый; без PSRAM прошивать
 // нечем.
 const char* rom_text(const MenuItemDesc& it) {
-    if (!player::config::rom_stage_ready()) return "NO PSRAM";
-    if (const char* s = player::config::rom_stage_name(area_of(it)); s != nullptr) return s;
-    const char* f = player::config::rom_name(area_of(it));
+    if (!machine::config::rom_stage_ready()) return "NO PSRAM";
+    if (const char* s = machine::config::rom_stage_name(area_of(it)); s != nullptr) return s;
+    const char* f = machine::config::rom_name(area_of(it));
     return f[0] != 0 ? f : "-";
 }
 
 // Выбранный в диалоге файл - в зону PSRAM области пункта ctx.
 const char* take_rom(FIL& f, uint8_t* chunk, const char* name, void* ctx) {
-    const player::config::RomArea a = area_of(*static_cast<const MenuItemDesc*>(ctx));
-    uint8_t* const dst              = player::config::rom_stage_data(a);
-    const uint32_t bytes            = platform::rom_area_bytes(a);
+    const machine::config::RomArea a = area_of(*static_cast<const MenuItemDesc*>(ctx));
+    uint8_t* const dst               = machine::config::rom_stage_data(a);
+    const uint32_t bytes             = platform::rom_area_bytes(a);
     for (uint32_t at = 0; at < bytes; at += FileDialog::kChunkBytes) {
         UINT got = 0;
         if (f_read(&f, chunk, FileDialog::kChunkBytes, &got) != FR_OK || got != FileDialog::kChunkBytes) return "READ FAILED";
         std::memcpy(dst + at, chunk, FileDialog::kChunkBytes);
     }
-    player::config::rom_stage_put(a, name);
+    machine::config::rom_stage_put(a, name);
     return nullptr;
 }
 
@@ -112,15 +112,15 @@ const char* take_pad(FIL& f, uint8_t*, const char*, void*) {
 
 } // namespace
 
-void ConfigUi::start(const player::config::Settings& saved, const ConfigUiHost& host, ToolArea* tools) {
+void ConfigUi::start(const machine::config::Settings& saved, const ConfigUiHost& host, ToolArea* tools) {
     tools_ = tools;
     // Флеш за сеанс конфигуратора не меняется: годность ПЗУ DivMMC - раз.
-    divmmc_rom_ = player::config::rom_image(platform::RomArea::Divmmc) != nullptr;
+    divmmc_rom_ = machine::config::rom_image(platform::RomArea::Divmmc) != nullptr;
     ++changes_;
     saved_       = saved;
     draft_       = saved;
     shown_       = saved;
-    active_mask_ = player::config::settings_active_mask(shown_);
+    active_mask_ = machine::config::settings_active_mask(shown_);
     host_        = host;
     exit_        = ConfigUiExit::None;
     depth_       = 0;
@@ -131,13 +131,13 @@ void ConfigUi::start(const player::config::Settings& saved, const ConfigUiHost& 
 }
 
 bool ConfigUi::active(uint8_t f) const {
-    return f == player::config::kNoField || (f < player::config::kActiveMaskBits && ((active_mask_ >> f) & 1u) != 0);
+    return f == machine::config::kNoField || (f < machine::config::kActiveMaskBits && ((active_mask_ >> f) & 1u) != 0);
 }
 
 bool ConfigUi::changed(uint8_t f) const {
-    const char* a = player::config::config_field_text(shown_, f);
-    if (a != nullptr) return std::strcmp(a, player::config::config_field_text(saved_, f)) != 0;
-    return player::config::config_field_value(shown_, f) != player::config::config_field_value(saved_, f);
+    const char* a = machine::config::config_field_text(shown_, f);
+    if (a != nullptr) return std::strcmp(a, machine::config::config_field_text(saved_, f)) != 0;
+    return machine::config::config_field_value(shown_, f) != machine::config::config_field_value(saved_, f);
 }
 
 // Номера полей пунктов - раз на экран: поиск по имени ключа - strcmp по
@@ -194,18 +194,18 @@ void ConfigUi::go_back() {
 // поправка clamp в draft_ не пишется, иначе остаётся и после отмены причины.
 void ConfigUi::reclamp() {
     shown_ = draft_;
-    player::config::settings_clamp(shown_);
-    active_mask_ = player::config::settings_active_mask(shown_);
+    machine::config::settings_clamp(shown_);
+    active_mask_ = machine::config::settings_active_mask(shown_);
 }
 
 void ConfigUi::set_value(uint8_t f, uint8_t v) {
-    player::config::config_field_set(draft_, f, v);
+    machine::config::config_field_set(draft_, f, v);
     reclamp();
 }
 
 void ConfigUi::set_text(uint8_t f, const char* s) {
-    char* dst                              = player::config::config_field_text(draft_, f);
-    const player::config::PageFieldInfo fi = player::config::config_field_info(f);
+    char* dst                               = machine::config::config_field_text(draft_, f);
+    const machine::config::PageFieldInfo fi = machine::config::config_field_info(f);
     std::memset(dst, 0, fi.max + 1u);
     std::strncpy(dst, s, fi.max);
     reclamp();
@@ -239,13 +239,13 @@ void ConfigUi::activate() {
             break;
         case T::RomImage: {
             const auto a = area_of(it);
-            if (!player::config::rom_stage_ready()) break;
+            if (!machine::config::rom_stage_ready()) break;
             file_.open(platform::rom_area_bytes(a), &take_rom, const_cast<MenuItemDesc*>(&it));
             dlg_ = &file_;
             break;
         }
         case T::Preset:
-            player::config::settings_preset(draft_, static_cast<player::config::Preset>(it.menu));
+            machine::config::settings_preset(draft_, static_cast<machine::config::Preset>(it.menu));
             reclamp();
             go_back();
             break;
@@ -262,27 +262,27 @@ void ConfigUi::activate() {
 
 void ConfigUi::edit_field(uint8_t f) {
     if (!active(f)) return;
-    const player::config::PageFieldInfo fi = player::config::config_field_info(f);
-    const uint8_t v                        = player::config::config_field_value(shown_, f);
+    const machine::config::PageFieldInfo fi = machine::config::config_field_info(f);
+    const uint8_t v                         = machine::config::config_field_value(shown_, f);
     switch (fi.page_kind) {
-        case player::config::PageKind::Flag:
+        case machine::config::PageKind::Flag:
             set_value(f, static_cast<uint8_t>(v ^ 1u));
             break;
-        case player::config::PageKind::Choice:
+        case machine::config::PageKind::Choice:
             list_.open(*this, f);
             dlg_ = &list_;
             break;
-        case player::config::PageKind::Number:
+        case machine::config::PageKind::Number:
             number_.open(f, v);
             dlg_ = &number_;
             break;
-        case player::config::PageKind::Key:
+        case machine::config::PageKind::Key:
             if (host_.capture_arm != nullptr) host_.capture_arm();
             key_.open(f, col_);
             dlg_ = &key_;
             break;
-        case player::config::PageKind::Text:
-            text_.open(f, player::config::config_field_text(shown_, f));
+        case machine::config::PageKind::Text:
+            text_.open(f, machine::config::config_field_text(shown_, f));
             dlg_ = &text_;
             break;
     }
@@ -450,7 +450,7 @@ void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
     const bool sel   = i == cursor_;
     const uint8_t f  = fields_[i];
     const bool rom   = mi.type == T::RomImage;
-    const bool act   = rom ? player::config::rom_stage_ready() : active(f);
+    const bool act   = rom ? machine::config::rom_stage_ready() : active(f);
     const uint8_t ra = sel ? (act ? kAttrBar : kAttrBarDim) : (act ? kAttrNormal : kAttrDim);
     uint32_t v_start = 0;
     uint32_t v_len   = 0;
@@ -462,7 +462,7 @@ void ConfigUi::render_item(Pen& p, uint32_t i, uint32_t y) const {
         const uint32_t lab = rb.left(mi.label, 1, kMenuLabelMax);
         const bool sub     = mi.type == T::Submenu || mi.type == T::Tool;
         if (sub) rb.b[kInner - 2] = '>';
-        if (mi.type == T::Field || rom || (sub && f != player::config::kNoField)) {
+        if (mi.type == T::Field || rom || (sub && f != machine::config::kNoField)) {
             // Значение прижато вправо к краю перед ">", не левее метки.
             const char* v    = rom ? rom_text(mi) : value_text(shown_, f, vb, divmmc_rom_);
             uint32_t len     = len_of(v);

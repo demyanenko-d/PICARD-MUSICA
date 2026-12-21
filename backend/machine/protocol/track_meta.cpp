@@ -17,7 +17,6 @@
 
 #include "core/chiptune/chiptune_track.h"
 #include "player/load/session_loader.h"
-#include "player/state/track.h"
 
 #include "machine/hal/host_link.h"
 #if SOUNDSINTH_WITH_MP3

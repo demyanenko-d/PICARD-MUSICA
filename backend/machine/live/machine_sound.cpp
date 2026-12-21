@@ -6,10 +6,10 @@
 #include "core/audio/mixbus.h"
 #include "core/chips/ay_chip.h"
 
-#include "player/base/config.h"
-#include "player/config/config_service.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
+#include "machine/build_config.h"
+#include "machine/config/config_service.h"
 #include "machine/gs/fx_player.h"
 #include "machine/gs/gs_bridge.h"
 #include "machine/live/ay_live.h"
@@ -50,11 +50,11 @@ uint16_t track_gain() {
     return gs::bridge_track_gain();
 }
 
-const player::audio::MachineSound kBus = {&attach, &live_chips_configure, &live_clock_set_out_rate, &heard, &active, &track_gain};
+const player::audio::SoundProvider kBus = {&attach, &live_chips_configure, &live_clock_set_out_rate, &heard, &active, &track_gain};
 
 } // namespace
 
-const player::audio::MachineSound& bus_machine_sound() {
+const player::audio::SoundProvider& bus_machine_sound() {
     return kBus;
 }
 
@@ -62,12 +62,12 @@ void live_chips_configure(bool on) {
     // В Setup Utility машина в ПЗУ платы: звука машины нет, начало арены -
     // утилитам.
     on            = on && !platform::config_rom_active();
-    const auto& s = player::config::settings();
-    ay_live_configure(on ? s.ay_emulation : 0, soundsinth::chips::kAyClockHz, s.ay_stereo, player::state::g_track_memory.resident);
-    saa_live_configure(on && s.saa1099 != 0, player::state::g_track_memory.resident);
-    dac_live_configure(on && (s.dac & static_cast<uint8_t>(player::config::Dac::Covox)) != 0,
-                       on && (s.dac & static_cast<uint8_t>(player::config::Dac::Soundrive)) != 0, on ? SOUNDSINTH_BEEPER : 0u,
-                       player::state::g_track_memory.resident);
+    const auto& s = machine::config::settings();
+    ay_live_configure(on ? s.ay_emulation : 0, soundsinth::chips::kAyClockHz, s.ay_stereo, player::track_memory().resident);
+    saa_live_configure(on && s.saa1099 != 0, player::track_memory().resident);
+    dac_live_configure(on && (s.dac & static_cast<uint8_t>(machine::config::Dac::Covox)) != 0,
+                       on && (s.dac & static_cast<uint8_t>(machine::config::Dac::Soundrive)) != 0, on ? SOUNDSINTH_BEEPER : 0u,
+                       player::track_memory().resident);
 }
 
 } // namespace machine::live

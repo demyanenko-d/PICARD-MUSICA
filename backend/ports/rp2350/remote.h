@@ -12,11 +12,16 @@
 //   config, reboot     в конфигуратор (как Win+F12) и обратно (полный сброс)
 // Только в конфигураторе - файлы на карте (sd) и флешке (usb):
 //   fput ТОМ ПУТЬ РАЗМЕР   открыть временный ПУТЬ~
-//   fd НОМЕР CRC32 HEX     кусок по порядку (до 48 Б, CRC-32 стандартный -
-//                          с финальной инверсией), ответ ok или bad;
-//                          повтор прошлого номера - снова ok
+//   fb НОМЕР ДЛИНА CRC32   блок по порядку: после байта 0x06 платы (готова,
+//                          он идёт мимо журнала) - ДЛИНА сырых байт (до
+//                          kRemoteBlockBytes; CRC-32 стандартный - с
+//                          финальной инверсией), ответ ok или bad; повтор
+//                          прошлого номера - снова ok
 //   fend CRC32             длина и CRC файла сошлись - ПУТЬ~ на место ПУТЬ
 //   fdel ТОМ ПУТЬ, fls ТОМ КАТАЛОГ
+//   fbaud БОД              скорость порта: ответ на прежней, переход - когда
+//                          он ушёл; kBaudSilenceUs без строк - назад на
+//                          kLogUartBaud
 // Имена клавиш - как на машине: CS, SS, ENTER, SPACE, буквы, цифры.
 // Состояние - в PSRAM; опрос из витка USB на Core1 без прерывания.
 
@@ -27,7 +32,12 @@ namespace rp2350 {
 // Память состояния: рабочий режим - только команды, конфигуратор - и файлы
 // (объекты FatFs). Размеры сверяет static_assert в remote.cpp.
 inline constexpr uint32_t kRemoteBytes      = 512;
-inline constexpr uint32_t kRemoteFilesBytes = 2560;
+inline constexpr uint32_t kRemoteFilesBytes = 4096;
+// Блок fb: на 921600 бод 22 мс приёма на запись и ответ.
+inline constexpr uint32_t kRemoteBlockBytes = 2048;
+
+// Скорость порта журнала: переходник и захват на ПК.
+inline constexpr uint32_t kLogUartBaud = 115200;
 
 // До запуска Core1: mem - kRemoteBytes или, при files, kRemoteFilesBytes;
 // nullptr - команд нет.

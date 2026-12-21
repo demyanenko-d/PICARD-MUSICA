@@ -17,9 +17,9 @@
 
 #include <cstdint>
 
-#include "player/config/config.h"
+#include "machine/config/config.h"
 
-namespace player::config {
+namespace machine::config {
 
 struct IniResult {
     uint32_t applied = 0; // сколько ключей легло в настройки
@@ -41,4 +41,4 @@ uint32_t ini_render(const Settings& s, char* out, uint32_t cap);
 // держится с ростом числа настроек.
 inline constexpr uint32_t kIniBytesMax = 8192;
 
-} // namespace player::config
+} // namespace machine::config

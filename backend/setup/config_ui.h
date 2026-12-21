@@ -9,8 +9,8 @@
 
 #include <cstdint>
 
-#include "player/config/config.h"
-#include "player/config/config_page.h"
+#include "machine/config/config.h"
+#include "machine/config/config_page.h"
 #include "setup/pages/menu.h"
 #include "setup/ui/config_term.h"
 #include "setup/ui/file_dialog.h"
@@ -33,7 +33,7 @@ public:
     // saved - настройки из флеша (по ним помечаются изменённые), tools -
     // экран инструментов в странице (его пишет служба инструментов),
     // nullptr - инструментов нет.
-    void start(const player::config::Settings& saved, const ConfigUiHost& host, ui::ToolArea* tools);
+    void start(const machine::config::Settings& saved, const ConfigUiHost& host, ui::ToolArea* tools);
     // Код клавиши ПЗУ: 8..11 стрелки, 12 забой, 13 ввод, 27 ESC, знаки.
     void key(uint8_t k);
     // Без нажатий: захват клавиши USB, закрытие экрана инструмента платой,
@@ -44,7 +44,7 @@ public:
     void render(ui::TermGrid& g) const;
     ConfigUiExit exit() const { return exit_; }
     // Черновик приведённым settings_clamp: его показывает меню и пишет SAVE.
-    const player::config::Settings& draft() const { return shown_; }
+    const machine::config::Settings& draft() const { return shown_; }
 
 private:
     // Окна правят поля через set_value и set_text и читают черновик.
@@ -78,9 +78,9 @@ private:
     void render_title(ui::Pen& p) const;
     void render_item(ui::Pen& p, uint32_t i, uint32_t y) const;
 
-    player::config::Settings saved_;
-    player::config::Settings draft_; // выбор человека
-    player::config::Settings shown_; // draft_ после settings_clamp
+    machine::config::Settings saved_;
+    machine::config::Settings draft_; // выбор человека
+    machine::config::Settings shown_; // draft_ после settings_clamp
     ConfigUiHost host_{};
     ConfigUiExit exit_   = ConfigUiExit::None;
     ui::ToolArea* tools_ = nullptr;

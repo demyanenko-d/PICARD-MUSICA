@@ -10,12 +10,12 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
+#include "core/model/song.h"
 #include "core/sample_rate.h"
 #include "core/tracker/load_stats.h"
 
 #include "player/load/session_loader.h"
-#include "player/state/playback.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
 #include "machine/core1_diag.h"
 #include "machine/gs/gs_bridge_state.h"
@@ -81,7 +81,7 @@ SOUNDSINTH_NOINLINE void log_module_details(uint32_t parse_ms, bool parsed) {
     std::snprintf(m, sizeof(m),
                   "gs: module: samples %u, not stored %u%s%s%s, dropped %u, nonresident %u, parse %" PRIu32 " ms | ring peak %" PRIu32 " of %" PRIu32
                   ", drained once per %" PRIu32 " ms max, bus losses %" PRIu32 "\n",
-                  parsed ? static_cast<unsigned>(player::state::g_song.sample_count) : 0u, static_cast<unsigned>(ls.samples_failed),
+                  parsed ? static_cast<unsigned>(player::track_song().sample_count) : 0u, static_cast<unsigned>(ls.samples_failed),
                   ls.samples_failed ? " (first: " : "", ls.samples_failed ? (ls.first_failure ? ls.first_failure : "?") : "", ls.samples_failed ? ")" : "",
                   static_cast<unsigned>(ls.samples_dropped), static_cast<unsigned>(ls.samples_nonresident), parse_ms, s_stats.ring_peak, kRingBytes,
                   s_stats.drain_gap_max_us / 1000u, bus_lost);
@@ -110,7 +110,7 @@ SOUNDSINTH_NOINLINE void log_module_rejected(uint32_t lost) {
 SOUNDSINTH_NOINLINE void log_module_result(bool ok, const player::load::SessionLoadResult& load, uint32_t teardown_ms) {
     if (ok) {
         debug_logf("gs: module accepted, %" PRIu32 " bytes, channels %u, duration %" PRIu32 " s, engine teardown %" PRIu32 " ms\n", s_rx.len,
-                   static_cast<unsigned>(player::state::g_song.channel_count), load.total_frames / soundsinth::kSampleRateHz, teardown_ms);
+                   static_cast<unsigned>(player::track_song().channel_count), load.total_frames / soundsinth::kSampleRateHz, teardown_ms);
     } else {
         debug_logf("gs: module NOT parsed (%" PRIu32 " bytes): %s\n", s_rx.len, load.error ? load.error : "(no reason)");
     }
@@ -177,7 +177,7 @@ SOUNDSINTH_NOINLINE void finish_module() {
     // его. Плеер всё это время придержан (#D2). Буфер разбор читает тем же
     // кэшируемым алиасом, которым его заполнил перенос из кольца: сброс кэша не нужен.
     TeardownWait wait{platform::mono_us(), false};
-    player::state::track_load_begin(&serve_teardown_wait, &wait);
+    player::image_hold(&serve_teardown_wait, &wait);
     // Захват - парой со снятием в bridge_poll: резерв области уже есть с
     // прошлого потока, и try_reserve_receive_buffer запрет не берёт.
     // Без этого второй модуль подряд или модуль после сэмпла эффекта
@@ -191,10 +191,10 @@ SOUNDSINTH_NOINLINE void finish_module() {
     player::load::SessionLoadResult load;
     // Тот же вызов, что грузит трек с карты. Своего разбора у эмуляции GS
     // нет: приходит обычный MOD, загрузчик выбирает формат по содержимому
-    // (имени у потока нет).
+    // (имени у потока нет). kQuirkGsModule - модуль звучит как у карты: её
+    // раскладка каналов и без интерполяции.
     const uint32_t parse_started_us = platform::mono_us();
-    const bool ok                   = player::load::run_session_load(src.as_byte_source(), player::state::g_track_memory, player::state::g_song, load,
-                                                                     /*metadata_only=*/false);
+    const bool ok                   = player::image_parse(src.as_byte_source(), soundsinth::model::kQuirkGsModule, load);
     const uint32_t parse_ms         = (platform::mono_us() - parse_started_us) / 1000u;
     // Недобор: конец файла по его же заголовкам дальше принятого. У MOD
     // длины сэмплов точные, и это ловит третье место потери байта - очередь
@@ -203,19 +203,17 @@ SOUNDSINTH_NOINLINE void finish_module() {
     const uint32_t source_end = soundsinth::tracker::g_tracker_load_stats.source_end;
     const bool short_module   = ok && source_end > s_rx.len;
     const bool good           = ok && !short_module;
-    // Модуль карты звучит как у карты: её раскладка каналов и без интерполяции.
-    if (ok) player::state::g_song.quirks |= soundsinth::model::kQuirkGsModule;
     if (short_module) log_module_short(source_end);
     // Новый поток или сброс за время разбора - итог не нужен: образ и
     // поколение песни не ставятся, как при брошенном приёме.
     const bool current = rx.current();
     if (!current) debug_log("gs: module result dropped - reset or new stream during the parse\n");
     const bool accepted = good && current;
-    if (accepted) protocol::publish_file_info(load.total_frames, player::state::g_song);
+    if (accepted) protocol::publish_file_info(load.total_frames, player::track_song());
     s_parse.module_ready = accepted;
     // Приём становится модулем трека, ужатым до принятого с добивкой: из него
     // же играют сэмплы. Следующему потоку - новый приём.
-    soundsinth::memory::psram_shrink_kept(player::state::g_track_memory.psram, s_mem.rx, s_lay.laid_len(s_rx.len));
+    soundsinth::memory::psram_shrink_kept(player::track_memory().psram, s_mem.rx, s_lay.laid_len(s_rx.len));
     s_mem.live = s_mem.rx;
     s_mem.rx   = soundsinth::memory::PsramBlock{};
     // Принятый модуль - источник паттернов для залитого резидента: плеер
@@ -227,7 +225,7 @@ SOUNDSINTH_NOINLINE void finish_module() {
         ++s_stats.module_loads;
         // Принятый модуль на карте не играет до #31 или #65: движок не
         // собирается. Конец задаёт плеер GS.
-        player::state::stage_loaded_track();
+        player::image_stage();
         s_parse.module_started = false;
     } else {
         ++s_stats.module_fails;
@@ -277,7 +275,7 @@ SOUNDSINTH_NOINLINE void finish_midi() {
     // Звучит только живой MIDI с порта A AY, а он берёт сэмплы из банка во
     // флеше. Без банка проба #02 получает "не готов", и плеер от MIDI
     // отказывается.
-    const bool live_on = player::state::g_flash_bank.valid();
+    const bool live_on = player::bank_presence().flash;
     if (ok && !live_on) debug_log("gs: midi not offered - no bank in flash, nothing would sound\n");
     // Буфер держит файл .mid, а не модуль: резиденту паттернов
     // отсюда не отдавать.

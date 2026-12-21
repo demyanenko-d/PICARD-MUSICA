@@ -49,8 +49,6 @@ public:
     bool iff1 = false, iff2 = false, halted = false;
 
 private:
-    friend struct Z80Test; // тест ПК: exec0 против exec(op, kHl)
-
     uint8_t rb(uint16_t addr) const { return rd[addr >> kPageBits][addr & ((1u << kPageBits) - 1u)]; }
     void wb(uint16_t addr, uint8_t v);
     uint16_t rw(uint16_t addr) const { return static_cast<uint16_t>(rb(addr) | rb(static_cast<uint16_t>(addr + 1)) << 8); }
@@ -61,8 +59,6 @@ private:
     uint16_t pop();
     void take_interrupt();
     void step();
-    void exec0(uint8_t op);
-    void exec(uint8_t op, uint32_t idx);
     void exec_cb(uint16_t addr, bool indexed, uint8_t op);
     void exec_ed(uint8_t op);
     void block(uint8_t op);
@@ -75,9 +71,7 @@ private:
     // Флаги INI/OUTI и их повторов: v - байт, k - сумма для H, C и P.
     uint8_t io_block_flags(uint8_t v, uint32_t k) const;
     uint8_t& reg8(uint32_t n, uint32_t idx);
-    // Индексный регистр команды (префикс DD - IX, FD - IY) и пара по полю
-    // команды: 2 - HL или индексный.
-    enum Index : uint32_t { kHl, kIx, kIy };
+    // Пара по полю команды: 2 - HL или индексный (Index).
     enum Pair : uint32_t { kBc, kDe, kHlPair, kSp };
     uint16_t& index(uint32_t idx) { return idx == kIx ? ix : iy; }
     uint16_t hl() const { return static_cast<uint16_t>(h << 8 | l); }
@@ -95,6 +89,14 @@ private:
     uint16_t add16(uint16_t x, uint16_t y);
     void adc16(uint16_t v);
     void sbc16(uint16_t v);
+
+protected:
+    // Наследнику - два пути декодера (exec0 - без префикса, exec - общий с
+    // индексным регистром) и скрытое состояние: тест ПК сверяет пути.
+    // Индексный регистр команды: префикс DD - IX, FD - IY.
+    enum Index : uint32_t { kHl, kIx, kIy };
+    void exec0(uint8_t op);
+    void exec(uint8_t op, uint32_t idx);
 
     bool ei_delay_ = false; // команда после EI идёт без прерывания
     // Циклов M1 с последней записи R: R = (r & 0x80) | ((r + m1_) & 0x7F).

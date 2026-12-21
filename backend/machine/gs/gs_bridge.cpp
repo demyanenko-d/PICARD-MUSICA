@@ -16,16 +16,15 @@
 
 #include "core/audio/mixbus.h"
 #include "core/memory/psram_store.h"
+#include "core/model/song.h"
 
 #include "devices/gs/gs_device.h"
 #include "devices/hal/z80_ports.h"
 
-#include "player/base/config.h"
-#include "player/config/config_service.h"
-#include "player/state/playback.h"
-#include "player/state/telemetry.h"
-#include "player/state/track.h"
+#include "player/player.h"
+#include "player/status.h"
 
+#include "machine/config/config_service.h"
 #include "machine/gs/fx_player.h"
 #include "machine/gs/gs_bridge_state.h"
 #include "machine/gs/midi_sched.h"
@@ -63,20 +62,20 @@ util::ServiceFn s_serve = nullptr;
 // Строка шире шести бит ответу не нужна: у MOD в паттерне 64.
 constexpr uint8_t kModRowMask = 0x3fu;
 SOUNDSINTH_ALWAYS_INLINE void engine_position(uint8_t& order, uint8_t& row) {
-    order = static_cast<uint8_t>(player::state::g_order_pos.load(std::memory_order_relaxed) & 0xffu);
-    row   = static_cast<uint8_t>(player::state::g_row_pos.load(std::memory_order_relaxed) & kModRowMask);
+    order = static_cast<uint8_t>(player::telemetry().order_pos.load(std::memory_order_relaxed) & 0xffu);
+    row   = static_cast<uint8_t>(player::telemetry().row_pos.load(std::memory_order_relaxed) & kModRowMask);
 }
 
 } // namespace
 
 uint8_t* bridge::gs_buffer() {
-    return soundsinth::memory::psram_block_ptr(player::state::g_track_memory.psram, s_mem.rx);
+    return soundsinth::memory::psram_block_ptr(player::track_memory().psram, s_mem.rx);
 }
 
 namespace {
 
 uint8_t* fx_area() {
-    return soundsinth::memory::psram_block_ptr(player::state::g_track_memory.psram, s_mem.fx);
+    return soundsinth::memory::psram_block_ptr(player::track_memory().psram, s_mem.fx);
 }
 
 // bridge_init был: порты GS наши. Без него (GS=0) мост на шину не
@@ -137,7 +136,7 @@ void on_stream_begin() {
     abandon_receive();
     // Пауза - состояние прежнего трека. Останется взведённой - новый
     // зазвучит в тишину, и причины на экране видно не будет.
-    player::state::set_playback_paused(false);
+    player::set_paused(false);
 }
 
 // Эффекты: событие приходит и с кода команды, и с её хвоста (прямой запуск
@@ -197,7 +196,7 @@ void SOUNDSINTH_HOT_PATH(on_stream_byte)(uint8_t b) {
 void bridge::drop_live() {
     if (!s_mem.live.valid()) return;
     s_dev.set_module_image(nullptr, 0);
-    soundsinth::memory::psram_drop_kept(player::state::g_track_memory.psram, s_mem.live);
+    soundsinth::memory::psram_drop_kept(player::track_memory().psram, s_mem.live);
 }
 
 namespace {
@@ -208,13 +207,13 @@ void release_player_hold();
 void unlock_engine_build() {
     if (!s_mem.engine_build_locked) return;
     s_mem.engine_build_locked = false;
-    player::state::track_load_end();
+    player::image_release();
 }
 
 // Трек снимается ради памяти GS: пока движок жив - просьба о сносе и false
 // (следующий опрос); снят - запрет сборки и прежний модуль GS не нужен.
 bool stop_track_for_gs() {
-    if (!player::state::try_stop_engine_for_load()) return false;
+    if (!player::image_hold_try()) return false;
     lock_engine_build();
     drop_live();
     return true;
@@ -244,7 +243,7 @@ SOUNDSINTH_NOINLINE bool refuse() {
 SOUNDSINTH_NOINLINE bool try_reserve_receive_buffer() {
     // Распределять нечего даже без трека: отказ один раз и внятный, трек
     // играет дальше.
-    soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
+    soundsinth::memory::PsramStore& psram = player::track_memory().psram;
     if (soundsinth::memory::psram_unkept_bytes(psram) < kFxAreaBytes + kRxBytes) {
         if (refuse()) {
             debug_logf("gs: %" PRIu32 " B of PSRAM left for tracks, less than the receive buffer %" PRIu32 " B, no module can be received\n",
@@ -273,7 +272,7 @@ SOUNDSINTH_NOINLINE bool try_reserve_receive_buffer() {
 // Приём под следующий поток: свободные страницы под играющим модулем, а
 // подряд их нет - снос трека, как у первого резерва.
 SOUNDSINTH_NOINLINE bool take_rx_block() {
-    soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
+    soundsinth::memory::PsramStore& psram = player::track_memory().psram;
     s_mem.rx                              = soundsinth::memory::psram_take_kept_from_free(psram, kRxBytes);
     if (s_mem.rx.valid()) return true;
     if (!stop_track_for_gs()) return false;
@@ -307,8 +306,8 @@ void card_reset() {
     // платы она остаётся.
     if (s_parse.module_ready) {
         s_parse.module_ready = false;
-        player::state::set_playback_paused(false);
-        player::state::forget_built_track();
+        player::set_paused(false);
+        player::forget_built_track();
     }
 }
 
@@ -416,13 +415,13 @@ void module_stream_end() {
 // write_command, поэтому собирается перед каждой командой, а не на каждом
 // обороте Core1.
 void publish_telemetry(uint8_t order, uint8_t row) {
-    uint8_t notes[player::state::kTelemetryChannels];
-    uint8_t levels[player::state::kTelemetryChannels];
-    for (uint8_t c = 0; c < player::state::kTelemetryChannels; ++c) {
-        notes[c]  = player::state::g_channel_note[c].load(std::memory_order_relaxed);
-        levels[c] = player::state::g_channel_volume[c].load(std::memory_order_relaxed);
+    uint8_t notes[player::kTelemetryChannels];
+    uint8_t levels[player::kTelemetryChannels];
+    for (uint8_t c = 0; c < player::kTelemetryChannels; ++c) {
+        notes[c]  = player::telemetry().channel_note[c].load(std::memory_order_relaxed);
+        levels[c] = player::telemetry().channel_volume[c].load(std::memory_order_relaxed);
     }
-    s_dev.set_telemetry(order, row, notes, levels, player::state::g_speed.load(std::memory_order_relaxed), s_parse.module_ready);
+    s_dev.set_telemetry(order, row, notes, levels, player::telemetry().speed.load(std::memory_order_relaxed), s_parse.module_ready);
 }
 
 // Команда из очереди, основной поток.
@@ -468,22 +467,22 @@ void on_bus_command(uint8_t data) {
             // общий с треком платы, и #31 при опознании карты снял бы его
             // паузу.
             if (s_parse.module_ready) {
-                player::state::restart_song_endless(s_dev.play_position());
+                player::restart_endless(s_dev.play_position());
                 s_parse.module_started = true;
             }
             break;
         case devices::gs::Event::Stop:
             // #32: модуль GS играет до этой команды. Только при своём модуле: плеер шлёт
             // #32 и при опознании карты, а флаг паузы общий с треком платы.
-            if (s_parse.module_ready) player::state::set_playback_paused(true);
+            if (s_parse.module_ready) player::set_paused(true);
             break;
         case devices::gs::Event::Resume:
             // Ни разу не запущенный модуль #33 запускает с начала, как карта.
             if (s_parse.module_ready && !s_parse.module_started) {
-                player::state::restart_song_endless();
+                player::restart_endless(0);
                 s_parse.module_started = true;
             } else if (s_parse.module_ready) {
-                player::state::set_playback_paused(false);
+                player::set_paused(false);
             }
             break;
         default:
@@ -633,7 +632,7 @@ SOUNDSINTH_NOINLINE void bridge::drain_ring() {
     note_drain(fill, now);
     // Перенос в PSRAM под звук отмечается как фоновая догрузка: заминки звука
     // в это время отличимы от битых сэмплов.
-    if (fill != 0) player::state::set_background_loading(true);
+    if (fill != 0) player::set_background_loading(true);
     // Кусками memcpy, а не побайтно: без LTO побайтовый цикл перечитывает
     // s_rx.len и смещение на каждом байте (около 18 команд), это 270 мкс на
     // полное кольцо.
@@ -659,7 +658,7 @@ SOUNDSINTH_NOINLINE void bridge::drain_ring() {
         tail          = head;
     }
     s_rx.tail = tail;
-    if (fill != 0) player::state::set_background_loading(false);
+    if (fill != 0) player::set_background_loading(false);
     apply_drop(); // сброс во время копирования: скопированное - старый поток
 }
 
@@ -741,8 +740,8 @@ void bridge_release_buffer() {
     s_mem.rx_wanted           = false;
     if (!s_mem.fx.valid()) return;
     drop_live();
-    soundsinth::memory::psram_drop_kept(player::state::g_track_memory.psram, s_mem.rx);
-    soundsinth::memory::psram_drop_kept(player::state::g_track_memory.psram, s_mem.fx);
+    soundsinth::memory::psram_drop_kept(player::track_memory().psram, s_mem.rx);
+    soundsinth::memory::psram_drop_kept(player::track_memory().psram, s_mem.fx);
     // Сэмплов эффектов больше нет - ни байтов, ни записей автомата, ни
     // открытого потока. Стоп, а не reset(): рендер идёт на другом ядре, и
     // заявки, ждущие байтов, снимает счётчик стопов.
@@ -764,7 +763,7 @@ void bridge_track_memory_taken() {
 }
 
 uint16_t bridge_track_gain() {
-    if ((player::state::g_song.quirks & soundsinth::model::kQuirkGsModule) == 0) return soundsinth::audio::kTrackGainUnity;
+    if ((player::track_song().quirks & soundsinth::model::kQuirkGsModule) == 0) return soundsinth::audio::kTrackGainUnity;
     return static_cast<uint16_t>(s_dev.module_volume() * soundsinth::audio::kTrackGainUnity / devices::gs::kModuleVolumeMax);
 }
 

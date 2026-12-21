@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/config_page.h"
+#include "machine/config/config_page.h"
 
 #include <cstring>
 
-#include "player/config/config_fields.h"
-#include "player/config/rom_areas.h"
+#include "machine/config/config_fields.h"
+#include "machine/config/rom_areas.h"
 
-namespace player::config {
+namespace machine::config {
 
 namespace {
 // Поле страницы за ключами таблицы - клавиша действия джойстика.
@@ -128,4 +128,4 @@ uint64_t settings_active_mask(const Settings& s) {
     return mask;
 }
 
-} // namespace player::config
+} // namespace machine::config

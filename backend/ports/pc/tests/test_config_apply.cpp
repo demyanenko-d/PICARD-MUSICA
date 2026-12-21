@@ -8,13 +8,13 @@
 
 #include <cstdio>
 
-#include "player/config/config.h"
+#include "machine/config/config.h"
 #include "machine/config/config_apply.h"
 #include "devices/hid/usb_map.h"
 #include "devices/sd/spi_emu.h"
 #include "devices/storage/storage.h"
 
-namespace cfg = player::config;
+namespace cfg = machine::config;
 
 namespace {
 

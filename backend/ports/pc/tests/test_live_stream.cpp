@@ -326,7 +326,7 @@ void test_live_session_begin_clears_counters() {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    if (player::track_memory().resident.base == nullptr) memory::track_memory_create(player::track_memory());
     player::state::g_flash_bank = bnk;
     auto stats                  = [] {
         g_test_log[0] = 0;
@@ -373,7 +373,7 @@ void test_live_session_begin_clears_counters() {
     CHECK(again.find("silent notes") == std::string::npos);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
     player::state::g_flash_bank = midi::bank::Bank{};
 }
 
@@ -387,7 +387,7 @@ void test_live_session_end_forgets_stream() {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    if (player::track_memory().resident.base == nullptr) memory::track_memory_create(player::track_memory());
     player::state::g_flash_bank = bnk;
     auto feed                   = [](std::initializer_list<uint8_t> msg) {
         pc::tests::AyRomWriter rom;
@@ -419,7 +419,7 @@ void test_live_session_end_forgets_stream() {
     CHECK_EQ(queued(), 0ul);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
     player::state::g_flash_bank = midi::bank::Bank{};
 }
 
@@ -433,7 +433,7 @@ void test_live_pcm_short_frees_record() {
         std::printf("  SKIP: no bank\n");
         return;
     }
-    if (player::state::g_track_memory.resident.base == nullptr) memory::track_memory_create(player::state::g_track_memory);
+    if (player::track_memory().resident.base == nullptr) memory::track_memory_create(player::track_memory());
     player::state::g_flash_bank = bnk;
     auto feed                   = [](std::initializer_list<uint8_t> msg) {
         pc::tests::AyRomWriter rom;
@@ -458,7 +458,7 @@ void test_live_pcm_short_frees_record() {
 
     player::live::session_end();
     CHECK(player::live::session_begin(g_test_time_us / 1000u));
-    memory::PsramStore& psram = player::state::g_track_memory.psram;
+    memory::PsramStore& psram = player::track_memory().psram;
     feed({0xc0, 0x00});
     feed({0x90, 60, 100});
     rows(10);
@@ -480,7 +480,7 @@ void test_live_pcm_short_frees_record() {
     CHECK(log.find("records retired 1 ") != std::string::npos);
 
     player::live::session_end();
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
     player::state::g_flash_bank = midi::bank::Bank{};
 }
 

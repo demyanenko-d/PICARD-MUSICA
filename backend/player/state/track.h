@@ -10,11 +10,13 @@
 #include "core/model/song.h"
 #include "core/memory/track_memory.h"
 
+#include "player/player.h"
+
 namespace player::state {
 
 // Глобальная: десятки КБ (page_next - 16 КБ), больше стеков обоих ядер;
 // создаётся один раз до запуска Core1.
-extern soundsinth::memory::TrackMemory g_track_memory;
+inline constexpr auto& g_track_memory = detail::g_track_memory;
 
 // Банк инструментов для .mid: вид на таблицы во флеше (по XIP) или в
 // хвосте PSRAM (банк с карты), без копирования. Таблицы после открытия не
@@ -28,6 +30,6 @@ extern soundsinth::midi::bank::Bank g_flash_bank;
 // Оба банка открыты (banks_open на Core1, через сотни мс после старта
 // Core0): до этого "банка нет" ничего не значит. release после полей банков.
 extern std::atomic<bool> g_banks_ready;
-extern soundsinth::model::Song g_song;
+inline constexpr auto& g_song = detail::g_song;
 
 } // namespace player::state

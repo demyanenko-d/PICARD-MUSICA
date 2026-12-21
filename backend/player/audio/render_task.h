@@ -46,7 +46,6 @@ public:
     uint32_t worst_gap_push_us() const { return worst_gap_push_us_.load(std::memory_order_relaxed); }
 
 private:
-    friend class ParkedTask;
     void run();
 
     soundsinth::audio::MixBus& bus_;

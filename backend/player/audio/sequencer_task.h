@@ -39,7 +39,6 @@ public:
     uint32_t ticks() const { return ticks_; }
 
 private:
-    friend class ParkedTask;
     void run();
 
     soundsinth::engine::TrackerEngine& engine_;

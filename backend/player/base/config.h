@@ -74,19 +74,6 @@ static_assert(SOUNDSINTH_AUDIO_BUFFER_COUNT >= SOUNDSINTH_RENDERED_QUEUE_DEPTH +
 #define SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS 5000u
 #endif
 
-// Бипер машины, порт #FE: 0 - не играть, 1 - разряд 4 (EAR), 2 - разряд 4
-// и разряд 3 (MIC) в 10 раз тише, как на выходе ULA 48K.
-#ifndef SOUNDSINTH_BEEPER
-#define SOUNDSINTH_BEEPER 2u
-#endif
-static_assert(SOUNDSINTH_BEEPER <= 2u, "SOUNDSINTH_BEEPER: 0 off, 1 EAR, 2 EAR and MIC");
-
-// Кнопка между GPIO37 и землёй: 1 - нажатая в работе подаёт NMI машине.
-// Зажатая при включении она открывает конфигуратор при любом значении.
-#ifndef SOUNDSINTH_NMI_BUTTON
-#define SOUNDSINTH_NMI_BUTTON 1
-#endif
-
 // Звук: опустошения буфера и тайминг движка.
 //   0 - выключено.
 //   1 - строка сразу при росте счётчика опустошений; bg - сколько из них

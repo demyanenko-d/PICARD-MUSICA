@@ -11,13 +11,13 @@
 #include <cstring>
 #include <vector>
 
-#include "player/config/config.h"
-#include "player/config/config_ini.h"
+#include "machine/config/config.h"
+#include "machine/config/config_ini.h"
 
 namespace {
 
-using player::config::Layout;
-using player::config::Settings;
+using machine::config::Layout;
+using machine::config::Settings;
 
 // TS-Config: у машины своя память, свой интерфейс карты, своя клавиатура и
 // мышь. Это и есть умолчания прошивки.
@@ -30,8 +30,8 @@ Settings preset_tsconfig() {
 // тоже своих нет.
 Settings preset_trdos() {
     Settings s;
-    s.disksys         = static_cast<uint8_t>(player::config::DiskSys::TrDos);
-    s.zcontroller     = static_cast<uint8_t>(player::config::Media::Sd);
+    s.disksys         = static_cast<uint8_t>(machine::config::DiskSys::TrDos);
+    s.zcontroller     = static_cast<uint8_t>(machine::config::Media::Sd);
     s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     s.usb_mouse       = 1;
     s.usb_gamepad     = 1;
@@ -42,9 +42,9 @@ Settings preset_trdos() {
 // Машина без своего диска: плата даёт ей всё, что умеет.
 Settings preset_divmmc() {
     Settings s;
-    s.disksys         = static_cast<uint8_t>(player::config::DiskSys::DivMmc);
-    s.divmmc_card1    = static_cast<uint8_t>(player::config::Media::Sd);
-    s.zcontroller     = static_cast<uint8_t>(player::config::Media::Sd);
+    s.disksys         = static_cast<uint8_t>(machine::config::DiskSys::DivMmc);
+    s.divmmc_card1    = static_cast<uint8_t>(machine::config::Media::Sd);
+    s.zcontroller     = static_cast<uint8_t>(machine::config::Media::Sd);
     s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     s.usb_mouse       = 1;
     s.usb_gamepad     = 1;
@@ -70,8 +70,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::vector<char> text(player::config::kIniBytesMax);
-    const uint32_t len = player::config::ini_render(s, text.data(), static_cast<uint32_t>(text.size()));
+    std::vector<char> text(machine::config::kIniBytesMax);
+    const uint32_t len = machine::config::ini_render(s, text.data(), static_cast<uint32_t>(text.size()));
     if (len == 0 || len >= text.size()) {
         std::fprintf(stderr, "config_example: did not fit, %u B needed\n", static_cast<unsigned>(len));
         return 1;

@@ -11,7 +11,7 @@
 #include "devices/storage/fat_check.h"
 
 #include "player/audio/test_tone.h"
-#include "player/config/config.h"
+#include "machine/config/config.h"
 #include "setup/tools/info_view.h"
 #include "setup/ui/tool_screen.h"
 
@@ -49,7 +49,7 @@ struct SpeedView {
     uint8_t setting; // частота в настройках
     uint32_t done;   // чтений сделано и всего
     uint32_t total;
-    SpeedRow rows[player::config::kSdSpeedCount];
+    SpeedRow rows[machine::config::kSdSpeedCount];
 };
 
 void tool_render_speed(ui::ToolScreen& scr, const SpeedView& v);
@@ -92,7 +92,7 @@ void hex_text(char* out, uint32_t cap, const uint8_t* p, uint32_t n);
 enum class PsramCell : uint8_t { Wait, Run, Pass, Fail };
 enum class PsramPhase : uint8_t { Idle, Search, Full, Done, Stopped };
 inline constexpr uint32_t kPsramRxFirst = 1; // RXDELAY 1..7
-inline constexpr uint32_t kPsramRxCells = player::config::kPsramRxMax;
+inline constexpr uint32_t kPsramRxCells = machine::config::kPsramRxMax;
 
 struct PsramView {
     PsramPhase phase;
@@ -101,7 +101,7 @@ struct PsramView {
     uint32_t chip_bytes;
     uint8_t now_div; // тайминг с загрузки
     uint8_t now_rx;
-    PsramCell grid[player::config::kPsramClockCount][kPsramRxCells];
+    PsramCell grid[machine::config::kPsramClockCount][kPsramRxCells];
     bool has_best;
     uint8_t best_clock; // номер в kPsramClockDiv
     uint8_t best_rx;

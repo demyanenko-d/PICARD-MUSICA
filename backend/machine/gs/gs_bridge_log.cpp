@@ -8,8 +8,7 @@
 
 #include "platform/log.h"
 
-#include "player/state/playback.h"
-#include "player/state/telemetry.h"
+#include "player/status.h"
 
 #include "machine/gs/fx_player.h"
 #include "machine/gs/gs_bridge_state.h"
@@ -48,7 +47,7 @@ void log_gs_resident_and_transport() {
     // останов вообще и когда именно.
     debug_logf("gs: transport play #31 x%u stop #32 x%u cont #33 x%u | paused %u\n", static_cast<unsigned>(s_dev.command_count(devices::gs::kCmdPlayModule)),
                static_cast<unsigned>(s_dev.command_count(devices::gs::kCmdStopModule)), static_cast<unsigned>(s_dev.command_count(devices::gs::kCmdContModule)),
-               player::state::g_playback_paused.load(std::memory_order_relaxed) ? 1u : 0u);
+               player::playback().playback_paused.load(std::memory_order_relaxed) ? 1u : 0u);
 }
 
 void log_gs_midi_and_fx() {
@@ -79,9 +78,9 @@ void log_gs_telemetry() {
     // позиция значит, что плеер паттерн перезапрашивать не будет вовсе.
     // sent - ноты и уровни, как они уходят в карту; engine - сырые от движка.
     debug_logf("gs: telemetry order %02X row %02X speed %02X | sent notes %02X %02X %02X %02X levels %02X %02X %02X %02X | engine %02X %02X %02X %02X\n",
-               static_cast<unsigned>(player::state::g_order_pos.load(std::memory_order_relaxed) & 0xffu),
-               static_cast<unsigned>(player::state::g_row_pos.load(std::memory_order_relaxed) & 0xffu),
-               static_cast<unsigned>(player::state::g_speed.load(std::memory_order_relaxed)),
+               static_cast<unsigned>(player::telemetry().order_pos.load(std::memory_order_relaxed) & 0xffu),
+               static_cast<unsigned>(player::telemetry().row_pos.load(std::memory_order_relaxed) & 0xffu),
+               static_cast<unsigned>(player::telemetry().speed.load(std::memory_order_relaxed)),
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryNotes)),
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryNotes + 1)),
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryNotes + 2)),
@@ -90,10 +89,10 @@ void log_gs_telemetry() {
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryLevels + 1)),
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryLevels + 2)),
                static_cast<unsigned>(s_dev.telemetry_byte(devices::gs::kTelemetryLevels + 3)),
-               static_cast<unsigned>(player::state::g_channel_note[0].load(std::memory_order_relaxed)),
-               static_cast<unsigned>(player::state::g_channel_note[1].load(std::memory_order_relaxed)),
-               static_cast<unsigned>(player::state::g_channel_note[2].load(std::memory_order_relaxed)),
-               static_cast<unsigned>(player::state::g_channel_note[3].load(std::memory_order_relaxed)));
+               static_cast<unsigned>(player::telemetry().channel_note[0].load(std::memory_order_relaxed)),
+               static_cast<unsigned>(player::telemetry().channel_note[1].load(std::memory_order_relaxed)),
+               static_cast<unsigned>(player::telemetry().channel_note[2].load(std::memory_order_relaxed)),
+               static_cast<unsigned>(player::telemetry().channel_note[3].load(std::memory_order_relaxed)));
 
     // Разбивка отказов - своей строкой и только когда они есть: буфер
     // журнала лишнего не вмещает, а в исправной работе печатать нечего.

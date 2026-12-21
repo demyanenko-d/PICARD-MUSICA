@@ -14,7 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "player/config/config_page.h"
+#include "machine/config/config_page.h"
 
 namespace setup::ui {
 
@@ -126,7 +126,7 @@ struct ToolArea {
 };
 static_assert(offsetof(ToolArea, text) == 0x28 && sizeof(ToolArea) == offsetof(ToolArea, text) + kToolLines * kToolCols + kToolTitleMax,
               "the tool area layout is frozen");
-static_assert(kToolOffset + sizeof(ToolArea) <= player::config::kConfigPageBytes, "the tool area lies inside the page");
+static_assert(kToolOffset + sizeof(ToolArea) <= machine::config::kConfigPageBytes, "the tool area lies inside the page");
 
 // Писатель экрана поверх страницы.
 class ToolScreen {
@@ -229,7 +229,7 @@ T value_step(T v, int dir, uint32_t n, bool wrap) {
 
 // Знак для экрана: печатный ASCII как есть, иначе '?'.
 inline char ascii_or_q(uint8_t c) {
-    return player::config::ascii_printable(c) ? static_cast<char>(c) : '?';
+    return machine::config::ascii_printable(c) ? static_cast<char>(c) : '?';
 }
 
 // Обнулить область: зовёт сборка страницы.

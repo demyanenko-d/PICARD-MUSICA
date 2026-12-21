@@ -7,12 +7,12 @@
 
 #include "platform/config_flash.h"
 
-#include "player/config/config_store.h"
+#include "machine/config/config_store.h"
 
 namespace {
 
-constexpr uint32_t kPages = player::config::kStoreBlockCount;
-constexpr uint32_t kBytes = player::config::kStoreBlockBytes;
+constexpr uint32_t kPages = machine::config::kStoreBlockCount;
+constexpr uint32_t kBytes = machine::config::kStoreBlockBytes;
 
 uint8_t s_page[kPages][kBytes];
 bool s_ready = false;

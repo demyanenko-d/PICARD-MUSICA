@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/config_store.h"
+#include "machine/config/config_store.h"
 
 #include <cstddef>
 #include <cstring>
 
 #include "util/crc32.h"
 
-namespace player::config {
+namespace machine::config {
 namespace {
 
 // Сумма считается по заголовку без подписи и без самой суммы, а следом по
@@ -245,4 +245,4 @@ NextWrite store_next(const uint8_t* page0, const uint8_t* page1) {
     return next;
 }
 
-} // namespace player::config
+} // namespace machine::config

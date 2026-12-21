@@ -13,7 +13,6 @@
 #include "core/mp3/mp3_track.h"
 #include "core/vgm/vgm_track.h"
 #include "player/audio/render_task.h"
-#include "player/config/config.h"
 
 #include "app.h"
 

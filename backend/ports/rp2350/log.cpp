@@ -30,11 +30,11 @@
 #include "devices/sd/spi_emu.h"
 #include "devices/storage/storage.h"
 
-#include "player/config/config_service.h"
 #include "player/hal/audio_out.h"
 #include "player/live/live_session.h"
-#include "player/state/track.h"
+#include "player/player.h"
 
+#include "machine/config/config_service.h"
 #include "machine/core1_diag.h"
 #include "machine/gs/gs_bridge.h"
 #include "machine/live/ay_live.h"
@@ -241,8 +241,8 @@ void log_storage() {
     // Нет банка: строка повторяется в каждом разборе - строку загрузки
     // застаёт не всякий. Банк с карты играет .mid файлом; флеш-банк нужен
     // живому MIDI и .mid у плеера GS.
-    if (player::state::g_banks_ready.load(std::memory_order_acquire) && !player::state::g_flash_bank.valid()) {
-        if (!player::state::g_bank.valid()) {
+    if (const player::BankPresence b = player::bank_presence(); b.checked && !b.flash) {
+        if (!b.card) {
             debug_log("WARNING: no bank - .mid does not play, flash bank.uf2\n");
         } else {
             debug_log("WARNING: no bank in flash - live MIDI and .mid via GS unavailable, flash bank.uf2\n");

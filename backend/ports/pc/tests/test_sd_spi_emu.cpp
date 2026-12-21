@@ -30,8 +30,8 @@
 #include "devices/divmmc_card/divmmc_card.h"
 #include "util/fnv1a.h"
 #include "core/memory/track_memory.h"
-#include "player/config/config_page.h"
-#include "player/config/config_service.h"
+#include "machine/config/config_page.h"
+#include "machine/config/config_service.h"
 #include "setup/ui/tool_screen.h"
 #include "setup/tools/tool_log.h"
 #include "setup/tools/tools_service.h"
@@ -2420,7 +2420,7 @@ void test_card_speed_tool() {
     fill_disk();
     devices::sd::sd_spi_emu_init();
     CHECK(devices::sd::sd_card_init());
-    using namespace player::config;
+    using namespace machine::config;
     using namespace setup;
     using namespace setup::ui;
     using namespace setup::tools;
@@ -2453,7 +2453,7 @@ void test_card_speed_tool() {
     for (uint32_t i = 1; i < 4; ++i)
         CHECK(row(i).find("NO ERRORS") != std::string::npos);
     CHECK(row(4).find("NO HIGH SPEED") != std::string::npos);
-    CHECK_EQ(g_test_spi_hz, player::config::kSdSpeedHz[player::config::settings().sd_speed]);
+    CHECK_EQ(g_test_spi_hz, machine::config::kSdSpeedHz[machine::config::settings().sd_speed]);
 }
 
 // CARD TEST: разметка тома в журнал - MBR, загрузочный сектор, FAT и

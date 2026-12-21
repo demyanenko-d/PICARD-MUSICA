@@ -11,8 +11,8 @@ namespace setup::tools {
 
 using namespace ui;
 
-using player::config::kPsramClockCount;
-using player::config::kPsramClockDiv;
+using machine::config::kPsramClockCount;
+using machine::config::kPsramClockDiv;
 
 namespace {
 
@@ -23,7 +23,7 @@ constexpr uint32_t kPsramSeed       = 0x2545f491u;
 // у полного теста - своя у каждого прохода (золотое сечение 2^32).
 constexpr uint32_t kSeedStride    = 8;
 constexpr uint32_t kGoldenRatio32 = 0x9e3779b9u;
-static_assert(player::config::kPsramRxMax < kSeedStride, "the seeds of two clocks do not overlap");
+static_assert(machine::config::kPsramRxMax < kSeedStride, "the seeds of two clocks do not overlap");
 
 // Частоты - от быстрой: берётся первая, на которой прошёл хоть один сдвиг.
 // Сдвиг - середина самого широкого окна; узкое окно проверяет полный тест.

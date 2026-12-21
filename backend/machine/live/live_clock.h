@@ -7,6 +7,7 @@
 
 #include <cstdint>
 
+#include "machine/hal/live_clock.h"
 #include "machine/live/live_tap.h"
 
 namespace machine::live {
@@ -25,12 +26,10 @@ inline constexpr uint64_t kLiveGapHalves = kLiveBusHz / 10u;
 // Задержка с запасом меньше полуоборота штампа: разность штампов со знаком.
 static_assert(kLiveDelayHalves < (kTapStampMask >> 1), "the delay fits the signed stamp range");
 
-// Часы шины сейчас, в полумикросекундах - тот же таймер платы, из которого
-// обработчик шины делает штамп.
-uint64_t live_clock_now();
-// Свои часы вместо таймера платы - для тестов; nullptr - вернуть таймер.
-using LiveClockFn = uint64_t (*)();
-void live_clock_set(LiveClockFn clock);
+// Часы шины сейчас, в полумикросекундах: шов сборки, реализует порт.
+inline uint64_t live_clock_now() {
+    return hal::live_clock_halves();
+}
 
 // Фактическая частота вывода (мГц) против номинальной (Гц): делитель PIO
 // вывода не делит частоту ядра ровно, и рендер, привязанный к выводу, уходит

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "player/config/rom_areas.h"
+#include "machine/config/rom_areas.h"
 
 #include <cstring>
 
@@ -8,7 +8,7 @@
 
 #include "core/memory/psram_store.h"
 
-namespace player::config {
+namespace machine::config {
 namespace {
 
 using platform::kRomAreas;
@@ -169,4 +169,4 @@ void rom_stage_apply(uint8_t* sector) {
     }
 }
 
-} // namespace player::config
+} // namespace machine::config

@@ -12,24 +12,24 @@
 #include <string>
 #include <vector>
 
-#include "player/config/config.h"
-#include "player/config/config_fields.h"
-#include "player/config/config_ini.h"
+#include "machine/config/config.h"
+#include "machine/config/config_fields.h"
+#include "machine/config/config_ini.h"
 #include "setup/pages/menu.h"
-#include "player/config/config_page.h"
+#include "machine/config/config_page.h"
 #include "setup/ui/term_draw.h"
 #include "setup/ui/tool_screen.h"
 #include "setup/tools/info_view.h"
 #include "setup/tools/tool_pads.h"
 #include "setup/tools/tool_wifi.h"
-#include "player/config/config_store.h"
-#include "player/config/rom_areas.h"
+#include "machine/config/config_store.h"
+#include "machine/config/rom_areas.h"
 #include "core/memory/psram_store.h"
 #include "util/crc32.h"
 #include "core/memory/track_memory.h"
 #include "setup/tools/tools_service.h"
 
-using namespace player::config;
+using namespace machine::config;
 using namespace setup;
 using namespace setup::ui;
 using namespace setup::pages;

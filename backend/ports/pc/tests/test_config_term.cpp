@@ -8,9 +8,9 @@
 #include <string>
 #include <vector>
 
-#include "player/config/config_page.h"
-#include "player/config/config_service.h"
-#include "player/config/rom_areas.h"
+#include "machine/config/config_page.h"
+#include "machine/config/config_service.h"
+#include "machine/config/rom_areas.h"
 #include "core/memory/psram_store.h"
 #include "setup/ui/config_term.h"
 #include "setup/config_term_service.h"
@@ -18,7 +18,7 @@
 
 #include "util/fnv1a.h"
 
-using namespace player::config;
+using namespace machine::config;
 using namespace setup;
 using namespace setup::ui;
 
@@ -125,8 +125,8 @@ void menu_edits_and_saves() {
 void menu_clamp_not_in_draft() {
     // DIVMMC выбирается только с ПЗУ DivMMC: выбранное к записи тоже годится.
     static std::vector<uint8_t> stage(soundsinth::memory::kRomStageBytes);
-    player::config::rom_stage_attach(stage.data());
-    player::config::rom_stage_put(platform::RomArea::Divmmc, "ESXMMC.BIN");
+    machine::config::rom_stage_attach(stage.data());
+    machine::config::rom_stage_put(platform::RomArea::Divmmc, "ESXMMC.BIN");
     static ConfigUi ui;
     const Settings saved{};
     ui.start(saved, ConfigUiHost{}, nullptr);
@@ -142,8 +142,8 @@ void menu_clamp_not_in_draft() {
     CHECK(d.disksys == saved.disksys && d.divmmc_card1 == saved.divmmc_card1 && d.reset_signal == saved.reset_signal);
 
     // Без ПЗУ DivMMC (во флеше ПК его нет) DIVMMC не выбирается, окно стоит.
-    player::config::rom_stage_drop();
-    if (player::config::rom_image(platform::RomArea::Divmmc) == nullptr) {
+    machine::config::rom_stage_drop();
+    if (machine::config::rom_image(platform::RomArea::Divmmc) == nullptr) {
         ui.start(saved, ConfigUiHost{}, nullptr);
         for (const uint8_t k : {13, 13, 10, 13}) {
             ui.key(k);
@@ -203,7 +203,7 @@ void service_serves_frames() {
         CHECK(config_term_begin(g_page));
         CHECK(config_term_on());
         static ConfigUi ref;
-        ref.start(player::config::settings(), ConfigUiHost{}, nullptr);
+        ref.start(machine::config::settings(), ConfigUiHost{}, nullptr);
         TermGrid g{};
         uint32_t turn = 0;
         auto serve    = [&](uint32_t n) {
@@ -290,14 +290,14 @@ uint8_t key_code(char c) {
 void menu_screens_golden() {
     // Образы ПЗУ ждут в зоне PSRAM; без неё пункты ROM IMAGES недоступны.
     static std::vector<uint8_t> stage(soundsinth::memory::kRomStageBytes);
-    player::config::rom_stage_attach(stage.data());
+    machine::config::rom_stage_attach(stage.data());
     // Прошитые слоты - свои имена в выборе ПЗУ, независимо от порядка тестов.
     static uint8_t sector[platform::kRomSectorBytes];
-    player::config::rom_stage_drop();
-    player::config::rom_stage_put(platform::RomArea::Slot1, "PENTAGON.ROM");
-    player::config::rom_stage_put(platform::RomArea::Slot2, "QUORUM.ROM");
-    player::config::rom_stage_commit();
-    player::config::rom_stage_apply(sector);
+    machine::config::rom_stage_drop();
+    machine::config::rom_stage_put(platform::RomArea::Slot1, "PENTAGON.ROM");
+    machine::config::rom_stage_put(platform::RomArea::Slot2, "QUORUM.ROM");
+    machine::config::rom_stage_commit();
+    machine::config::rom_stage_apply(sector);
     Settings s{};
     s.disksys         = static_cast<uint8_t>(DiskSys::TrDos);
     s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
@@ -340,7 +340,7 @@ void service_resends_after_rom_restart() {
         rom_show();
     }
     static ConfigUi ref;
-    ref.start(player::config::settings(), ConfigUiHost{}, nullptr);
+    ref.start(machine::config::settings(), ConfigUiHost{}, nullptr);
     TermGrid g{};
     ref.render(g);
     CHECK(screen_is(g));

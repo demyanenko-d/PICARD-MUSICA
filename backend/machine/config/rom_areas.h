@@ -17,7 +17,7 @@
 
 #include "platform/config_flash.h"
 
-namespace player::config {
+namespace machine::config {
 
 using platform::RomArea;
 
@@ -52,4 +52,4 @@ void rom_stage_drop();
 // снимается. sector - буфер kRomSectorBytes в SRAM: из PSRAM флеш не пишется.
 void rom_stage_apply(uint8_t* sector);
 
-} // namespace player::config
+} // namespace machine::config

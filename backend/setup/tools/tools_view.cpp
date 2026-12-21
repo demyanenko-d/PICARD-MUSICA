@@ -3,7 +3,7 @@
 
 #include <cstdio>
 
-#include "player/config/config_fields.h"
+#include "machine/config/config_fields.h"
 
 namespace setup::tools {
 
@@ -12,10 +12,10 @@ using namespace ui;
 namespace storage = devices::storage;
 namespace {
 
-using player::config::kPsramClockCount;
-using player::config::kPsramClockNames;
-using player::config::kSdSpeedCount;
-using player::config::kSdSpeedNames;
+using machine::config::kPsramClockCount;
+using machine::config::kPsramClockNames;
+using machine::config::kSdSpeedCount;
+using machine::config::kSdSpeedNames;
 
 constexpr uint32_t kHint = kToolBodyLines;
 
@@ -30,7 +30,7 @@ constexpr uint32_t kPsramLinePass  = 10;
 constexpr uint32_t kPsramLineAt    = 11;
 constexpr uint32_t kPsramLineWrote = 12;
 constexpr uint32_t kPsramLineBits  = 13;
-static_assert(kPsramLineGrid + player::config::kPsramClockCount <= kPsramLineBest, "the clock grid fits above the result");
+static_assert(kPsramLineGrid + machine::config::kPsramClockCount <= kPsramLineBest, "the clock grid fits above the result");
 
 void put_size(ToolScreen& scr, uint32_t line, uint8_t attr, const char* label, uint64_t bytes, const char* tail = "") {
     char size[16];

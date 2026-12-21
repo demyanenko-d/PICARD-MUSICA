@@ -9,11 +9,8 @@
 #include "platform/log.h"
 #include "platform/log_rings.h"
 
-#include "player/state/playback.h"
-#include "player/state/telemetry.h"
-#include "player/state/track.h"
-
-#include "machine/session/session.h"
+#include "player/player.h"
+#include "player/status.h"
 
 namespace machine {
 
@@ -55,9 +52,9 @@ PlaybackWatch s_playback;
 // срока, и стоящий Core0 должен быть виден и там.
 SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_core0)(uint32_t now) {
     Core0Watch& w        = s_core0;
-    const uint32_t loops = player::state::g_app_task_loops.load(std::memory_order_relaxed);
+    const uint32_t loops = player::telemetry().app_task_loops.load(std::memory_order_relaxed);
     if (loops == 0) return; // app_task ещё не запущен (Core0 грузит банк и прочее)
-    const uint32_t busy = player::state::g_render_busy_us.load(std::memory_order_relaxed);
+    const uint32_t busy = player::telemetry().render_busy_us.load(std::memory_order_relaxed);
     if (loops != w.loops) {
         if (w.stalled) {
             char m[64];
@@ -76,8 +73,8 @@ SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_core0)(uint32_t now) {
     // ядро; стоит - Core0 встал (assert, отказ, отладчик).
     char m[96];
     std::snprintf(m, sizeof(m), "core0 stall %" PRIu32 " ms: busy +%" PRIu32 " ms, gen %" PRIu32 "/%" PRIu32 " alive %d\n", (now - w.loops_at_us) / 1000u,
-                  (busy - w.busy_at_loops) / 1000u, player::state::g_song_generation.load(std::memory_order_relaxed),
-                  player::state::g_engine_generation.load(std::memory_order_relaxed), player::state::g_engine_alive.load(std::memory_order_relaxed));
+                  (busy - w.busy_at_loops) / 1000u, player::playback().song_generation.load(std::memory_order_relaxed),
+                  player::telemetry().engine_generation.load(std::memory_order_relaxed), player::playback().engine_alive.load(std::memory_order_relaxed));
     platform::log_put_blocking(m);
     w.stalled     = true;
     w.reported_us = now;
@@ -88,35 +85,36 @@ namespace {
 // Строка о застое - во флеше: путь редкий, а сторож лежит в SRAM.
 SOUNDSINTH_NOINLINE void log_playback_stall(uint32_t played, uint32_t total) {
     debug_logf("playback stalled: played=%" PRIu32 " total=%" PRIu32 " gen=%" PRIu32 " built=%" PRIu32 " alive=%d load=%d\n", played, total,
-               player::state::g_song_generation.load(std::memory_order_relaxed), player::state::g_engine_generation.load(std::memory_order_relaxed),
-               player::state::g_engine_alive.load(std::memory_order_relaxed), player::state::g_load_in_progress.load(std::memory_order_relaxed));
+               player::playback().song_generation.load(std::memory_order_relaxed), player::telemetry().engine_generation.load(std::memory_order_relaxed),
+               player::playback().engine_alive.load(std::memory_order_relaxed), player::playback().load_in_progress.load(std::memory_order_relaxed));
 }
 
 } // namespace
 
 // Причины застоя: движок не собран (поколение собранного отстаёт), рендер или
 // app_task стоят, загрузка держит запрет.
-SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_playback)(const SessionOrchestrator& orch, uint32_t now) {
+SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_playback)(uint32_t now) {
     PlaybackWatch& w = s_playback;
     // Не чаще четверти порога: сработать сторож может раз в kStallUs, а
     // зовут его на каждом витке, и тело - несколько атомарных загрузок с
     // ветвлением. На витке остаётся сравнение двух чисел.
     if (now - w.watch_at_us < kStallUs / 4u) return;
     w.watch_at_us         = now;
-    const uint32_t played = player::state::g_playback_frames.load(std::memory_order_relaxed);
+    const uint32_t played = player::playback().playback_frames.load(std::memory_order_relaxed);
     // Отсчёт - с начала игры нового трека: во время загрузки основной цикл не
     // крутится, и без этого застой отсчитывался бы от прошлого трека.
-    const uint32_t gen = player::state::g_song_generation.load(std::memory_order_relaxed);
-    const bool started = (orch.playing && !w.was_playing) || gen != w.generation;
-    w.was_playing      = orch.playing;
+    const uint32_t gen = player::playback().song_generation.load(std::memory_order_relaxed);
+    const bool playing = player::track_playing();
+    const bool started = (playing && !w.was_playing) || gen != w.generation;
+    w.was_playing      = playing;
     w.generation       = gen;
     // Пауза, перемотка и меню NMI (микшер заглушён, источники не зовутся)
     // останавливают позицию нарочно - это не застой. Отсчёт при этом
     // сдвигается, поэтому после снятия паузы сторож не объявит застоем
     // первые же секунды.
-    const bool held = player::state::g_playback_paused.load(std::memory_order_relaxed) || player::state::g_seek_frames.load(std::memory_order_relaxed) != 0 ||
-                      player::state::g_nmi_mute.load(std::memory_order_relaxed);
-    if (!orch.playing || started || held || player::state::g_playback_finished.load(std::memory_order_relaxed) || played != w.played) {
+    const bool held = player::playback().playback_paused.load(std::memory_order_relaxed) ||
+                      player::playback().seek_frames.load(std::memory_order_relaxed) != 0 || player::playback().muted.load(std::memory_order_relaxed);
+    if (!playing || started || held || player::playback().playback_finished.load(std::memory_order_relaxed) || played != w.played) {
         if (w.stalled && played != w.played) debug_log("playback resumed\n");
         w.played       = played;
         w.played_at_us = now;
@@ -124,7 +122,7 @@ SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_playback)(const SessionOrches
         return;
     }
     if (w.stalled || now - w.played_at_us < kStallUs) return;
-    log_playback_stall(played, orch.track.load_result.total_frames);
+    log_playback_stall(played, player::track_total_frames());
     w.stalled = true;
 }
 

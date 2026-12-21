@@ -13,15 +13,15 @@
 #include "hardware/sync.h"
 #include "pico.h"
 
-#include "player/config/config_store.h"
+#include "machine/config/config_store.h"
 
 #include "firmware_config.h"
 #include "psram/psram_driver.h"
 
 namespace {
 
-constexpr uint32_t kPageBytes = player::config::kStoreBlockBytes;
-constexpr uint32_t kPages     = player::config::kStoreBlockCount;
+constexpr uint32_t kPageBytes = machine::config::kStoreBlockBytes;
+constexpr uint32_t kPages     = machine::config::kStoreBlockCount;
 
 static_assert(kPageBytes == FLASH_SECTOR_SIZE, "the settings block is exactly one erase granule");
 static_assert(platform::kRomSectorBytes == FLASH_SECTOR_SIZE, "ROM areas are written by erase granules");

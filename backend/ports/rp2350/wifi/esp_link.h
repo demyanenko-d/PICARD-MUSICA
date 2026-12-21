@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-#include "player/config/config.h"
+#include "machine/config/config.h"
 
 namespace rp2350::wifi {
 
@@ -27,7 +27,7 @@ static_assert(kToolsRingBytes <= kBodyRingBytes, "the tools ring is the smallest
 void esp_link_attach(uint8_t* block, uint32_t ring_bytes);
 
 // Зовётся на Core0 до запуска планировщика: заводит приём и задачу.
-void esp_link_start(const player::config::Settings& s);
+void esp_link_start(const machine::config::Settings& s);
 
 // В режиме конфигуратора вместо esp_link_start: та же задача ведёт
 // терминал AT из раздела TOOLS, к сети не подключается.

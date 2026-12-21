@@ -62,7 +62,7 @@ void render(uint32_t frames = 64) {
 bool setup() {
     static bool ready = false;
     if (!ready) {
-        soundsinth::memory::track_memory_create(player::state::g_track_memory);
+        soundsinth::memory::track_memory_create(player::track_memory());
         machine::gs::bridge_init(&machine::serve_without_wait);
         ready = true;
     }
@@ -345,13 +345,13 @@ constexpr uint32_t kGsFirstReserve = 128u * 1024u + 896u * 1024u + 32u * 1024u;
 void receive_buffer_is_a_kept_block() {
     if (!setup()) return;
     quiesce();
-    soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
+    soundsinth::memory::PsramStore& psram = player::track_memory().psram;
     const uint32_t unkept                 = soundsinth::memory::psram_unkept_bytes(psram);
     load_fx_sample(16);
     for (int i = 0; i < 4; ++i)
         machine::gs::bridge_poll();
     CHECK_EQ(soundsinth::memory::psram_unkept_bytes(psram), unkept - kGsFirstReserve);
-    soundsinth::memory::track_memory_reset_for_new_track(player::state::g_track_memory);
+    soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
     CHECK_EQ(soundsinth::memory::psram_unkept_bytes(psram), unkept - kGsFirstReserve);
     machine::gs::bridge_release_buffer();
     CHECK_EQ(soundsinth::memory::psram_unkept_bytes(psram), unkept);
@@ -362,7 +362,7 @@ void receive_buffer_is_a_kept_block() {
 void refused_reserve_lets_the_player_go() {
     if (!setup()) return;
     quiesce();
-    soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
+    soundsinth::memory::PsramStore& psram = player::track_memory().psram;
     const uint32_t unkept                 = soundsinth::memory::psram_unkept_bytes(psram);
     soundsinth::memory::PsramBlock fill   = soundsinth::memory::psram_take_kept(psram, unkept - kGsFirstReserve + 64u * 1024u);
     CHECK(fill.valid());
@@ -487,7 +487,7 @@ void parsed_module_keeps_its_length() {
     const std::vector<uint8_t> m = long_module();
     if (m.empty()) return;
     quiesce();
-    soundsinth::memory::PsramStore& psram = player::state::g_track_memory.psram;
+    soundsinth::memory::PsramStore& psram = player::track_memory().psram;
     const uint32_t unkept                 = soundsinth::memory::psram_unkept_bytes(psram);
     const uint32_t fx                     = 128u * 1024u;
     const auto len                        = static_cast<uint32_t>(m.size());
@@ -509,7 +509,7 @@ void module_samples_play_from_the_receive_block() {
     if (m.empty()) return;
     quiesce();
     send_module(m);
-    soundsinth::memory::TrackMemory& mem = player::state::g_track_memory;
+    soundsinth::memory::TrackMemory& mem = player::track_memory();
     uint32_t resident = 0, in_place = 0, mismatched = 0;
     for (uint16_t i = 0; i < player::state::g_song.sample_count; ++i) {
         const soundsinth::model::SampleDescriptor& sd = player::state::g_song.samples[i];

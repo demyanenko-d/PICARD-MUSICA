@@ -16,12 +16,14 @@
 #include "core/chiptune/ayemul.h"
 #include "core/chiptune/etracker.h"
 #include "core/chiptune/kss.h"
+#include "core/chiptune/nsf.h"
 #include "core/chiptune/sap.h"
 #include "core/chiptune/sndh.h"
+#include "core/chiptune/ym_fx.h"
 
 namespace soundsinth::chiptune::detail {
 
-static_assert(Sap::kTextBytes == kTextBytes && Sndh::kTextBytes == kTextBytes, "one text length for every format");
+static_assert(Sap::kTextBytes == kTextBytes && Sndh::kTextBytes == kTextBytes && Nsf::kTextBytes == kTextBytes, "one text length for every format");
 
 namespace {
 
@@ -30,11 +32,15 @@ using namespace vgm::fmt;
 // Приёмы на AY/YM по смене регистров за секунду. Громкость канала чаще
 // kFast раз в секунду - таймер помимо PLAY (тот пишет 50-200 раз): значение
 // чередуется через одно (v[n] == v[n-2]) - SID, прямоугольник громкостью;
-// иначе - цифра. R13 чаще kFast - sync-buzzer, микшер R7 - SID.
+// иначе - цифра. R13 чаще kFast - sync-buzzer, микшер R7 - SID. У POKEY (SAP):
+// громкость в режиме "только громкость" чаще kFast - цифра, перепады
+// динамика GTIA чаще kSpeakerMin - динамик.
 struct Tricks {
-    static constexpr uint32_t kFast = 400;
-    // Счётчики записей: громкость A, B, C, R13, R7.
-    enum : uint32_t { kVolA = 0, kEnvShape = 3, kMixer = 4, kCounters };
+    static constexpr uint32_t kFast       = 400;
+    static constexpr uint32_t kSpeakerMin = 100;
+    // Счётчики записей: громкость A, B, C, R13, R7; POKEY: AUDC "только
+    // громкость", динамик.
+    enum : uint32_t { kVolA = 0, kEnvShape = 3, kMixer = 4, kPokeyVol = 5, kSpeaker = 6, kCounters };
     uint32_t count[kCounters] = {};
     uint32_t swing[3]         = {}; // смен громкости, вернувших значение через одно
     uint8_t last2[3]          = {}; // громкость канала две записи назад
@@ -57,6 +63,15 @@ struct Tricks {
             ++count[reg == kAyRegEnvShape ? kEnvShape : kMixer];
         }
     }
+    // Запись POKEY журнала SAP: AUDC 1-4 (нечётные 1-7), динамик - регистр 10.
+    void pokey(uint8_t reg, uint8_t val) {
+        reg &= 0x0fu;
+        if (reg == 10) {
+            ++count[kSpeaker];
+        } else if (reg < 8 && (reg & 1u) != 0 && (val & 0x10u) != 0) {
+            ++count[kPokeyVol];
+        }
+    }
     // Раз в кадр - во флеше.
     SOUNDSINTH_NOINLINE void advance(uint32_t samples) {
         window += samples;
@@ -68,6 +83,8 @@ struct Tricks {
         }
         if (count[kEnvShape] >= kFast) got |= kTrickBuzzer;
         if (count[kMixer] >= kFast) got |= kTrickSid;
+        if (count[kPokeyVol] >= kFast) got |= kTrickDigi;
+        if (count[kSpeaker] >= kSpeakerMin) got |= kTrickSpeaker;
         if (got != 0) found.fetch_or(got, std::memory_order_relaxed);
         for (uint32_t& n : count) {
             n = 0;
@@ -92,11 +109,15 @@ struct EmuStream {
         Kss ks;
         Sap sp;
         Sndh sn;
+        YmFx ym;
+        Nsf ns;
     };
     EmuStream() {}
     uint8_t prev[3][kSaaRegs] = {}; // AY, SAA и второй AY: записанное, для записи изменений
     uint32_t frame            = 0;
     uint32_t frames           = 0;
+    uint32_t fade             = 0;       // кадров затухания внутри frames; 0 - плеер считает сам
+    uint8_t* mem              = nullptr; // NSF: память машины
     // Кусок кадра: куда, сколько занято, предел, отсчёт последней записи.
     uint8_t* out = nullptr;
     uint32_t at  = 0;
@@ -121,7 +142,10 @@ struct EmuStream {
     SOUNDSINTH_HOT_PATH_ATTR("z80_feed")
     void put(const uint8_t* b, uint32_t n) {
         if (at + n > cap) return;
-        std::memcpy(out + at, b, n);
+        // Команда - до 5 байт: побайтно дешевле вызова memcpy.
+        for (uint32_t k = 0; k < n; ++k) {
+            out[at + k] = b[k];
+        }
         at += n;
     }
     // Пауза до отсчёта s кадра.
@@ -130,14 +154,22 @@ struct EmuStream {
         if (s <= now) return;
         const uint32_t n = s - now;
         now              = s;
+        // Место есть (room обещает его до вызова) - прямо в журнал.
+        if (at + kWaitMaxBytes <= cap) {
+            at += encode_wait(out + at, n);
+            return;
+        }
         uint8_t b[kWaitMaxBytes];
         put(b, encode_wait(b, n));
     }
     // .ay: повтор значения не пишется, кроме R13 AY и огибающих и сброса SAA;
     // бипер - переключение: фаза (reg) и уровень (val).
-    SOUNDSINTH_HOT_PATH_ATTR("z80_feed")
-    static void ay_write(void* self, uint32_t sample, uint32_t chip, uint8_t reg, uint8_t val) {
-        auto& e = *static_cast<EmuStream*>(self);
+    // Окно Z80: приёмник AySink есть только у трека .ay.
+    SOUNDSINTH_HOT_SWAP("z80.ay")
+    static void ay_write(void* self, uint32_t sample, uint32_t chip_phase, uint8_t reg, uint8_t val) {
+        auto& e              = *static_cast<EmuStream*>(self);
+        const uint32_t chip  = chip_phase & 0xffu;
+        const uint32_t phase = chip_phase >> 8;
         if (chip == 2) {
             if (!e.room(2)) return;
             e.wait_to(sample);
@@ -147,20 +179,31 @@ struct EmuStream {
         }
         const bool ay     = chip != 1;
         const uint32_t at = chip == 3 ? 2u : chip;
-        if (ay) val &= chips::AyChip::kRegMask[reg];
-        const bool always = ay ? reg == 13 : reg >= 0x18;
-        if ((!always && val == e.prev[at][reg]) || !e.room(3)) return;
-        e.prev[at][reg] = val;
+        if (ay) val &= chips::AyChip::reg_mask(reg);
+        const uint8_t slot = reg & (kSaaRegs - 1u); // у SAA разряды 5-6 - вид команды
+        const bool always  = ay ? reg == 13 : slot >= 0x18;
+        if ((!always && val == e.prev[at][slot]) || !e.room(4)) return;
+        e.prev[at][slot] = val;
         if (ay) e.tricks.write(reg, val);
         e.wait_to(sample);
-        const uint8_t b[3] = {ay ? kCmdAy : kCmdSaa, static_cast<uint8_t>(chip == 3 ? reg | kSecondChip : reg), val};
+        const auto r = static_cast<uint8_t>(chip == 3 ? reg | kSecondChip : reg);
+        if (ay && phase != 0 && vgm::fmt::ay_level_reg(reg)) {
+            const uint8_t b[4] = {vgm::fmt::kCmdAyPhase, r, val, static_cast<uint8_t>(phase)};
+            e.put(b, 4);
+            return;
+        }
+        const uint8_t b[3] = {ay ? kCmdAy : kCmdSaa, r, val};
         e.put(b, 3);
     }
     SOUNDSINTH_HOT_PATH_ATTR("z80_feed")
     static void log_write(void* self, uint32_t sample, const uint8_t* bytes, uint32_t n) {
         auto& e = *static_cast<EmuStream*>(self);
         if (!e.room(n)) return;
-        if (bytes[0] == kCmdAy) e.tricks.write(bytes[1], bytes[2]);
+        if (bytes[0] == kCmdAy || bytes[0] == vgm::fmt::kCmdAyPhase) {
+            e.tricks.write(bytes[1], bytes[2]);
+        } else if (bytes[0] == kCmdPokey) {
+            e.tricks.pokey(bytes[1], bytes[2]);
+        }
         e.wait_to(sample);
         e.put(bytes, n);
     }
@@ -195,6 +238,12 @@ struct EmuStream {
             } else if (e.machine == Machine::Sap) {
                 period = e.sp.period_samples();
                 e.sp.frame(sink);
+            } else if (e.machine == Machine::Nsf) {
+                period = e.ns.period_samples();
+                e.ns.frame(sink);
+            } else if (e.machine == Machine::Ym) {
+                e.ym.frame(sink);
+                period = e.ym.period_samples();
             } else {
                 period = e.sn.period_samples();
                 e.sn.frame(sink);
@@ -293,7 +342,11 @@ uint32_t emu_rate(const EmuStream& e) {
         case Machine::Sap:
             return e.sp.rate();
         case Machine::Kss:
-            return 60u;
+            return e.ks.rate();
+        case Machine::Ym:
+            return e.ym.dump().rate();
+        case Machine::Nsf:
+            return e.ns.rate();
         case Machine::Ay:
             break;
     }
@@ -302,21 +355,32 @@ uint32_t emu_rate(const EmuStream& e) {
 
 // Эмулятор заново в постоянной памяти трека; число кадров с затуханием.
 // nullptr - открыт, иначе причина отказа.
-const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, util::ServiceFn service, void* user) {
-    e.machine             = p.machine;
-    const uint32_t zbytes = p.machine == Machine::Sndh  ? Sndh::ram_need(len)
-                            : p.machine == Machine::Sap ? Sap::kMemBytes
-                            : p.machine == Machine::Kss ? Kss::kMemBytes
-                                                        : AyEmul::kMemBytes;
-    uint8_t* const zmem   = memory::psram_resident_new<uint8_t>(mem.psram, zbytes);
-    uint8_t* const copy   = p.machine == Machine::Kss ? memory::psram_resident_new<uint8_t>(mem.psram, len) : nullptr;
-    if (zmem == nullptr || (p.machine == Machine::Kss && copy == nullptr)) return "no memory for the emulated machine";
+SOUNDSINTH_COLD const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, util::ServiceFn service,
+                                          void* user) {
+    e.machine       = p.machine;
+    uint32_t zbytes = p.machine == Machine::Sndh  ? Sndh::ram_need(len)
+                      : p.machine == Machine::Sap ? Sap::kMemBytes
+                      : p.machine == Machine::Kss ? Kss::kMemBytes
+                      : p.machine == Machine::Nsf ? Nsf::kMemBytes
+                      : p.machine == Machine::Ym  ? YmFx::need(file, len)
+                                                  : AyEmul::kMemBytes;
+    // SNDH - 4 МБ, как у psgplay, если PSRAM хватает; уходят вместе с треком.
+    uint8_t* zmem = p.machine == Machine::Sndh ? memory::psram_resident_new<uint8_t>(mem.psram, Sndh::kRamMax) : nullptr;
+    if (zmem != nullptr) zbytes = Sndh::kRamMax;
+    if (zmem == nullptr) zmem = memory::psram_resident_new<uint8_t>(mem.psram, zbytes);
+    // Банки берутся из файла по ходу игры - его копия.
+    const bool banks    = p.machine == Machine::Kss || p.machine == Machine::Nsf;
+    uint8_t* const copy = banks ? memory::psram_resident_new<uint8_t>(mem.psram, len) : nullptr;
+    if (zmem == nullptr || (banks && copy == nullptr)) return "no memory for the emulated machine";
     switch (p.machine) {
         case Machine::Sndh:
             // Окно держит Z80 с начала загрузки; 68000 до этого не исполнялся.
             platform::hot_code_load(platform::HotCode::M68k);
             new (&e.sn) Sndh();
-            if (!e.sn.open(file, len, zmem, zbytes, 0, service, user)) return "the SNDH INIT did not return";
+            if (!e.sn.open(file, len, zmem, zbytes, p.song == Probe::kDefaultSong ? 0 : static_cast<int32_t>(p.song) + 1, service, user)) {
+                return "the SNDH INIT did not return";
+            }
+            p.song   = e.sn.sub() - 1u;
             p.length = e.sn.periods();
             copy_text(p.title, sizeof(p.title), e.sn.title());
             copy_text(p.author, sizeof(p.author), e.sn.composer());
@@ -330,30 +394,75 @@ const char* open_emulator(EmuStream& e, Probe& p, const uint8_t* file, uint32_t 
             new (&e.ks) Kss();
             e.ks.open(copy, len, zmem, p.song);
             break;
+        case Machine::Nsf:
+            std::memcpy(copy, file, len);
+            new (&e.ns) Nsf();
+            e.ns.open(copy, len, static_cast<int32_t>(p.song));
+            e.ns.start(zmem);
+            e.mem = zmem;
+            break;
+        case Machine::Ym: {
+            auto* const work = memory::psram_temp_new<Lh5Work>(mem.psram, 1);
+            if (work == nullptr) return "no memory for the emulated machine";
+            new (&e.ym) YmFx();
+            if (!e.ym.open(file, len, zmem, zbytes, *work)) return "the YM file is damaged";
+            p.length = e.ym.periods();
+            break;
+        }
         case Machine::Ay:
             new (&e.ay) AyEmul();
-            e.ay.open(file, len, zmem);
+            e.ay.open(file, len, zmem, static_cast<int32_t>(p.song));
             e.ay.set_beeper(!p.saa && !p.cpc);
             e.ay.set_frame_ticks(p.pentagon ? AyEmul::kPentagonTicks : AyEmul::kFrameTicks);
             break;
     }
-    e.frames = p.length + kFadeSeconds * emu_rate(e);
+    // Длина из плейлиста: затухание - за ней, внутри длины трека.
+    if (p.pick_seconds != 0) {
+        const uint32_t rate = emu_rate(e);
+        p.fade              = p.pick_fade != 0 ? p.pick_fade * rate : 1u;
+        p.length            = p.pick_seconds * rate + p.fade;
+    }
+    // FadeLength .ay или плейлист - затухание внутри длины, как у ZXTune;
+    // иначе своё затухание за концом песни.
+    if ((p.machine == Machine::Ay || p.pick_seconds != 0) && p.fade != 0 && p.fade < p.length) {
+        e.frames = p.length;
+        e.fade   = p.fade;
+    } else {
+        e.frames = p.length + kFadeSeconds * emu_rate(e);
+    }
     return nullptr;
 }
 
+// Дополнительный заголовок: VRC7 на 7.3 дБ и 5B на 2.2 дБ громче, чем в
+// журнале VGM, - уровни железа против 2A03.
+SOUNDSINTH_COLD void nsf_volumes(Writer& w) {
+    static constexpr uint8_t kExtra[] = {12, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2, 0x01, 0, 0x52, 0x82, 0x12, 0, 0x4a, 0x81};
+    w.le32(kHdrExtra, w.at - kHdrExtra);
+    for (const uint8_t b : kExtra) {
+        w.put(b);
+    }
+}
+
 // Заголовок VGM с тегом и начальными записями: по ним плеер заводит чипы.
-void emu_header(Writer& w, const EmuStream& e, const Probe& p, bool ym) {
+SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, bool ym) {
     uint8_t* const feed = w.out;
     std::memset(feed, 0, kLogHeader);
     w.at = kLogHeader;
     gd3(w, p.title, p.system, p.author);
+    if (e.machine == Machine::Nsf) nsf_volumes(w);
     const uint32_t data = w.at;
     // Начальные записи - состояние чипа после сброса: плеер заводит только
     // чипы, в которые журнал пишет.
     const uint8_t kss_chips = p.kss_chips;
     switch (e.machine) {
         case Machine::Sndh:
+        case Machine::Ym:
             w.put3(kCmdAy, 8, 0);
+            break;
+        case Machine::Nsf:
+            w.put3(kCmdNes, 0x15, 0);
+            if ((e.ns.chips() & Nsf::kVrc7) != 0) w.put3(kCmdOpll, 0x0e, 0);
+            if ((e.ns.chips() & Nsf::k5b) != 0) w.put3(kCmdAy, 8, 0);
             break;
         case Machine::Sap:
             w.put3(kCmdPokey, 0x08, 0);
@@ -387,13 +496,24 @@ void emu_header(Writer& w, const EmuStream& e, const Probe& p, bool ym) {
             samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * e.sp.period_cycles() * vgm::kRate / e.sp.clock());
             break;
         case Machine::Kss:
-            samples = e.frames * Kss::kFrameSamples;
+            samples = e.frames * e.ks.period_samples();
+            break;
+        case Machine::Nsf:
+            samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * e.ns.period_cycles() * vgm::kRate / e.ns.clock());
+            break;
+        case Machine::Ym:
+            samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * vgm::kRate / e.ym.dump().rate());
             break;
         case Machine::Ay:
             samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * e.ay.frame_ticks() * AyEmul::kSampleMul / AyEmul::kSampleDiv);
             break;
     }
     vgm_header(w, kLogHeader, data, samples, emu_rate(e), false);
+    if (e.fade != 0 && e.machine == Machine::Ay) {
+        w.le32(kHdrTrackFade, static_cast<uint32_t>(static_cast<uint64_t>(e.fade) * e.ay.frame_ticks() * AyEmul::kSampleMul / AyEmul::kSampleDiv));
+    } else if (e.fade != 0 && e.machine == Machine::Kss) {
+        w.le32(kHdrTrackFade, e.fade * e.ks.period_samples());
+    }
     switch (e.machine) {
         case Machine::Sndh:
             w.le32(kHdrAyClock, Sndh::kYmHz);
@@ -401,6 +521,18 @@ void emu_header(Writer& w, const EmuStream& e, const Probe& p, bool ym) {
             feed[kHdrAyFlags] = kAyFlagLegacy | kAyFlagSingle; // каналы ST соединены на 1 кОм
             // DMA STE: такт звука 8010613 / 4.
             w.le32(kHdrSteDmaClock, Sndh::kYmHz | kStandby);
+            break;
+        case Machine::Nsf:
+            w.le32(kHdrNesClock, e.ns.clock() | ((e.ns.chips() & Nsf::kFds) != 0 ? kClockBit31 : 0u));
+            if ((e.ns.chips() & Nsf::kVrc7) != 0) w.le32(kHdrOpllClock, 3579545u | kClockBit31);
+            if ((e.ns.chips() & Nsf::k5b) != 0) w.le32(kHdrAyClock, 1789773);
+            feed[kHdrAyType]  = kAyTypeYm2149;
+            feed[kHdrAyFlags] = kAyFlagLegacy | kAyFlagPin26;
+            break;
+        case Machine::Ym:
+            w.le32(kHdrAyClock, e.ym.dump().clock());
+            feed[kHdrAyType]  = e.ym.dump().chip_type() == Dump::ChipType::Ym || ym ? kAyTypeYm2149 : kAyTypeAy8910;
+            feed[kHdrAyFlags] = kAyFlagLegacy;
             break;
         case Machine::Sap:
             // POKEY точной модели; разряд 31 - пара по сторонам.
@@ -434,7 +566,7 @@ constexpr uint32_t kProbeFrames = 150;
 
 } // namespace
 
-void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
+SOUNDSINTH_COLD void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
     constexpr uint32_t kTuneFrames = 1500; // 30 с
     constexpr uint32_t kTuneNotes  = 300;
     constexpr uint32_t kTuneMin    = 30;  // нот меньше - строй не решает
@@ -462,6 +594,7 @@ void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
     p.ay     = ay.ay_used() || p.beeper || !p.saa;
     p.cpc    = ay.cpc();
     p.length = ay.length();
+    p.fade   = ay.fade();
     p.system = p.saa ? "SAM Coupe" : p.cpc ? "Amstrad CPC" : p.system;
     // ZX: машина по строю нот; неясный строй - 1.75 МГц и 50 Гц.
     int32_t off    = 0;
@@ -478,8 +611,8 @@ void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
     }
 }
 
-void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user) {
-    p.length = Kss::kFrames;
+SOUNDSINTH_COLD void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user) {
+    p.length = kss.frames();
     // Песню выбрал подбор: его снимок после тех же кадров с открытия.
     if (kss.probed(p.kss_chips)) return;
     static_assert(Kss::kProbeFrames == kProbeFrames, "the song pick snapshot is taken at the probe length");
@@ -493,22 +626,32 @@ void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user) {
 
 // После пробы и scratch_leave: эмулятор в постоянной памяти трека,
 // заголовок журнала и плеер с подачей.
-bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error,
-                   util::ServiceFn service, void* user) {
+SOUNDSINTH_COLD bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out,
+                                   const char** error, util::ServiceFn service, void* user) {
     EmuStream* const e = memory::arena_new<EmuStream>(mem.resident);
     if (e == nullptr) return fail(error, "no memory for the emulated machine");
     if (const char* why = open_emulator(*e, p, file, len, mem, service, user); why != nullptr) return fail(error, why);
     uint8_t* const feed = memory::psram_resident_new<uint8_t>(mem.psram, EmuStream::kFeedBytes);
     if (feed == nullptr) return fail(error, "no memory for the emulated machine");
-    // Файл больше не нужен: временное уходит вместе с хвостом блока.
-    memory::psram_freeze_track_data(mem.psram);
-
     Writer w;
     w.out = feed;
     w.cap = EmuStream::kFeedBytes;
     emu_header(w, *e, p, ym);
-    const uint8_t ay_layout = p.machine == Machine::Sndh ? 2 : layout; // YM у ST - моно
-    if (const char* why = make_player(out, feed, w.at, EmuStream::kFeedBytes, vgm::Feed{e, &EmuStream::fill_frame}, ay_layout, mem); why != nullptr) {
+    // Память чипов (ОЗУ сэмплов Y8950 у KSS с MSX-AUDIO) - по заголовку,
+    // до заморозки данных трека.
+    vgm::Info info;
+    size_t ram_bytes = vgm::parse(feed, w.at, info) ? vgm::Player::ram_need(info) : 0u;
+    uint8_t* ram     = ram_bytes != 0 ? memory::psram_resident_new<uint8_t>(mem.psram, static_cast<uint32_t>(ram_bytes)) : nullptr;
+    if (ram_bytes != 0 && ram == nullptr) return fail(error, "no PSRAM for the sample memory of the module chips");
+    if (p.machine == Machine::Nsf) {
+        ram       = e->mem;
+        ram_bytes = Nsf::kMemBytes;
+    }
+    // Файл больше не нужен: временное уходит вместе с хвостом блока.
+    memory::psram_freeze_track_data(mem.psram);
+    const uint8_t ay_layout = p.machine == Machine::Sndh || p.machine == Machine::Nsf ? 2 : layout; // YM у ST и 5B - моно
+    if (const char* why = make_player(out, feed, w.at, EmuStream::kFeedBytes, vgm::Feed{e, &EmuStream::fill_frame}, ay_layout, mem, ram, ram_bytes);
+        why != nullptr) {
         return fail(error, why);
     }
     out.frames    = e->frames;

@@ -5,10 +5,13 @@
 #include <cstring>
 #include <utility>
 
+#include "platform/compiler.h"
 #include "util/le_bytes.h"
 #include "util/saturate.h"
+#include "util/service.h"
 
 #include "core/codec/block_locate.h"
+#include "core/codec/loop_unroll.h" // resident_pages
 
 namespace soundsinth::codec {
 
@@ -16,16 +19,35 @@ namespace {
 // Кусок Dpcm8 не выходит за страницу данных, а страница начинается с
 // отсчёта, кратного её размеру: точек на кусок не больше блоков на страницу.
 constexpr uint32_t kCheckpointsPerChunk = dpcm8::kBlocksPerPage;
+// Обратный проход петли идёт кусками с её конца: буфер на стеке Core1.
+constexpr uint32_t kUnrollChunk = 64;
+static_assert(dpcm8::kDeltaTables <= memory::kPsramPageTags, "the delta table number does not fit the page tag");
 } // namespace
 
 SamplePacker::SamplePacker(memory::PsramStore& psram, model::ResidentEncoding mode, bool decimate) : psram_(psram), mode_(mode), decimate_(decimate) {}
 
-bool SamplePacker::add_samples(const int16_t* samples, uint32_t count) {
+SOUNDSINTH_COLD bool SamplePacker::reserve(uint32_t length) {
+    const uint32_t data  = memory::psram_pages_for(length * model::resident_bytes_per_sample(mode_));
+    const uint32_t total = resident_pages(mode_, length);
+    if (data == 0 || memory::psram_free_page_count(psram_) < total) return false;
+    uint16_t last = memory::kPageChainEnd;
+    for (uint32_t i = 0; i < total; ++i) {
+        if (!link_new_page(first_page_, last)) return false; // страницы посчитаны выше
+        // Точки - вслед за данными, в той же цепочке.
+        if (i == data) cp_first_page_ = last;
+        // Ноль - тишина у всех кодеков: у Dpcm8 нулевая дельта и предсказатель 0.
+        std::memset(memory::psram_page_ptr(psram_, last), 0, memory::kPsramPageBytes);
+        util::serve_long_work();
+    }
+    reserved_ = true;
+    length_   = length;
+    return true;
+}
+
+bool SamplePacker::add_samples(int16_t* samples, uint32_t count) {
     if (!decimate_) return pack(samples, count);
 
-    // pack() берёт массив: средние пар копятся по 64.
-    constexpr uint32_t kOutChunk = 64;
-    int16_t out[kOutChunk];
+    // Средние пар - на место прочитанных отсчётов: запись не обгоняет чтение.
     uint32_t n = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (!has_pending_) {
@@ -33,14 +55,10 @@ bool SamplePacker::add_samples(const int16_t* samples, uint32_t count) {
             has_pending_ = true;
             continue;
         }
-        out[n++]     = static_cast<int16_t>((static_cast<int32_t>(pending_) + static_cast<int32_t>(samples[i])) / 2);
+        samples[n++] = static_cast<int16_t>((static_cast<int32_t>(pending_) + static_cast<int32_t>(samples[i])) / 2);
         has_pending_ = false;
-        if (n == kOutChunk) {
-            if (!pack(out, n)) return false;
-            n = 0;
-        }
     }
-    return n == 0 || pack(out, n);
+    return n == 0 || pack(samples, n);
 }
 
 void SamplePacker::set_loop_unroll(model::LoopUnroll mode, uint32_t loop_start, uint32_t loop_end) {
@@ -97,7 +115,7 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
                 v = static_cast<int16_t>(util::le16(p));
                 break;
             default:
-                v = dpcm8::decode_delta(p[0], st);
+                v = dpcm8::decode_delta(p[0], st, memory::psram_page_tag(psram_, page));
                 break;
         }
         pos += bytes_per_sample;
@@ -109,10 +127,25 @@ void SamplePacker::read_back(uint32_t first, uint32_t count, int16_t* out) {
 // туда не проходит и считает его неинициализированным - и здесь, и дальше,
 // куда буфер уходит параметром.
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.CallAndMessage)
+void SamplePacker::pick_unroll_table(uint32_t hi, uint32_t lo_end) {
+    const uint32_t left  = hi - lo_end;
+    const uint32_t count = std::min(left, memory::kPsramPageBytes);
+    if (!whole_page(count)) return;
+    int16_t buf[kUnrollChunk];
+    dpcm8::TableTrial trial(state_);
+    for (uint32_t done = 0; done < count;) {
+        const uint32_t n = std::min(count - done, kUnrollChunk);
+        read_back(hi - done - n, n, buf);
+        std::reverse(buf, buf + n);
+        trial.feed(buf, n);
+        done += n;
+    }
+    table_        = trial.best();
+    table_picked_ = true;
+}
+
 bool SamplePacker::write_unroll(model::LoopUnroll mode) {
-    // Кусками по 64 с конца петли: буфер на стеке Core1.
-    constexpr uint32_t kChunk = 64;
-    int16_t buf[kChunk];
+    int16_t buf[kUnrollChunk];
     if (mode == model::LoopUnroll::Xm) {
         // Отражение на le: s[le-1] звучит лишний раз.
         read_back(unroll_end_ - 1u, 1u, buf);
@@ -122,7 +155,14 @@ bool SamplePacker::write_unroll(model::LoopUnroll mode) {
     uint32_t hi           = unroll_end_;
     const uint32_t lo_end = unroll_start_ + 1u;
     while (hi > lo_end) {
-        const uint32_t n  = (hi - lo_end) < kChunk ? (hi - lo_end) : kChunk;
+        uint32_t n = std::min(hi - lo_end, kUnrollChunk);
+        if (mode_ == model::ResidentEncoding::Dpcm8) {
+            if (page_full()) {
+                pick_unroll_table(hi, lo_end);
+            } else {
+                n = std::min(n, memory::kPsramPageBytes - page_pos_);
+            }
+        }
         const uint32_t lo = hi - n;
         read_back(lo, n, buf);
         std::reverse(buf, buf + n);
@@ -158,8 +198,19 @@ bool SamplePacker::write(const int16_t* samples, uint32_t count) {
                 }
                 break;
             case model::ResidentEncoding::Dpcm8: {
+                if (page_pos_ == 0) {
+                    if (!table_picked_) table_ = 0;
+                    if (!table_picked_ && whole_page(chunk)) {
+                        dpcm8::TableTrial trial(state_);
+                        trial.feed(samples, chunk);
+                        table_ = trial.best();
+                    }
+                    table_picked_ = false;
+                    memory::psram_set_page_tag(psram_, current_page_, table_);
+                }
                 dpcm8::Dpcm8Checkpoint points[kCheckpointsPerChunk];
-                const uint32_t n = dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk);
+                const uint32_t n =
+                    dpcm8::encode_block(samples, chunk, total_samples_, state_, reinterpret_cast<int8_t*>(dst), points, kCheckpointsPerChunk, table_);
                 if (!append_checkpoints(points, n)) return false;
                 break;
             }
@@ -175,13 +226,26 @@ bool SamplePacker::write(const int16_t* samples, uint32_t count) {
 // NOLINTEND(clang-analyzer-core.uninitialized.Assign,clang-analyzer-core.CallAndMessage)
 
 bool SamplePacker::ensure_page() {
-    if (current_page_ != memory::kPageChainEnd && page_pos_ < memory::kPsramPageBytes) return true;
+    if (!page_full()) return true;
     if (!link_new_page(first_page_, current_page_)) return false;
     page_pos_ = 0;
+    // Раз на страницу: сжатый блок IT - до 32768 отсчётов без чтения файла,
+    // разворот петли - без него совсем.
+    util::serve_long_work();
     return true;
 }
 
 bool SamplePacker::link_new_page(uint16_t& first, uint16_t& current) {
+    if (reserved_) {
+        const uint16_t next = current == memory::kPageChainEnd ? first : memory::psram_page_next(psram_, current);
+        if (next == memory::kPageChainEnd || (&first == &first_page_ && next == cp_first_page_)) {
+            ok_    = false;
+            error_ = "the sample is longer than declared";
+            return false;
+        }
+        current = next;
+        return true;
+    }
     const uint16_t new_page = memory::psram_take_page(psram_);
     if (new_page == memory::kPageChainEnd) {
         ok_    = false;
@@ -225,7 +289,7 @@ PackResult SamplePacker::finish() {
     // Точки пришиваются за последней страницей данных и при отказе:
     // вызывающий освобождает одну цепочку. Точка есть только после
     // записанной страницы данных.
-    if (cp_first_page_ != memory::kPageChainEnd) memory::psram_set_next(psram_, current_page_, cp_first_page_);
+    if (cp_first_page_ != memory::kPageChainEnd && !reserved_) memory::psram_set_next(psram_, current_page_, cp_first_page_);
 
     PackResult r;
     r.first_page       = first_page_;

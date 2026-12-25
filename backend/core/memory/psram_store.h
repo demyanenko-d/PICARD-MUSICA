@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
+#include <type_traits>
 
 #include "core/config.h"
 #include "core/memory/psram_alloc.h"
@@ -46,7 +47,7 @@ inline constexpr uint32_t kBankTableBytes  = SOUNDSINTH_BANK_SD_TABLE_BYTES;
 inline constexpr uint32_t kBankTableOffset = kPsramStoreBytes - kBankTableBytes;
 
 inline constexpr uint16_t kPageChainEnd = kPsramNoPage; // конец цепочки сэмпла: то же число, что "нет страницы"
-static_assert(kMaxSamplePageCount < kPageChainEnd, "the page number does not match the end of the chain");
+static_assert(kPsramStoreBytes / kPsramPageBytes <= kPageChainEnd, "the page number does not match the end of the chain");
 inline constexpr uint32_t kPsramAllocFailed = 0xffffffffu;
 
 struct PsramStore {
@@ -54,8 +55,9 @@ struct PsramStore {
     PsramAlloc alloc;        // занятость страниц
     PsramBlock track;        // блок под данные трека и временное загрузчика
 
-    // Следующая страница того же сэмпла. Индекс - абсолютный номер страницы
-    // чипа. Выход за массив на плате молча портит память.
+    // Следующая страница того же сэмпла - младшие kPsramPageBits бит, метка
+    // самой страницы - старшие. Индекс - абсолютный номер страницы чипа. Выход
+    // за массив на плате молча портит память.
     uint16_t page_next[kMaxSamplePageCount] = {};
 
     // Данные трека: байтовое смещение от начала блока, растёт монотонно.
@@ -200,6 +202,8 @@ T* psram_temp_new(PsramStore& store, uint32_t count) {
 template <typename T>
 T* psram_resident_new(PsramStore& store, uint32_t count) {
     static_assert(alignof(T) <= 8, "track data is aligned to 8");
+    // Данные трека сбрасываются без деструкторов.
+    static_assert(std::is_trivially_destructible_v<T>, "track data objects are trivially destructible");
     const uint32_t off = psram_track_alloc(store, count * static_cast<uint32_t>(sizeof(T)));
     if (off == kPsramAllocFailed) return nullptr;
     return reinterpret_cast<T*>(psram_track_ptr(store, off));
@@ -235,7 +239,15 @@ inline uint16_t psram_page_next(const PsramStore& store, uint16_t page_index) {
 #if SOUNDSINTH_TEST_COUNTERS
     ++g_page_next_walks;
 #endif
-    return store.page_next[page_index];
+    return store.page_next[page_index] & kPsramNoPage;
+}
+// Метка страницы для владельца цепочки, 0..kPsramPageTags-1; у выданной - 0.
+inline constexpr uint32_t kPsramPageTags = 1u << (16u - kPsramPageBits);
+inline uint32_t psram_page_tag(const PsramStore& store, uint16_t page_index) {
+    return static_cast<uint32_t>(store.page_next[page_index]) >> kPsramPageBits;
+}
+inline void psram_set_page_tag(PsramStore& store, uint16_t page_index, uint32_t tag) {
+    store.page_next[page_index] = static_cast<uint16_t>((store.page_next[page_index] & kPsramNoPage) | (tag << kPsramPageBits));
 }
 // page_count шагов по page_next от first_page, PSRAM не читается; kPageChainEnd, если цепочка короче.
 inline uint16_t psram_page_advance(const PsramStore& store, uint16_t first_page, uint32_t page_count) {
@@ -245,9 +257,10 @@ inline uint16_t psram_page_advance(const PsramStore& store, uint16_t first_page,
     }
     return page;
 }
-// Выданную страницу в цепочку связывает вызывающий: выдача ничего не связывает.
+// Выданную страницу в цепочку связывает вызывающий: выдача ничего не
+// связывает. Метка страницы остаётся.
 inline void psram_set_next(PsramStore& store, uint16_t page_index, uint16_t next) {
-    store.page_next[page_index] = next;
+    store.page_next[page_index] = static_cast<uint16_t>((store.page_next[page_index] & ~static_cast<uint32_t>(kPsramNoPage)) | next);
 }
 
 } // namespace soundsinth::memory

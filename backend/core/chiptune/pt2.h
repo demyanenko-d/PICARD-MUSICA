@@ -59,8 +59,15 @@ private:
         uint32_t parsed      = 0;
     };
     struct Cell;
+    // Пропуск строк каналов: при смене позиции плееры Z80 меняют только
+    // указатели, счётчики и периоды переходят в следующий паттерн.
+    struct Skip {
+        uint32_t counter[3] = {};
+        uint32_t period[3]  = {};
+    };
 
-    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
+    // skip - состояние на входе в паттерн и на выходе; nullptr - с нуля.
+    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use, Skip* skip = nullptr) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
     Object object(uint32_t offset, uint32_t line_bytes) const;
     void enter(uint32_t pos);
@@ -76,12 +83,12 @@ private:
     Object samples_[32];
     Object orns_[16];
 
-    uint32_t pos_        = 0;
-    uint32_t line_       = 0;
-    uint32_t tick_       = 0;
-    uint32_t tempo_      = 2;
-    uint32_t loop_tempo_ = 0; // скорость на первом входе в позицию петли
-    uint32_t loops_      = 0;
+    uint32_t pos_   = 0;
+    uint32_t line_  = 0;
+    uint32_t tick_  = 0;
+    uint32_t tempo_ = 2;
+    uint32_t loops_ = 0;
+    Skip skip_;
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;

@@ -33,7 +33,7 @@ void run_alignment_tests() {
     memory::psram_create(psram);
 
     // База зоны должна быть выровнена сама: смещения считаются от неё.
-    CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, 0)) & 3u) == 0u);
+    CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, 0)) & 7u) == 0u);
 
     // Нечётные размеры - то, что даёт загрузчик MIDI: число слоёв банка,
     // число дорожек, длина файла .mid.
@@ -42,15 +42,15 @@ void run_alignment_tests() {
     for (uint32_t s : sizes) {
         const uint32_t off = memory::psram_track_alloc(psram, s);
         CHECK(off != memory::kPsramAllocFailed);
-        CHECK((off & 3u) == 0u);
-        CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, off)) & 3u) == 0u);
+        CHECK((off & 7u) == 0u);
+        CHECK((reinterpret_cast<uintptr_t>(memory::psram_track_ptr(psram, off)) & 7u) == 0u);
         // Выравнивание не должно приводить к наложению выдач: следующая всегда
         // не раньше конца предыдущей.
         CHECK(off >= prev_end);
         prev_end = off + s;
     }
 
-    std::printf("  handouts checked %u, all on a 4 boundary\n", (unsigned)(sizeof(sizes) / sizeof(sizes[0])));
+    std::printf("  handouts checked %u, all on an 8 boundary\n", (unsigned)(sizeof(sizes) / sizeof(sizes[0])));
 
     // Переполнение блока по-прежнему отказ, а не молчаливая выдача за его
     // пределами; выравнивание не должно это сломать.

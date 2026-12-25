@@ -174,7 +174,7 @@ SOUNDSINTH_NOCLONE uint8_t SOUNDSINTH_HOT_PATH(send_cmd)(uint8_t cmd, uint32_t a
 
 // Дождаться токена начала блока. 0xFE - данные; 0000xxxx - сообщение об
 // ошибке от карты, ждать дальше бессмысленно.
-bool SOUNDSINTH_HOT_PATH(wait_data_token)(uint32_t timeout_ms) {
+SOUNDSINTH_ALWAYS_INLINE bool wait_data_token(uint32_t timeout_ms) {
     const uint32_t start_us  = platform::mono_us();
     uint32_t last_service_us = start_us;
     for (;;) {
@@ -249,7 +249,8 @@ bool handshake_fail(HandshakeStep step) {
 // "готова" или не выйдет limit_ms. Пауза pause_us между опросами
 // обязательна: от тысяч команд в секунду часть карт не продвигает
 // внутреннюю инициализацию.
-SOUNDSINTH_NOINLINE SOUNDSINTH_NOCLONE bool poll_op_cond(bool app, uint32_t arg, uint32_t limit_ms, uint32_t pause_us, uint32_t& last_service_us) {
+SOUNDSINTH_COLD SOUNDSINTH_NOINLINE SOUNDSINTH_NOCLONE bool poll_op_cond(bool app, uint32_t arg, uint32_t limit_ms, uint32_t pause_us,
+                                                                         uint32_t& last_service_us) {
     const uint32_t t0 = platform::mono_us();
     for (;;) {
         if (app) s_hs.r55 = send_cmd(kCmd55, 0);
@@ -272,7 +273,7 @@ static_assert((kFlushServiceEvery & (kFlushServiceEvery - 1u)) == 0, "the servic
 
 // Вход в состояние покоя: CMD0 с растущей промывкой. true - карта в idle,
 // ответ последней попытки в s_hs.r0.
-bool enter_idle(uint32_t& last_service_us) {
+SOUNDSINTH_COLD bool enter_idle(uint32_t& last_service_us) {
     // Тёплый сброс платы карту не обесточивает: застигнутая посреди блока,
     // она досылает 512 байт и команд не слушает. Поэтому холостых байт перед
     // CMD0 вдвое больше на каждой попытке, от 10 до 640.
@@ -305,7 +306,7 @@ bool enter_idle(uint32_t& last_service_us) {
 constexpr uint32_t kV2IdleMs  = 1000;
 constexpr uint32_t kV1IdleMs  = 1500; // на каждый из двух вариантов HCS
 constexpr uint32_t kMmcIdleMs = 1000;
-bool leave_idle(bool v2, uint32_t volt_window, uint32_t pause_us, uint32_t& last_service_us) {
+SOUNDSINTH_COLD bool leave_idle(bool v2, uint32_t volt_window, uint32_t pause_us, uint32_t& last_service_us) {
     if (v2) return poll_op_cond(true, kOpCondHcsBit | volt_window, kV2IdleMs, pause_us, last_service_us);
     if (poll_op_cond(true, volt_window, kV1IdleMs, pause_us, last_service_us) ||
         poll_op_cond(true, kOpCondHcsBit | volt_window, kV1IdleMs, pause_us, last_service_us)) {
@@ -325,7 +326,7 @@ constexpr uint32_t kPollPausePlainUs = 1000;
 
 // CSD обязателен, CID - нет: без него номер носителя остаётся прежним.
 // false - CSD не прочитан.
-bool read_csd_cid(SdInfo& out, uint8_t* csd) {
+SOUNDSINTH_COLD bool read_csd_cid(SdInfo& out, uint8_t* csd) {
     if (send_cmd(kCmd9, 0) != kR1Ready || !wait_data_token(kTokenTimeoutMs)) return false;
     read_bytes(csd, kRegisterBytes);
     clock_crc();
@@ -345,7 +346,7 @@ bool read_csd_cid(SdInfo& out, uint8_t* csd) {
 // прежние. Номер карты в out - прежний, пока CID не прочитан: отказ CMD10
 // не объявляет машине смену носителя. plain - опознание как у esxDOS и
 // FatFs: без CMD58 в покое, опрос через 1 мс (третья попытка на старте).
-bool card_handshake(SdInfo& out, bool plain) {
+SOUNDSINTH_COLD bool card_handshake(SdInfo& out, bool plain) {
     out           = SdInfo{};
     out.serial    = s_info.serial;
     s_hs          = HandshakeReport{};
@@ -671,7 +672,7 @@ bool SOUNDSINTH_HOT_PATH(write_sector_locked)(uint32_t lba, const uint8_t* src) 
 
 // --- Публичное ---
 
-bool sd_card_probe(uint8_t cmd, uint32_t lba, uint32_t count, uint8_t* dst, SdProbe& out) {
+SOUNDSINTH_COLD bool sd_card_probe(uint8_t cmd, uint32_t lba, uint32_t count, uint8_t* dst, SdProbe& out) {
     out = SdProbe{};
     if (!s_info.present || s_in_transaction || dst == nullptr || count == 0 || count > kProbeBlocks) return false;
     s_in_transaction     = true;
@@ -811,7 +812,7 @@ void log_handshake_method(const HandshakeReport& hs) {
 }
 } // namespace
 
-void sd_card_log_handshake() {
+SOUNDSINTH_COLD void sd_card_log_handshake() {
     const HandshakeReport hs = s_hs;
     char m[192];
     if (hs.step == HandshakeStep::Ok) {
@@ -880,7 +881,7 @@ void sd_card_log_health() {
     s_last = sd_card_health_mark();
 }
 
-void sd_card_log_health_since(const SdHealthMark& last) {
+SOUNDSINTH_COLD void sd_card_log_health_since(const SdHealthMark& last) {
     const SdCardStats re = s_card_stats;
     char sm[320];
     std::snprintf(sm, sizeof(sm),

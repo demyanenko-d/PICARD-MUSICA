@@ -33,16 +33,30 @@ class SamplePacker {
 public:
     SamplePacker(memory::PsramStore& psram, model::ResidentEncoding mode, bool decimate = false);
 
+    // Занять цепочку под весь сэмпл (length отсчётов хранения, с разворотом
+    // петли) и заполнить её тишиной: сэмпл публикуется до загрузки, голос за
+    // записанным играет тишину. Звать до первого add_samples. false - страниц
+    // не хватило, занятые возвращены.
+    bool reserve(uint32_t length);
+    uint16_t first_page() const { return first_page_; }
+    uint16_t checkpoint_first_page() const { return cp_first_page_; }
+
+    // Длина сэмпла в отсчётах хранения: по ней последняя страница, короче
+    // целой, тоже получает свою таблицу Dpcm8. Без неё и без reserve() - общую.
+    void set_length(uint32_t length) { length_ = length; }
+
     // samples/count - очередной кусок распакованных моно-отсчётов в
     // исходной разрядности файла, без расширения *256:
     //  - Raw8 - значения в [-128,127] (8-битная шкала источника), за это
     //    отвечает загрузчик; здесь только защитное ограничение.
     //  - Dpcm8, Raw16 - полная 16-битная шкала.
-    // count любой. Для одного сэмпла можно звать сколько угодно раз:
+    // count любой, но страница Dpcm8, начатая куском короче неё, пишется общей
+    // таблицей: лучшая выбирается по всем отсчётам страницы. При прореживании
+    // samples - рабочий буфер, он портится. Для одного сэмпла можно звать сколько угодно раз:
     // состояние кодировщика и позиция в странице продолжаются между
     // вызовами. false - кончились свободные страницы PSRAM, работа
     // прекращается (PackResult::ok тоже false).
-    bool add_samples(const int16_t* samples, uint32_t count);
+    bool add_samples(int16_t* samples, uint32_t count);
 
     // Развернуть петлю loop_start..loop_end (отсчёты после прореживания) по
     // правилу mode. Звать до первого add_samples. Если поток не дошёл до
@@ -66,9 +80,15 @@ private:
     bool write_unroll(model::LoopUnroll mode);
     // Отсчёты first..first+count-1 из уже записанной цепочки.
     void read_back(uint32_t first, uint32_t count, int16_t* out);
+    // Записана ли текущая страница целиком (или её ещё нет).
+    bool page_full() const { return current_page_ == memory::kPageChainEnd || page_pos_ >= memory::kPsramPageBytes; }
+    // Видит ли тот, кто даёт count отсчётов, начатую страницу Dpcm8 целиком.
+    bool whole_page(uint32_t count) const { return count >= memory::kPsramPageBytes || total_samples_ + count == length_; }
+    // Таблица страницы, которую начнёт обратный проход петли с отсчёта hi - 1.
+    void pick_unroll_table(uint32_t hi, uint32_t lo_end);
     // Следующая страница данных, если текущей нет или она заполнена.
     bool ensure_page();
-    // Новая страница в конец цепочки first..current.
+    // Следующая страница цепочки first..current: новая, после reserve() - занятая.
     bool link_new_page(uint16_t& first, uint16_t& current);
     // Точки куска - в цепочку точек.
     bool append_checkpoints(const dpcm8::Dpcm8Checkpoint* points, uint32_t count);
@@ -76,6 +96,7 @@ private:
     memory::PsramStore& psram_;
     model::ResidentEncoding mode_;
     bool decimate_;
+    bool reserved_             = false; // reserve(): цепочка готова целиком
     bool has_pending_          = false;
     int16_t pending_           = 0;
     uint32_t checkpoint_count_ = 0;
@@ -88,6 +109,9 @@ private:
     uint32_t unroll_end_      = 0;
 
     dpcm8::Dpcm8State state_; // только в Dpcm8
+    uint32_t table_         = 0;
+    bool table_picked_      = false; // table_ - для следующей страницы
+    uint32_t length_        = 0;     // set_length(), reserve()
     uint32_t total_samples_ = 0;
 
     uint16_t first_page_   = memory::kPageChainEnd;

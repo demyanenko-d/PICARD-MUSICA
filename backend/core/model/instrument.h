@@ -29,13 +29,14 @@ enum class SampleEncoding : uint8_t {
     XmDelta16,      // XM, 16-битная дельта
     ItCompressed8,  // IT-компрессия, блоки по 0x8000 сэмплов
     ItCompressed16, // IT-компрессия, блоки по 0x4000 сэмплов
-    S3mAdpcm4,      // S3M pack != 0 (ADPCM ModPlug - 4), не распаковывается, сэмпл нерезидентен
+    ModPlugAdpcm4, // 8-битное моно по 4 бита: таблица из 16 приращений, за ней отсчёты, младшая тетрада первой
+    Unsupported, // не распаковывается, сэмпл нерезидентен
 };
 
 // Резидентное хранение сэмпла в PSRAM (SampleEncoding - исходный файл).
 enum class ResidentEncoding : uint8_t {
     Raw8,  // 8-битные исходники как есть, 1 байт на отсчёт
-    Dpcm8, // 16-битные исходники: 8-битная дельта с масштабом из восьми ступеней
+    Dpcm8, // 16-битные исходники: 8-битный номер ступени дельты
     Raw16, // 16-битные как есть, если влезает весь трек: Dpcm8 на высоком питче - несколько распаковок на отсчёт
 };
 
@@ -96,12 +97,9 @@ struct SampleDescriptor {
     // (2 - беззнаковый); MOD и XM знаковые.
     bool signed_pcm = true;
 
-    // ModPlug-ADPCM (XM и IT, только 8-битное моно): не распаковывается,
-    // сэмпл нерезидентен.
-    bool unsupported_codec = false;
     // Громкость сэмпла (IT: GvL, 0..64), множитель перед
     // Instrument::global_volume, как у OpenMPT; у MOD/S3M/XM 64. В дырке
-    // выравнивания после unsupported_codec: рядом с default_volume структура
+    // выравнивания после signed_pcm: рядом с default_volume структура
     // растёт, и bz_ult9.it не влезает в арену.
     uint8_t global_volume = kVolumeMax; // 0..64
     // IT: сжатый сэмпл в варианте 2.15 (бит 2 байта cvt заголовка сэмпла), на
@@ -139,6 +137,8 @@ struct SampleDescriptor {
 // должен ловить компилятор.
 static_assert(sizeof(SampleDescriptor) == 44, "SampleDescriptor: 44 bytes, a new field must land in a hole");
 
+inline constexpr uint32_t kAdpcmTableBytes = 16;
+
 // Сколько байт сэмпл занимает в исходном файле. Длина - исходная, до
 // прореживания и разворота петли. У сжатых кодировок она в заголовке не
 // стоит - ноль: конец файла тогда оценивается снизу, по остальным сэмплам.
@@ -152,6 +152,8 @@ inline constexpr uint32_t sample_source_bytes(const SampleDescriptor& sd) {
         case SampleEncoding::Pcm16:
         case SampleEncoding::XmDelta16:
             return frames * 2u;
+        case SampleEncoding::ModPlugAdpcm4:
+            return frames == 0 ? 0 : kAdpcmTableBytes + frames / 2u + frames % 2u;
         default: // сжатое и нераспаковываемое
             return 0;
     }
@@ -164,7 +166,7 @@ inline constexpr bool sample_is_16bit(SampleEncoding e) {
 
 // Сэмпл, который загрузчик кладёт в PSRAM: непустой, моно, с распаковываемой кодировкой.
 inline constexpr bool sample_is_resident(const SampleDescriptor& sd) {
-    return sd.length_samples > 0 && sd.channels == 1 && !sd.unsupported_codec && sd.encoding != SampleEncoding::S3mAdpcm4;
+    return sd.length_samples > 0 && sd.channels == 1 && sd.encoding != SampleEncoding::Unsupported;
 }
 
 // Длина петли в отсчётах (развёрнутой - вместе с разворотом).

@@ -47,6 +47,13 @@ inline constexpr uint8_t kDrumChannelStatus = 0xf2;
 // Параметр общего эффекта из SysEx (sysex_effect_param): d1 - номер
 // FxParam, d2 - значение 0..127.
 inline constexpr uint8_t kEffectParamStatus = 0xf3;
+// Сброс GM/GS/XG из SysEx живого потока: каналы MIDI, общая громкость и
+// эффекты - к умолчанию (SpessaSynth reset). Без данных.
+inline constexpr uint8_t kResetStatus = 0xf4;
+
+// Чужой бенд, при котором нота с задержкой теряет задержку: 32 единицы
+// 1/64 полутона - 50 центов.
+inline constexpr int32_t kBendSnap = 32;
 
 // "Нет" в полях конвертера.
 inline constexpr uint8_t kNoNote           = 0xff;   // нота канала трекера, прошлая нота канала MIDI
@@ -288,7 +295,8 @@ struct Converter {
     uint8_t cur_tempo              = 0;
     uint8_t vibrato_speed          = 0;
     // Общая громкость, запрошенная SysEx: выписывает её проход строки.
-    uint8_t want_global = 0;
+    uint8_t want_global    = 0;
+    uint8_t global_default = 128; // общая громкость песни - для сброса GM/GS/XG
     // Параметры общих эффектов: запрошенные SysEx и последние выписанные в
     // ячейки. Выписывает finish_row при расхождении.
     uint8_t want_fx[static_cast<uint32_t>(model::FxParam::Count)] = {model::kFxParamDefault, model::kFxParamDefault, model::kFxParamDefault};
@@ -383,7 +391,7 @@ struct Converter {
     // такого нет.
     SOUNDSINTH_NOINLINE uint32_t find_glide_channel(uint8_t ch, uint8_t note, uint16_t inst, uint16_t bs_idx) const;
     // Канал под новую ноту; счётчики note_restacks и steals.
-    SOUNDSINTH_NOINLINE uint32_t pick_channel(uint8_t ch, uint8_t note);
+    SOUNDSINTH_NOINLINE uint32_t pick_channel(uint8_t ch, uint8_t note, bool prefer_bend);
     // Оборвать ноты канала MIDI с тем же exclusiveClass, кроме pick.
     SOUNDSINTH_NOINLINE void cut_exclusive_class(uint8_t ch, uint8_t excl, uint32_t pick, uint8_t delay);
     // TonePorta на канале pick и сколько строк его повторять.
@@ -398,10 +406,14 @@ struct Converter {
             if (pending_at(ch, n)) release_note(ch, static_cast<uint8_t>(n), delay);
         }
     }
+    // Канал трекера звучит от канала MIDI ch: клавиша нажата или идёт релиз.
+    // Контроллеры канала MIDI, как у SF2 (SpessaSynth computeModulatorsAll),
+    // действуют на все его голоса, и в релизе тоже.
+    bool sounding_from(uint32_t c, uint8_t ch) const { return tch[c].midi == ch && (tch[c].note != kNoNote || tch[c].quiet_at > mt); }
     // Громкость звучащих каналов канала MIDI - по его CC7/CC11.
     void refresh_channel_volumes(uint8_t ch) {
         for (uint32_t c = 0; c < kMaxChannels; ++c) {
-            if (tch[c].midi == ch && tch[c].note != kNoNote) refresh_volume(c);
+            if (sounding_from(c, ch)) refresh_volume(c);
         }
     }
     // Панорама из колонки эффекта уезжает в отложенную: шкала эффекта

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
+#include <type_traits>
 
 #include "util/align.h"
 
@@ -85,6 +86,8 @@ void* arena_alloc_array(Arena& arena, uint32_t count, size_t size, size_t align)
 template <typename T>
 T* arena_new(Arena& arena, uint32_t count = 1) {
     static_assert(alignof(T) <= kArenaBaseAlign, "the alignment is no larger than the arena base");
+    // Арена сбрасывается без деструкторов.
+    static_assert(std::is_trivially_destructible_v<T>, "arena objects are trivially destructible");
     T* p = static_cast<T*>(arena_alloc_array(arena, count, sizeof(T), alignof(T)));
     if (p == nullptr) return nullptr;
     for (uint32_t i = 0; i < count; ++i) {

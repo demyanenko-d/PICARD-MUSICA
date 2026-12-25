@@ -19,12 +19,13 @@ void BusByteSource::request_window(uint32_t offset, uint32_t n) {
     window_len_  = 0;
     window_base_ = offset;
     protocol_.request_file_chunk(offset, static_cast<uint16_t>(n));
-    // Сброс машины - тот же обрыв, что RESET хоста: программа, читавшая
+    // Сброс машины и запуск другой программы - тот же обрыв, что RESET
+    // хоста: программа, читавшая
     // файл, исчезла, и окна не будет никогда.
-    const uint32_t resets = g_machine_resets.load(std::memory_order_relaxed);
-    uint16_t len          = 0;
+    const uint32_t gone = g_host_gone.load(std::memory_order_relaxed);
+    uint16_t len        = 0;
     while (!protocol_.take_received(len)) {
-        if (g_machine_resets.load(std::memory_order_relaxed) != resets) aborted_ = true;
+        if (g_host_gone.load(std::memory_order_relaxed) != gone) aborted_ = true;
         if (aborted_) return;
         service_(service_user_);
     }

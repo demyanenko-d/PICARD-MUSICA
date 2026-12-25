@@ -56,6 +56,8 @@ struct ToolMem {
     }
 };
 
+static_assert(sizeof(ToolMem) <= kToolMemBytes, "the tools fit their block");
+
 // Занята при первом экране и дальше не сходит.
 ToolMem* s_mem = nullptr;
 ToolId s_open  = ToolId::None; // экран, который ведёт Core1

@@ -23,7 +23,7 @@
 
 namespace setup::pages {
 
-#define SOUNDSINTH_MENU(title, kind, items) {title, kind, items, static_cast<uint8_t>(std::size(items))}
+#define SOUNDSINTH_MENU(title, kind, items) {title, items, kind, static_cast<uint8_t>(std::size(items))}
 
 inline constexpr MenuDesc kMenus[] = {
     SOUNDSINTH_MENU("SETUP", MenuKind::List, kMainItems),

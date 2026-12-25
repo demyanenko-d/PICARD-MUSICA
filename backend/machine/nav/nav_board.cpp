@@ -17,6 +17,7 @@
 #include "devices/storage/storage.h"
 #include "devices/storage/volumes.h"
 
+#include "machine/live/machine_sound.h"
 #include "machine/nav/nav.h"
 
 namespace machine::nav {
@@ -162,6 +163,10 @@ constexpr Board make_board() {
     b.read            = &read;
     b.data            = &data;
     b.writable        = &bdi::bdi_drive_writable;
+    b.program_started = [] {
+        note_host_gone();
+        live::sound_after_program_change(MusicStop::ProgramStart);
+    };
     return b;
 }
 constexpr Board kBoard = make_board();

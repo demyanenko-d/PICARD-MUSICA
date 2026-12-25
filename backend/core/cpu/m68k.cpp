@@ -31,6 +31,7 @@ constexpr uint32_t kVecChk     = 6;
 constexpr uint32_t kVecTrapv   = 7;
 constexpr uint32_t kVecLineA   = 10;
 constexpr uint32_t kVecLineF   = 11;
+constexpr uint32_t kVecUninit  = 15; // неинициализированное прерывание
 constexpr uint32_t kVecAuto    = 24; // автовектор: 24 + уровень
 constexpr uint32_t kVecTrap    = 32; // TRAP #n: 32 + n
 
@@ -154,31 +155,36 @@ void M68k::interrupt() {
     if (vec == 0) vec = kVecAuto + level;
     stopped = false;
     exception(vec);
+    // Нулевой вектор прерывания - вектор 15, как у Musashi (psgplay): иначе
+    // переход на адрес 0.
+    if (pc == 0) pc = r32(kVecUninit * 4u);
     sr  = static_cast<uint16_t>((sr & ~kIplMask) | level << kIplShift);
     t  += 10;
 }
 
 SOUNDSINTH_HOT_SWAP("m68k")
 void M68k::run(uint32_t until) {
+    // executed - за вызов: t меняют только команды, прерывания и hook, сумма
+    // по командам равна t на выходе минус t на входе.
+    const uint32_t start = t;
     while (t < until && !dead) {
-        const uint32_t t0 = t;
         if (ipl != 0) interrupt();
         if (stopped || pc == stop_pc) {
-            executed += t - t0;
+            executed += t - start;
             t         = until;
             return;
         }
-        if (pc >= hook_from && pc < hook_to) {
+        if (pc - hook_from < hook_span) {
             hook(bus.self, pc);
         } else {
             step();
         }
-        executed += t - t0;
         if (yield) {
             yield = false;
-            return;
+            break;
         }
     }
+    executed += t - start;
 }
 
 SOUNDSINTH_HOT_SWAP("m68k")

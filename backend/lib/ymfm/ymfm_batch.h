@@ -369,7 +369,10 @@ struct kernel_2op : feedback_kernel
 };
 
 // high hat + snare (channel 7) and tom + cymbal (channel 8): the phases of
-// operators 0 and 3 (13 and 17 of OPL) select the hat and cymbal phases
+// operators 0 and 3 (13 and 17 of OPL) select the hat and cymbal phases, by
+// the formulas of the crystals (Nuked-OPLL, Nuked-OPL3): the middle term is
+// hat bit 3 ^ cymbal bit 5. Each instrument is clamped by itself: the chip
+// outputs them in their own slots, the sum has no common limit
 struct kernel_rhythm
 {
 	int16_t *out7, *out8;
@@ -378,6 +381,7 @@ struct kernel_rhythm
 	wave_ref w13, w16, w14, w17;
 	bool act7, act8, any7, any8;
 	int32_t rshift, clipmax;
+	uint32_t tc_low; // low cymbal phase: 0x100 OPLL, 0x80 OPL (45 degrees)
 	void idle(uint32_t i, uint32_t end)
 	{
 		for (uint32_t j = i; j < end; j++)
@@ -393,7 +397,7 @@ struct kernel_rhythm
 	{
 		uint32_t op13phase = ph[0] >> 22;
 		uint32_t op17phase = ph[3] >> 22;
-		uint32_t phase_select = (bitfield(op13phase, 2) ^ bitfield(op13phase, 7)) | bitfield(op13phase, 3) | (bitfield(op17phase, 5) ^ bitfield(op17phase, 3));
+		uint32_t phase_select = (bitfield(op13phase, 2) ^ bitfield(op13phase, 7)) | (bitfield(op13phase, 3) ^ bitfield(op17phase, 5)) | (bitfield(op17phase, 5) ^ bitfield(op17phase, 3));
 		if (out7 != nullptr)
 		{
 			int32_t result = 0;
@@ -401,10 +405,10 @@ struct kernel_rhythm
 			{
 				uint32_t noise_state = noise[j];
 				uint32_t phase = (phase_select << 9) | (0xd0 >> (2 * (noise_state ^ phase_select)));
-				result = batch_volume(power, w13, phase, e[0]) >> rshift;
+				result = clamp(batch_volume(power, w13, phase, e[0]) >> rshift, -clipmax - 1, clipmax);
 				phase = (0x100 << bitfield(op13phase, 8)) ^ (noise_state << 8);
-				result += batch_volume(power, w16, phase, e[1]) >> rshift;
-				result = any7 ? clamp(result, -clipmax - 1, clipmax) * 2 : 0;
+				result += clamp(batch_volume(power, w16, phase, e[1]) >> rshift, -clipmax - 1, clipmax);
+				result = any7 ? result * 2 : 0;
 			}
 			out7[j] = int16_t(result);
 		}
@@ -413,10 +417,10 @@ struct kernel_rhythm
 			int32_t result = 0;
 			if (act8)
 			{
-				result = batch_volume(power, w14, ph[2] >> 22, e[2]) >> rshift;
-				uint32_t phase = 0x100 | (phase_select << 9);
-				result += batch_volume(power, w17, phase, e[3]) >> rshift;
-				result = any8 ? clamp(result, -clipmax - 1, clipmax) * 2 : 0;
+				result = clamp(batch_volume(power, w14, ph[2] >> 22, e[2]) >> rshift, -clipmax - 1, clipmax);
+				uint32_t phase = tc_low | (phase_select << 9);
+				result += clamp(batch_volume(power, w17, phase, e[3]) >> rshift, -clipmax - 1, clipmax);
+				result = any8 ? result * 2 : 0;
 			}
 			out8[j] = int16_t(result);
 		}

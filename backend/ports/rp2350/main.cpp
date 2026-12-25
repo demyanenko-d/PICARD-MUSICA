@@ -76,6 +76,7 @@
 
 #include "setup/config_mode.h"
 #include "setup/config_term_service.h"
+#include "setup/tools/tools_service.h"
 #include "wifi/esp_link.h"
 #include "audio/i2s_sink.h"
 #include "firmware_config.h"
@@ -556,8 +557,10 @@ machine::config::BootReport settings_boot() {
 constexpr uint32_t boot_block(uint32_t bytes) {
     return (bytes + soundsinth::memory::kArenaBaseAlign - 1u) & ~(soundsinth::memory::kArenaBaseAlign - 1u);
 }
+// Вместе с ними - буфер утилит TOOLS: он берётся сверху той же арены.
 static_assert(boot_block(setup::kTermMemBytes) + boot_block(rp2350::usb::kHidDiagBytes) + boot_block(rp2350::wifi::kToolsBlockBytes) +
-                      boot_block(rp2350::usb::kMapsBytes) + boot_block(2u * platform::debug_ring::kRingBytes) + boot_block(rp2350::kRemoteFilesBytes) <=
+                      boot_block(rp2350::usb::kMapsBytes) + boot_block(2u * platform::debug_ring::kRingBytes) + boot_block(rp2350::kRemoteFilesBytes) +
+                      boot_block(setup::tools::kToolMemBytes) + boot_block(devices::storage::kLineCacheBytes) <=
                   soundsinth::memory::kResidentMetadataBytes,
               "the configurator blocks fit the arena");
 
@@ -589,6 +592,8 @@ void configurator_reserve(const machine::config::BootReport& boot, bool jumper) 
     debug_logf("boot: configurator (%s)\n", boot.configurator ? "key" : (jumper ? "jumper" : "open.gui"));
     // Выбранное в прошлом заходе без сохранения не прошивается.
     machine::config::rom_stage_drop();
+    // Построчный кэш носителя: блочного в конфигураторе нет.
+    devices::storage::storage_attach_line_cache(boot_take(devices::storage::kLineCacheBytes));
     // Меню конфигуратора на плате - тоже только здесь.
     setup::config_term_reserve(boot_take(setup::kTermMemBytes));
     // Утилита USB HID TEST: копии дескрипторов и отчётов - только здесь.
@@ -733,7 +738,7 @@ void core1_usb_and_banks() {
         debug_log("usb: host not started - no USB consumer in settings\n");
     }
 
-    // Банк .mid: файл на карте (до 113 МБ), иначе область флеша (15 МБ, XIP).
+    // Банк .mid: файл на карте (до 113 МБ), иначе область флеша (14 МБ, XIP).
     // Здесь, а не на Core0: чтение таблиц с карты - сотни мс, перечисление USB
     // идёт между кусками чтения. В конфигураторе треков нет.
     if (!platform::config_rom_active()) {

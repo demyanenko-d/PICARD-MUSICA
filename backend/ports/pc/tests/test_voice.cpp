@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "dpcm8_reference.h"
 
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,8 @@
 #include "core/model/song.h" // FrequencyModel
 #include "core/memory/psram_store.h"
 #include "core/codec/sample_pack.h"
+#include "core/voice/voice_link.h"
+#include "core/voice/voice_mixer.h"
 
 // Синтетика для engine::Voice без реального файла и секвенсора (тот
 // сценарий покрыт в test_sequencer_libxmp.cpp). Здесь проверяется сам
@@ -32,7 +35,7 @@ using soundsinth::model::ResidentEncoding;
 // загруженный кэш.
 uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
     codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
-    CHECK(packer.add_samples(native, count));
+    CHECK(feed_samples(packer, native, count));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK_EQ(result.total_samples, count);
@@ -44,7 +47,7 @@ uint16_t repack_into_psram_dpcm8(memory::PsramStore& psram, const int16_t* nativ
 // decode-and-discard).
 codec::PackResult repack_into_psram_dpcm8_with_checkpoints(memory::PsramStore& psram, const int16_t* native, uint32_t count) {
     codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
-    CHECK(packer.add_samples(native, count));
+    CHECK(feed_samples(packer, native, count));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK_EQ(result.total_samples, count);
@@ -685,7 +688,7 @@ void test_voice_trigger_offset_past_loop_end_by_format() {
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
@@ -739,7 +742,7 @@ void test_voice_render_raw8_expands_to_full_scale_and_seeks_without_checkpoints(
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK(result.checkpoint_first_page == memory::kPageChainEnd); // Raw8 не пишет чекпоинты
@@ -786,7 +789,7 @@ void test_voice_render_raw8_high_step_multi_wrap_loop_matches_sequential_oracle(
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
@@ -852,7 +855,7 @@ void test_voice_paula_steps_match_hold_oracle() {
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult packed = packer.finish();
     CHECK(packed.ok);
     soundsinth::model::SampleDescriptor sample;
@@ -911,7 +914,7 @@ void test_voice_trigger_offset_at_loop_end_wraps_like_sequential() {
         memory::PsramStore psram{};
         memory::psram_create(psram);
         codec::SamplePacker packer(psram, enc);
-        CHECK(packer.add_samples(enc == ResidentEncoding::Raw8 ? native8 : native16, kN));
+        CHECK(feed_samples(packer, enc == ResidentEncoding::Raw8 ? native8 : native16, kN));
         const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         // Значения, как их отдаёт голос: Raw8 раскрыт до 16 бит, Dpcm8 - распакован.
@@ -922,7 +925,8 @@ void test_voice_trigger_offset_at_loop_end_wraps_like_sequential() {
                 val[i] = native16[i];
             } else {
                 const uint16_t page = memory::psram_page_advance(psram, r.first_page, i / memory::kPsramPageBytes);
-                val[i]              = soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(psram, page)[i % memory::kPsramPageBytes], st);
+                val[i]              = soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(psram, page)[i % memory::kPsramPageBytes], st,
+                                                                             memory::psram_page_tag(psram, page));
             }
         }
         soundsinth::model::SampleDescriptor sd;
@@ -981,7 +985,7 @@ void test_voice_render_raw8_jump_skips_loop_start_then_sequential_wrap_matches_o
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
@@ -1175,7 +1179,7 @@ void test_voice_hermite_passes_through_samples_with_one_sample_delay() {
     memory::PsramStore psram{};
     memory::psram_create(psram);
     codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-    CHECK(packer.add_samples(native, kN));
+    CHECK(feed_samples(packer, native, kN));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
 
@@ -1257,12 +1261,7 @@ void test_voice_hermite_fast_paths_match_sequential_oracle() {
         memory::psram_create(psram);
         const uint16_t first_page = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN).first_page;
         // Оракулу - то, что реально лежит в PSRAM: кодек с потерями.
-        std::vector<int8_t> bytes(kN);
-        std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cps(kN / soundsinth::codec::dpcm8::kCheckpointIntervalSamples + 2);
-        soundsinth::codec::dpcm8::Dpcm8State st{};
-        soundsinth::codec::dpcm8::encode_block(native.data(), kN, 0, st, bytes.data(), cps.data(), static_cast<uint32_t>(cps.size()));
-        std::vector<int16_t> decoded(kN);
-        soundsinth::codec::dpcm8::decode_block(bytes.data(), kN, soundsinth::codec::dpcm8::Dpcm8State{}, decoded.data());
+        const std::vector<int16_t> decoded = dpcm8_reference(psram, first_page, native.data(), kN).decoded;
 
         soundsinth::model::SampleDescriptor sample;
         sample.resident_encoding = ResidentEncoding::Dpcm8;
@@ -1344,7 +1343,6 @@ void test_voice_dpcm8_loop_high_step_matches_oracle() {
     for (uint32_t i = 0; i < kN; ++i) {
         native[i] = static_cast<int16_t>(12000.0 * std::sin(i * 0.37) + 3000.0 * std::sin(i * 2.9));
     }
-    const std::vector<int16_t> decoded = dpcm8_decoded(native);
     std::vector<uint32_t> steps;
     uint32_t r = 12345;
     for (int i = 0; i < 20000; ++i) {
@@ -1353,7 +1351,8 @@ void test_voice_dpcm8_loop_high_step_matches_oracle() {
     }
     memory::PsramStore psram{};
     memory::psram_create(psram);
-    const codec::PackResult pr = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
+    const codec::PackResult pr         = repack_into_psram_dpcm8_with_checkpoints(psram, native.data(), kN);
+    const std::vector<int16_t> decoded = dpcm8_reference(psram, pr.first_page, native.data(), kN).decoded;
     soundsinth::model::SampleDescriptor sample;
     sample.resident_encoding = ResidentEncoding::Dpcm8;
     sample.length_samples    = kN;
@@ -1397,7 +1396,7 @@ void test_voice_trigger_offset_quirks() {
         for (uint32_t i = 0; i < kN; ++i)
             native[i] = static_cast<int16_t>(3 * i - 25);
         codec::SamplePacker packer(psram, model::ResidentEncoding::Raw8);
-        CHECK(packer.add_samples(native, kN));
+        CHECK(feed_samples(packer, native, kN));
         const codec::PackResult r = packer.finish();
         CHECK(r.ok);
         soundsinth::model::SampleDescriptor sd;
@@ -1498,6 +1497,25 @@ void test_voice_trigger_offset_quirks() {
 
 // Потолок шага 0xFFFF0000: позиция питча на 40 октав выше даёт потолок и
 // счётчик; прямые кодеки на нём совпадают с оракулом, Dpcm8 без петли гаснет.
+// voice_step_linear по таблицам даёт тот же шаг, что прежний путь через pow:
+// c5 * 2^(amount/64/12) * 65536 / 44100, потолок 0xFFFF0000, не меньше 1.
+void test_voice_step_linear_tables() {
+    std::printf("test_voice_step_linear_tables\n");
+    uint32_t bad = 0;
+    for (uint32_t c5 = 1000; c5 < 200000; c5 += 997) {
+        for (const uint32_t c5v : {c5, 8363u, 8287u, 22050u, 44100u, 16726u, 32000u}) {
+            for (int32_t amount = -12288; amount <= 12288; amount += (c5v == c5 ? 1 : 7)) {
+                double f = static_cast<double>(c5v) * std::pow(2.0, (static_cast<double>(amount) / 64.0) / 12.0) * 65536.0 / 44100.0;
+                if (f > 4294901760.0) f = 4294901760.0;
+                uint32_t ref = f > 0.0 ? static_cast<uint32_t>(f + 0.5) : 0u;
+                if (ref == 0) ref = 1;
+                bad += soundsinth::engine::voice_step_linear(amount, c5v) != ref ? 1u : 0u;
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+}
+
 void test_voice_step_ceiling() {
     std::printf("test_voice_step_ceiling\n");
     constexpr uint32_t kN = 200000, kLs = 1000, kLe = 150001;
@@ -1548,9 +1566,54 @@ void test_voice_step_ceiling() {
     }
 }
 
+// Повтор той же высоты на слоте: кэш питча переживает запуск ноты, а шаг
+// уходит в микшер заново - микшер на запуске обнулил свой. Другая высота -
+// пересчёт.
+void test_link_same_pitch_after_retrigger() {
+    std::printf("test_voice_link_same_pitch_after_retrigger\n");
+    static engine::VoiceMixer mixer;
+    static engine::VoiceLink link;
+    memory::PsramStore psram{};
+    memory::psram_create(psram);
+    int16_t native[256];
+    for (uint32_t i = 0; i < 256; ++i) {
+        native[i] = static_cast<int16_t>((i & 31u) * 512 - 8192);
+    }
+    const uint16_t first_page = repack_into_psram_dpcm8(psram, native, 256);
+    soundsinth::model::SampleDescriptor sample;
+    sample.resident_encoding = ResidentEncoding::Dpcm8;
+    sample.length_samples    = 256;
+    sample.loop_end          = 256;
+    sample.loop_enabled      = true;
+    sample.c5_speed          = 8363;
+    sample.default_volume    = 64;
+    mixer.ramp_samples       = 16;
+    link.init(&mixer, &psram);
+
+    constexpr uint8_t kSlot = 3;
+    link.trigger(kSlot, sample, first_page, 0, 0, first_page);
+    link.set_pitch_linear(kSlot, 4800, 8363);
+    link.flush();
+    const uint32_t step = mixer.voices[kSlot].step;
+    CHECK(step != 0u);
+
+    link.trigger(kSlot, sample, first_page, 0, 0, first_page);
+    link.flush();
+    CHECK_EQ(mixer.voices[kSlot].step, 0u);
+    link.set_pitch_linear(kSlot, 4800, 8363);
+    link.flush();
+    CHECK_EQ(mixer.voices[kSlot].step, step);
+
+    link.set_pitch_linear(kSlot, 4900, 8363);
+    link.flush();
+    CHECK(mixer.voices[kSlot].step > step);
+    memory::psram_destroy(psram);
+}
+
 } // namespace
 
 void run_voice_tests() {
+    test_link_same_pitch_after_retrigger();
     test_voice_trigger_offset_at_loop_end_wraps_like_sequential();
     test_voice_decoded_after_prime_matches_trigger();
     test_voice_hermite_passes_through_samples_with_one_sample_delay();
@@ -1577,5 +1640,6 @@ void run_voice_tests() {
     test_voice_render_direct_far_loop_matches_oracle();
     test_voice_dpcm8_loop_high_step_matches_oracle();
     test_voice_trigger_offset_quirks();
+    test_voice_step_linear_tables();
     test_voice_step_ceiling();
 }

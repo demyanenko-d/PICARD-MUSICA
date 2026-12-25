@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/pokey.h"
 
+#include <cstring>
+#include <new>
+
 #include "core/chips/bit_table.h"
 
 namespace soundsinth::chips {
@@ -34,9 +37,14 @@ constexpr uint32_t kP17Len = (1u << 17) - 1u;
 
 } // namespace
 
-void Pokey::init() {
-    *this = Pokey{};
-    poly_fill(p17_bits_, kP17Len, 16, 1, 0x1c000u);
+void Pokey::fill_p17(uint8_t* bits) {
+    std::memset(bits, 0, kPokeyP17Bytes);
+    poly_fill(bits, kP17Len, 16, 1, 0x1c000u);
+}
+
+void Pokey::init(const uint8_t* p17) {
+    new (this) Pokey();
+    p17_bits_ = p17;
 }
 
 void Pokey::fire(uint32_t ch) {
@@ -130,7 +138,10 @@ void Pokey::write(uint8_t reg, uint8_t data) {
         divisor_[ch]        = value;
         if (value < counter_[ch]) counter_[ch] = value;
         const bool sound = (audc_[ch] & 0x0fu) != 0 && (audc_[ch] & kAudcVolumeOnly) == 0;
-        audible_[ch]     = sound || pokey_clocks_filter(ch, audctl_);
+        // Чистый тон выше 22 кГц у чипа не слышен - средний уровень, иначе
+        // окно усреднения отсчёта дало бы свист наложения.
+        const bool ultra = (audc_[ch] & kAudcPure) != 0 && value < static_cast<int32_t>(ultra_) && !pokey_filtered(ch, audctl_);
+        audible_[ch]     = (sound && !ultra) || pokey_clocks_filter(ch, audctl_);
         if (!audible_[ch]) {
             // Постоянный уровень: половина громкости.
             output_[ch]    = 1;

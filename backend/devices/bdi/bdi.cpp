@@ -610,14 +610,18 @@ void bdi_set_end(const char* where) {
     platform::debug_logf("bdi: %c: %u files of %s as a TR-DOS disk, %d cylinders\n", 'A' + s_set.drive, s_set.files, where, s_set.img->cylinders());
 }
 
-// Блоки PSRAM дисководов - навсегда, при загрузке. Образы вставляет
+// Блоки PSRAM дисководов - навсегда, при загрузке, одним блоком: отметок
+// постоянных блоков в PSRAM мало, одна на BDI вместо пяти. Образы вставляет
 // навигатор.
+static_assert(kBlockBytes % 8u == 0, "drive blocks are 8-byte aligned slices");
 bool bdi_reserve(PsramTakeFn take) {
-    for (DriveSlot& d : s_drive) {
-        d.block = take(kBlockBytes);
+    uint8_t* const m = take(kDrives * kBlockBytes + util::align_up(sizeof(Work), 8u));
+    if (m == nullptr) return false;
+    for (int d = 0; d < kDrives; d++) {
+        s_drive[d].block = m + d * kBlockBytes;
     }
-    s_work = reinterpret_cast<Work*>(take(util::align_up(sizeof(Work), 8u)));
-    return s_drive[kDrives - 1].block != nullptr && s_work != nullptr;
+    s_work = reinterpret_cast<Work*>(m + kDrives * kBlockBytes);
+    return true;
 }
 
 void bdi_poll() {

@@ -90,6 +90,9 @@ bool load_song(const char* path, std::vector<uint8_t>& file_bytes, soundsinth::m
                                 unsigned(st.steals), unsigned(st.off_delay_lost), unsigned(st.vib_lost), unsigned(st.tempo_deferred),
                                 unsigned(st.tempo_dropped));
                 }
+                if (st.notes_bend_late) {
+                    std::printf("midi: delayed notes on a channel with another bend %u\n", unsigned(st.notes_bend_late));
+                }
                 if (st.note_restacks) {
                     std::printf("midi: key restacks onto their own channel %u\n", unsigned(st.note_restacks));
                 }

@@ -3,10 +3,10 @@
 
 // Сжатие потока Dpcm8 в банке без потерь: табличный ANS (tANS).
 //
-// Модель. Байт Dpcm8 - масштаб в старших трёх битах и знаковая величина в
-// младших пяти. У волны соседние отсчёты меняются плавно, масштаб почти не
-// скачет: следующий байт предсказывается старшими битами предыдущего.
-// Контекст - два старших бита предыдущего байта.
+// Модель. Байт Dpcm8 - номер ступени дельты со знаком. У волны соседние
+// дельты близки, поэтому контекст - какой была прошлая ступень: малая,
+// средняя, большая вниз или большая вверх. Таблица дельт страницы на модель
+// не влияет.
 //
 // Распаковка байта - одна выборка из таблицы по состоянию: символ, сколько
 // бит дочитать и база следующего состояния. На плате из флеша 9.9 МБ/с.
@@ -25,13 +25,16 @@
 
 namespace soundsinth::midi::bank {
 
-// Два бита контекста - старшие биты масштаба.
-inline constexpr uint32_t kModelContextBits = 2;
-inline constexpr uint32_t kModelContexts    = 1u << kModelContextBits;
-static_assert(kModelContextBits <= 8 - codec::dpcm8::kCodeScaleLsb, "the context is only the scale bits");
+inline constexpr uint32_t kModelContexts = 4;
+// Границы подобраны перебором по GeneralUser. Нулевой код - в контексте 0.
+inline constexpr int32_t kMiddleLevel = 20;
+inline constexpr int32_t kLargeLevel  = 45;
 
 inline uint32_t model_context(uint8_t prev) {
-    return static_cast<uint32_t>(prev) >> (8u - kModelContextBits);
+    const int32_t level = static_cast<int8_t>(prev);
+    if (level <= -kLargeLevel) return 2;
+    if (level >= kLargeLevel) return 3;
+    return level > -kMiddleLevel && level < kMiddleLevel ? 0u : 1u;
 }
 
 // Символ модели - байт-код Dpcm8.

@@ -32,7 +32,7 @@ namespace rp2350 {
 // Память состояния: рабочий режим - только команды, конфигуратор - и файлы
 // (объекты FatFs). Размеры сверяет static_assert в remote.cpp.
 inline constexpr uint32_t kRemoteBytes      = 512;
-inline constexpr uint32_t kRemoteFilesBytes = 4096;
+inline constexpr uint32_t kRemoteFilesBytes = 4608;
 // Блок fb: на 921600 бод 22 мс приёма на запись и ответ.
 inline constexpr uint32_t kRemoteBlockBytes = 2048;
 

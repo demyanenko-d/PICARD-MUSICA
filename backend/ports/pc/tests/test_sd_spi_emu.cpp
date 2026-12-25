@@ -331,6 +331,8 @@ void fill_disk() {
     // него блочного пути нет вовсе, и проверки шли бы мимо него.
     static uint8_t s_block_cache[devices::storage::kBlockCacheBytes];
     devices::storage::storage_attach_block_cache(s_block_cache, sizeof(s_block_cache), nullptr);
+    alignas(4) static uint8_t s_line_cache[devices::storage::kLineCacheBytes];
+    devices::storage::storage_attach_line_cache(s_line_cache);
     // Сбрасывает кэш секторов: содержимое пустышек только что поменялось.
     devices::storage::storage_init();
 }
@@ -1031,9 +1033,10 @@ void test_failed_write_drops_block() {
     CHECK(std::memcmp(out, g_disk[310], 512) == 0);
 }
 
-// Без блочного буфера (на плате - "block cache NO ROOM") работает
-// построчный кэш: повтор сектора не идёт к носителю, запись обновляет
-// строку, фоновое чтение в кэш не кладётся.
+// Без блочного буфера (на плате - конфигуратор) работает построчный кэш:
+// повтор сектора не идёт к носителю, запись обновляет строку, фоновое
+// чтение в кэш не кладётся. Без строк (рабочий режим без PSRAM) каждое
+// чтение идёт к носителю.
 void test_line_cache_without_blocks() {
     std::printf("test_sd_emu_line_cache_without_blocks\n");
     fill_disk();
@@ -1055,7 +1058,13 @@ void test_line_cache_without_blocks() {
     CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
     CHECK(devices::storage::storage_tool_read(devices::hal::Medium::Card, 6, out));
     CHECK_EQ(g_reads - r0, 2u);
-    fill_disk(); // блочный буфер обратно
+    devices::storage::storage_attach_line_cache(nullptr);
+    r0 = g_reads;
+    CHECK(devices::storage::storage_emulator_read(dm, 7, out));
+    CHECK(devices::storage::storage_emulator_read(dm, 7, out));
+    CHECK_EQ(g_reads - r0, 2u);
+    CHECK(devices::storage::storage_write(dm, 7, blk)); // запись без строк не падает
+    fill_disk();                                        // блочный буфер и строки обратно
 }
 
 // Фоновый клиент на блочном пути пропускает хост перед каждым обращением к
@@ -1376,6 +1385,27 @@ void test_volume_window_sees_machine_write() {
     std::printf("  TEST.TXT size %u, before attach %u, after attach %u (want 11)\n", static_cast<unsigned>(a.fsize), static_cast<unsigned>(stale.fsize),
                 static_cast<unsigned>(fresh.fsize));
     CHECK_EQ(fresh.fsize, 11u);
+    devices::storage::volume_detach(devices::storage::kVolumeCard);
+    pc::mount_sector_reader(nullptr);
+    fill_disk();
+}
+
+// Один FATFS на два тома: f_mount сменил бы объекту pdrv, а том 0 остался бы
+// на нём - пути "0:" ушли бы на флешку. Второй том такой объект не берёт,
+// том 0 читается по-прежнему.
+void test_volume_object_not_shared() {
+    std::printf("test_sd_emu_volume_object_not_shared\n");
+    fill_disk();
+    build_fat12_on_card();
+    devices::storage::volume_detach(devices::storage::kVolumeCard);
+    pc::mount_sector_reader(&card_sector);
+    static FATFS fs;
+    CHECK(devices::storage::volume_attach(devices::storage::kVolumeCard, &fs));
+    CHECK(!devices::storage::volume_attach(devices::storage::kVolumeUsb, &fs));
+    CHECK(!devices::storage::volume_mounted(devices::storage::kVolumeUsb));
+    FILINFO fi{};
+    CHECK_EQ(f_stat("0:/TEST.TXT", &fi), FR_OK);
+    CHECK_EQ(fi.fsize, 10u);
     devices::storage::volume_detach(devices::storage::kVolumeCard);
     pc::mount_sector_reader(nullptr);
     fill_disk();
@@ -3090,6 +3120,7 @@ void run_sd_spi_emu_tests() {
     test_card_swapped_same_size();
     test_volume_sees_card_swap();
     test_volume_window_sees_machine_write();
+    test_volume_object_not_shared();
     test_card_kept_on_foreign_change();
     test_card_block_run16();
     test_failed_write_drops_block();

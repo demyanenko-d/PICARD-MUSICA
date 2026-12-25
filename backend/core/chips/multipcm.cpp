@@ -2,6 +2,7 @@
 #include "core/chips/multipcm.h"
 
 #include <cmath>
+#include <new>
 
 #include "platform/compiler.h"
 
@@ -48,7 +49,7 @@ inline uint32_t fix(float v) {
 } // namespace
 
 void MultiPcm::init(uint32_t clock, RomRead rom, ReadFn masked) {
-    *this   = MultiPcm{};
+    new (this) MultiPcm();
     rom_    = rom;
     masked_ = masked;
     rate_   = static_cast<float>(static_cast<float>(clock) / 180.0);
@@ -106,9 +107,11 @@ MultiPcm::Sample MultiPcm::sample(uint32_t id) const {
         b[i] = rom_(id * 12u + i);
     }
     Sample s;
-    s.start  = (static_cast<uint32_t>(b[0]) << 16) | (static_cast<uint32_t>(b[1]) << 8) | b[2];
-    s.loop   = (static_cast<uint32_t>(b[3]) << 8) | b[4];
-    s.end    = 0xffffu - ((static_cast<uint32_t>(b[5]) << 8) | b[6]);
+    s.start = (static_cast<uint32_t>(b[0]) << 16) | (static_cast<uint32_t>(b[1]) << 8) | b[2];
+    s.loop  = (static_cast<uint32_t>(b[3]) << 8) | b[4];
+    // Конец - 0x10000 - n, как у MAME по записям GEW7/GEW8 (VGMPlay 0.4 - на
+    // отсчёт короче).
+    s.end    = 0x10000u - ((static_cast<uint32_t>(b[5]) << 8) | b[6]);
     s.lfovib = b[7];
     s.dr1    = b[8] & 0x0fu;
     s.ar     = b[8] >> 4;
@@ -150,7 +153,10 @@ int32_t MultiPcm::eg_update(Slot& s) const {
         case kDecay1:
             s.volume -= s.d1r;
             if (s.volume <= 0) s.volume = 0;
-            if ((s.volume >> kEgShift) <= (s.dl << (10 - 4))) s.state = kDecay2;
+            // Как MAME gew.cpp и libvgm: уровень в шагах DL (по 64). При DL = 0
+            // (dl 15) 1023 >> 6 = 15 - переход в D2 сразу; VGMPlay 0.4 сравнивал
+            // с 960, и при D1R = 0 нота стояла на полном уровне до отпускания.
+            if ((s.volume >> (kEgShift + 6)) <= s.dl) s.state = kDecay2;
             break;
         case kDecay2:
             s.volume -= s.d2r;
@@ -290,7 +296,12 @@ SOUNDSINTH_ALWAYS_INLINE int32_t MultiPcm::slot_sample(Slot& s) {
         step            = (step * static_cast<uint32_t>(p << (kShift - 8))) >> kShift;
     }
     s.offset += step;
-    if (s.offset >= (s.smp.end << kShift)) s.offset = s.smp.loop << kShift;
+    // Счётчик адреса переносится с перелётом (MAME, libvgm); петля не короче
+    // нуля - как раньше, в начало петли.
+    if (s.offset >= (s.smp.end << kShift)) {
+        if (s.smp.loop < s.smp.end) s.offset -= (s.smp.end - s.smp.loop) << kShift;
+        if (s.offset >= (s.smp.end << kShift)) s.offset = s.smp.loop << kShift;
+    }
     if ((adr ^ (s.offset >> kShift)) != 0) s.prev = csample;
     if ((s.tl >> kShift) != s.dst_tl) s.tl += static_cast<uint32_t>(s.tl_step);
     if ((s.regs[7] & 7u) != 0) {

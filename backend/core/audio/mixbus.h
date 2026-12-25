@@ -72,6 +72,7 @@ public:
         end_frame_       = 0;
         end_fade_        = 0;
         track_gain_      = kTrackGainUnity;
+        level_gain_      = kTrackGainUnity;
         level_ms_        = 0;
         auto_log_        = 0;
         level_lp_l_      = 0;
@@ -305,6 +306,7 @@ private:
     int32_t comp_amount_                           = SOUNDSINTH_MIDI_COMPRESSOR_AMOUNT;
     int32_t gain_                                  = kUnityGain;
     uint16_t track_gain_                           = kTrackGainUnity;
+    int32_t level_gain_                            = kTrackGainUnity; // усиление apply_level в конце прошлого блока
     uint32_t limited_frames_                       = 0;
     uint32_t min_gain_                             = kUnityGain;
     // ФВЧ: коэффициент Q30 (0 - выключен), один на трек и источники машины.

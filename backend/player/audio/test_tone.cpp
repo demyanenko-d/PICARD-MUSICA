@@ -72,10 +72,19 @@ uint32_t inc_of(float hz) {
 }
 
 void restart(uint32_t word) {
-    Gen& g              = s_gen;
-    g                   = Gen{};
-    g.word              = word;
-    g.signal            = static_cast<ToneSignal>(word & kToneByteMask);
+    Gen& g            = s_gen;
+    const auto signal = static_cast<ToneSignal>(word & kToneByteMask);
+    // Тот же сигнал - фаза и хвост ступенек продолжаются: смена частоты,
+    // уровня или каналов без разрыва.
+    const bool same      = g.inc != 0 && g.signal == signal;
+    const uint32_t phase = same ? g.phase : 0u;
+    int32_t tail[kTail]  = {};
+    if (same) std::memcpy(tail, g.tail, sizeof(tail));
+    g        = Gen{};
+    g.word   = word;
+    g.signal = signal;
+    g.phase  = phase;
+    std::memcpy(g.tail, tail, sizeof(tail));
     const uint8_t freq  = static_cast<uint8_t>((word >> kToneFreqLsb) & kToneByteMask);
     const uint8_t level = static_cast<uint8_t>((word >> kToneLevelLsb) & kToneByteMask);
     g.channels          = static_cast<ToneChannels>((word >> kToneChannelsLsb) & kToneChannelMask);
@@ -86,8 +95,8 @@ void restart(uint32_t word) {
     g.inc             = static_cast<uint32_t>((static_cast<uint64_t>(hz) << 32) / kToneRateHz);
     g.sweep_hz        = 20.0f;
     g.sweep_k = std::exp(std::log(1000.0f) * static_cast<float>(kSweepStep) / (static_cast<float>(kToneSweepSeconds) * static_cast<float>(kToneRateHz)));
-    // Меандр начинается верхней полкой: фаза 0 - начало периода.
-    if (g.signal == ToneSignal::Square) g.level = g.peak;
+    // Меандр: полка по фазе (фаза 0 - начало периода, верхняя полка).
+    if (g.signal == ToneSignal::Square) g.level = phase < 0x80000000u ? g.peak : -g.peak;
 }
 
 // Перепад d в момент, когда фаза от ph проходит отметку mark (distance -

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "player/load/sample_prefetch.h"
 
+#include <algorithm>
+
+#include "platform/compiler.h"
+
 #include "core/codec/pattern_reader.h"
+#include "core/voice/voice.h" // voice_note_step
 
 namespace player::load {
 
@@ -45,11 +50,12 @@ void sort_plan_parts(const Song& song, uint16_t* indices, uint16_t prefetch, uin
 // Сэмпл, который звучит в ячейке. Инструмент канала переносится: нота без
 // номера инструмента играет прежним инструментом канала.
 // false - ноты нет, сэмпл не найден или пуст (грузить нечего).
-bool sample_of_cell(const Song& song, uint16_t& last_instrument, const PatternCell& cell, uint16_t* sample_out) {
+bool sample_of_cell(const Song& song, uint16_t& last_instrument, const PatternCell& cell, uint16_t* sample_out, uint8_t* note_out = nullptr) {
     if (cell.instrument != 0) last_instrument = cell.instrument;
     if (!note_is_real(cell.note)) return false;
     uint8_t resolved_note = cell.note;
     if (resolve_sample_index(song, last_instrument, cell.note, sample_out, &resolved_note) != SampleLookup::Found) return false;
+    if (note_out != nullptr) *note_out = resolved_note;
     return song.samples[*sample_out].length_samples != 0;
 }
 
@@ -161,7 +167,7 @@ void plan_collect_begin(PlanCollector& pc, const Song& song, uint16_t* indices_o
     mark_never_used(first_use_order_pos_out, n);
 }
 
-void plan_collect_row(void* user, const PatternCell* cells, uint8_t channel_count, uint16_t order_pos) {
+void plan_collect_row(void* user, const PatternCell* cells, uint8_t channel_count, uint16_t order_pos, uint32_t frame) {
     PlanCollector& pc = *static_cast<PlanCollector*>(user);
     if (pc.song == nullptr || cells == nullptr || pc.indices == nullptr || pc.last_use == nullptr) return;
     const Song& song = *pc.song;
@@ -169,12 +175,43 @@ void plan_collect_row(void* user, const PatternCell* cells, uint8_t channel_coun
     const uint8_t channels = channel_count < kMaxPatternChannels ? channel_count : kMaxPatternChannels;
     for (uint8_t ch = 0; ch < channels; ++ch) {
         uint16_t sample_idx = 0;
-        if (!sample_of_cell(song, pc.last_instrument[ch], cells[ch], &sample_idx)) continue;
+        uint8_t note        = 0;
+        if (!sample_of_cell(song, pc.last_instrument[ch], cells[ch], &sample_idx, &note)) continue;
         if (sample_idx >= pc.capacity) continue; // за массивами плана
 
+        if (pc.use_map != nullptr && pc.use_map->timing != nullptr && pc.last_use[sample_idx] == kSampleNeverUsed) {
+            // Время в проходе только растёт: первая встреча - первая нота.
+            SampleTiming& t    = pc.use_map->timing[sample_idx];
+            t.first_frame      = frame;
+            t.bytes_per_kframe = soundsinth::engine::voice_note_step(song.samples[sample_idx], note, song.frequency_model, song.quirks);
+        }
         // Позиция в проходе может убывать (переход назад).
         plan_note(PlanOut{pc.indices, pc.capacity, pc.last_use, pc.first_use}, pc.count, sample_idx, order_pos);
         if (pc.use_map != nullptr) use_map_mark(*pc.use_map, sample_idx, order_pos);
+    }
+}
+
+SOUNDSINTH_COLD void use_map_source_bytes(UseMap& m, const Song& song, const uint16_t* indices, uint16_t count) {
+    if (m.timing == nullptr) return;
+    for (uint16_t i = 0; i < count; ++i) {
+        const soundsinth::model::SampleDescriptor& sd = song.samples[indices[i]];
+        if (!soundsinth::model::sample_is_resident(sd)) continue; // не читается: байт 0
+        uint32_t bytes = soundsinth::model::sample_source_bytes(sd);
+        if (bytes == 0) {
+            bytes = sd.source_length_samples * (soundsinth::model::sample_is_16bit(sd.encoding) ? 2u : 1u);
+            for (uint16_t k = 0; k < song.sample_count; ++k) {
+                const soundsinth::model::SampleDescriptor& other = song.samples[k];
+                if (other.source_length_samples == 0 || other.file_offset <= sd.file_offset) continue;
+                bytes = std::min(bytes, other.file_offset - sd.file_offset);
+            }
+        }
+        SampleTiming& t = m.timing[indices[i]];
+        t.source_bytes  = bytes;
+        // Шаг - в хранимых отсчётах, у прореженного их вдвое меньше.
+        const uint32_t stored = sd.decimated ? (sd.source_length_samples + 1u) / 2u : sd.source_length_samples;
+        if (stored == 0) continue;
+        const uint64_t rate = static_cast<uint64_t>(t.bytes_per_kframe) * (100u + kRateMarginPercent) / 100u * bytes / stored / 64u;
+        t.bytes_per_kframe  = rate > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(rate);
     }
 }
 

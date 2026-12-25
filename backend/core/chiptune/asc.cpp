@@ -29,6 +29,16 @@ constexpr char kIdText[]           = "ASM COMPILATION OF ";
 using util::le16;
 
 // Знаковое 5-битное поле младших бит.
+// Код ASM до 0.12 -> код ASC; 0 - пропустить (у предшественника его нет).
+uint32_t early_code(uint32_t c) {
+    if (c <= 0x55 || c == 0xff || (c >= 0xf8 && (c & 1u) == 0)) return c; // нота, конец, тип огибающей
+    if (c <= 0x7d) return 0x56;                                           // конец ячейки
+    if (c <= 0x7f) return c - 0x20;                                       // 0x5E, 0x5F
+    if (c <= 0xbf) return c + 0x20;                                       // сэмпл, орнамент
+    if (c <= 0xcf) return c + 0x20;                                       // огибающая, громкость
+    return 0;
+}
+
 int32_t sign5(uint8_t b) {
     return static_cast<int8_t>(static_cast<uint8_t>(b << 3)) / 8;
 }
@@ -82,6 +92,10 @@ struct Asc::Cell {
 };
 
 int32_t Asc::sniff(const uint8_t* data, uint32_t size) {
+    // Темп - один байт у обеих раскладок, и короче меньшего предела обе
+    // отказывают: до цикла (отсекает 82% смещений поиска).
+    static_assert(kLayout[0].tempo_off == 0 && kLayout[1].tempo_off == 0 && kLayout[0].min_size <= kLayout[1].min_size);
+    if (size < kLayout[0].min_size || data[0] < 3 || data[0] > 0x32) return -1;
     for (int32_t v = 0; v < 2; ++v) {
         const Layout& l = kLayout[v];
         if (size < l.min_size) continue;
@@ -90,7 +104,7 @@ int32_t Asc::sniff(const uint8_t* data, uint32_t size) {
         // сэмплов и орнаментов ограничены.
         const uint32_t pat = le16(data + l.pat_off), smp = le16(data + l.pat_off + 2), orn = le16(data + l.pat_off + 4);
         const uint32_t len = data[l.len_off], loop = v != 0 ? data[l.loop_off] : 0u;
-        if (data[0] < 3 || data[0] > 0x32 || loop > 0x63 || len < 1 || len > 0x64) continue;
+        if (loop > 0x63 || len < 1 || len > 0x64) continue;
         const bool tables = (pat & 0xffu) >= 0x09u + v && (pat & 0xffu) <= 0xabu + v && pat <= 0xff && smp >> 8 <= (v != 0 ? 0x35u : 0x21u) &&
                             orn >> 8 <= (v != 0 ? 0x37u : 0x22u);
         if (!tables) continue;
@@ -120,6 +134,8 @@ bool Asc::service(ServiceRanges& ranges, uint32_t at, uint32_t bytes) {
 
 // Строки до строки с битом 5, не дальше 150 (сэмпл) или 30 (орнамент) и не
 // за конец данных; петля - от последней строки с битом 7 до последней с битом 6.
+// Без бита 6 петли нет: сэмпл после последней строки смолкает, орнамент
+// больше не прибавляет (родные проигрыватели 1228-1649, Ay_Emul).
 Asc::Object Asc::object(uint32_t offset, uint32_t line_bytes) const {
     Object o;
     if (offset + line_bytes > size_) return o;
@@ -129,9 +145,13 @@ Asc::Object Asc::object(uint32_t offset, uint32_t line_bytes) const {
         const uint8_t b = o.lines[i * line_bytes];
         o.size          = i + 1;
         if ((b & 0x80u) != 0) o.loop = i;
-        if ((b & 0x40u) != 0) o.limit = i;
+        if ((b & 0x40u) != 0) {
+            o.limit  = i;
+            o.looped = true;
+        }
         if ((b & 0x20u) != 0) break;
     }
+    if (!o.looped) o.limit = o.size != 0 ? o.size - 1u : 0u;
     return o;
 }
 
@@ -144,10 +164,27 @@ uint32_t Asc::decode(uint32_t at, bool& env, Cell& cell, uint32_t& period, bool&
         return 0;
     };
     while (at < size_ && !broken) {
-        const uint32_t cmd = data_[at++];
+        uint32_t cmd = data_[at++];
+        // Поток ASM до 0.12 (Ay_Emul, as0.htm): тот же разбор после перевода
+        // кода; шум и пропуск строк - другой длины.
+        if (early_) {
+            if (cmd >= 0xd0 && cmd <= 0xef) {
+                cell.add(Cmd::Noise, static_cast<int32_t>(cmd - 0xd0));
+                continue;
+            }
+            if (cmd == 0xf0) {
+                const uint32_t n = arg();
+                period           = n != 0 ? n - 1u : 0u;
+                continue;
+            }
+            cmd = early_code(cmd);
+            if (cmd == 0) continue;
+        }
         if (cmd <= 0x55) {
-            cell.note    = static_cast<int32_t>(cmd);
-            cell.enabled = 1;
+            // Нота с продолжением сэмпла (F1, F3, F7) канал после паузы не
+            // включает: у проигрывателя включение - вместе с началом сэмпла.
+            cell.note = static_cast<int32_t>(cmd);
+            if (cell.find(Cmd::ContSample) == nullptr) cell.enabled = 1;
             if (env) {
                 const int32_t tone = static_cast<int32_t>(arg());
                 if (Cell::Command* e = cell.find(Cmd::Envelope)) {
@@ -272,7 +309,20 @@ int32_t Asc::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
     return broken ? -1 : static_cast<int32_t>(line);
 }
 
-bool Asc::open(const uint8_t* data, uint32_t size) {
+// Проигрыватель с адреса InitAddr - 83: JP INIT в байте 11, подпись с 20,
+// размер - DataAddr (+113) минус начало.
+bool Asc::early_player(const uint8_t* file, uint32_t at) {
+    static constexpr char kSign[] = "ASM COMPILATION OF";
+    for (const uint32_t size : {1144u, 1189u}) {
+        if (at < size) continue;
+        const uint8_t* p = file + at - size;
+        if (p[11] == 0xc3 && std::memcmp(p + 20, kSign, sizeof(kSign) - 1) == 0 && le16(p + 113) - (le16(p + 12) - 83u) == size) return true;
+    }
+    return false;
+}
+
+bool Asc::open(const uint8_t* data, uint32_t size, bool early) {
+    early_ = early;
     ServiceRanges ranges;
     const int32_t v = sniff(data, size);
     if (v < 0) return false;
@@ -350,11 +400,12 @@ void Asc::Slider::update() {
 
 // Ячейка на первом кадре строки.
 void Asc::new_cell(Chan& c, const Cell& cell) {
-    // Ячейка без данных (только период или 0x56..0x5D) скольжений не снимает.
-    if (cell.empty()) return;
-    if (cell.enabled >= 0) c.enabled = cell.enabled != 0;
+    // Любая прочитанная ячейка, и без данных (только период или 0x56..0x5D),
+    // останавливает скольжения тона и громкости; сдвиг остаётся.
     c.vol_count   = 0;
     c.slide.steps = 0;
+    if (cell.empty()) return;
+    if (cell.enabled >= 0) c.enabled = cell.enabled != 0;
     bool cont_smp = false, cont_orn = false;
     for (uint32_t i = 0; i < cell.count; ++i) {
         const Cell::Command& k = cell.cmd[i];
@@ -511,7 +562,9 @@ void Asc::synth(Chan& c, uint32_t index) {
     c.noise += o != nullptr ? sign5(o[0]) : 0;
     if ((s2 & 1u) != 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
     if (noise_mask && env_enable) {
-        env_tone_ += static_cast<uint32_t>(sign5(s0));
+        // Прибавка меняет только R11 по модулю 256, R12 не трогается (родные
+        // проигрыватели, Ay_Emul): иначе выход за 0..255 давал R12 = 1 или 0xFF.
+        env_tone_ = (env_tone_ + static_cast<uint32_t>(sign5(s0))) & 0xffu;
         regs_.set_env_period(env_tone_);
     } else {
         c.noise += sign5(s0);
@@ -523,13 +576,13 @@ void Asc::synth(Chan& c, uint32_t index) {
     }
     c.slide.update();
     if (c.pos_smp++ >= smp.limit) {
-        if (!c.brk) {
+        if (!c.brk && smp.looped) {
             c.pos_smp = smp.loop;
         } else if (c.pos_smp >= smp.size) {
             c.enabled = false;
         }
     }
-    if (c.pos_orn++ >= orn.limit) c.pos_orn = orn.loop;
+    if (c.pos_orn++ >= orn.limit) c.pos_orn = orn.looped ? orn.loop : orn.size;
 }
 
 void Asc::text(bool author, char* out, uint32_t cap) const {

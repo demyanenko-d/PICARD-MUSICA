@@ -37,11 +37,13 @@ bool header_of(const uint8_t* page, StoreHeader& out) {
 // переиспользуются: запись, которую прошивка не знает, пропускается.
 // Номера 3, 4, 5, 8, 19, 20, 24, 25 - снятые поля, в сохранённых блоках они
 // ещё лежат. 23 - геймпады (kPadRecord), не в Settings.
+// Байтами: номер меньше 32, смещение и длина - в пределах Settings.
 struct Record {
-    uint16_t id;
-    uint16_t offset;
-    uint16_t size;
+    uint8_t id;
+    uint8_t offset;
+    uint8_t size;
 };
+static_assert(sizeof(Settings) <= 255, "a record offset and size fit a byte");
 // clang-format off
 // Записи, которых нет в блоке прежней прошивки: выбор выводится из
 // неподвижной части.
@@ -177,7 +179,7 @@ bool block_read(const uint8_t* page, Settings& settings) {
     if (!header_of(page, h)) return false;
     // Поверх умолчаний, а не на пустое место: у короткого блока хвост полей
     // остаётся тем, чем пришёл.
-    settings = Settings{};
+    settings = kSettingsDefaults;
     std::memcpy(&settings, page + kPayloadOffset, h.bytes);
     // Устройства карты - записями. В блоке прежней прошивки их нет, выбор
     // выводится из неподвижной части: носитель DivMMC при DISKSYS=DIVMMC,

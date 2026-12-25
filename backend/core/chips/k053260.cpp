@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/k053260.h"
 
+#include <new>
+
 namespace soundsinth::chips {
 
 namespace {
@@ -10,7 +12,7 @@ constexpr int8_t kDpcm[16] = {0, 1, 2, 4, 8, 16, 32, 64, -128, -64, -32, -16, -8
 } // namespace
 
 void K053260::init(uint32_t clock, RomRead rom, SizeFn size) {
-    *this  = K053260{};
+    new (this) K053260();
     clock_ = clock;
     rom_   = rom;
     size_  = size;
@@ -43,17 +45,19 @@ void K053260::generate(int16_t* l, int16_t* r, uint32_t n) {
                 }
             }
             const uint32_t base = c.start + (c.bank << 16);
-            int8_t d            = 0;
+            // Обратный ход читает от base назад, как MAME (9b84136e6) и libvgm.
+            const auto at = [&c, base](uint32_t off) { return c.reverse ? base - off : base + off; };
+            int8_t d      = 0;
             if (c.ppcm) {
                 // Новый полубайт - на старте или когда место перешло через
                 // половину байта.
                 if (c.pos == 0 || ((c.pos ^ (c.pos - delta)) & 0x8000u) != 0) {
-                    const uint8_t b = rom_(base + (c.pos >> 16));
+                    const uint8_t b = rom_(at(c.pos >> 16));
                     c.ppcm_data     = static_cast<int8_t>(c.ppcm_data + kDpcm[(c.pos & 0x8000u) != 0 ? (b >> 4) & 15 : b & 15]);
                 }
                 d = c.ppcm_data;
             } else {
-                d = static_cast<int8_t>(rom_(base + (c.pos >> 16)));
+                d = static_cast<int8_t>(rom_(at(c.pos >> 16)));
             }
             c.pos += delta;
             if ((mode_ & 2u) != 0) {
@@ -86,11 +90,18 @@ void K053260::write(uint8_t reg, uint8_t data) {
             const uint32_t rom   = size_ != nullptr ? size_(rom_.ctx) : 0u;
             const int32_t start  = static_cast<int32_t>((c.bank << 16) + c.start);
             const int32_t finish = start + static_cast<int32_t>(c.size) - 1;
+            const bool reverse   = ((data >> (i + 4u)) & 1u) != 0;
             if (start > static_cast<int32_t>(rom)) {
                 c.play = false;
+            } else if (reverse) {
+                if (start - static_cast<int32_t>(c.size) + 1 < 0) c.size = static_cast<uint32_t>(start) + 1u;
             } else if (finish > static_cast<int32_t>(rom)) {
                 c.size = rom - static_cast<uint32_t>(start);
             }
+        }
+        // Направление - при каждой записи, у всех голосов (MAME 6dc6efdbb).
+        for (uint32_t i = 0; i < 4; i++) {
+            ch_[i].reverse = ((data >> (i + 4u)) & 1u) != 0;
         }
         regs_[reg] = data;
         return;

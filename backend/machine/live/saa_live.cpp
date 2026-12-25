@@ -22,6 +22,9 @@ namespace {
 using soundsinth::chips::SaaChip;
 
 constexpr uint32_t kClockHz = 8000000; // такт SAA1099 на MultiSound
+// Такт ядра - вход / 2: отношение к полумикросекундам 2/1, без деления.
+constexpr TickRatio kTickRatio = tick_ratio(kClockHz, 2u * kLiveBusHz);
+static_assert(kTickRatio.pow2);
 // Шесть каналов на полном уровне дают в сумме 6 x 16320; треть оставляет
 // сумму на уровне трёх каналов AY в моно.
 constexpr int32_t kGain = 85; // из 256
@@ -80,7 +83,7 @@ void drain(uint64_t now, bool stale) {
         const bool control = is_control(port, data);
         if (control || is_write(port)) {
             // Такт ядра - вход чипа / 2.
-            uint64_t tick = stale ? s_time.origin_tick : s_time.tick_of(tap_stamp(e), now, kClockHz, 2u * kLiveBusHz);
+            uint64_t tick = stale ? s_time.origin_tick : s_time.tick_of(tap_stamp(e), now, kTickRatio);
             if (tick > chip.last_units()) return;
             if (control) {
                 s_clock_on = clock_enabled(data);

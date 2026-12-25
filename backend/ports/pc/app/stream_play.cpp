@@ -27,8 +27,8 @@ static void print_shown(const soundsinth::vgm::Player& vgm) {
         if (vgm.shown(i) && !vgm.info().chips[i].second) std::printf(" %s", soundsinth::vgm::chip_name(vgm.info().chips[i].kind));
     }
     const uint32_t tricks = g_tricks->load();
-    std::printf("%s%s%s\n", (tricks & soundsinth::chiptune::kTrickSid) != 0 ? " ESID" : "", (tricks & soundsinth::chiptune::kTrickDigi) != 0 ? " DIGI" : "",
-                (tricks & soundsinth::chiptune::kTrickBuzzer) != 0 ? " SYNCBUZZER" : "");
+    std::printf("%s%s%s%s\n", (tricks & soundsinth::chiptune::kTrickSid) != 0 ? " ESID" : "", (tricks & soundsinth::chiptune::kTrickDigi) != 0 ? " DIGI" : "",
+                (tricks & soundsinth::chiptune::kTrickBuzzer) != 0 ? " SYNCBUZZER" : "", (tricks & soundsinth::chiptune::kTrickSpeaker) != 0 ? " SPEAKER" : "");
     if ((tricks & soundsinth::chiptune::kTrickRecalc) != 0) std::printf("chiptune: frequency recalculated (RECALC)%c", 10);
 }
 
@@ -55,19 +55,23 @@ static void loading_before_render(uint32_t n) {
     }
 }
 
+// Образ ударных YM2608 из --ym2608-rom: журналам VGM и записям S98.
+static void load_rhythm(const AppArgs* args) {
+    static std::vector<uint8_t> rhythm;
+    if (args->rhythm_rom_path == nullptr) return;
+    std::ifstream rom(args->rhythm_rom_path, std::ios::binary);
+    rhythm.assign((std::istreambuf_iterator<char>(rom)), std::istreambuf_iterator<char>());
+    if (rhythm.size() != soundsinth::vgm::kRhythmRomBytes) {
+        std::fprintf(stderr, "%s: the YM2608 rhythm ROM is %u bytes\n", args->rhythm_rom_path, static_cast<unsigned>(soundsinth::vgm::kRhythmRomBytes));
+        std::exit(1);
+    }
+    soundsinth::vgm::set_rhythm_rom(rhythm.data());
+}
+
 // Журнал записей в чипы (VGM или VGZ) вместо песни, загрузчиком платы: файл
 // в PSRAM трека, плеер в арене.
 void play_vgm(const AppArgs* args, soundsinth::memory::TrackMemory& mem, soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool) {
-    static std::vector<uint8_t> rhythm;
-    if (args->rhythm_rom_path != nullptr) {
-        std::ifstream rom(args->rhythm_rom_path, std::ios::binary);
-        rhythm.assign((std::istreambuf_iterator<char>(rom)), std::istreambuf_iterator<char>());
-        if (rhythm.size() != soundsinth::vgm::kRhythmRomBytes) {
-            std::fprintf(stderr, "%s: the YM2608 rhythm ROM is %u bytes\n", args->rhythm_rom_path, static_cast<unsigned>(soundsinth::vgm::kRhythmRomBytes));
-            std::exit(1);
-        }
-        soundsinth::vgm::set_rhythm_rom(rhythm.data());
-    }
+    load_rhythm(args);
     std::ifstream in(args->play_file_path, std::ios::binary);
     static std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     static soundsinth::io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
@@ -86,12 +90,14 @@ void play_vgm(const AppArgs* args, soundsinth::memory::TrackMemory& mem, soundsi
 // Модуль трекера чипа загрузчиком платы: журнал VGM в PSRAM трека, раскладка AY - ACB.
 // search - модуль ищется внутри файла, как на плате после отказа загрузчиков песен.
 void play_chiptune(const AppArgs* args, soundsinth::memory::TrackMemory& mem, soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, bool search) {
+    load_rhythm(args);
     std::ifstream in(args->play_file_path, std::ios::binary);
     static std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     soundsinth::io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
     const char* error = nullptr;
     soundsinth::chiptune::Track t;
-    if (!soundsinth::chiptune::load_track(src.as_byte_source(), mem, args->ay_stereo, args->ay_ym, t, &error, nullptr, nullptr, search)) {
+    const soundsinth::chiptune::SongPick pick{args->song, args->song_seconds, args->song_fade};
+    if (!soundsinth::chiptune::load_track(src.as_byte_source(), mem, args->ay_stereo, args->ay_ym, t, &error, nullptr, nullptr, search, pick)) {
         std::fprintf(stderr, "%s: %s\n", args->play_file_path, error != nullptr ? error : "no chip module inside the file");
         std::exit(1);
     }

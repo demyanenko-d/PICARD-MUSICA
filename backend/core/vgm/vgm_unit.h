@@ -73,10 +73,11 @@ struct Box {
     // Новых отсчётов чипа на m отсчётов выхода длиной span (Q16).
     uint32_t fresh(uint32_t m, uint32_t span) const { return (used + m * span - 1u) >> 16; }
     // Сумма отсчётов чипа за отсчёт выхода с весом по времени; next(cur)
-    // кладёт следующий отсчёт чипа.
+    // кладёт следующий отсчёт чипа. m - сколько первых потоков суммировать
+    // (прочие next кладёт, но acc их не считает), не больше N.
     template <class Next>
-    void take(uint32_t span, int64_t* acc, Next&& next) {
-        for (uint32_t i = 0; i < N; i++) {
+    void take(uint32_t span, int64_t* acc, Next&& next, uint32_t m = N) {
+        for (uint32_t i = 0; i < m; i++) {
             acc[i] = 0;
         }
         for (uint32_t need = span; need != 0;) {
@@ -85,7 +86,7 @@ struct Box {
                 used = 0;
             }
             const uint32_t part = kBoxOne - used < need ? kBoxOne - used : need;
-            for (uint32_t i = 0; i < N; i++) {
+            for (uint32_t i = 0; i < m; i++) {
                 acc[i] += static_cast<int64_t>(cur[i]) * static_cast<int32_t>(part);
             }
             used += part;
@@ -124,6 +125,29 @@ struct Lerp {
         rem                += rate;
         need                = rem / kRate + (rem % kRate != 0 ? 1u : 0u) - was;
         rem                %= kRate;
+    }
+    // Чип быстрее выхода: отсчёт выхода - среднее отсчётов чипа по площади
+    // его окна (Resampler 3 VGMPlay); прямая прореживала бы без усреднения.
+    // Шкала - kRate на отсчёт чипа, rate на отсчёт выхода; rem - сколько
+    // осталось от next; recip - 2^32 / rate.
+    template <class Gen>
+    void take_mean(uint32_t rate, uint32_t recip, int32_t* out, Gen&& gen) {
+        int64_t acc[N] = {};
+        for (uint32_t want = rate; want != 0;) {
+            if (rem == 0) {
+                gen(next);
+                rem = kRate;
+            }
+            const uint32_t part = rem < want ? rem : want;
+            for (uint32_t c = 0; c < N; c++) {
+                acc[c] += static_cast<int64_t>(next[c]) * part;
+            }
+            rem  -= part;
+            want -= part;
+        }
+        for (uint32_t c = 0; c < N; c++) {
+            out[c] = static_cast<int32_t>((acc[c] * recip) >> 32);
+        }
     }
 };
 
@@ -214,6 +238,9 @@ OpnWrite opn_write(OpnShadow<N>& s, uint32_t reg, uint8_t v) {
     return OpnWrite::Sound;
 }
 
+// ОЗУ сэмплов Y8950 (MSX-AUDIO): 18 разрядов адреса.
+inline constexpr uint32_t kY8950RamBytes = 0x40000;
+
 // Образ ПЗУ ритм-сэмплов YM2608 (set_rhythm_rom).
 extern const uint8_t* g_rhythm_rom;
 
@@ -229,11 +256,21 @@ struct Rom : ymfm::ymfm_interface {
     const bool second;
     const uint8_t type[2];
     Blocks::RomCursor last[2]{};
+    // ОЗУ ADPCM-B, которое пишут регистрами (Y8950): указатель на Unit::ram;
+    // после первой записи ADPCM-B читает его, а не блоки.
+    uint8_t* const* ram = nullptr;
+    bool ram_written    = false;
     uint8_t ymfm_external_read(ymfm::access_class access, uint32_t address) override {
         if (access != ymfm::ACCESS_ADPCM_A && access != ymfm::ACCESS_ADPCM_B) return 0;
         const uint32_t k = access == ymfm::ACCESS_ADPCM_B ? 1u : 0u;
         if (k == 0 && rhythm != nullptr) return address < kRhythmRomBytes ? rhythm[address] : uint8_t{0};
+        if (k == 1 && ram_written) return (*ram)[address & (kY8950RamBytes - 1u)];
         return blocks.rom_byte(type[k], second, address, last[k]);
+    }
+    void ymfm_external_write(ymfm::access_class access, uint32_t address, uint8_t data) override {
+        if (access != ymfm::ACCESS_ADPCM_B || ram == nullptr || *ram == nullptr) return;
+        (*ram)[address & (kY8950RamBytes - 1u)] = data;
+        ram_written                             = true;
     }
 };
 
@@ -321,6 +358,8 @@ inline constexpr uint32_t kRatioOne     = 1u << 24;
 inline constexpr int32_t kClip16        = 32767;
 inline constexpr uint32_t kNineBitShift = 5;
 inline constexpr int32_t kNineBitClip   = 256;
+// YM2612: сумматор канала 9-разрядный, [-256, 255] (Nuked OPN2_ChGenerate).
+inline constexpr int32_t kOpn2Clip = 255;
 
 // Отсчётов FM на отсчёт выхода, Q24; движок OPL берёт не больше двух.
 inline uint32_t fm_ratio(uint32_t clock, uint32_t divider) {
@@ -332,16 +371,16 @@ inline uint32_t fm_ratio(uint32_t clock, uint32_t divider) {
 // строки rows, по каналу на строку, и возвращает каналы, где есть звук; их
 // сумма - через усреднитель в обе стороны выхода. kClamp - сумма цифровая и
 // ограничена шкалой ЦАП чипа, как в микросхеме (и в ymfm); без него -
-// сложение аналоговое (YM2413).
-template <bool kClamp = true, class Make>
-void mono_run(Make&& make, Box<1>& box, int16_t* const* rows, uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l, int32_t* r,
-              uint32_t n) {
+// сложение аналоговое (YM2413). Список строк со звуком - на N строк массива
+// rows (не больше 9 у YM2413), а не с запасом: он в кадре стека рендера.
+template <bool kClamp = true, class Make, class Row, size_t N>
+void mono_run(Make&& make, Box<1>& box, Row (&rows)[N], uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l, int32_t* r, uint32_t n) {
     for (uint32_t i = 0; i < n;) {
         const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
         const uint32_t live  = fresh != 0 ? make(fresh) : 0u;
         // Сводятся только каналы со звуком.
-        const int16_t* on[32];
+        const int16_t* on[N];
         uint32_t count = 0;
         for (uint32_t c = 0; c < channels; c++) {
             if (((live >> c) & 1u) != 0) on[count++] = rows[c];
@@ -370,16 +409,16 @@ inline constexpr uint32_t kSideRight = 2u;
 
 // Чип с двумя сторонами на частоте чипа: как mono_run, а side(c) - стороны
 // канала c (разряд 0 - левая, разряд 1 - правая). Сумма стороны - в шкале
-// ЦАП чипа.
-template <class Make, class Side>
-void stereo_run(Make&& make, Side&& side, Box<2>& box, int16_t* const* rows, uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l,
-                int32_t* r, uint32_t n) {
+// ЦАП чипа. Списки сторон - на N строк массива rows, как у mono_run.
+template <class Make, class Side, class Row, size_t N>
+void stereo_run(Make&& make, Side&& side, Box<2>& box, Row (&rows)[N], uint32_t channels, uint32_t span, uint64_t recip, int32_t gain, int32_t* l, int32_t* r,
+                uint32_t n) {
     for (uint32_t i = 0; i < n;) {
         const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
         const uint32_t live  = fresh != 0 ? make(fresh) : 0u;
-        const int16_t* left[32];
-        const int16_t* right[32];
+        const int16_t* left[N];
+        const int16_t* right[N];
         uint32_t nl = 0, nr = 0;
         for (uint32_t c = 0; c < channels; c++) {
             if (((live >> c) & 1u) == 0) continue;
@@ -432,6 +471,10 @@ struct Scratch {
         int16_t fm[Opl3Engine::CHANNELS][kBatch];
         int32_t wide[2][kBatch]; // стерео чипа, считающего на частоте выхода
     };
+    // Таблицы poly17 POKEY (MAME и PokeyHw): одна на вид, второй чип пары
+    // SAP её не повторяет.
+    const uint8_t* pokey_p17    = nullptr;
+    const uint8_t* pokey_hw_p17 = nullptr;
 };
 
 // Чип плеера, общая часть. Ядро и код вида - в наследнике (Sn76489Unit,
@@ -519,6 +562,19 @@ SOUNDSINTH_ALWAYS_INLINE void lerp_run(Unit& u, Lerp<2>& lerp, uint32_t rate, C&
     }
 }
 
+// То же для чипа быстрее выхода: среднее по площади (Lerp::take_mean).
+template <class C>
+void mean_run(Unit& u, Lerp<2>& lerp, uint32_t rate, C& chip, int32_t* l, int32_t* r, uint32_t n) {
+    // Деление - раз на кусок, не на отсчёт.
+    const auto recip = static_cast<uint32_t>((uint64_t{1} << 32) / rate);
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t v[2];
+        lerp.take_mean(rate, recip, v, [&](int32_t* s) { chip.next(s[0], s[1]); });
+        l[i] += v[0] * u.gain;
+        r[i] += v[1] * u.gain;
+    }
+}
+
 // Запись журнала в чип после счёта до неё: регистр a (разряд 7 - чип пары)
 // данными b, или регистр (a << 8) | b данными d.
 template <class C>
@@ -541,13 +597,14 @@ void shadow_write(C& c, uint32_t at, uint32_t reg, uint8_t v) {
     if (kind != OpnWrite::Skip) c.fm.write(reg, v);
 }
 
-// Запись в регистр AY и SSG со своего отсчёта.
-inline void ay_write(AyChip& chip, uint32_t at, uint8_t reg, uint8_t v) {
-    chip.run_to(chip.units_at(at));
+// Запись в регистр AY и SSG со своего отсчёта; phase - фаза внутри него в
+// 1/32 отсчёта (команда kCmdAyPhase).
+inline void ay_write(AyChip& chip, uint32_t at, uint8_t reg, uint8_t v, uint32_t phase = 0) {
+    chip.run_to(phase != 0 ? chip.units_at(at, phase) : chip.units_at(at));
     chip.write(reg, v);
 }
 
-// Конец батча AY и SSG: три канала поровну в обе стороны.
+// Конец батча AY и SSG: каналы по раскладке ChipSpec::layout.
 void ay_end(AyChip& chip, Unit& u, int32_t gain, uint32_t n);
 
 template <class Sync>

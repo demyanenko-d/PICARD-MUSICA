@@ -46,6 +46,12 @@ int parse_args(int argc, char** argv, AppArgs& args) {
         } else if (std::strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
             args.seconds          = std::atof(argv[++i]);
             args.seconds_explicit = true;
+        } else if (std::strcmp(argv[i], "--song") == 0 && i + 1 < argc) {
+            args.song = static_cast<uint16_t>(std::strtoul(argv[++i], nullptr, 0));
+        } else if (std::strcmp(argv[i], "--song-seconds") == 0 && i + 1 < argc) {
+            args.song_seconds = static_cast<uint16_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--song-fade") == 0 && i + 1 < argc) {
+            args.song_fade = static_cast<uint8_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--list-image") == 0 && i + 1 < argc) {
             args.list_image_path = argv[++i];
         } else if (std::strcmp(argv[i], "--play-file") == 0 && i + 1 < argc) {

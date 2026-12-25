@@ -2,6 +2,7 @@
 #include "core/chiptune/sap.h"
 
 #include <cstring>
+#include <new>
 
 #include "core/vgm/vgm_format.h"
 
@@ -20,17 +21,37 @@ constexpr uint32_t kPokeySound  = 9; // регистры 0..8 - AUDF, AUDC, AUDC
 constexpr uint32_t kPokeyStimer = 9;
 constexpr uint32_t kPokeyRandom = 10;
 constexpr uint32_t kPokeySkctl  = 15;
+constexpr uint32_t kPokeyIrq    = 14; // запись IRQEN, чтение IRQST
+constexpr uint32_t kPokeyAudctl = 8;
+// Таймеры: каналы 1, 2 и 4, разряды IRQ 1, 2 и 4.
+constexpr uint32_t kTimerCh[3] = {0, 1, 3};
 // ANTIC: VCOUNT и WSYNC; GTIA: PAL.
 constexpr uint16_t kVcount = 0xd40b;
 constexpr uint16_t kWsync  = 0xd40a;
-constexpr uint16_t kPal    = 0xd014;
-constexpr uint8_t kPalNtsc = 0x0f;
-constexpr uint8_t kPalPal  = 0x01;
+// Граница строки, как у ASAP (HandleEvent): ANTIC берёт 9 тактов регенерации,
+// если процессор не отпущен с WSYNC (отпуск - такт 106 строки).
+constexpr uint32_t kAnticSteal = 9;
+constexpr uint32_t kWsyncSlack = 50;
+constexpr uint32_t kWsyncEnd   = 106;
+constexpr uint16_t kPal        = 0xd014;
+constexpr uint16_t kConsol     = 0xd01f; // GTIA: клавиши (чтение), динамик (разряд 3)
+constexpr uint16_t kNmist      = 0xd40f; // ANTIC: NMIST (чтение), NMIRES (запись)
+// Такт кадра, с которого NMIST показывает VBLANK (ASAP).
+constexpr uint32_t kVblankCycle = 28291;
+constexpr uint8_t kPalNtsc      = 0x0f;
+constexpr uint8_t kPalPal       = 0x01;
 // Проигрыватель CMC (тип C): INIT с A = 0x70 - адрес музыки, с A = 0 -
 // песня; PLAY - с player + 6.
 constexpr uint32_t kCmcInit    = 3;
 constexpr uint32_t kCmcPlay    = 6;
 constexpr uint8_t kCmcSetMusic = 0x70;
+// Тип D: заглушка ASAP вокруг PLAYER - PHP PHA TXA PHA TYA PHA JSR (22 такта)
+// и PLA TAY PLA TAX PLA RTI (22 такта). Тип S: FASTPLAY по умолчанию 78.
+constexpr uint32_t kStubEnter    = 22;
+constexpr uint32_t kStubLeave    = 22;
+constexpr uint32_t kSFastplay    = 78;
+constexpr uint16_t kSCounter     = 0x45;
+constexpr uint16_t kSCounterHigh = 0xb07b;
 
 bool tag(const char* line, uint32_t len, const char* name, const char** value) {
     const uint32_t n = static_cast<uint32_t>(std::strlen(name));
@@ -179,18 +200,18 @@ bool Sap::call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget) 
 }
 
 bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
-    *this = Sap();
+    new (this) Sap();
     if (!sniff(d, size)) return false;
     mem_          = mem;
     uint32_t body = 0;
     std::memset(mem, 0, kMemBytes);
     if (!header(d, size, body) || !load(d, size, body)) return false;
-    if (type_ != 'B' && type_ != 'C') return false;
-    if (!have_player_ || (type_ == 'B' && !have_init_) || (type_ == 'C' && !have_music_)) return false;
+    if (type_ != 'B' && type_ != 'C' && !program()) return false;
+    if ((type_ == 'B' && (!have_player_ || !have_init_)) || (type_ == 'C' && (!have_player_ || !have_music_)) || (program() && !have_init_)) return false;
     if (songs_ == 0 || songs_ > kMaxSongs) songs_ = 1;
     song_ = song >= 0 ? static_cast<uint32_t>(song) : defsong_;
     if (song_ >= songs_) song_ = 0;
-    if (fastplay_ == 0 || fastplay_ > 32767) fastplay_ = frame_lines();
+    if (fastplay_ == 0 || fastplay_ > 32767) fastplay_ = type_ == 'S' ? kSFastplay : frame_lines();
     period_ = fastplay_ * kLineCycles;
 
     cpu_.mem      = mem;
@@ -202,14 +223,32 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
     const uint32_t budget = clock() * kInitSecs;
     const auto s          = static_cast<uint8_t>(song_);
     bool ok               = false;
-    if (type_ == 'B') {
+    if (program()) {
+        // Как ASAP: PC = INIT, A = песня, X = Y = 0, S = 0xFF; INIT идёт в
+        // периодах, PLAYER типа D входит в него как прерывание.
+        cpu_.pc         = init_;
+        cpu_.a          = s;
+        cpu_.x          = 0;
+        cpu_.y          = 0;
+        cpu_.s          = 0xff;
+        cpu_.stop_idles = false;
+        ok              = true;
+    } else if (type_ == 'B') {
         ok = call(init_, s, s, s, budget);
     } else {
         ok = call(static_cast<uint16_t>(player_ + kCmcInit), kCmcSetMusic, static_cast<uint8_t>(music_), static_cast<uint8_t>(music_ >> 8), budget) &&
              call(static_cast<uint16_t>(player_ + kCmcInit), 0x00, s, 0, budget);
     }
     if (!ok) return false;
-    cpu_.t            = 0;
+    cpu_.t = 0;
+    // Динамик GTIA выключен: CONSOL после сброса - 8.
+    regs_[0][kPokeyRandom] = regs_[1][kPokeyRandom] = 8;
+    // Каналы тикают с начала песни, как после MutePokeyChannels(0) у ASAP.
+    for (uint64_t& t : tick_) {
+        t = 0;
+    }
+    set_periods();
+    set_mutes();
     loop_             = loop_flags_[song_];
     const uint64_t ms = time_ms_[song_] != 0 ? time_ms_[song_] : kDefaultSecs * 1000u;
     periods_          = static_cast<uint32_t>(ms * clock() / (1000u * static_cast<uint64_t>(period_)));
@@ -239,13 +278,173 @@ void Sap::frame(const CmdSink& sink) {
     }
     s0_  = base_ * vgm::fmt::kLogRate / clock();
     lim_ = period_samples();
-    // PLAYER - каждый период, вернулся прошлый вызов или нет (как у ASAP):
-    // проигрыватели под VBI ОС выходят через ПЗУ ОС, которого нет.
-    cpu_.call(type_ == 'C' ? static_cast<uint16_t>(player_ + kCmcPlay) : player_);
-    cpu_.run(period_);
+    for (uint32_t line = 0; line < period_; line += kLineCycles) {
+        run_to(line);
+        if (cpu_.t - line < kWsyncSlack) cpu_.t += kAnticSteal;
+        if (line == 0) enter_player();
+    }
+    run_to(period_);
     base_  += period_;
     cpu_.t  = cpu_.t > period_ ? cpu_.t - period_ : 0u;
     ++periods_done_;
+}
+
+void Sap::run_to(uint32_t until) {
+    while (cpu_.t < until) {
+        const uint64_t f = next_fire();
+        uint32_t stop    = until;
+        if (f != kNever && f < base_ + until) stop = f > now() ? static_cast<uint32_t>(f - base_) : cpu_.t;
+        if (stop > cpu_.t) cpu_.run(stop);
+        fire_timers();
+        if (program() && cpu_.pc == kStop) leave_player();
+    }
+}
+
+// Ближайший тик каждого канала - не раньше now(); период мог смениться.
+void Sap::sync_ticks() {
+    const uint64_t at = now();
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (tick_[i] == kNever || tick_[i] >= at) continue;
+        const uint64_t p  = tick_period_[i];
+        tick_[i]         += (at - tick_[i] + p - 1u) / p * p;
+    }
+}
+
+// Периоды каналов в тактах по AUDF и AUDCTL (pokey.fu, Poke 0x08).
+void Sap::set_periods() {
+    const uint8_t* r   = regs_[0];
+    const uint32_t ctl = r[kPokeyAudctl], div = (ctl & 1u) != 0 ? 114u : 28u;
+    const uint32_t f0 = r[0], f1 = r[2], f2 = r[4], f3 = r[6];
+    switch (ctl & 0x50u) {
+        case 0x00:
+            tick_period_[0] = div * (f0 + 1u);
+            tick_period_[1] = div * (f1 + 1u);
+            break;
+        case 0x10:
+            tick_period_[0] = div << 8;
+            tick_period_[1] = div * (f0 + (f1 << 8) + 1u);
+            break;
+        case 0x40:
+            tick_period_[0] = f0 + 4u;
+            tick_period_[1] = div * (f1 + 1u);
+            break;
+        default:
+            tick_period_[0] = 256;
+            tick_period_[1] = f0 + (f1 << 8) + 7u;
+            break;
+    }
+    switch (ctl & 0x28u) {
+        case 0x00:
+            tick_period_[2] = div * (f2 + 1u);
+            tick_period_[3] = div * (f3 + 1u);
+            break;
+        case 0x08:
+            tick_period_[2] = div << 8;
+            tick_period_[3] = div * (f2 + (f3 << 8) + 1u);
+            break;
+        case 0x20:
+            tick_period_[2] = f2 + 4u;
+            tick_period_[3] = div * (f3 + 1u);
+            break;
+        default:
+            tick_period_[2] = 256;
+            tick_period_[3] = f2 + (f3 << 8) + 7u;
+            break;
+    }
+}
+
+// Канал в сбросе SKCTL (или ввод с последовательного порта) не тикает;
+// снятие приглушения - тик сейчас (pokey.fu: InitMute, SetMute).
+void Sap::set_mutes() {
+    const uint8_t skctl = regs_[0][kPokeySkctl], ctl = regs_[0][kPokeyAudctl];
+    const bool init    = skctl_set_ && (skctl & 3u) == 0;
+    const bool serial  = skctl_set_ && (skctl & 0x10u) != 0;
+    const bool mute[4] = {init && (ctl & 0x40u) == 0, init && (ctl & 0x50u) != 0x50u, (init && (ctl & 0x20u) == 0) || serial,
+                          (init && (ctl & 0x28u) != 0x28u) || serial};
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (mute[i]) {
+            tick_[i] = kNever;
+        } else if (tick_[i] == kNever) {
+            tick_[i] = now();
+        }
+    }
+}
+
+// IRQEN: выключенные разряды снимают запрос; включённый без запроса ставит
+// таймер на ближайший тик канала (pokey.fu, Poke 0x0E).
+void Sap::irqen(uint8_t v) {
+    sync_ticks();
+    irqst_ = static_cast<uint8_t>(irqst_ | ~v);
+    for (const uint32_t ch : kTimerCh) {
+        const uint32_t bit = ch + 1u;
+        if ((v & irqst_ & bit) == 0) {
+            fire_[ch] = kNever;
+        } else if (fire_[ch] == kNever) {
+            fire_[ch] = tick_[ch];
+        }
+    }
+    cpu_.irq_line = irqst_ != 0xff;
+}
+
+void Sap::fire_timers() {
+    const uint64_t at = now();
+    for (const uint32_t ch : kTimerCh) {
+        if (fire_[ch] > at) continue;
+        irqst_    = static_cast<uint8_t>(irqst_ & ~(ch + 1u));
+        fire_[ch] = kNever;
+    }
+    cpu_.irq_line = irqst_ != 0xff;
+}
+
+// Начала кадров с прошлого обращения: Reset -> OnVBlank, иначе WasVBlank.
+void Sap::nmist_sync() {
+    const uint64_t starts = now() / (frame_lines() * kLineCycles) + 1u;
+    if (starts == nmist_frame_) return;
+    nmist_       = nmist_ == Nmi::Reset && starts - nmist_frame_ == 1u ? Nmi::OnVBlank : Nmi::WasVBlank;
+    nmist_frame_ = starts;
+}
+
+uint64_t Sap::next_fire() const {
+    uint64_t f = kNever;
+    for (const uint32_t ch : kTimerCh) {
+        f = fire_[ch] < f ? fire_[ch] : f;
+    }
+    return f;
+}
+
+// PLAYER - каждый период, вернулся прошлый вызов или нет (как у ASAP):
+// проигрыватели под VBI ОС выходят через ПЗУ ОС, которого нет.
+void Sap::enter_player() {
+    if (type_ == 'S') {
+        const auto n    = static_cast<uint8_t>(mem_[kSCounter] - 1u);
+        mem_[kSCounter] = n;
+        if (n == 0) ++mem_[kSCounterHigh];
+        return;
+    }
+    if (type_ != 'D') {
+        cpu_.call(type_ == 'C' ? static_cast<uint16_t>(player_ + kCmcPlay) : player_);
+        return;
+    }
+    if (!have_player_) return;
+    // Вход как в прерывание, без проверки флага I.
+    push(static_cast<uint8_t>(cpu_.pc >> 8));
+    push(static_cast<uint8_t>(cpu_.pc));
+    push(static_cast<uint8_t>(cpu_.p | cpu::M6502::kB | cpu::M6502::kU));
+    push(cpu_.a);
+    push(cpu_.x);
+    push(cpu_.y);
+    cpu_.call(player_);
+    cpu_.t += kStubEnter;
+}
+
+void Sap::leave_player() {
+    cpu_.y   = pull();
+    cpu_.x   = pull();
+    cpu_.a   = pull();
+    cpu_.p   = static_cast<uint8_t>((pull() & ~cpu::M6502::kB) | cpu::M6502::kU);
+    cpu_.pc  = pull();
+    cpu_.pc  = static_cast<uint16_t>(cpu_.pc | pull() << 8);
+    cpu_.t  += kStubLeave;
 }
 
 void Sap::emit(uint32_t chip, uint8_t reg, uint8_t v) {
@@ -265,24 +464,65 @@ uint8_t Sap::read(void* self, uint16_t addr) {
             me->random_ = me->random_ * 1103515245u + 12345u + static_cast<uint32_t>(me->now());
             return static_cast<uint8_t>(me->random_ >> 16);
         }
-        return 0xff; // IRQST, SKSTAT: прерываний и клавиш нет
+        if ((addr & 0x0fu) == kPokeyIrq) return me->irqst_;
+        return 0xff; // SKSTAT: клавиш нет
     }
-    if (addr == kVcount) return static_cast<uint8_t>(me->now() % (me->frame_lines() * kLineCycles) / kLineCycles >> 1);
-    if (addr == kPal) return me->ntsc_ ? kPalNtsc : kPalPal;
+    if (addr == kVcount) {
+        // Команда, кончившаяся ровно на границе кадра, видит строку за
+        // последней (156 у PAL), как у ASAP: cycle / 228 до cycle == кадр.
+        const uint32_t frame = me->frame_lines() * kLineCycles, pos = static_cast<uint32_t>(me->now() % frame);
+        return static_cast<uint8_t>((pos != 0 ? pos : frame) / (2u * kLineCycles));
+    }
+    if ((addr & 0xff1fu) == kPal) return me->ntsc_ ? kPalNtsc : kPalPal;
+    if ((addr & 0xff1fu) == kConsol) return static_cast<uint8_t>(~me->consol_ & 0x0fu);
+    if ((addr & 0xff0fu) == kNmist) {
+        me->nmist_sync();
+        if (me->nmist_ == Nmi::Reset) return 0x1f;
+        if (me->nmist_ == Nmi::WasVBlank) return 0x5f;
+        return me->frame_cycle() < kVblankCycle ? 0x1f : 0x5f;
+    }
     return 0xff;
 }
 
 void Sap::write(void* self, uint16_t addr, uint8_t v) {
     auto* me = static_cast<Sap*>(self);
     if ((addr & 0xff00u) == kPokeyPage) {
-        const uint32_t reg = addr & 0x0fu;
-        if (reg <= kPokeyStimer || reg == kPokeySkctl) me->emit(me->stereo_ ? (addr >> 4) & 1u : 0u, static_cast<uint8_t>(reg), v);
+        const uint32_t reg  = addr & 0x0fu;
+        const uint32_t chip = me->stereo_ ? (addr >> 4) & 1u : 0u;
+        if (chip == 0 && reg == kPokeyIrq) me->irqen(v);
+        if (reg > kPokeyStimer && reg != kPokeySkctl) return;
+        // Тики первого чипа - по старому периоду до записи, затем новый.
+        if (chip == 0) me->sync_ticks();
+        me->emit(chip, static_cast<uint8_t>(reg), v);
+        if (chip != 0) return;
+        if (reg == kPokeyStimer) {
+            for (uint32_t i = 0; i < 4; ++i) {
+                if (me->tick_[i] != kNever) me->tick_[i] = me->now() + me->tick_period_[i];
+            }
+        } else {
+            if (reg == kPokeySkctl) me->skctl_set_ = true;
+            me->set_periods();
+            me->set_mutes();
+        }
+        return;
+    }
+    if ((addr & 0xff1fu) == kConsol) {
+        // Динамик - разряд 3, в выход обоих POKEY, как у ASAP.
+        me->consol_ = v;
+        for (uint32_t chip = 0; chip < (me->stereo_ ? 2u : 1u); ++chip) {
+            me->emit(chip, kPokeyRandom, static_cast<uint8_t>(v & 8u));
+        }
+        return;
+    }
+    if ((addr & 0xff0fu) == kNmist) {
+        me->nmist_sync();
+        me->nmist_ = me->frame_cycle() < kVblankCycle + 1u ? Nmi::OnVBlank : Nmi::Reset;
         return;
     }
     if (addr == kWsync) {
-        // WSYNC: процессор ждёт конца строки.
-        const auto pos = static_cast<uint32_t>(me->now() % kLineCycles);
-        if (pos != 0) me->cpu_.t += kLineCycles - pos;
+        // WSYNC: процессор ждёт такта 106 строки (этой или следующей), как у ASAP.
+        const auto pos  = static_cast<uint32_t>(me->now() % kLineCycles);
+        me->cpu_.t     += (pos <= kWsyncEnd ? kWsyncEnd : kWsyncEnd + kLineCycles) - pos;
     }
 }
 

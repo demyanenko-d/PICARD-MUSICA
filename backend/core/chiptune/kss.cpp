@@ -2,7 +2,9 @@
 #include "core/chiptune/kss.h"
 
 #include <cstring>
+#include <new>
 
+#include "platform/compiler.h"
 #include "util/le_bytes.h"
 
 #include "core/vgm/vgm_format.h"
@@ -11,9 +13,12 @@ namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint32_t kIdle  = 0xffff;
-constexpr uint32_t kStack = 0xf380;
-constexpr uint32_t kPage  = 1u << cpu::Z80::kPageBits;
+constexpr uint32_t kIdle = 0xffff;
+// Стек как у libkss: возврат kIdle в 0xF37A, выше HALT и JR $-2. Проигрыватели
+// MSXplug ставят в 0xF37D перехват BDOS - возврат цел.
+constexpr uint32_t kStack     = 0xf37a;
+constexpr uint8_t kStackTop[] = {0xff, 0xff, 0x76, 0x18, 0xfe, 0x00};
+constexpr uint32_t kPage      = 1u << cpu::Z80::kPageBits;
 // Поля заголовка KSCC/KSSX; у KSSX за 0x10 - ещё kHdrExtra байт.
 constexpr uint32_t kHdrLoad      = 0x04;
 constexpr uint32_t kHdrSize      = 0x06;
@@ -32,11 +37,15 @@ constexpr uint8_t kFlagFm       = 0x01;
 constexpr uint8_t kFlagSega     = 0x02;
 constexpr uint8_t kFlagRam      = 0x04;
 constexpr uint8_t kFlagMsxAudio = 0x08;
+constexpr uint8_t kFlagPal      = 0x40;
 // Запись в окно банка ПЗУ уходит на страницу за ОЗУ.
-constexpr uint32_t kRomSink = 65536;
+constexpr uint32_t kRomSink  = 65536;
+constexpr uint32_t kTailBank = 65536 + 8192;
 // SCC: окно 0x9800 и зеркало через разряд 13 адреса.
 constexpr uint32_t kSccBase       = 0x9800;
 constexpr uint32_t kSccMirrorMask = 0xdfff;
+constexpr uint32_t kSccPlusBase   = 0xb800;
+constexpr uint32_t kSccModeReg    = 0xbffe; // и 0xBFFF
 // Подбор песни: звучит ли она в кадрах kProbeFrom..kProbeTo.
 constexpr uint32_t kProbeFrom = Kss::kProbeFrames;
 constexpr uint32_t kProbeTo   = 180;
@@ -59,8 +68,8 @@ bool Kss::sniff(const uint8_t* d, uint32_t size) {
     return size >= 0x10 && (std::memcmp(d, "KSCC", 4) == 0 || std::memcmp(d, "KSSX", 4) == 0);
 }
 
-bool Kss::open(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
-    *this = Kss();
+SOUNDSINTH_COLD bool Kss::open(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
+    new (this) Kss();
     if (!sniff(d, size)) return false;
     d_                   = d;
     size_                = size;
@@ -74,6 +83,7 @@ bool Kss::open(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
     first_bank_ = d[kHdrFirstBank];
     flags_      = d[kHdrFlags];
     sega_       = (flags_ & kFlagSega) != 0;
+    pal_        = (flags_ & kFlagPal) != 0;
     bank_bytes_ = (d[kHdrBanks] & kBanks8k) != 0 ? 8192u : 16384u;
     uint32_t n  = le16(d + kHdrSize);
     n           = n < size - data ? n : size - data;
@@ -88,10 +98,17 @@ bool Kss::open(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
     std::memcpy(mem + 0x01, kBios, sizeof(kBios));
     std::memcpy(mem + 0x93, kVector, sizeof(kVector));
     std::memcpy(mem + load, d + data, n);
-    // Банки - сразу за начальными данными; неполный последний не берётся.
-    banks_               = d + data + n;
-    const uint32_t avail = (size - data - n) / bank_bytes_;
+    // Банки - сразу за начальными данными. Рипперы обрезают последний банк по
+    // последнему байту; он добивается нулями, как у GME и libkss.
+    banks_              = d + data + n;
+    const uint32_t rest = size - data - n;
+    const uint32_t full = rest / bank_bytes_, tail = rest % bank_bytes_;
+    const uint32_t avail = full + (tail != 0 ? 1u : 0u);
     bank_count_          = (d[kHdrBanks] & 0x7fu) < avail ? d[kHdrBanks] & 0x7fu : avail;
+    if (tail != 0 && full < bank_count_) {
+        tail_bank_ = full;
+        std::memcpy(mem + kTailBank, banks_ + full * bank_bytes_, tail);
+    }
 
     for (uint32_t p = 0; p < cpu::Z80::kPages; ++p) {
         cpu_.rd[p] = cpu_.wr[p] = mem + p * kPage;
@@ -102,20 +119,26 @@ bool Kss::open(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
     cpu_.hook = sega_ || (ram_mode_ && bank_count_ == 0) ? 0u : 0x30u;
     cpu_.bus  = {this, &Kss::in, &Kss::out, &Kss::write};
     cpu_.reset();
-    cpu_.stop_pc    = kIdle;
-    cpu_.sp         = kStack - 2;
-    mem[kStack - 1] = 0xff;
-    mem[kStack - 2] = 0xff;
-    cpu_.a          = static_cast<uint8_t>(song);
-    cpu_.pc         = static_cast<uint16_t>(init);
+    cpu_.stop_pc = kIdle;
+    std::memcpy(mem + kStack, kStackTop, sizeof kStackTop);
+    cpu_.sp = kStack;
+    cpu_.a  = static_cast<uint8_t>(song);
+    cpu_.pc = static_cast<uint16_t>(init);
     return true;
 }
 
 void Kss::frame(const CmdSink& sink) {
-    sink_  = &sink;
-    cpu_.t = cpu_.t >= kFrameTicks ? cpu_.t - kFrameTicks : 0u;
+    sink_                = &sink;
+    const uint32_t ticks = pal_ ? kPalTicks : kNtscTicks;
+    cpu_.t               = cpu_.t >= ticks ? cpu_.t - ticks : 0u;
     // PLAY - с кадра 1 и только свободному процессору, как у GME.
-    if (frame_ != 0 && cpu_.pc == kIdle) {
+    if (frame_ != 0 && (cpu_.pc == kIdle || cpu_.halted)) {
+        // HALT - тоже конец работы, как у libkss (INIT с EI, HALT в цикле):
+        // PLAY со стеком сначала.
+        if (cpu_.halted) {
+            cpu_.halted = false;
+            cpu_.sp     = static_cast<uint16_t>(kStack + 2u);
+        }
         // Адрес возврата 0xFFFF - туда же, куда пишет процессор, без
         // выбора банка и SCC.
         cpu_.sp = static_cast<uint16_t>(cpu_.sp - 2);
@@ -126,14 +149,22 @@ void Kss::frame(const CmdSink& sink) {
         }
         cpu_.pc = static_cast<uint16_t>(play_);
     }
-    cpu_.run(kFrameTicks);
+    cpu_.run(ticks);
     ++frame_;
 }
 
+// Фаза текущего такта кадра внутри его отсчёта журнала, в 1/32.
+uint8_t Kss::phase_now() const {
+    const uint32_t ticks = pal_ ? kPalTicks : kNtscTicks;
+    const uint32_t at    = cpu_.t < ticks ? cpu_.t : ticks - 1u;
+    return static_cast<uint8_t>(at * period_samples() % ticks * 32u / ticks);
+}
+
 void Kss::emit_bytes(const uint8_t* bytes, uint32_t n, Chip chip) {
-    used_             |= chip;
-    const uint32_t at  = cpu_.t < kFrameTicks ? cpu_.t : kFrameTicks - 1u;
-    sink_->write(sink_->self, at * kFrameSamples / kFrameTicks, bytes, n);
+    used_                |= chip;
+    const uint32_t ticks  = pal_ ? kPalTicks : kNtscTicks;
+    const uint32_t at     = cpu_.t < ticks ? cpu_.t : ticks - 1u;
+    sink_->write(sink_->self, at * period_samples() / ticks, bytes, n);
 }
 
 void Kss::set_bank(uint32_t logical, uint32_t physical) {
@@ -144,8 +175,9 @@ void Kss::set_bank(uint32_t logical, uint32_t physical) {
         if (bank >= bank_count_) {
             cpu_.rd[p] = cpu_.wr[p] = mem_ + p * kPage; // номер вне банков - ОЗУ
         } else {
-            cpu_.rd[p] = const_cast<uint8_t*>(banks_ + bank * bank_bytes_ + i * kPage);
-            cpu_.wr[p] = mem_ + kRomSink; // ПЗУ: запись в никуда
+            const uint8_t* rom = bank == tail_bank_ ? mem_ + kTailBank : banks_ + bank * bank_bytes_;
+            cpu_.rd[p]         = const_cast<uint8_t*>(rom + i * kPage);
+            cpu_.wr[p]         = mem_ + kRomSink; // ПЗУ: запись в никуда
         }
     }
 }
@@ -166,15 +198,35 @@ void Kss::scc(uint32_t off, uint8_t v) {
     }
 }
 
+// SCC+ с 0xB800: 0x00-0x9F волны пяти каналов (порт 4), 0xA0-0xAF частоты,
+// громкости и включение - как 0x80-0x8F у SCC.
+void Kss::scc_plus(uint32_t off, uint8_t v) {
+    if (off < 0xa0) {
+        emit4(kCmdScc, 4, static_cast<uint8_t>(off), v, kScc);
+    } else {
+        scc(off - 0x20, v);
+    }
+}
+
 void Kss::write(void* self, uint16_t addr, uint8_t v) {
     auto* me = static_cast<Kss*>(self);
-    if (addr == 0x9000 || addr == 0xb000) {
+    // Банки 8 КБ - записью в 0x9000/0xB000 и в режиме ОЗУ (XZR), 16 КБ - только
+    // портом 0xFE, как у libkss: копия блоком через окно не меняет банк.
+    if ((addr == 0x9000 || addr == 0xb000) && me->bank_bytes_ == 8192) {
         me->set_bank(addr == 0xb000 ? 1u : 0u, v);
         return;
     }
     // В режиме ОЗУ SCC отвечает, только пока в окне банк ПЗУ.
     const uint32_t p = addr >> cpu::Z80::kPageBits;
     if (me->ram_mode_ && me->cpu_.rd[p] == me->mem_ + p * kPage) return;
+    if (addr >= kSccModeReg) {
+        me->scc_plus_ = (v & 0x20u) != 0;
+        return;
+    }
+    if (me->scc_plus_ && addr >= kSccPlusBase && addr < kSccPlusBase + 0xb0) {
+        me->scc_plus(addr - kSccPlusBase, v);
+        return;
+    }
     const uint32_t off = static_cast<uint32_t>((addr & kSccMirrorMask) - kSccBase);
     if (off < 0xa0) me->scc(off, v);
 }
@@ -185,7 +237,9 @@ uint8_t Kss::in(void* self, uint16_t port) {
         case 0xa2:
             return me->ay_[me->ay_reg_];
         case 0xc0:
-            return 0x00; // MSX-AUDIO: не занят, флагов таймеров нет
+            // MSX-AUDIO: при записи в память ADPCM (регистр 7: REC и MEMDATA)
+            // байт принят сразу - IRQ и BUF_RDY; иначе флагов нет.
+            return (me->opl_[7] & 0x60u) == 0x60u ? 0x88 : 0x00;
         default:
             return 0xff;
     }
@@ -202,7 +256,11 @@ void Kss::out(void* self, uint16_t port, uint8_t v) {
             const uint8_t r = me->ay_reg_;
             if (r >= 14 || (r != 13 && me->ay_[r] == v && (me->used_ & kAy) != 0)) return;
             me->ay_[r] = v;
-            me->emit3(kCmdAy, r, v, kAy);
+            if (vgm::fmt::ay_level_reg(r)) {
+                me->emit4(vgm::fmt::kCmdAyPhase, r, v, me->phase_now(), kAy);
+            } else {
+                me->emit3(kCmdAy, r, v, kAy);
+            }
             return;
         }
         case 0x06:
@@ -267,7 +325,7 @@ bool Kss::audible() const {
 
 // Песня: первая из списка (у KSSX - FirstTrack, затем 0, 1, ...), что
 // звучит в кадрах 150-180; не нашлась - первая.
-bool Kss::open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::ServiceFn service, void* user) {
+SOUNDSINTH_COLD bool Kss::open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::ServiceFn service, void* user) {
     if (!open(d, size, mem, 0)) return false;
     const uint32_t preferred = first_song_;
     for (uint32_t k = 0; k < kTries; ++k) {
@@ -289,7 +347,7 @@ bool Kss::open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::Service
     return reopen(d, size, mem, preferred);
 }
 
-bool Kss::reopen(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
+SOUNDSINTH_COLD bool Kss::reopen(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song) {
     if (!open(d, size, mem, song)) return false;
     song_ = song;
     return true;

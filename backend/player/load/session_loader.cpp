@@ -120,8 +120,11 @@ static_assert(loaders_in_format_order(), "kLoaders are in TrackFormat order");
 // сэмпла: страницы вернёт смена трека. false - места нет.
 bool take_use_map(memory::PsramStore& psram, const soundsinth::model::Song& song, UseMap& out) {
     out                  = use_map_layout(song.sample_count, song.order_count);
-    const uint32_t bytes = use_map_bytes(out);
-    if (bytes == 0) return false;
+    const uint32_t words = use_map_bytes(out);
+    if (words == 0) return false;
+    // Сроки - за картой. У .mid старт считается по времени, сэмплы из банка.
+    const uint32_t timing          = soundsinth::model::is_midi_rules(song.quirks) ? 0u : song.sample_count * static_cast<uint32_t>(sizeof(SampleTiming));
+    const uint32_t bytes           = words + timing;
     const uint32_t pages           = memory::psram_pages_for(bytes);
     const memory::PsramBlock block = memory::psram_alloc(psram.alloc, static_cast<uint16_t>(pages));
     if (!block.valid()) {
@@ -130,6 +133,7 @@ bool take_use_map(memory::PsramStore& psram, const soundsinth::model::Song& song
     }
     out.words = reinterpret_cast<uint32_t*>(psram.base + static_cast<uint32_t>(block.first) * memory::kPsramPageBytes);
     std::memset(out.words, 0, bytes);
+    if (timing != 0) out.timing = reinterpret_cast<SampleTiming*>(out.words + words / sizeof(uint32_t));
     return true;
 }
 
@@ -172,7 +176,45 @@ SOUNDSINTH_ALWAYS_INLINE void measure_and_plan(soundsinth::model::Song& out_song
         collect && walked &&
         (result.duration.stop == soundsinth::engine::DurationStop::Repeat || result.duration.stop == soundsinth::engine::DurationStop::SongEnd);
     result.plan_count = result.plan_usable ? collector.count : 0u;
-    if (!result.plan_usable && use_map_out != nullptr) *use_map_out = UseMap{};
+    if (use_map_out == nullptr) return;
+    if (!result.plan_usable) *use_map_out = UseMap{};
+    use_map_source_bytes(*use_map_out, out_song, plan.indices, result.plan_count);
+}
+
+// Дескрипторы сэмплов, инструменты и keymap трекера - из PSRAM в арену, если
+// влезают с запасом под догрузку сэмплов и ревербератор. Тик читает их на
+// каждом голосе и запуске ноты; в PSRAM - через кэш XIP, где их строки к
+// тику вытесняют сэмплы голосов. Не влезли - остаются в PSRAM. .mid и живой
+// MIDI не трогаются: под их худший случай арена и уменьшена.
+uint32_t hot_metadata_to_arena(soundsinth::model::Song& song, memory::TrackMemory& mem) {
+    using soundsinth::model::Instrument;
+    using soundsinth::model::KeymapRange;
+    using soundsinth::model::SampleDescriptor;
+    if (soundsinth::model::is_midi_rules(song.quirks)) return 0;
+    uint32_t ranges = 0;
+    for (uint32_t i = 0; i < song.instrument_count; ++i) {
+        if (song.instruments[i].note_to_sample_ranges != nullptr) ranges += song.instruments[i].note_to_sample_range_count;
+    }
+    const size_t bytes   = sizeof(SampleDescriptor) * song.sample_count + sizeof(Instrument) * song.instrument_count + sizeof(KeymapRange) * ranges;
+    const size_t reserve = memory::kSampleRepackBufferBytes > memory::kPlayScratchBytes ? memory::kSampleRepackBufferBytes : memory::kPlayScratchBytes;
+    if (bytes == 0 || memory::arena_free(mem.resident) < bytes + reserve + 3u * memory::kArenaBaseAlign) return 0;
+    auto* samples =
+        static_cast<SampleDescriptor*>(memory::arena_alloc_array(mem.resident, song.sample_count, sizeof(SampleDescriptor), alignof(SampleDescriptor)));
+    auto* instruments = static_cast<Instrument*>(memory::arena_alloc_array(mem.resident, song.instrument_count, sizeof(Instrument), alignof(Instrument)));
+    auto* keymap      = static_cast<KeymapRange*>(memory::arena_alloc_array(mem.resident, ranges, sizeof(KeymapRange), alignof(KeymapRange)));
+    if (samples == nullptr || instruments == nullptr || keymap == nullptr) return 0; // проверено выше
+    std::memcpy(samples, song.samples, sizeof(SampleDescriptor) * song.sample_count);
+    std::memcpy(instruments, song.instruments, sizeof(Instrument) * song.instrument_count);
+    for (uint32_t i = 0; i < song.instrument_count; ++i) {
+        Instrument& ins = instruments[i];
+        if (ins.note_to_sample_ranges == nullptr) continue;
+        std::memcpy(keymap, ins.note_to_sample_ranges, sizeof(KeymapRange) * ins.note_to_sample_range_count);
+        ins.note_to_sample_ranges  = keymap;
+        keymap                    += ins.note_to_sample_range_count;
+    }
+    song.samples     = samples;
+    song.instruments = instruments;
+    return static_cast<uint32_t>(bytes);
 }
 
 } // namespace
@@ -211,6 +253,8 @@ bool run_session_load(soundsinth::io::ByteSource src, memory::TrackMemory& mem, 
     }
     if (!matched) return fail(result);
     measure_and_plan(out_song, mem, result, plan, use_map_out);
+    // После прохода длительности: его буфер и упаковщик паттернов отпущены.
+    result.meta_in_arena = hot_metadata_to_arena(out_song, mem);
     return true;
 }
 

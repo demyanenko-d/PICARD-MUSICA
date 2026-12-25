@@ -2,6 +2,9 @@
 #include "core/chips/gb_apu.h"
 
 #include <initializer_list>
+#include <new>
+
+#include "platform/compiler.h"
 
 namespace soundsinth::chips {
 
@@ -41,21 +44,22 @@ constexpr uint32_t frame_step(uint32_t cycles) {
 constexpr bool next_step_skips_length(uint32_t cycles) {
     return (cycles & kFrame) == 0;
 }
+// Сумма шагов duty: средний уровень быстрого канала в 1/8.
+constexpr int32_t kDutySum[4]  = {-6, -4, 0, 4};
 constexpr int8_t kDuty[4][8]   = {{-1, -1, -1, -1, -1, -1, -1, 1}, {1, -1, -1, -1, -1, -1, -1, 1}, {1, -1, -1, -1, -1, 1, 1, 1}, {-1, 1, 1, 1, 1, 1, 1, -1}};
 constexpr uint8_t kDmgWave[16] = {0xac, 0xdd, 0xda, 0x48, 0x36, 0x02, 0xcf, 0x16, 0x2c, 0x04, 0xe5, 0x2c, 0xac, 0xdd, 0xda, 0x48};
 
 } // namespace
 
-void GbApu::init(uint32_t clock, bool cgb) {
-    *this               = GbApu{};
-    cgb_                = cgb;
-    const uint32_t rate = clock / 64u;
-    cnt_inc_            = static_cast<uint32_t>(((static_cast<uint64_t>(clock) << 16) + rate / 2u) / rate);
-    s1_.channel         = 1;
-    s2_.channel         = 2;
-    s3_.channel         = 3;
-    s3_.length_mask     = 0xff;
-    s4_.channel         = 4;
+void GbApu::init(uint32_t clock, bool cgb, uint32_t rate) {
+    new (this) GbApu();
+    cgb_            = cgb;
+    s1_.channel     = 1;
+    s2_.channel     = 2;
+    s3_.channel     = 3;
+    s3_.length_mask = 0xff;
+    s4_.channel     = 4;
+    out_.set_clock(clock, rate);
     write_internal(kNr52, 0x00);
     for (uint32_t i = 0; i < 16; i++) {
         regs_[kWaveRam + i] = cgb_ ? static_cast<uint8_t>((i & 1u) != 0 ? 0xff : 0x00) : kDmgWave[i];
@@ -166,12 +170,11 @@ uint32_t GbApu::noise_period() const {
     return kDivisor[s4_.reg[3] & 7u] << (s4_.reg[3] >> 4);
 }
 
-void GbApu::noise(Sound& s, uint32_t cycles) {
-    while (cycles > 0) {
-        if (cycles < s.cycles_left) {
-            s.cycles_left -= cycles;
-            return;
-        }
+// Возвращает площадь сигнала за cycles тактов (сигнал * такты).
+int32_t GbApu::noise(Sound& s, uint32_t cycles) {
+    int32_t area = 0;
+    while (cycles >= s.cycles_left) {
+        area              += s.signal * static_cast<int32_t>(s.cycles_left);
         cycles            -= s.cycles_left;
         s.cycles_left      = noise_period();
         const uint32_t fb  = ((s.lfsr >> 1) ^ s.lfsr) & 1u;
@@ -179,62 +182,113 @@ void GbApu::noise(Sound& s, uint32_t cycles) {
         if (s.noise_short) s.lfsr = (s.lfsr & ~(1u << 6)) | (fb << 6);
         s.signal = (s.lfsr & 1u) != 0 ? -1 : 1;
     }
+    s.cycles_left -= cycles;
+    return area + s.signal * static_cast<int32_t>(cycles);
 }
 
-void GbApu::update(uint32_t cycles) {
-    if (!on_) return;
-    const uint32_t old  = cycles_;
-    cycles_            += cycles;
-    if (old / kFrame != cycles_ / kFrame) {
-        const uint32_t part = kFrame - (old & (kFrame - 1u));
-        square(s1_, part);
-        square(s2_, part);
-        wave(s3_, part);
-        noise(s4_, part);
-        cycles -= part;
-        switch (frame_step(cycles_)) {
-            case 2:
-            case 6:
-                tick_sweep(s1_);
-                [[fallthrough]];
-            case 0:
-            case 4:
-                tick_length(s1_);
-                tick_length(s2_);
-                tick_length(s3_);
-                tick_length(s4_);
-                break;
-            case 7:
-                tick_envelope(s1_);
-                tick_envelope(s2_);
-                tick_envelope(s4_);
-                break;
-            default:
-                break;
-        }
+// Шаг кадрового счётчика (раз в 8192 такта): длина, свип, огибающие.
+SOUNDSINTH_NOINLINE void GbApu::frame_tick() {
+    switch (frame_step(cycles_)) {
+        case 2:
+        case 6:
+            tick_sweep(s1_);
+            [[fallthrough]];
+        case 0:
+        case 4:
+            tick_length(s1_);
+            tick_length(s2_);
+            tick_length(s3_);
+            tick_length(s4_);
+            break;
+        case 7:
+            tick_envelope(s1_);
+            tick_envelope(s2_);
+            tick_envelope(s4_);
+            break;
+        default:
+            break;
     }
+}
+
+// Каналы на cycles тактов, не дальше границы кадрового счётчика и не дальше
+// одного перепада прямоугольников и волны. Возвращает площадь шума с
+// огибающей.
+SOUNDSINTH_ALWAYS_INLINE int32_t GbApu::advance(uint32_t cycles) {
+    if (!on_) return 0;
+    cycles_ += cycles;
     square(s1_, cycles);
     square(s2_, cycles);
     wave(s3_, cycles);
-    noise(s4_, cycles);
+    const int32_t area = noise(s4_, cycles) * (s4_.on ? s4_.env_value : 0);
+    if ((cycles_ & (kFrame - 1u)) == 0) frame_tick();
+    return area;
 }
 
-void GbApu::generate(int16_t* l, int16_t* r, uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) {
-        cnt_val_              += cnt_inc_;
-        const uint32_t cycles  = cnt_val_ >> 16;
-        cnt_val_              &= 0xffffu;
-        update(cycles);
-        int32_t left = 0, right = 0;
-        const int32_t v[4] = {s1_.on ? s1_.signal * s1_.env_value : 0, s2_.on ? s2_.signal * s2_.env_value : 0, s3_.on ? s3_.signal : 0,
-                              s4_.on ? s4_.signal * s4_.env_value : 0};
-        for (uint32_t c = 0; c < 4; c++) {
-            if (((route_ >> (c + 4u)) & 1u) != 0) left += v[c];
-            if (((route_ >> c) & 1u) != 0) right += v[c];
-        }
-        l[i] = static_cast<int16_t>(left * static_cast<int32_t>(vol_l_) * 64);
-        r[i] = static_cast<int16_t>(right * static_cast<int32_t>(vol_r_) * 64);
+uint32_t GbApu::wave_until(const Sound& s) {
+    const int32_t t = static_cast<int32_t>((0x800u - s.freq_counter) * 2u) - static_cast<int32_t>(s.cycles_left);
+    return t > 0 ? static_cast<uint32_t>(t) : 1u;
+}
+
+// Уровень волны в 1/8; у быстрой - среднее 32 отсчётов.
+int32_t GbApu::wave_level(const Sound& s) const {
+    if (!s.on) return 0;
+    if (!fast(s)) return s.signal * 8;
+    if (s.level == 0) return 0;
+    int32_t sum = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        const uint32_t v  = regs_[kWaveRam + i];
+        sum              += (static_cast<int32_t>(v >> 4) - 8) * 2 + (static_cast<int32_t>(v & 0x0fu) - 8) * 2;
     }
+    return sum / (1 << (s.level - 1u)) / 4;
+}
+
+void GbApu::tone_put(BlepOut<2, kMaxBatch>::Pos p) {
+    auto square_level  = [](const Sound& s) { return !s.on ? 0 : fast(s) ? kDutySum[s.duty] * s.env_value : s.signal * s.env_value * 8; };
+    const int32_t v[3] = {square_level(s1_), square_level(s2_), wave_level(s3_)};
+    int32_t left = 0, right = 0;
+    for (uint32_t c = 0; c < 3; c++) {
+        if (((route_ >> (c + 4u)) & 1u) != 0) left += v[c];
+        if (((route_ >> c) & 1u) != 0) right += v[c];
+    }
+    // 1/8 уровня * 8 - отсчёт int16 (как 64 на уровень у MAME), BLEP берёт
+    // его удвоенным.
+    tone_l_ = left * static_cast<int32_t>(vol_l_) * 16;
+    tone_r_ = right * static_cast<int32_t>(vol_r_) * 16;
+    out_.put(p, 0, tone_l_ + noise_l_);
+    out_.put(p, 1, tone_r_ + noise_r_);
+}
+
+bool GbApu::render(Row* rows, int16_t* l, int16_t* r, uint32_t n) {
+    uint64_t t          = out_.begin(n, rows);
+    const uint64_t stop = out_.last() + 1u;
+    tone_put(out_.at(t));
+    for (uint32_t i = 0; i < n; i++) {
+        const uint64_t end  = i + 1u < n ? out_.first(i + 1u) : stop;
+        const uint64_t from = t;
+        int32_t area        = 0;
+        while (t < end) {
+            auto step = static_cast<uint32_t>(end - t);
+            if (on_) {
+                const uint32_t frame = kFrame - (cycles_ & (kFrame - 1u));
+                step                 = frame < step ? frame : step;
+                for (const Sound* s : {&s1_, &s2_}) {
+                    if (s->on && !fast(*s) && square_until(*s) < step) step = square_until(*s);
+                }
+                if (s3_.on && !fast(s3_) && wave_until(s3_) < step) step = wave_until(s3_);
+            }
+            area += advance(step);
+            t    += step;
+            tone_put(out_.at(t));
+        }
+        // Шум - средним за отсчёт: площадь / такты, в тех же долях, что каналы 1-3.
+        const auto cycles = static_cast<int32_t>(end - from);
+        noise_l_          = ((route_ >> 7) & 1u) != 0 ? area * 128 * static_cast<int32_t>(vol_l_) / cycles : 0;
+        noise_r_          = ((route_ >> 3) & 1u) != 0 ? area * 128 * static_cast<int32_t>(vol_r_) / cycles : 0;
+        out_.put_flat(i, 0, tone_l_ + noise_l_);
+        out_.put_flat(i, 1, tone_r_ + noise_r_);
+    }
+    int16_t* const out[2] = {l, r};
+    return out_.end(out);
 }
 
 void GbApu::corrupt_wave() {
@@ -334,11 +388,39 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
         s.env_value   = s.reg[2] >> 4;
         s.env_count   = s.env_time;
     };
+    // Запись NRx2 в звучащий канал с включённым ЦАП - "режим зомби": громкость
+    // меняется по правилам чипа, а не ставится (SameBoy nrx2_glitch, ветка
+    // DMG и CGB до C: проход со старым значением против 0xFF, потом 0xFF
+    // против нового). Огибающая, дошедшая до края, заперта (env_enabled).
+    auto zombie = [](Sound& s, uint8_t value, uint8_t old) {
+        auto pass = [&s](uint32_t v, uint32_t o) {
+            const bool locked = !s.env_enabled;
+            bool tick         = ((v & 7u) != 0 && (o & 7u) == 0 && !locked) || ((v & 0xfu) == 8u && (o & 0xfu) == 8u && !locked);
+            auto vol          = static_cast<uint32_t>(s.env_value);
+            if (((v ^ o) & 8u) != 0) {
+                if ((v & 8u) != 0) {
+                    vol  = (o & 7u) == 0 && !locked ? vol ^ 0xfu : (0xeu - vol) & 0xfu;
+                    tick = false;
+                } else {
+                    vol = (0x10u - vol) & 0xfu;
+                }
+            }
+            if (tick) vol = ((v & 8u) != 0 ? vol + 1u : vol - 1u) & 0xfu;
+            s.env_value = static_cast<int32_t>(vol);
+        };
+        pass(0xffu, old);
+        pass(value, 0xffu);
+    };
     auto envelope = [&](Sound& s) {
-        s.reg[2]    = data;
-        s.env_value = data >> 4;
-        s.env_dir   = (data & 8u) != 0 ? 1 : -1;
-        s.env_time  = data & 7u;
+        const uint8_t was = s.reg[2];
+        s.reg[2]          = data;
+        if (s.on && dac(s)) {
+            zombie(s, data, was);
+        } else {
+            s.env_value = data >> 4;
+        }
+        s.env_dir  = (data & 8u) != 0 ? 1 : -1;
+        s.env_time = data & 7u;
         if (!dac(s)) s.on = false;
     };
     switch (reg) {
@@ -470,8 +552,9 @@ void GbApu::write_internal(uint8_t reg, uint8_t data) {
             }
             break;
         case kNr50:
-            vol_l_ = data & 7u;
-            vol_r_ = (data & 0x70u) >> 4;
+            // Разряды 6-4 - левая сторона, 2-0 - правая (Pan Docs, SameBoy).
+            vol_l_ = (data & 0x70u) >> 4;
+            vol_r_ = data & 7u;
             break;
         case kNr51:
             route_ = data;

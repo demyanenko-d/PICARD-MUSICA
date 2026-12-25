@@ -54,17 +54,21 @@ uint32_t feed_read(void* user, uint32_t offset, uint8_t* dst, uint32_t bytes) {
 }
 
 // Собирает цепочку страниц обратно в плоский буфер.
+// За байтами - метки страниц.
 std::vector<uint8_t> flatten(memory::PsramStore& store, uint16_t first, uint32_t bytes) {
     std::vector<uint8_t> out(bytes);
+    std::vector<uint8_t> tags;
     uint32_t done = 0;
     uint16_t page = first;
     while (done < bytes && page != memory::kPageChainEnd) {
         const uint32_t chunk = bytes - done < memory::kPsramPageBytes ? bytes - done : memory::kPsramPageBytes;
         std::memcpy(out.data() + done, memory::psram_page_ptr(store, page), chunk);
         done += chunk;
-        page  = memory::psram_page_next(store, page);
+        tags.push_back(static_cast<uint8_t>(memory::psram_page_tag(store, page)));
+        page = memory::psram_page_next(store, page);
     }
     out.resize(done);
+    out.insert(out.end(), tags.begin(), tags.end());
     return out;
 }
 
@@ -102,14 +106,18 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     memory::psram_create(store_b);
     (void)memory::psram_freeze_track_data(store_b); // паттернов нет: блок трека - сэмплам
 
-    uint32_t checked = 0, with_checkpoints = 0;
+    uint32_t checked = 0, with_checkpoints = 0, with_host = 0;
     const uint32_t count = direct.header->sample_count;
     // step 17 - как в сквозной проверке sf2bake: разные размеры, оба кодека,
     // с чекпоинтами и без; step 1 - все сэмплы.
     for (uint32_t i = 0; i < count; i += step) {
         const midi::bank::BankSample& s = direct.samples[i];
         if (s.pcm_bytes == 0) continue;
-        feed.run_end = s.pcm_offset + s.pcm_packed_bytes;
+        const bool nested = (s.flags & midi::bank::kSampleNestedBit) != 0;
+        feed.run_end      = s.pcm_offset + (nested ? static_cast<uint32_t>(sizeof(midi::bank::BankNestedRun)) : s.pcm_packed_bytes) +
+                       s.checkpoint_count * static_cast<uint32_t>(sizeof(codec::dpcm8::Dpcm8Checkpoint)) +
+                       (nested || s.checkpoint_count == 0 ? 0u : memory::psram_pages_for(s.length_samples));
+        if (nested) ++with_host;
 
         memory::psram_reset_track(store_a);
         (void)memory::psram_freeze_track_data(store_a); // паттернов нет: блок трека - сэмплам
@@ -123,7 +131,7 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
 
         const std::vector<uint8_t> a = flatten(store_a, fa, s.pcm_bytes);
         const std::vector<uint8_t> b = flatten(store_b, fb, s.pcm_bytes);
-        CHECK(a.size() == s.pcm_bytes);
+        CHECK_EQ(a.size(), size_t(s.pcm_bytes) + memory::psram_pages_for(s.pcm_bytes));
         CHECK(a == b);
         // Страница чекпоинтов вычисляется арифметикой от размера, но сверить её
         // стоит: путь один, ошибка была бы общей.
@@ -137,7 +145,8 @@ void test_bank_pcm_source_matches_pointer(const char* bank_path, uint32_t step) 
     CHECK(feed.calls > 0);                                // источник действительно работал
     CHECK(feed.max_chunk <= midi::bank::kBankInputBytes); // кусками, а не прогоном целиком
     CHECK_EQ(feed.past_run, 0u);                          // чтение не выходит за прогон сэмпла
-    std::printf("  samples %u (with checkpoints %u), source accesses %u, past the end of the run %u\n", checked, with_checkpoints, feed.calls, feed.past_run);
+    std::printf("  samples %u (with checkpoints %u, nested %u), source accesses %u, past the end of the run %u\n", checked, with_checkpoints, with_host,
+                feed.calls, feed.past_run);
 }
 
 // Второй случай - то, что делает плата с картой: в памяти только
@@ -279,7 +288,7 @@ void test_bank_checkpoints_match_sequential_decode(const char* bank_path) {
                 page = memory::psram_page_next(store, page);
                 pos  = 0;
             }
-            soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(store, page)[pos++], st);
+            soundsinth::codec::dpcm8::decode_delta(memory::psram_page_ptr(store, page)[pos++], st, memory::psram_page_tag(store, page));
         }
     }
     std::printf("  Dpcm8 samples %u, points %u, wrong count %u, differences %u, failed to decode %u\n", samples, points, bad_count, bad_points, failed);
@@ -467,7 +476,19 @@ void test_bank_structure(const char* bank_path) {
     }
     for (uint32_t i = 0; i < h.sample_count; ++i) {
         const midi::bank::BankSample& s = b.samples[i];
-        if (static_cast<uint64_t>(s.pcm_offset) + s.pcm_packed_bytes > h.pcm_bytes) ++bad_samples;
+        uint64_t body                   = s.pcm_offset;
+        uint64_t points                 = body + s.pcm_packed_bytes;
+        if (s.flags & midi::bank::kSampleNestedBit) {
+            midi::bank::BankNestedRun nested;
+            std::memcpy(&nested, b.pcm + s.pcm_offset, sizeof(nested));
+            points = body + sizeof(nested);
+            body   = nested.host_offset;
+            // Несжатый хозяин держит вложенный прогон целиком.
+            if (!(s.flags & midi::bank::kSamplePackedBit) && nested.skip + s.length_samples > s.pcm_packed_bytes) ++bad_samples;
+        }
+        uint64_t points_bytes = s.checkpoint_count * sizeof(codec::dpcm8::Dpcm8Checkpoint);
+        if (s.checkpoint_count != 0 && !(s.flags & midi::bank::kSampleNestedBit)) points_bytes += memory::psram_pages_for(s.length_samples);
+        if (body + s.pcm_packed_bytes > h.pcm_bytes || points + points_bytes > h.pcm_bytes) ++bad_samples;
     }
     for (uint32_t i = 0; i < h.envelope_count; ++i) {
         if (b.envelopes[i].point_count > midi::bank::kMaxEnvelopePoints) ++bad_env;

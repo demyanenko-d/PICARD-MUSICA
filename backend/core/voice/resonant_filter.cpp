@@ -145,8 +145,6 @@ FilterCoeffs filter_compute(uint8_t cutoff, uint8_t resonance, int32_t env_modif
         out.b0             = to_q24(-rbj_a1);
         out.b1             = to_q24(-rbj_a2);
         if (out.a0 == 0) out.a0 = 1;
-        out.fir121 = true;
-        out.active = true;
         return out;
     }
 
@@ -168,7 +166,6 @@ FilterCoeffs filter_compute(uint8_t cutoff, uint8_t resonance, int32_t env_modif
     // На очень низком срезе fg округляется в ноль и голос замолкает: ставится
     // единица.
     if (out.a0 == 0) out.a0 = 1;
-    out.active = true;
     return out;
 }
 
@@ -185,13 +182,12 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
     const int32_t b0 = c.b0;
     const int32_t b1 = c.b1;
     int32_t y0       = s.y0;
-    int32_t y1       = s.y1;
     int32_t x1       = s.x1;
     int32_t x2       = s.x2;
     // Насыщение y1 в цикле не считается - это тождество: в конце итерации
     // y1 = y0, поэтому y1 на шаге i - это y0 шага i-1, его насыщение уже
     // посчитано. Готовое значение переносится вперёд.
-    int32_t y1c = clip_state(y1);
+    int32_t y1c = clip_state(s.y1);
 
     // По указателю, а не по индексу: у варианта kFir121 иначе не хватает
     // регистров, и a0, b1 перечитываются со стека на каждом отсчёте.
@@ -217,19 +213,23 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
             (static_cast<int64_t>(1) << (kPrecision - 1)) + static_cast<int64_t>(in) * a0 + static_cast<int64_t>(y1c) * b1 + static_cast<int64_t>(y0c) * b0;
         const int32_t val = static_cast<int32_t>(acc >> kPrecision);
 
-        y1  = y0;
         y1c = y0c; // насыщение y1 на следующем шаге
         y0  = val;
 
         // Ограничение int16: буфер голоса 16-битный, на резонансе уровень выше
         // входного, и значение иначе заворачивается в другой знак. Прижим - от
         // уже поделённого: деление усекает к нулю, а сдвиг без поправки знака
-        // дал бы у отрицательных на единицу меньше.
-        *samples = static_cast<int16_t>(util::sat_s16(val / kPreamp));
+        // дал бы у отрицательных на единицу меньше. Поправка - сдвигом знака:
+        // ASR и ADD вместо CMP, IT и ADDLT.
+        static_assert(kPreamp == 1 << 8, "the division is a shift by 8");
+        const int32_t q = (val + static_cast<int32_t>(static_cast<uint32_t>(val >> 31) >> 24)) >> 8;
+        *samples        = static_cast<int16_t>(util::sat_s16(q));
     }
 
     s.y0 = y0;
-    s.y1 = y1;
+    // y1 читается только через clip_state, а она идемпотентна: хранится уже
+    // прижатое значение, переменная y1 в цикле не нужна.
+    s.y1 = y1c;
     if constexpr (kFir121) {
         s.x1 = static_cast<int16_t>(x1);
         s.x2 = static_cast<int16_t>(x2);
@@ -238,8 +238,13 @@ SOUNDSINTH_ALWAYS_INLINE void filter_loop(int16_t* samples, uint32_t n, const Fi
 
 } // namespace
 
-void SOUNDSINTH_HOT_PATH(filter_apply)(int16_t* samples, uint32_t n, const FilterCoeffs& c, FilterState& s) {
-    if (c.fir121) {
+void filter_seed(FilterState& s, int16_t v) {
+    s.y0 = s.y1 = static_cast<int32_t>(v) * kPreamp;
+    s.x1 = s.x2 = v;
+}
+
+void SOUNDSINTH_HOT_PATH(filter_apply)(int16_t* samples, uint32_t n, const FilterCoeffs& c, FilterState& s, bool fir121) {
+    if (fir121) {
         filter_loop<true>(samples, n, c, s);
     } else {
         filter_loop<false>(samples, n, c, s);

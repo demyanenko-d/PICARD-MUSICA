@@ -456,6 +456,65 @@ void test_live_chain_sysex_drum_channel() {
     CHECK(inst[0] != inst[1]);
 }
 
+// GS Reset в живом потоке возвращает каналы к умолчанию, программу тоже
+// (SpessaSynth reset): следующая песня не берёт программу прошлой.
+void test_live_chain_sysex_reset() {
+    std::printf("test_live_chain_sysex_reset\n");
+    std::vector<uint8_t> blob = read_file(kBankPath);
+    midi::bank::Bank bnk;
+    if (blob.empty() || !midi::bank::bank_open(blob.data(), static_cast<uint32_t>(blob.size()), bnk, nullptr)) {
+        std::printf("  SKIP: no bank\n");
+        return;
+    }
+    constexpr uint8_t kChannel = 0, kProgram = 40, kNote = 60, kVelocity = 100;
+    uint16_t inst[2] = {0xffff, 0xffff};
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        auto mem = std::make_unique<memory::TrackMemory>();
+        memory::track_memory_create(*mem);
+        memory::track_memory_reset_for_new_track(*mem);
+        auto song = std::make_unique<soundsinth::model::Song>();
+        auto live = std::make_unique<midi::LiveMidi>();
+        Requests req;
+        req.live = live.get();
+        CHECK(live->begin(*song, *mem, bnk, /*ticks_per_row=*/1, SOUNDSINTH_LIVE_MIDI_TEMPO, &Requests::on_request, &Requests::on_retire, &req) == nullptr);
+        midi::LiveStream stream;
+        stream.begin(live.get(), kLookaheadMs);
+        midi::SysexTracker sysex;
+        sysex.begin();
+        midi::AyMidiInput input;
+        pc::tests::AyRomWriter rom;
+        rom.bytes({static_cast<uint8_t>(0xc0 | kChannel), kProgram});
+        if (pass == 0) rom.bytes({0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7f, 0x00, 0x41, 0xf7});
+        rom.bytes({static_cast<uint8_t>(0x90 | kChannel), kNote, kVelocity});
+        midi::MidiEvent ev{};
+        for (uint16_t w : rom.w) {
+            const bool message = input.feed(w, ev);
+            if (input.sysex_ready()) sysex.apply(input.sysex(), input.sysex_len(), 0, stream);
+            if (!message) continue;
+            stream.push(0, ev.status, ev.d1, ev.d2);
+        }
+        CHECK_EQ(sysex.reset_changes(), pass == 0 ? 1u : 0u);
+        for (uint32_t t = 0; t <= kLookaheadMs + 4u * kLiveTickMs; t += kLiveTickMs) {
+            stream.tick(t);
+            for (uint32_t c = 0; c < kChannels; ++c) {
+                const soundsinth::model::PatternCell& cell = live->row()[c];
+                if (cell.note != kNote || cell.instrument == 0) continue;
+                inst[pass] = live->bank_instrument(static_cast<uint16_t>(cell.instrument - 1));
+            }
+        }
+        memory::track_memory_destroy(*mem);
+    }
+    // После сброса - программа 0 (рояль) банка 0.
+    midi::bank::NoteLayer layers[midi::bank::kMaxNoteLayers];
+    const uint32_t n =
+        midi::bank::select_note_layers(bnk, midi::bank::bank_preset(bnk, 0u, 0u), kNote, kVelocity, [](uint16_t, uint16_t) { return true; }, layers);
+    CHECK(n > 0);
+    const uint16_t piano = n > 0 ? bnk.layers[layers[0].layer].instrument : 0xffff;
+    std::printf("  instrument: after GS Reset %u (expected %u, program 0), without reset %u (program %u)\n", inst[0], piano, inst[1], kProgram);
+    CHECK_EQ(inst[0], piano);
+    CHECK(inst[1] != 0xffff && inst[1] != inst[0]); // без сброса - своя программа, не рояль
+}
+
 // Пачка смен программы в одной строке - так плеер начинает новую вещь.
 // Подготовка обязана разложить постройки по строкам, а не делать их все разом:
 // на плате девять построек в одной строке дали 4.2 мс при тике 10 мс. Ноты при
@@ -805,4 +864,5 @@ void run_live_chain_tests() {
     test_live_chain_prefetch_never_behind_read();
     test_live_chain_matches_direct_events();
     test_live_chain_sysex_drum_channel();
+    test_live_chain_sysex_reset();
 }

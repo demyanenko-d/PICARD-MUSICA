@@ -68,6 +68,16 @@ void img_line(uint8_t* p, uint32_t level, uint32_t noise, bool noise_off, bool t
     p[2] = static_cast<uint8_t>(mag);
 }
 
+// Текст компилятора перед паттернами: 28 байт подписи, 27 названия и автора.
+// Плеер Z80 ищет записи по номеру и его не замечает; 0 - текста нет.
+constexpr uint32_t kCompiled = 55;
+uint32_t compiled_text(const uint8_t* d, uint32_t pat) {
+    static constexpr char kSt[] = "SOUND TRACKER COMPILATION OF ";
+    if (pat < kHeader + kCompiled) return 0;
+    const uint8_t* t = d + pat - kCompiled;
+    return std::memcmp(t, kSt, sizeof(kSt) - 2) == 0 || std::memcmp(t, kKsaId, sizeof(kKsaId) - 2) == 0 ? kCompiled : 0;
+}
+
 bool st3_id(const uint8_t* d, uint32_t size) {
     return 9u + 55u <= size && std::memcmp(d + 9, kKsaId, sizeof(kKsaId) - 1) == 0;
 }
@@ -132,7 +142,9 @@ bool Stc::sniff(const uint8_t* data, uint32_t size) {
     // Первый орнамент бывает перекрыт сэмплами или позициями.
     auto overlap = [orn](uint32_t start, uint32_t need) { return start < orn && start + need > orn && start + need < orn + kOrnament; };
     if (area_size(addr, Header) != kHeader || area_size(addr, End) != kUndefined) return false;
-    const uint32_t samples = area_size(addr, Samples), orns = area_size(addr, Orns), poss = area_size(addr, Positions);
+    const uint32_t samples = area_size(addr, Samples), poss = area_size(addr, Positions);
+    uint32_t orns = area_size(addr, Orns);
+    if (orns != kUndefined && orns >= kCompiled && orns % kOrnament == kCompiled % kOrnament) orns -= compiled_text(data, pat);
     if (!((samples != 0 && samples % kSample == 0) || overlap(kHeader, kSample))) return false;
     if (orns == 0 || orns == kUndefined || orns % kOrnament != 0 || pos + 3u > size) return false;
     const uint32_t need = 3u + 2u * data[pos];
@@ -141,21 +153,18 @@ bool Stc::sniff(const uint8_t* data, uint32_t size) {
 }
 
 // Записи таблицы с номером в первом байте: первая с каждым нужным номером
-// (used - маска). У паттернов номер 1..32, иной - конец таблицы. false -
+// (used - маска). У паттернов номер 0..32, иной - конец таблицы. false -
 // таблица вышла за конец данных раньше, чем нашлось всё нужное.
-bool Stc::table(uint32_t base, uint32_t bytes, uint32_t count, uint32_t used, bool patterns, const uint8_t** out) {
-    uint32_t done = 0;
+bool Stc::table(uint32_t base, uint32_t bytes, uint32_t count, uint64_t used, bool patterns, const uint8_t** out) {
+    uint64_t done = 0;
     for (uint32_t i = 0; i < count && done != used; ++i) {
         const uint32_t at = base + i * bytes;
         if (at + bytes > size_) return false;
         extend_end(end_, at + bytes);
-        uint32_t n = data_[at];
-        if (patterns) {
-            if (n < 1 || n > 32) break;
-            --n;
-        }
-        if (n >= 32 || (used & ~done & (1u << n)) == 0) continue;
-        done   |= 1u << n;
+        const uint32_t n = data_[at];
+        if (patterns && n >= kPatterns) break;
+        if (n >= kPatterns || (used & ~done & (1ull << n)) == 0) continue;
+        done   |= 1ull << n;
         out[n]  = data_ + at;
     }
     return !strict() || done == used;
@@ -202,18 +211,18 @@ uint32_t Stc::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
     return at;
 }
 
-// Проход по паттерну: где начинается ячейка каждой строки. Конец - канал A
-// ждёт ячейку и видит 0xFF, длина не меньше 5. sounds - в паттерне есть
-// нота, сэмпл не 0 или команда огибающей. false - аргумент за концом данных.
-bool Stc::scan(const uint8_t* entry, Rows& rows, ScanUse* use) {
+// Проход по паттерну при открытии: сэмплы, орнаменты и конец данных.
+// Конец паттерна - канал A ждёт ячейку и видит 0xFF. sounds - в паттерне
+// есть нота, сэмпл не 0 или команда огибающей. false - аргумент за концом
+// данных.
+bool Stc::scan(const uint8_t* entry, ScanUse& use) {
     uint32_t at[3], start[3], period[3] = {}, counter[3] = {};
     for (uint32_t c = 0; c < 3; ++c) {
         at[c] = start[c] = le16(entry + 1 + 2 * c);
     }
-    rows.count    = 0;
-    uint32_t line = 0, last = 0;
-    bool ended = false, broken = false;
-    for (; line < kMaxRows && !broken; ++line) {
+    uint32_t line = 0;
+    bool broken   = false;
+    for (; line < kScanLines && !broken; ++line) {
         uint32_t skip = counter[0] < counter[1] ? counter[0] : counter[1];
         skip          = counter[2] < skip ? counter[2] : skip;
         for (uint32_t c = 0; c < 3; ++c) {
@@ -224,30 +233,20 @@ bool Stc::scan(const uint8_t* entry, Rows& rows, ScanUse* use) {
         for (uint32_t c = 0; c < 3 && has; ++c) {
             if (counter[c] == 0 && (at[c] >= size_ || (c == 0 && data_[at[c]] == 0xff))) has = false;
         }
-        if (!has) {
-            ended = true;
-            break;
-        }
-        last             = line;
-        const uint32_t r = rows.count++;
-        rows.line[r]     = static_cast<uint16_t>(line);
+        if (!has) break;
         for (uint32_t c = 0; c < 3; ++c) {
-            rows.cell[r][c] = 0;
             if (counter[c] != 0) {
                 --counter[c];
                 continue;
             }
-            rows.cell[r][c] = static_cast<uint16_t>(at[c]);
             Cell cell;
             at[c]      = decode(at[c], cell, period[c], broken);
             counter[c] = period[c];
-            if (use == nullptr) continue;
-            if (cell.sample >= 0) use->samples |= 1u << cell.sample;
-            if (cell.orn >= 0) use->orns |= 1u << cell.orn;
-            if (cell.note != kNoNote || cell.sample > 0 || cell.env >= 0 || cell.env_off) use->sounds = true;
+            if (cell.sample >= 0) use.samples |= 1u << cell.sample;
+            if (cell.orn >= 0) use.orns |= 1u << cell.orn;
+            if (cell.note != kNoNote || cell.sample > 0 || cell.env >= 0 || cell.env_off) use.sounds = true;
         }
     }
-    rows.size = ended ? (line > kMinRows ? line : kMinRows) : last + 1u;
     // Конец задействованных данных: до байта, где остановился канал.
     for (uint32_t c = 0; c < 3; ++c) {
         const uint32_t stop = at[c] + 1u < size_ ? at[c] + 1u : size_;
@@ -258,9 +257,11 @@ bool Stc::scan(const uint8_t* entry, Rows& rows, ScanUse* use) {
 
 bool Stc::open(const uint8_t* data, uint32_t size) {
     if (!sniff(data, size)) return false;
-    variant_   = Variant::Stc;
-    title_     = data + 7;
-    title_len_ = 18;
+    variant_           = Variant::Stc;
+    const uint32_t pat = le16(data + 5);
+    const bool text    = compiled_text(data, pat) != 0;
+    title_             = text ? data + pat - 27 : data + 7;
+    title_len_         = text ? 27 : 18;
     return load(data, size < kMaxSize ? size : kMaxSize);
 }
 
@@ -269,24 +270,24 @@ bool Stc::load(const uint8_t* data, uint32_t size) {
     size_    = size;
     end_     = kHeader;
     pos_off_ = le16(data + 1);
-    // Позиции: паттерн 1..32 и транспозиция.
+    // Позиции: паттерн 0..32 (0 - у части компиляций) и транспозиция.
     positions_       = data[pos_off_] + 1u;
     const uint32_t n = pos_off_ + 1u + 2u * positions_;
     if (n > size_) return false;
     extend_end(end_, n);
-    uint32_t used = 0;
+    uint64_t used = 0;
     for (uint32_t i = 0; i < positions_; ++i) {
         const uint32_t p = data[pos_off_ + 1 + 2 * i];
-        if (p < 1 || p > 32) return false;
-        used |= 1u << (p - 1);
+        if (p >= kPatterns) return false;
+        used |= 1ull << p;
     }
-    if (!table(le16(data + 5), kPattern, 32, used, true, pattern_)) return false;
+    if (!table(le16(data + 5), kPattern, kPatterns, used, true, pattern_)) return false;
     ScanUse use{0, 1u << 0};
     bool any = false;
-    for (uint32_t p = 0; p < 32; ++p) {
-        if (pattern_[p] == nullptr) continue;
+    for (const uint8_t* p : pattern_) {
+        if (p == nullptr) continue;
         any = true;
-        if (!scan(pattern_[p], rows_, &use)) return false;
+        if (!scan(p, use)) return false;
     }
     if (!any || !use.sounds || use.samples == 0) return false;
     // Сэмплы: хоть один найденный обязан звучать (громкость или выключенный тон).
@@ -304,24 +305,60 @@ bool Stc::load(const uint8_t* data, uint32_t size) {
 
 void Stc::enter(uint32_t pos) {
     pos_  = pos;
-    line_ = row_ = tick_ = 0;
-    const uint8_t* entry = pattern_[data_[pos_off_ + 1 + 2 * pos] - 1u];
-    if (entry != nullptr) {
-        scan(entry, rows_, nullptr);
-    } else {
-        rows_.size = rows_.count = 0; // паттерна нет в таблице - одна пустая строка
+    line_ = tick_        = 0;
+    const uint8_t* entry = pattern_[data_[pos_off_ + 1 + 2 * pos]];
+    for (uint32_t c = 0; c < 3; ++c) {
+        at_[c]      = entry != nullptr ? le16(entry + 1 + 2 * c) : size_;
+        counter_[c] = period_[c] = 0;
     }
+    // Паттерна нет в таблице - одна пустая строка; короткий - не меньше 5.
+    min_lines_ = entry != nullptr ? kMinRows : 1u;
+    ended_     = entry == nullptr;
+}
+
+// Строка начинается, а канал A ждёт ячейку и видит 0xFF (или ячейка за
+// концом данных): паттерн кончился.
+bool Stc::pattern_end() const {
+    for (uint32_t c = 0; c < 3; ++c) {
+        if (counter_[c] == 0 && (at_[c] >= size_ || (c == 0 && data_[at_[c]] == 0xff))) return true;
+    }
+    return false;
+}
+
+// Первый кадр строки: ячейки каналов, чей пропуск кончился.
+void Stc::row() {
+    if (ended_ || (ended_ = pattern_end())) return;
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (counter_[i] != 0) {
+            --counter_[i];
+            continue;
+        }
+        Cell cell;
+        bool broken = false;
+        at_[i]      = decode(at_[i], cell, period_[i], broken);
+        counter_[i] = period_[i];
+        new_cell(ch_[i], cell);
+    }
+}
+
+void Stc::advance() {
+    if (pos_ + 1u < positions_) {
+        enter(pos_ + 1u);
+        return;
+    }
+    ++loops_;
+    enter(0);
 }
 
 // Ячейка на первом кадре строки. Огибающая и её выключение - разные команды:
 // действует та, что в ячейке позже.
 void Stc::new_cell(Chan& c, const Cell& cell) {
-    if (cell.enabled >= 0) c.countdown = cell.enabled != 0 ? 32 : -1;
+    if (cell.sample >= 0) c.smp = samples_[cell.sample];
+    if (cell.enabled >= 0) c.countdown = cell.enabled != 0 ? first_pass(c) : -1;
     if (cell.note != kNoNote) {
         c.note     = cell.note;
         c.position = 0;
     }
-    if (cell.sample >= 0) c.smp = samples_[cell.sample];
     if (cell.orn >= 0) c.orn = orns_[cell.orn];
     if (cell.env >= 0) {
         env_type_ = static_cast<uint32_t>(cell.env);
@@ -334,39 +371,39 @@ void Stc::new_cell(Chan& c, const Cell& cell) {
     }
 }
 
+// Кадров от ноты до петли, плюс один. Плеер ST3 (C171, C48F) доходит до конца
+// петли, без петли - до строки 31; плеер STC - всегда до строки 30.
+int32_t Stc::first_pass(const Chan& c) const {
+    if (variant_ != Variant::St3 || c.smp == nullptr) return 32;
+    const uint32_t loop = c.smp[kSampleLoop];
+    return static_cast<int32_t>(loop == 0 ? 33u : loop + c.smp[kSampleLoopLen] + 1u);
+}
+
 // Курсор сэмпла на кадр вперёд.
 void Stc::next(Chan& c) const {
     if (c.countdown < 0) return;
     --c.countdown;
     c.position = (c.position + 1u) & 0x1fu;
     if (c.countdown != 0) return;
-    const uint32_t loop = c.smp != nullptr ? (c.smp[kSampleLoop] < kLines ? c.smp[kSampleLoop] : kLines) : 0u;
-    if (loop == 0) {
+    // Как плеер Z80 (C24C-C268): петли нет при Loop = 0 и Loop >= 0x81 (DEC A /
+    // JP M), позиция идёт по кругу, счётчик - LoopSize + 1 без прижима к 32.
+    const uint32_t loop = c.smp != nullptr ? c.smp[kSampleLoop] : 0u;
+    if (static_cast<uint8_t>(loop - 1u) >= 0x80u) {
         c.countdown = -1;
         return;
     }
-    const uint32_t sum   = c.smp[kSampleLoop] + c.smp[kSampleLoopLen];
-    const uint32_t limit = sum < kLines ? sum : kLines;
-    c.position           = loop & 0x1fu;
-    c.countdown          = static_cast<int32_t>(limit - loop + 1u);
+    c.position  = loop & 0x1fu;
+    c.countdown = static_cast<int32_t>(c.smp[kSampleLoopLen] + 1u);
 }
 
 void Stc::frame(ChipRegs& out) {
     uint8_t* regs     = regs_.r;
     regs_.env         = false;
     regs[kAyRegMixer] = 0;
-    if (tick_ == 0 && row_ < rows_.count && rows_.line[row_] == line_) {
-        for (uint32_t i = 0; i < 3; ++i) {
-            const uint32_t at = rows_.cell[row_][i];
-            if (at == 0) continue;
-            Cell cell;
-            uint32_t period = 0;
-            bool broken     = false;
-            decode(at, cell, period, broken);
-            new_cell(ch_[i], cell);
-        }
-        ++row_;
-    }
+    if (tick_ == 0) row();
+    // Плеер ST3 складывает шум каналов по ИЛИ, плеер STC берёт последний.
+    const bool or_noise = variant_ == Variant::St3;
+    if (or_noise) regs[kAyRegNoise] = 0;
     // Курсор сэмпла шагает на кадр вперёд; строка - предыдущая позиция.
     const int32_t transposition = static_cast<int8_t>(data_[pos_off_ + 2 + 2 * pos_]);
     for (uint32_t i = 0; i < 3; ++i) {
@@ -387,12 +424,20 @@ void Stc::frame(ChipRegs& out) {
         regs[2 * i]               = static_cast<uint8_t>(tone & 0xffu);
         regs[2 * i + 1]           = static_cast<uint8_t>(tone >> 8);
         if ((line[1] & 0x40u) != 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << i);
-        if ((line[1] & 0x80u) == 0) {
-            regs[kAyRegNoise] = static_cast<uint8_t>(line[1] & 0x1fu);
-        } else {
+        const auto noise = static_cast<uint8_t>(line[1] & 0x1fu);
+        if ((line[1] & 0x80u) != 0) {
             regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << i);
+        } else if (!or_noise) {
+            regs[kAyRegNoise] = noise;
         }
+        if (or_noise) regs[kAyRegNoise] |= noise;
         if (c.env != Off) regs[kAyRegVolumeA + i] |= kAyVolumeEnvelope;
+    }
+    // Плеер Z80 (C271) обнуляет R13 в буфере, пока звучащий канал держит
+    // огибающую, а вывод (C41F) пишет R11-R13 только при ненулевом R13:
+    // новая команда огибающей при этом теряется целиком.
+    for (const Chan& c : ch_) {
+        if (c.countdown >= 0 && c.env == Held) env_type_ = 0;
     }
     if (env_type_ != 0) {
         regs[kAyRegEnvShape] = static_cast<uint8_t>(env_type_);
@@ -409,13 +454,11 @@ void Stc::frame(ChipRegs& out) {
     out = regs_;
     if (++tick_ < data_[0]) return;
     tick_ = 0;
-    if (++line_ < (rows_.size != 0 ? rows_.size : 1u)) return;
-    if (pos_ + 1u < positions_) {
-        enter(pos_ + 1u);
-        return;
-    }
-    ++loops_;
-    enter(0);
+    ++line_;
+    // Конец паттерна - к строке, на которой канал A увидит 0xFF, но не
+    // раньше min_lines_ строк.
+    if (!ended_ && pattern_end()) ended_ = true;
+    if (ended_ && line_ >= min_lines_) advance();
 }
 
 // Название; автора формат не хранит - author даёт пустую строку.
@@ -483,13 +526,24 @@ bool Stc::open_st1(const uint8_t* data, uint32_t size, uint8_t* buf) {
         buf[kImgPos + 2 + 2 * i]  = data[kSt1Positions + 1 + 2 * i];
         used                     |= 1u << (data[kSt1Positions + 2 * i] - 1u);
     }
+    // В файле - только существующие паттерны подряд: пропущенный номер места
+    // не занимает (Ay_Emul ST12STC). Существует тот, что есть в таблице из 256
+    // позиций, и за длиной песни. Число не сошлось - слот по номеру.
+    uint32_t exist = 0, count = 0;
+    for (uint32_t i = 0; i < 256; ++i) {
+        const uint32_t p = data[kSt1Positions + 2 * i];
+        if (p < 1 || p > 32 || (exist & (1u << (p - 1u))) != 0) continue;
+        exist |= 1u << (p - 1u);
+        ++count;
+    }
+    if (count != files) exist = ~0u;
     // Пустая ячейка: не пауза, нет ноты, нет сэмпла и эффекта.
     auto empty     = [](const uint8_t* ch) { return !st1_pause(ch) && !st1_has_note(ch) && ch[1] == 0; };
     uint32_t n     = kImgStreams;
     uint32_t entry = kImgPats;
-    for (uint32_t p = 0; p < 32; ++p) {
+    for (uint32_t p = 0, slot = 0; p < 32; slot += exist >> p & 1u, ++p) {
         if ((used & (1u << p)) == 0) continue;
-        const uint8_t* pat = p < files ? data + kSt1Patterns + p * kSt1Pattern : nullptr; // за концом файла - пустой
+        const uint8_t* pat = slot < files ? data + kSt1Patterns + slot * kSt1Pattern : nullptr; // за концом файла - пустой
         for (uint32_t r = rows; pat != nullptr && r < 64; ++r) {
             const uint8_t* line = pat + r * 9;
             if (!empty(line) || !empty(line + 3) || !empty(line + 6)) return false;
@@ -537,8 +591,8 @@ bool Stc::sniff_st3(const uint8_t* data, uint32_t size) {
 }
 
 // ST3: потоки каналов те же, что у STC, - файл копируется в конец образа,
-// смещения потоков сдвигаются на его начало. Сэмпл - 130 байт: петля, её
-// длина, 32 строки - добавка (по маске 0xFFF, как период в регистре),
+// смещения потоков сдвигаются на его начало. Сэмпл - 130 байт: петля, строка
+// за её концом, 32 строки - добавка (по маске 0xFFF, как период в регистре),
 // громкость (бит 7 - без шума, бит 4 - без тона), шум.
 bool Stc::open_st3(const uint8_t* data, uint32_t size, uint8_t* buf) {
     if (!sniff_st3(data, size)) return false;
@@ -556,7 +610,7 @@ bool Stc::open_st3(const uint8_t* data, uint32_t size, uint8_t* buf) {
             img_line(rec + 1 + 3 * i, l[2], l[3], (l[2] & 0x80u) != 0, (l[2] & 0x10u) != 0, (l[0] | l[1] << 8) & 0xfffu, true);
         }
         rec[kSampleLoop]    = data[at];
-        rec[kSampleLoopLen] = data[at + 1];
+        rec[kSampleLoopLen] = data[at + 1] > data[at] ? static_cast<uint8_t>(data[at + 1] - data[at]) : uint8_t{0};
     }
     for (uint32_t k = 0; k < data[oo]; ++k) {
         const uint32_t at = le16(data + oo + 1 + 2 * k);

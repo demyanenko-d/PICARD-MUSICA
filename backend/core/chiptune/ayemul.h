@@ -17,8 +17,9 @@
 namespace soundsinth::chiptune {
 
 // Запись в регистр чипа (0 - AY, 1 - SAA1099, 2 - бипер: фаза в reg,
-// уровень в val, 3 - второй AY TurboSound): отсчёт 44100 Гц от начала
-// кадра, отсчёты не убывают.
+// уровень в val, 3 - второй AY TurboSound; у AY в разрядах 8-12 - фаза
+// записи в 1/32 отсчёта): отсчёт 44100 Гц от начала кадра, отсчёты не
+// убывают.
 struct AySink {
     void* self;
     void (*write)(void* self, uint32_t sample, uint32_t chip, uint8_t reg, uint8_t val);
@@ -37,7 +38,9 @@ public:
 
     static bool sniff(const uint8_t* d, uint32_t size);
     // mem - kMemBytes байт памяти Z80.
-    bool open(const uint8_t* d, uint32_t size, uint8_t* mem);
+    // song < 0 или за последней - песня по умолчанию (FirstSong).
+    bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1);
+    uint32_t song() const { return song_; }
     void frame(const AySink& sink);
     bool done() const { return frame_ >= length_; }
     bool cpc() const { return cpc_; }
@@ -49,6 +52,7 @@ public:
     // Записи бипера в приёмник: включать, когда для них заведён чип.
     void set_beeper(bool on) { beep_on_ = on; }
     uint32_t length() const { return length_; }
+    uint32_t fade() const { return fade_; } // FadeLength песни, кадров; 0 - нет
     // Тактов в кадре (после open): kFrameTicks или kPentagonTicks.
     void set_frame_ticks(uint32_t ticks) { ticks_ = ticks; }
     uint32_t frame_ticks() const { return ticks_; }
@@ -95,7 +99,9 @@ private:
     uint32_t ticks_        = kFrameTicks;
     uint32_t rem_          = 0; // дробь отсчёта в начале кадра, в 1/kSampleDiv
     uint32_t length_       = 0;
+    uint32_t fade_         = 0;
     uint32_t songs_        = 0;
+    uint32_t song_         = 0;
     const uint8_t* title_  = nullptr;
     const uint8_t* author_ = nullptr;
     // Бипер: записи в приёмник, уровень, число переключений.

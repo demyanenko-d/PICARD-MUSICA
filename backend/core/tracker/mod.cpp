@@ -45,6 +45,7 @@ constexpr uint32_t kOrderTableOffset  = 950;
 constexpr uint32_t kSignatureOffset   = 1080;
 constexpr uint32_t kPatternDataOffset = 1084;
 constexpr uint32_t kRowsPerPattern    = 64;
+constexpr char kAdpcmMark[5]          = {'A', 'D', 'P', 'C', 'M'};
 constexpr uint8_t kMaxChannels        = 64; // ширина маски PatternPacker, защита от мусора в xxCH
 static_assert(kMaxChannels <= model::kMaxPatternChannels, "the packer row mask is 64 channels");
 
@@ -253,6 +254,13 @@ void decode_effect(uint8_t effect_nibble, uint8_t param, bool vblank_timing, Eff
     }
 }
 
+bool adpcm_mark_at(BinaryReader& r, uint32_t offset) {
+    char mark[sizeof(kAdpcmMark)];
+    if (r.size() < sizeof(mark) || offset > r.size() - sizeof(mark) || !r.seek(offset)) return false;
+    r.bytes(mark, sizeof(mark));
+    return std::memcmp(mark, kAdpcmMark, sizeof(mark)) == 0;
+}
+
 } // namespace
 
 bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** reason_out, bool metadata_only) {
@@ -431,11 +439,24 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     const uint32_t pattern_bytes      = static_cast<uint32_t>(channel_count) * kRowsPerPattern * kCellBytes;
     const uint32_t pattern_data_bytes = static_cast<uint32_t>(pattern_count) * pattern_bytes;
     uint32_t running_file_offset      = pattern_data_offset + pattern_data_bytes;
+    uint32_t promised_size            = running_file_offset;
+    for (uint32_t i = 0; i < sample_count; ++i) {
+        promised_size += static_cast<uint32_t>(raw_samples[i].length_words) * 2u;
+    }
+    // Метка ModPlug-ADPCM стоит перед данными сэмпла. Ищется, только когда файл
+    // короче заголовков: иначе у каждого MOD лишний проход по файлу.
+    const bool maybe_adpcm = !old_format && promised_size > r.size();
     for (uint32_t i = 0; i < sample_count; ++i) {
         const RawSample& rs  = raw_samples[i];
         SampleDescriptor& sd = samples[i];
-        sd.encoding          = SampleEncoding::Pcm8;
-        sd.channels          = 1;
+        uint32_t data_bytes  = static_cast<uint32_t>(rs.length_words) * 2u; // 8-битный PCM, 1 байт на отсчёт
+        const bool is_adpcm  = maybe_adpcm && data_bytes != 0 && adpcm_mark_at(r, running_file_offset);
+        if (is_adpcm) {
+            running_file_offset += sizeof(kAdpcmMark);
+            data_bytes           = model::kAdpcmTableBytes + rs.length_words;
+        }
+        sd.encoding = is_adpcm ? SampleEncoding::ModPlugAdpcm4 : SampleEncoding::Pcm8;
+        sd.channels = 1;
         // Сэмпл в одно слово у ProTracker пустой; его 2 байта в файле есть.
         sd.length_samples = rs.length_words > 1 ? static_cast<uint32_t>(rs.length_words) * 2u : 0;
         // MOD не прореживается (длина меньше порога): исходная длина равна итоговой.
@@ -473,7 +494,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         ins.default_sample_index  = static_cast<uint16_t>(i);
         ins.note_to_sample_ranges = nullptr; // MOD: инструмент == сэмпл, keymap не нужен
 
-        running_file_offset += static_cast<uint32_t>(rs.length_words) * 2u; // 8-битный PCM, 1 байт на отсчёт
+        running_file_offset += data_bytes;
     }
 
     // --- Паттерны: разбор и упаковка в PSRAM ---

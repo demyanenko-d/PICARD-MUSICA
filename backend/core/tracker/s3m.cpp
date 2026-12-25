@@ -75,6 +75,7 @@ constexpr uint32_t kSampleLoopStartOffset   = 20;
 constexpr uint32_t kSampleLoopEndOffset     = 24;
 constexpr uint32_t kSampleVolumeOffset      = 28;
 constexpr uint32_t kSamplePackOffset        = 30;
+constexpr uint8_t kPackAdpcm                = 4;
 constexpr uint32_t kSampleFlagsOffset       = 31;
 constexpr uint32_t kSampleC5SpeedOffset     = 32;
 constexpr uint32_t kSampleGusAddressOffset  = 40; // адрес в памяти GUS, пишет ST3
@@ -459,14 +460,20 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         const bool is_16bit           = (flags & kSample16Bit) != 0;
         const uint32_t c5speed        = le32(shdr + kSampleC5SpeedOffset);
 
+        // 4 у 8-битного моно - ModPlug-ADPCM; у остальных 4 ничего не значит, как у
+        // OpenMPT. Другие значения - мусор в заголовке.
+        const bool is_adpcm            = pack == kPackAdpcm && !is_16bit && !is_stereo;
         const uint32_t bytes_per_frame = (is_16bit ? 2u : 1u) * (is_stereo ? 2u : 1u);
-        const uint32_t length_bytes    = length_samples * bytes_per_frame;
-        if (pack == 0 && data_offset + length_bytes > file_size) { // заявленная длина не влезает в файл: битый сэмпл
+        const uint32_t length_bytes    = is_adpcm ? model::kAdpcmTableBytes + (length_samples + 1u) / 2u : length_samples * bytes_per_frame;
+        const bool known_pack          = pack == 0 || pack == kPackAdpcm;
+        if (known_pack && data_offset + length_bytes > file_size) { // заявленная длина не влезает в файл: битый сэмпл
             ++g_tracker_load_stats.samples_dropped;
             continue;
         }
 
-        sd.encoding = (pack != 0) ? SampleEncoding::S3mAdpcm4 : (is_16bit ? SampleEncoding::Pcm16 : SampleEncoding::Pcm8);
+        sd.encoding = is_16bit ? SampleEncoding::Pcm16 : SampleEncoding::Pcm8;
+        if (is_adpcm) sd.encoding = SampleEncoding::ModPlugAdpcm4;
+        if (!known_pack) sd.encoding = SampleEncoding::Unsupported;
         // Стерео берётся левым каналом, как у IT: S3M хранит каналы
         // раздельно, левый первым, и первые length_samples значений -
         // готовое моно.

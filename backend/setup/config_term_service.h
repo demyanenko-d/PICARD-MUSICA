@@ -12,8 +12,18 @@
 namespace setup {
 
 // Память меню: три копии настроек и сетка кадра. Начало арены, взятое
-// при входе в конфигуратор; sizeof проверяется в config_term_service.cpp.
-inline constexpr uint32_t kTermMemBytes = 21504;
+// при входе в конфигуратор.
+struct TermMem {
+    ConfigUi ui;
+    ui::TermGrid grid;
+    uint32_t drawn;     // stamp() выложенного кадра
+    uint32_t rendered;  // stamp() кадра в grid
+    uint8_t rom_starts; // счётчик стартов ПЗУ, при котором выложен кадр
+
+    // Следующий кадр - целиком: отметка выложенного заведомо не совпадёт.
+    void force_redraw() { drawn = ui.stamp() - 1u; }
+};
+inline constexpr uint32_t kTermMemBytes = sizeof(TermMem);
 
 // Память меню при входе в конфигуратор; nullptr - меню нет, ПЗУ сообщит,
 // что плата не отвечает.

@@ -96,6 +96,7 @@ void track_load_begin(util::ServiceFn service, void* user) {
     }
     g_order_pos.store(0, std::memory_order_relaxed);
     g_row_pos.store(0, std::memory_order_relaxed);
+    g_playback_frames.store(0, std::memory_order_relaxed);
     for (uint8_t c = 0; c < kTelemetryChannels; ++c) {
         g_channel_note[c].store(0, std::memory_order_relaxed);
         g_channel_volume[c].store(0, std::memory_order_relaxed);

@@ -37,6 +37,10 @@ struct Track {
     load::SessionLoadResult load_result;
     // План и состояние фоновой догрузки.
     load::ProgressiveLoader plan;
+    // Большие сэмплы, которые звучат, пока грузятся.
+    load::SampleStreams streams;
+    // Итог плана уже в журнале.
+    bool plan_reported = false;
     // Поток MP3 трека: его кольцо пополняет фоновый шаг. nullptr - трек не MP3.
     soundsinth::mp3::Track* mp3 = nullptr;
     // Журнал VGM, который дочитывает фоновый шаг; nullptr - загружен весь
@@ -127,5 +131,10 @@ struct PrefetchReport {
     uint32_t plan_ms;
 };
 void log_prefetch(const PrefetchReport& r);
+// Старт по расчёту: сколько сэмплов дали бы первые позиции, байт файла
+// загружено до звука и прогноз скорости для остатка.
+// Итог потоков трека: сколько и опоздания к голосу.
+void log_streams();
+void log_start(uint16_t by_positions, uint32_t loaded_bytes, uint32_t forecast);
 
 } // namespace player::session

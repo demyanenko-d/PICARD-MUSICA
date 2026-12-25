@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -15,10 +16,8 @@ void test_roundtrip_bounded_error() {
     std::printf("test_dpcm8_roundtrip_bounded_error\n");
 
     // Период 2000 сэмплов, амплитуда 8000: перепад между соседними сэмплами
-    // (амплитуда*2*pi/период ~ 25) укладывается в 1-2 нижних масштаба
-    // (kScaleTable={1,3,9,...}), ошибка ожидается очень маленькой
-    // (компандированная схема даёт точность до 1 на малых дельтах, см.
-    // dpcm8.h).
+    // (амплитуда*2*pi/период ~ 25) попадает на ступени с шагом 1..2,
+    // ошибка ожидается очень маленькой.
     constexpr uint32_t kN = 4000;
     std::vector<int16_t> samples(kN);
     for (uint32_t i = 0; i < kN; ++i) {
@@ -120,47 +119,109 @@ void test_checkpoint_resume_matches_full_decode_exactly() {
     CHECK_EQ(checkpoints[0].predictor, static_cast<int16_t>(0));
 }
 
-void test_small_residual_uses_finest_scale_lossless() {
-    std::printf("test_dpcm8_small_residual_uses_finest_scale_lossless\n");
+void test_every_code_is_its_own_delta() {
+    std::printf("test_dpcm8_every_code_is_its_own_delta\n");
+    for (uint32_t table = 0; table < kDeltaTables; ++table) {
+        std::vector<int32_t> deltas(table_deltas(table), table_deltas(table) + 256);
+        std::sort(deltas.begin(), deltas.end());
+        CHECK(std::adjacent_find(deltas.begin(), deltas.end()) == deltas.end());
+        CHECK_EQ(table_deltas(table)[0], static_cast<int16_t>(0));
+        CHECK_EQ(deltas.front(), -32768);
+    }
+}
 
-    // Остаток в пределах +-15 должен кодироваться на scale=0 (шаг 1) без
-    // ошибки квантования (см. dpcm8.h: компандирование не должно ухудшать
-    // точность на тихих и гладких участках).
+// Быстрый поиск ступени против перебора всех 256 кодов на всех остатках.
+void test_quantizer_picks_the_nearest_code() {
+    std::printf("test_dpcm8_quantizer_picks_the_nearest_code\n");
+    uint32_t worse = 0;
+    for (uint32_t table = 0; table < kDeltaTables; ++table) {
+        const int16_t* deltas = table_deltas(table);
+        std::vector<int32_t> sorted(deltas, deltas + 256);
+        std::sort(sorted.begin(), sorted.end());
+        for (const int16_t pred : {int16_t(-32768), int16_t(0), int16_t(32767)}) {
+            const Dpcm8State state{pred};
+            for (int32_t target = -32768; target <= 32767; ++target) {
+                const int32_t want = target - pred;
+                const auto above   = std::lower_bound(sorted.begin(), sorted.end(), want);
+                int32_t best       = 1 << 30;
+                if (above != sorted.end()) best = *above - want;
+                if (above != sorted.begin()) best = std::min(best, want - *(above - 1));
+                const uint8_t code = quantize_sample(static_cast<int16_t>(target), state, table);
+                if (std::abs(want - deltas[code]) != best) ++worse;
+            }
+        }
+    }
+    CHECK_EQ(worse, 0u);
+}
+
+// Выбор таблицы: та же, что у полного кодирования каждой из них, и
+// подача кусками ничего не меняет.
+void test_table_trial_finds_the_quietest_table() {
+    std::printf("test_dpcm8_table_trial_finds_the_quietest_table\n");
+    constexpr uint32_t kN = 1024;
+    for (const double amplitude : {3.0, 40.0, 900.0, 7000.0, 30000.0}) {
+        std::vector<int16_t> src(kN);
+        for (uint32_t i = 0; i < kN; ++i)
+            src[i] = static_cast<int16_t>(amplitude * std::sin(i * 0.31) * std::sin(i * 0.0047 + 0.4));
+        const Dpcm8State start{static_cast<int16_t>(src[0] / 2)};
+        double best     = 1e300;
+        uint32_t expect = 0;
+        for (uint32_t table = 0; table < kDeltaTables; ++table) {
+            std::vector<int8_t> codes(kN);
+            std::vector<int16_t> out(kN);
+            Dpcm8State st = start;
+            encode_block(src.data(), kN, 1, st, codes.data(), nullptr, 0, table);
+            decode_block(codes.data(), kN, start, out.data(), table);
+            double error = 0.0;
+            for (uint32_t i = 0; i < kN; ++i)
+                error += std::pow(double(src[i]) - out[i], 2.0);
+            if (error < best) {
+                best   = error;
+                expect = table;
+            }
+        }
+        TableTrial whole(start), parts(start);
+        whole.feed(src.data(), kN);
+        parts.feed(src.data(), 100);
+        parts.feed(src.data() + 100, kN - 100);
+        CHECK_EQ(whole.best(), expect);
+        CHECK_EQ(parts.best(), expect);
+    }
+}
+
+void test_small_residual_is_lossless() {
+    std::printf("test_dpcm8_small_residual_is_lossless\n");
+
+    // Остаток в пределах +-18 - ступени через 1, без ошибки квантования.
     Dpcm8State state; // predictor=0
-    for (int16_t target : {0, 5, -5, 15, -15}) {
-        const uint8_t code = quantize_sample(target, state);
-        CHECK_EQ(static_cast<uint32_t>(code >> 5), static_cast<uint32_t>(0)); // scale=0
-        Dpcm8State tmp        = state;
-        const int16_t decoded = decode_delta(code, tmp);
-        CHECK_EQ(decoded, target); // без потерь
+    for (int16_t target = -18; target <= 18; ++target) {
+        Dpcm8State tmp = state;
+        CHECK_EQ(decode_delta(quantize_sample(target, state), tmp), target);
     }
 }
 
 void test_wide_dynamic_range_handles_near_full_scale_jump() {
     std::printf("test_dpcm8_wide_dynamic_range_handles_near_full_scale_jump\n");
 
-    // Скачок с -20000 на +20000 (остаток на втором шаге 40480, почти весь
-    // диапазон int16): квантователь должен насытиться на максимальном
-    // масштабе/значении (scale=7, value=15 -> delta=30720), не переполниться и
-    // не завернуться, и подойти к цели намного ближе, чем старый плоский DPCM8
-    // (+-127): там шаг был бы 127 из требуемых ~40000, здесь 30720.
-    const int16_t samples[2] = {-20000, 20000};
+    // Скачок с -20000 на +20000: остаток больше верхней ступени (32747).
+    // Кодировщик берёт её, не заворачивается и догоняет вторым отсчётом.
+    const int16_t samples[3] = {-20000, 20000, 20000};
     Dpcm8State state;
-    const uint8_t d0     = quantize_sample(samples[0], state);
-    const int16_t after0 = decode_delta(d0, state);
-    CHECK(after0 > -20700 && after0 < -19700); // остаток -20000 сам в пределах масштаба 7 (2048*-10=-20480) - почти точно
+    const int16_t after0 = decode_delta(quantize_sample(samples[0], state), state);
+    CHECK(std::abs(after0 + 20000) < 20000 * 4 / 100);
 
-    const uint8_t d1     = quantize_sample(samples[1], state);
-    const int16_t after1 = decode_delta(d1, state);
-    CHECK(after1 > after0); // сдвинулся в сторону цели
-    CHECK(after1 < samples[1]); // но не долетел за один шаг (сам остаток > максимально представимой дельты)
-    CHECK(after1 > 10000); // главное: намного ближе к цели, чем дал бы старый диапазон +-127 (там after1 было бы ~-19556)
+    const int16_t after1 = decode_delta(quantize_sample(samples[1], state), state);
+    CHECK_EQ(after1 - after0, 32747);
+
+    const int16_t after2 = decode_delta(quantize_sample(samples[2], state), state);
+    CHECK(std::abs(after2 - 20000) < 20000 * 4 / 100);
 }
 
 } // namespace
 
 // Закреп кодировщика: байты encode_block на фиксированном сигнале и
-// quantize_sample на всех остатках при трёх предикторах - одним хэшем.
+// quantize_sample на всех остатках при трёх предикторах - одним хэшем; то же
+// по таблицам дельт.
 // Любая правка кодировщика меняет байты Dpcm8 в PSRAM и в собранных банках;
 // тест делает её видимой. Новое число - только вместе с решением о правке.
 uint32_t fnv1a(uint32_t h, uint8_t b) {
@@ -174,7 +235,7 @@ void test_encoder_fingerprint() {
     uint32_t x = 12345;
     for (uint32_t i = 0; i < kN; ++i) {
         x = x * 1664525u + 1013904223u;
-        // Смесь плавного и скачков: работают все масштабы.
+        // Смесь плавного и скачков: работают все ступени.
         src[i] = static_cast<int16_t>((i % 3000 < 1500 ? int32_t(x >> 20) - 2048 : int32_t(x >> 16) - 32768));
     }
     std::vector<int8_t> out(kN);
@@ -193,7 +254,16 @@ void test_encoder_fingerprint() {
         }
     }
     std::printf("  hash 0x%08X\n", h);
-    CHECK_EQ(h, 0xb7f20fc0u);
+    CHECK_EQ(h, 0x9d296000u);
+    uint32_t levels = 2166136261u;
+    for (uint32_t table = 0; table < kDeltaTables; ++table) {
+        for (uint32_t code = 0; code < 256; ++code) {
+            levels = fnv1a(levels, static_cast<uint8_t>(table_deltas(table)[code]));
+            levels = fnv1a(levels, static_cast<uint8_t>(table_deltas(table)[code] >> 8));
+        }
+    }
+    std::printf("  delta tables 0x%08X\n", levels);
+    CHECK_EQ(levels, 0xaa352d8eu);
 }
 
 void run_dpcm8_tests() {
@@ -201,6 +271,9 @@ void run_dpcm8_tests() {
     test_roundtrip_bounded_error();
     test_roundtrip_full_scale_high_frequency_much_better_than_flat_dpcm();
     test_checkpoint_resume_matches_full_decode_exactly();
-    test_small_residual_uses_finest_scale_lossless();
+    test_every_code_is_its_own_delta();
+    test_quantizer_picks_the_nearest_code();
+    test_table_trial_finds_the_quietest_table();
+    test_small_residual_is_lossless();
     test_wide_dynamic_range_handles_near_full_scale_jump();
 }

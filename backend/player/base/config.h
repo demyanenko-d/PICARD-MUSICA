@@ -12,15 +12,9 @@
 
 // --- Задачи ---
 
-// Стеки задач рендера, тика и живых источников - platform::kOsTaskStackWords.
-// 1 - тик движка прямо в рендере, задача тика не будится. Только для
-// замера цены задачи: звук тот же побайтно, рендер считает и тик.
-#ifndef SOUNDSINTH_TICK_IN_RENDER
-#define SOUNDSINTH_TICK_IN_RENDER 0
-#endif
-
-// Приоритет задач рендера и тика; задача живых источников у вывода - на
-// единицу выше.
+// Стеки задач рендера и живых источников - platform::kOsTaskStackWords.
+// Приоритет задачи рендера; задача живых источников у вывода - на единицу
+// выше.
 #ifndef SOUNDSINTH_RENDER_TASK_PRIORITY
 #define SOUNDSINTH_RENDER_TASK_PRIORITY 2u
 #endif

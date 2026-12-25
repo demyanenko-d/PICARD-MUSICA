@@ -6,6 +6,7 @@
 
 #include <cstdint>
 
+#include "core/codec/sample_pack.h"
 #include "core/io/byte_source.h"
 #include "core/model/song.h"
 
@@ -27,11 +28,27 @@ namespace soundsinth::tracker {
 inline constexpr uint32_t kLoadReasonBytes = 192;
 const char* load_reason_format(const char* plain, const char* fmt, ...);
 
+// Почему несжатый путь этот сэмпл не берёт; nullptr - берёт.
+const char* pcm_refusal(const model::SampleDescriptor& sd);
+// Упаковщик под дескриптор: кодек, прореживание, разворот петли.
+codec::SamplePacker make_packer(memory::TrackMemory& mem, const model::SampleDescriptor& sd);
+
+// Сколько отсчётов файла упаковано, сумма дельт XM и ADPCM на этом месте и
+// таблица приращений ADPCM.
+struct PcmCursor {
+    uint32_t written = 0;
+    int32_t running  = 0;
+    int8_t adpcm_table[model::kAdpcmTableBytes]{};
+};
+// Следующие до 4096 отсчётов с текущей позиции r. scratch - буфер
+// SampleRepack. false - обрыв чтения или страницы кончились.
+bool pack_pcm_chunk(BinaryReader& r, const model::SampleDescriptor& sd, PcmCursor& cur, codec::SamplePacker& packer, uint8_t* scratch, const char** reason_out);
+
 // Чтение с sd.file_offset кусками по 4096 отсчётов, перевод по sd.encoding
-// (Pcm8, Pcm16 - по sd.signed_pcm; XmDelta8, XmDelta16 - сумма дельт с
-// нуля), упаковка по дескриптору, публикация в каталоге. Из файла читается
-// sd.source_length_samples. false - сэмпл нерезидентен, причина в
-// reason_out (может быть nullptr).
+// (Pcm8, Pcm16 - по sd.signed_pcm; XmDelta8, XmDelta16, ModPlugAdpcm4 -
+// сумма дельт с нуля), упаковка по дескриптору, публикация в каталоге. Из
+// файла читается sd.source_length_samples. false - сэмпл нерезидентен,
+// причина в reason_out (может быть nullptr).
 bool pack_file_pcm(memory::TrackMemory& mem, BinaryReader& r, const model::SampleDescriptor& sd, uint16_t sample_index, const char** reason_out);
 
 // Страниц на весь сэмпл хватает. Проверка до чтения: иначе отказ читает сэмпл до

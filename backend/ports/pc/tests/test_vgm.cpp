@@ -23,6 +23,7 @@
 #include "machine/protocol/track_meta.h"
 #include "core/vgm/vgm_track.h"
 #include "core/chiptune/chiptune_track.h"
+#include "core/chips/pokey.h"
 
 namespace {
 
@@ -192,7 +193,9 @@ void test_vgm_chunks() {
     }
 }
 
-// Разряды выхода канала OPL3 действуют ровно с отсчёта записи.
+// Разряды выхода канала OPL3 действуют с отсчёта записи: OPL3 считается на
+// частоте чипа, отсчёт чипа, начатый до записи, доходит в первый отсчёт
+// выхода после неё долей - ему один отсчёт выхода.
 void test_vgm_opl3_outputs() {
     std::printf("test_vgm_opl3_outputs\n");
     File f;
@@ -203,7 +206,7 @@ void test_vgm_opl3_outputs() {
     f.wait(1000).end();
     const Sound s = play(f, 2000, 333);
     CHECK(!silent(s.l, 100, 1000) && silent(s.r, 0, 1000));
-    CHECK(silent(s.l, 1000, 2000) && !silent(s.r, 1000, 2000));
+    CHECK(silent(s.l, 1001, 2000) && !silent(s.r, 1000, 2000));
     // Без режима OPL3 канал идёт в обе стороны.
     File g;
     g.put32(0x5c, 14318180);
@@ -1209,27 +1212,33 @@ void test_vgm_scc() {
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Scc && info.chips[0].clock == 1789772 && info.unsupported == nullptr);
     const Sound a = play(f, 9000, 64), b = play(f, 9000, 501);
     CHECK(a.l == a.r && a.l == b.l);
-    // 440 Гц: 79-81 период на отсчётах 1000-9000; размах - волна 127 на
-    // громкость 15 при громкости чипа 0x280 (вес единицы 819 * 0x280 / 256).
-    int32_t top = 0, bottom = 0;
-    uint32_t periods = 0;
+    // 440 Гц: 79-81 период на отсчётах 1000-9000; полки меандра - волна 127
+    // на громкость 15 без 4 младших разрядов, как у железа, при громкости
+    // чипа 0x280 (вес единицы 819 * 0x280 / 256). У фронтов - выброс
+    // ступеньки BLEP, полка занимает больше половины полупериода.
+    const int32_t unit = 819 * 0x280 / 256;
+    const int32_t high = (127 * 15 & ~15) * unit, low = (-128 * 15 & ~15) * unit;
+    uint32_t top = 0, bottom = 0, periods = 0;
     for (size_t i = 1000; i < 9000; i++) {
-        top      = std::max(top, a.l[i]);
-        bottom   = std::min(bottom, a.l[i]);
+        top     += a.l[i] == high ? 1u : 0u;
+        bottom  += a.l[i] == low ? 1u : 0u;
         periods += a.l[i - 1] < 0 && a.l[i] >= 0 ? 1u : 0u;
     }
-    const int32_t unit = 819 * 0x280 / 256;
     CHECK(periods >= 79 && periods <= 81);
-    CHECK(top == 127 * 15 * unit && bottom == -128 * 15 * unit);
+    CHECK(top > 2000 && bottom > 2000);
     // Канал 5: волна 4 порта SCC звучит, своя волна есть только у SCC+.
     CHECK(!silent(play(tone(0, 3, 4), 2000, 64).l, 100, 2000));
     CHECK(!silent(play(tone(4, 4, 4), 2000, 64).l, 100, 2000));
     CHECK(silent(play(tone(4, 3, 4), 2000, 64).l, 0, 2000));
-    // Период 8 - канал стоит.
+    // Период 8 - чтение волны стоит, выход держит отсчёт: постоянный уровень.
     File halt = tone(0, 0, 0);
     halt.b.pop_back();
     halt.cmd({0xd2, 1, 0, 0x08}).wait(2000).end();
-    CHECK(silent(play(halt, 11000, 64).l, 9100, 11000));
+    const Sound held = play(halt, 11000, 64);
+    bool flat        = true;
+    for (size_t i = 9100; i < 11000; i++)
+        flat = flat && held.l[i] == held.l[9100];
+    CHECK(flat);
 }
 
 // NES APU: прямоугольник 440 Гц и DMC из памяти, записанной блоком 0xC2;
@@ -1279,8 +1288,8 @@ void test_vgm_nes() {
     CHECK(ones.l[3000] != ones.l[20]);
 }
 
-// HuC6280: волна-меандр в канал 1, частота 254 - 440 Гц, правая сторона
-// канала ослаблена до предела.
+// HuC6280: волна-меандр в канал 1, частота 254 - 440 Гц (делитель N, как у
+// железа), правая сторона канала в нуле.
 void test_vgm_huc6280() {
     std::printf("test_vgm_huc6280%c", 10);
     File f;
@@ -1296,13 +1305,13 @@ void test_vgm_huc6280() {
     CHECK(info.count == 1 && info.chips[0].kind == Chip::Huc6280 && info.unsupported == nullptr);
     const Sound a = play(f, 9000, 64), b = play(f, 9000, 777);
     CHECK(a.l == b.l && a.r == b.r);
-    // Правая сторона канала в нуле - ослабление 45 дБ, а не тишина.
+    // Правая сторона канала в нуле - тишина, как у железа (MAME, Mednafen).
     int32_t top_l = 0, top_r = 0;
     for (size_t i = 1000; i < 9000; i++) {
         top_l = std::max(top_l, std::abs(a.l[i]));
         top_r = std::max(top_r, std::abs(a.r[i]));
     }
-    CHECK(top_l > 0 && top_r * 30 < top_l);
+    CHECK(top_l > 0 && top_r == 0);
     uint32_t periods = 0;
     for (size_t i = 1001; i < 9000; i++) {
         periods += a.l[i - 1] <= 0 && a.l[i] > 0 ? 1u : 0u;
@@ -1475,8 +1484,8 @@ void test_vgm_x1010() {
     CHECK(silent(a.l, 6000, 8000));
 }
 
-// GA20: канал 0 из ПЗУ в блоке 0x93 (0x000-0x400), звучит и стихает у
-// конца; не записанное внутри образа - 0xFF, как у VGMPlay.
+// GA20: канал 0 из ПЗУ в блоке 0x93 (0x000-0x400), звучит и стихает на
+// байте 0x00 - метке конца (MAME 0.203+, libvgm); нота - разряд 1 регистра 6.
 void test_vgm_ga20() {
     std::printf("test_vgm_ga20%c", 10);
     File f;
@@ -1485,10 +1494,10 @@ void test_vgm_ga20() {
     f.cmd({0x67, 0x66, 0x93, static_cast<int>((rom + 8) & 0xff), static_cast<int>((rom + 8) >> 8), 0, 0});
     f.cmd({0x00, 0x10, 0, 0, 0, 0, 0, 0}); // образ 4 КБ, записан первый 1 КБ
     for (uint32_t i = 0; i < rom; i++) {
-        f.cmd({(i & 8) != 0 ? 0xc0 : 0x40});
+        f.cmd({i == rom - 1 ? 0x00 : (i & 8) != 0 ? 0xc0 : 0x40});
     }
     f.cmd({0xbf, 0, 0x00}).cmd({0xbf, 1, 0x00}).cmd({0xbf, 2, 0x00}).cmd({0xbf, 3, 0x01});
-    f.cmd({0xbf, 4, 0xf0}).cmd({0xbf, 5, 0xff}).cmd({0xbf, 6, 0x01});
+    f.cmd({0xbf, 4, 0xf0}).cmd({0xbf, 5, 0xff}).cmd({0xbf, 6, 0x02});
     f.wait(6000).end();
     Info info;
     CHECK(soundsinth::vgm::parse(f.b.data(), static_cast<uint32_t>(f.b.size()), info));
@@ -1632,7 +1641,7 @@ void test_vgm_segapcm() {
 }
 
 // Namco C352: голос 0 из ПЗУ в блоке 0x92 без петли, только левый перед -
-// 4096 байт и стоп; с разрядом 31 частоты зад не слышен.
+// 4096 байт и стоп; зад не слышен.
 void test_vgm_c352() {
     std::printf("test_vgm_c352%c", 10);
     auto make = [](uint32_t clock, int vol_f, int vol_r) {
@@ -1659,9 +1668,8 @@ void test_vgm_c352() {
     CHECK(a.l == b.l && silent(a.r, 0, 44100));
     CHECK(!silent(a.l, 100, 30000));
     CHECK(silent(a.l, 36000, 44100));
-    // Только зад: слышен, а с разрядом 31 частоты - тишина.
-    CHECK(!silent(play(make(24192000, 0, 0xff00), 44100, 64).l, 100, 30000));
-    CHECK(silent(play(make(24192000u | 0x80000000u, 0, 0xff00), 44100, 64).l, 0, 44100));
+    // Только зад - тишина.
+    CHECK(silent(play(make(24192000, 0, 0xff00), 44100, 64).l, 0, 44100));
 }
 
 // Sega MultiPCM: сэмпл 0 из таблицы ПЗУ (блок 0x89) с панорамой только
@@ -2213,22 +2221,22 @@ void test_vgm_golden() {
         {"SN76489 x2", {{0x0c, 3579545 | two}}, {{0x50, 0, 0}, {0x30, 0, 0}, {0x4f, 0, 0}, {0x3f, 0, 0}}, {}, false, 0x80b297c060e57151ull, 0xf27664a911f2a1f3ull},
         {"AY8910 x2", {{0x74, 1789773 | two}}, {{0xa0, 0x00, 0x0f}, {0xa0, 0x80, 0x8f}}, {}, false, 0x56586ee2de7568f4ull, 0x5a17504a0df406b7ull},
         {"SAA1099 x2", {{0xc8, 8000000 | two}}, {{0xbd, 0x00, 0x1f}, {0xbd, 0x80, 0x9f}}, {}, false, 0x7d0d64b191524e0aull, 0xc1301f33b53d136dull},
-        {"SCC", {{0x9c, 1789773}}, {{0xd2, 0x000, 0x5ff}}, {}, false, 0x1ac9c61cfe868754ull, 0xc027a3dc88b8a043ull},
+        {"SCC", {{0x9c, 1789773}}, {{0xd2, 0x000, 0x5ff}}, {}, false, 0x697cbc89ec1e5710ull, 0xa0c38a0b61761be3ull},
         {"YM2203 x2", {{0x44, 3993600 | two}}, {{0x55, 0x00, 0xb6}, {0x55, 0x28, 0x28}, {0x55, 0x2d, 0x2f}, {0xa5, 0x00, 0xb6}, {0xa5, 0x28, 0x28}}, {}, false, 0x8ed55c8eedf99f34ull, 0x8a797c887e63e356ull},
-        {"YM2612", {{0x2c, 7670453}}, {{0x52, 0x21, 0xb6}, {0x52, 0x28, 0x28}, {0x52, 0x2a, 0x2c}, {0x53, 0x30, 0xb6}}, {0x00, 0x00, 0x00}, true, 0x432ef1a0d52a772eull, 0xb93ca75266e96cdbull},
-        {"YM3438 x2", {{0x2c, 7670453 | two | flag}}, {{0x52, 0x21, 0xb6}, {0x52, 0x28, 0x28}, {0x53, 0x30, 0xb6}, {0xa2, 0x21, 0xb6}, {0xa2, 0x28, 0x28}, {0xa3, 0x30, 0xb6}}, {0x00}, true, 0x96515dd3bf22f001ull, 0x63e08ee99ce36a04ull},
-        {"YM2413", {{0x10, 3579545}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0xdbbdb548ecf29475ull, 0x8735055a19a93347ull},
-        {"VRC7", {{0x10, 3579545 | flag}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0xcfee34b5c57a4b3cull, 0x03002dc25ca42ed5ull},
+        {"YM2612", {{0x2c, 7670453}}, {{0x52, 0x21, 0xb6}, {0x52, 0x28, 0x28}, {0x52, 0x2a, 0x2c}, {0x53, 0x30, 0xb6}}, {0x00, 0x00, 0x00}, true, 0x892c5dbaf1da065bull, 0xa60d069079b88f95ull},
+        {"YM3438 x2", {{0x2c, 7670453 | two | flag}}, {{0x52, 0x21, 0xb6}, {0x52, 0x28, 0x28}, {0x53, 0x30, 0xb6}, {0xa2, 0x21, 0xb6}, {0xa2, 0x28, 0x28}, {0xa3, 0x30, 0xb6}}, {0x00}, true, 0x8a41e67babe1b795ull, 0x63e08ee99ce36a04ull},
+        {"YM2413", {{0x10, 3579545}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0xeaad7765afb665a5ull, 0x1e327a94ffd8eb75ull},
+        {"VRC7", {{0x10, 3579545 | flag}}, {{0x51, 0x00, 0x38}, {0x51, 0x20, 0x28}, {0x51, 0x0e, 0x0e}}, {}, false, 0x697296c7b427373full, 0xdd5343e5271c4635ull},
         {"YM2151", {{0x30, 3579545}}, {{0x54, 0x00, 0xff}, {0x54, 0x08, 0x08}}, {}, false, 0x93bce49a9abf1d81ull, 0x8f6c83bfd9ee6edeull},
         {"YM2610", {{0x4c, 8000000}}, {{0x58, 0x00, 0xb6}, {0x58, 0x28, 0x28}, {0x58, 0x10, 0x1c}, {0x59, 0x00, 0xb6}, {0x59, 0x00, 0x2f}}, {0x82, 0x83}, false, 0x352ea73e81867b33ull, 0x07f46c3c46a4ca08ull},
         {"YM2608", {{0x48, 7987200}}, {{0x56, 0x00, 0xb6}, {0x56, 0x28, 0x29}, {0x56, 0x10, 0x1f}, {0x57, 0x00, 0xb6}, {0x57, 0x00, 0x10}}, {0x81}, false, 0x1b40cf94b1dc0b87ull, 0xca1a47acae19d508ull},
-        {"YM3812", {{0x50, 3579545}}, {{0x5a, 0x00, 0xf5}, {0x5a, 0xb0, 0xb8}, {0x5a, 0x01, 0x01}, {0x5a, 0xe0, 0xf5}}, {}, false, 0xde6946f7d5321472ull, 0x2ceb7a7129bd87f5ull},
-        {"YM3526", {{0x54, 3579545}}, {{0x5b, 0x00, 0xf5}, {0x5b, 0xb0, 0xb8}, {0x5b, 0x01, 0x01}, {0x5b, 0xe0, 0xf5}}, {}, false, 0xbe61db78299b3e82ull, 0x5d9c9b3f7c87c129ull},
-        {"Y8950", {{0x58, 3579545}}, {{0x5c, 0x00, 0xf5}, {0x5c, 0xb0, 0xb8}, {0x5c, 0x07, 0x17}}, {0x88}, false, 0x9de567401e341808ull, 0x1bcd1bfec93bf1beull},
-        {"OPL3", {{0x5c, 14318180}}, {{0x5e, 0x00, 0xf5}, {0x5e, 0xb0, 0xb8}, {0x5f, 0x00, 0xf5}, {0x5f, 0xb0, 0xb8}, {0x5f, 0x04, 0x05}}, {}, false, 0xdfdf714c3428e324ull, 0xf80b559e8c1a727eull},
+        {"YM3812", {{0x50, 3579545}}, {{0x5a, 0x00, 0xf5}, {0x5a, 0xb0, 0xb8}, {0x5a, 0x01, 0x01}, {0x5a, 0xe0, 0xf5}}, {}, false, 0xb9cdc2fa32e1ca3aull, 0x843856def314ed5dull},
+        {"YM3526", {{0x54, 3579545}}, {{0x5b, 0x00, 0xf5}, {0x5b, 0xb0, 0xb8}, {0x5b, 0x01, 0x01}, {0x5b, 0xe0, 0xf5}}, {}, false, 0x54e49a9b594a3b4eull, 0x95a566c2f8155a45ull},
+        {"Y8950", {{0x58, 3579545}}, {{0x5c, 0x00, 0xf5}, {0x5c, 0xb0, 0xb8}, {0x5c, 0x07, 0x17}}, {0x88}, false, 0x7d49d8107d921ee4ull, 0x8cb8757438f0d67eull},
+        {"OPL3", {{0x5c, 14318180}}, {{0x5e, 0x00, 0xf5}, {0x5e, 0xb0, 0xb8}, {0x5f, 0x00, 0xf5}, {0x5f, 0xb0, 0xb8}, {0x5f, 0x04, 0x05}}, {}, false, 0x06509cdcf076fa0dull, 0x58df0afc8ca921f7ull},
         {"eight chips", {{0x0c, 3579545}, {0x2c, 7670453}, {0x30, 3579545}, {0x44, 3993600}, {0x74, 1789773}, {0xc8, 8000000}, {0x5c, 14318180}, {0x9c, 1789773}},
          {{0x50, 0, 0}, {0x52, 0x21, 0xb6}, {0x54, 0x00, 0xff}, {0x55, 0x00, 0xb6}, {0xa0, 0x00, 0x0f}, {0xbd, 0x00, 0x1f}, {0x5e, 0x00, 0xf5}, {0xd2, 0x000, 0x5ff}},
-         {0x00}, true, 0xec46ea519612738full, 0xbeb18800b6231047ull},
+         {0x00}, true, 0x01bde6a889f87125ull, 0x2eb859e2283b2c75ull},
     };
     // clang-format on
     soundsinth::vgm::set_rhythm_rom(rhythm);
@@ -2267,7 +2275,41 @@ void test_vgm_golden() {
     soundsinth::vgm::set_rhythm_rom(nullptr);
 }
 
+// POKEY: ультразвуковой чистый тон канала 1 через фильтр ВЧ, который
+// защёлкивает канал 3, слышен ("пила" Altirra) - глушить его как неслышный
+// нельзя. Без фильтра тот же тон - постоянный уровень.
+void test_pokey_filtered_ultrasonic_sounds() {
+    std::printf("test_pokey_filtered_ultrasonic_sounds\n");
+    auto levels = [](uint8_t audctl) {
+        static soundsinth::chips::Pokey p;
+        static uint8_t p17[soundsinth::chips::kPokeyP17Bytes];
+        soundsinth::chips::Pokey::fill_p17(p17);
+        p.init(p17);
+        p.set_ultrasonic(1789772u / 44100u);
+        p.write(8, audctl);
+        p.write(0, 10);   // канал 1 на 1.79 МГц: делитель 14 - тон 64 кГц
+        p.write(1, 0xa8); // чистый тон, громкость 8
+        p.write(4, 100);  // канал 3 защёлкивает фильтр
+        p.write(5, 0xa0);
+        int32_t lo = 1 << 30, hi = -(1 << 30);
+        for (uint32_t t = 0; t < 200000;) {
+            const uint32_t n = p.start();
+            lo               = std::min(lo, p.level());
+            hi               = std::max(hi, p.level());
+            p.advance(n);
+            t += n;
+        }
+        return hi - lo;
+    };
+    const int32_t filtered = levels(soundsinth::chips::kAudctlCh1HiClk | soundsinth::chips::kAudctlCh1Filter);
+    const int32_t plain    = levels(soundsinth::chips::kAudctlCh1HiClk);
+    std::printf("  level swing: filtered %d, plain %d\n", filtered, plain);
+    CHECK(filtered > 0);
+    CHECK_EQ(plain, 0);
+}
+
 void run_vgm_tests() {
+    test_pokey_filtered_ultrasonic_sounds();
     test_vgm_golden();
     test_vgm_track_meta();
     test_vgm_heard();

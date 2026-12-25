@@ -258,6 +258,7 @@ SOUNDSINTH_NOINLINE void drain_protocol_diag(HostProtocol& protocol) {
 } // namespace
 
 void init(HostProtocol& protocol, const Callbacks& callbacks) {
+    protocol.reset(); // до обратных вызовов: событие Reset без on_reset
     protocol.set_callbacks(callbacks);
     plugin_ports_init(protocol); // ставит s_protocol
 }

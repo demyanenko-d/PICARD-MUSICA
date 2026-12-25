@@ -22,7 +22,7 @@ namespace soundsinth::midi::bank {
 // старой версии в логе отличается от битого файла.
 inline constexpr uint32_t kMagic = 0x31425353u;
 // Банк другой версии не открывается.
-inline constexpr uint16_t kVersion = 5;
+inline constexpr uint16_t kVersion = 7;
 
 // Банки MIDI 0..127 плюс синтетический 128 под ударные; программ 128.
 // Таблица пресетов плоская: presets[bank * 128 + program].
@@ -194,16 +194,21 @@ inline constexpr uint16_t kNoSample = 0xffffu;
 
 // --- Сэмпл: дескриптор и прогон PCM ---
 //
-// pcm_bytes - тело и контрольные точки Dpcm8 вместе: точки с новой
-// страницы после тела. Подкачка - выделить
-// цепочку страниц PSRAM и распаковать прогон в неё подряд, без разбора.
+// Прогон в зоне PCM: тело (сжатое или как есть), сразу за ним у Dpcm8
+// контрольные точки и номера таблиц дельт - байт на страницу тела. В PSRAM точки лежат с новой страницы после тела,
+// добивку до страницы пишет загрузчик.
 //
-// Полей исходного формата (encoding, signed_pcm, unsupported_codec, file_offset,
+// Вложенный прогон (kSampleNestedBit) - хвост чужого тела с отсчёта skip:
+// вместо тела у него BankNestedRun, точки свои, таблица дельт - одна на весь
+// прогон, как и у хозяина: страницы у них не совпадают. pcm_offset у каждого прогона
+// свой, по нему записи узнают общий прогон.
+//
+// Полей исходного формата (encoding, signed_pcm, file_offset,
 // контрольные точки распаковки файла) нет: всё уже распаковано.
 struct BankSample {
     uint32_t pcm_offset;       // от начала зоны PCM
-    uint32_t pcm_bytes;        // распакованный размер: тело, добивка, контрольные точки
-    uint32_t pcm_packed_bytes; // сжатый размер; у несжатого равен pcm_bytes
+    uint32_t pcm_bytes;        // размер в PSRAM: тело, добивка, контрольные точки
+    uint32_t pcm_packed_bytes; // тело в банке, у вложенного - тело хозяина
     uint32_t length_samples;
     uint32_t loop_start;
     uint32_t loop_end;
@@ -211,7 +216,7 @@ struct BankSample {
 
     uint16_t checkpoint_count;
     uint8_t resident_encoding; // model::ResidentEncoding
-    uint8_t flags;             // kSampleLoopBit, kSamplePackedBit
+    uint8_t flags;             // kSampleLoopBit, kSamplePackedBit, kSampleNestedBit
 
     uint8_t default_volume; // 0..64
     // 0..255, 64 - единица: initialAttenuation в SF2 бывает усилением (у
@@ -223,8 +228,23 @@ struct BankSample {
 static_assert(sizeof(BankSample) == 36, "BankSample");
 
 inline constexpr uint8_t kSampleLoopBit = 0x01u;
-// Прогон сжат моделью сжатия банка; без флага байты лежат как есть.
+// Тело сжато моделью сжатия банка; без флага байты лежат как есть. У
+// вложенного - о теле хозяина.
 inline constexpr uint8_t kSamplePackedBit = 0x02u;
+inline constexpr uint8_t kSampleNestedBit = 0x04u;
+
+// Первые байты вложенного прогона свои: предиктор голоса начинается с нуля,
+// а у хозяина на отсчёте skip он другой. За kNestedHeadBytes отсчётов
+// предиктор сходится с хозяйским, дальше байты общие.
+inline constexpr uint32_t kNestedHeadBytes = 16;
+struct BankNestedRun {
+    uint32_t host_offset; // тело хозяина, от начала зоны PCM
+    uint32_t skip;        // байт (отсчётов) тела хозяина до начала прогона
+    uint8_t head[kNestedHeadBytes];
+    uint8_t delta_table; // у Raw8 - 0
+    uint8_t reserved[3];
+};
+static_assert(sizeof(BankNestedRun) == 28, "BankNestedRun");
 
 #pragma pack(pop)
 

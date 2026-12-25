@@ -31,18 +31,22 @@ enum class MenuItemType : uint8_t {
 // Вид экрана: список или таблица клавиш.
 enum class MenuKind : uint8_t { List, KeyTable };
 
+// Указатели первыми, байты в конце: 16 Б вместо 20. Конструктор - в порядке
+// таблиц: тип, поле, экран, подпись, подсказка.
 struct MenuItemDesc {
-    MenuItemType type;
     const char* key; // имя поля; у KeyRow - первое из двух; nullptr - нет
-    uint8_t menu;    // экран перехода у Submenu, инструмент у Tool, область у RomImage, набор у Preset
     const char* label;
     const char* help; // до kMenuHelpMax знаков: переносом по словам обязан влезть в три строки по 30
+    MenuItemType type;
+    uint8_t menu; // экран перехода у Submenu, инструмент у Tool, область у RomImage, набор у Preset
+
+    constexpr MenuItemDesc(MenuItemType t, const char* k, uint8_t m, const char* l, const char* h) : key(k), label(l), help(h), type(t), menu(m) {}
 };
 
 struct MenuDesc {
     const char* title;
-    MenuKind kind;
     const MenuItemDesc* items;
+    MenuKind kind;
     uint8_t count;
 };
 

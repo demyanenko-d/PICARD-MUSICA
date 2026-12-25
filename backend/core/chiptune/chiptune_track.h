@@ -25,8 +25,8 @@ inline constexpr uint32_t kTailBytes = 16;
 inline constexpr uint32_t kTsFileMax = kTailBytes + 65534u;
 // Файл длиннее не берётся. Трекерные модули - до 96 КБ (пара PT3 по
 // 0xC000 и подвал), длиннее бывают записи регистров: TFD до 332 КБ в
-// коллекции.
-inline constexpr uint32_t kMaxFile = 1u << 20;
+// коллекции, SNDH с отсчётами DMA - до 1.67 МБ.
+inline constexpr uint32_t kMaxFile = 1u << 21;
 // Модуль внутри файла (песня, слитая с проигрывателем Z80, файл с
 // заголовком перед модулем) сеанс ищет в файлах не длиннее: всё вместе
 // умещается в 64 КБ памяти Z80.
@@ -41,6 +41,8 @@ inline constexpr uint32_t kTrickBuzzer = 4;
 // Частота чипа пересчитана: периоды в файле - не под машину-источник (MYM
 // под MYMPlay). Не приём, а отметка для хоста.
 inline constexpr uint32_t kTrickRecalc = 8;
+// Звук помимо чипов журнала: динамик GTIA у SAP (запись CONSOL в журнале).
+inline constexpr uint32_t kTrickSpeaker = 16;
 
 // head - начало файла (до kHeadBytes), tail - последние kTailBytes байт,
 // size - длина файла.
@@ -68,7 +70,16 @@ struct Track {
 // service (может быть nullptr) зовётся во время перевода в журнал.
 // search - модуль ищется по подписи по всему файлу; не нашёлся - false,
 // а error не тронут.
+// Песня от хоста (плейлист m3u): номер, длина и затухание после неё, секунды.
+// .ay, KSS, SAP, SNDH; номер с 0. kAuto - песня по умолчанию (у KSS - подбор).
+struct SongPick {
+    static constexpr uint16_t kAuto = 0xffff;
+    uint16_t song                   = kAuto;
+    uint16_t seconds                = 0; // 0 - длина формата
+    uint8_t fade                    = 0;
+};
+
 bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error, util::ServiceFn service = nullptr,
-                void* user = nullptr, bool search = false);
+                void* user = nullptr, bool search = false, const SongPick& pick = {});
 
 } // namespace soundsinth::chiptune

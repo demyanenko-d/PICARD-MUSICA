@@ -7,6 +7,8 @@
 #include "ff.h"
 #include "hardware/uart.h"
 
+#include "platform/compiler.h"
+#include "platform/hot_path.h"
 #include "platform/log.h"
 #include "platform/log_rings.h"
 #include "platform/mono_time.h"
@@ -53,7 +55,7 @@ static_assert(sizeof(State) <= kRemoteBytes, "the remote state fits its block");
 
 // Файлы - только в конфигураторе: том, временный файл, сверка.
 struct Files {
-    FATFS fs;
+    FATFS fs[devices::storage::kVolumeCount]; // свой на том: общий увёл бы пути флешки на карту
     FIL fil;
     DIR dir;
     FILINFO info;
@@ -181,7 +183,7 @@ bool vol_of(const char* w, uint32_t n, uint8_t& vol) {
     } else {
         return false;
     }
-    return devices::storage::volume_attach(vol, &s_fs->fs);
+    return devices::storage::volume_attach(vol, &s_fs->fs[vol]);
 }
 
 void full_path(char* out, uint32_t cap, uint8_t vol, const char* path, const char* tail) {
@@ -386,7 +388,7 @@ void cmd_fls(const char* p) {
     s_busy        = s_fs->listing;
 }
 
-void run_line() {
+SOUNDSINTH_NOINLINE void run_line() {
     char* l      = s_st->line;
     l[s_st->len] = 0;
     char* arg    = l;
@@ -456,7 +458,7 @@ void receive() {
 }
 
 // Срок клавиш, следующий знак набора, строка снимка.
-void step(uint32_t now) {
+SOUNDSINTH_NOINLINE void step(uint32_t now) {
     bool busy = false;
     if (s_st->text_pos < s_st->text_len || s_st->text_down) {
         busy = true;
@@ -533,8 +535,10 @@ void remote_init(uint8_t* mem, bool files) {
     }
 }
 
-void remote_poll() {
-    if (s_st == nullptr) return;
+namespace {
+
+// Медленный путь: строка с порта, набор, снимок, скорость журнала.
+SOUNDSINTH_NOINLINE void serve() {
     if (uart_is_readable(uart0)) receive();
     if (s_busy) step(platform::mono_us());
     // Захват на ПК пропал на чужой скорости - журнал назад на свою.
@@ -545,6 +549,13 @@ void remote_poll() {
             debug_logf("remote: fbaud back %u, no lines\n", static_cast<unsigned>(kLogUartBaud));
         }
     }
+}
+} // namespace
+
+// Виток Core1 зовёт без условия: проверка - в SRAM, остальное - во флеше.
+void SOUNDSINTH_HOT_PATH(remote_poll)() {
+    if (s_st == nullptr || !(uart_is_readable(uart0) || s_busy || s_fs != nullptr)) return;
+    serve();
 }
 
 } // namespace rp2350

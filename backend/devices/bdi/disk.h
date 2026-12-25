@@ -93,12 +93,25 @@ constexpr uint8_t kA1x3[3] = {kMfmA1, kMfmA1, kMfmA1};
 inline constexpr uint8_t kBadIdCrc   = 1; // в поле ID записан инвертированный CRC
 inline constexpr uint8_t kBadDataCrc = 2; // в поле данных записан инвертированный CRC
 
+// Байты подряд, указатель последним: 12 Б вместо 16 (массив на дорожку - на
+// стеке Core1). Конструктор - в прежнем порядке полей.
 struct SectorSpec {
     uint8_t c, h, r, n;
     bool deleted;        // метка данных F8 вместо FB
-    const uint8_t* data; // 128 << (n & 3) байт; nullptr - заголовок без поля данных
     uint8_t bad_crc;     // kBadIdCrc | kBadDataCrc
+    const uint8_t* data; // 128 << (n & 3) байт; nullptr - заголовок без поля данных
+
+    SectorSpec() = default;
+    constexpr SectorSpec(uint8_t c_, uint8_t h_, uint8_t r_, uint8_t n_, bool deleted_, const uint8_t* data_, uint8_t bad_crc_)
+        : c(c_)
+        , h(h_)
+        , r(r_)
+        , n(n_)
+        , deleted(deleted_)
+        , bad_crc(bad_crc_)
+        , data(data_) {}
 };
+static_assert(sizeof(SectorSpec) == 12, "a sector spec is 12 bytes");
 
 inline constexpr uint32_t kTrackLen = 6250; // байтов за оборот при 300 об/мин
 inline constexpr uint32_t kTrackIds = 32;   // заголовков с запасом на мусор

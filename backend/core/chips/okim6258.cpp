@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/okim6258.h"
 
+#include <new>
+
 #include "core/chips/oki_adpcm.h"
 
 namespace soundsinth::chips {
@@ -12,7 +14,7 @@ constexpr uint32_t kDividers[4] = {1024, 768, 512, 512};
 } // namespace
 
 void Okim6258::init(uint32_t clock, uint8_t divider) {
-    *this = Okim6258{};
+    new (this) Okim6258();
     oki_diff_table(diff_);
     clock_   = clock;
     divider_ = kDividers[divider & 3u];
@@ -38,7 +40,7 @@ void Okim6258::next(int32_t& l, int32_t& r) {
     if (shift_ == 0) {
         if (empty_ == 0) {
             data_in_ = buf_[rd_];
-            rd_      = (rd_ + 1u) & 7u;
+            rd_      = (rd_ + 1u) & kQueueMask;
             if (rd_ == wr_) empty_++;
         } else if (empty_ < 0x80) {
             empty_++;
@@ -90,9 +92,9 @@ void Okim6258::write(uint8_t reg, uint8_t data) {
         case 0x01:
             if (empty_ >= 2) rd_ = wr_ = 0;
             buf_[wr_] = data;
-            wr_       = (wr_ + 1u) & 7u;
+            wr_       = (wr_ + 1u) & kQueueMask;
             // Очередь полна: следующий байт перепишет этот.
-            if (rd_ == wr_) wr_ = (wr_ - 1u) & 7u;
+            if (rd_ == wr_) wr_ = (wr_ - 1u) & kQueueMask;
             empty_ = 0;
             break;
         case 0x02:

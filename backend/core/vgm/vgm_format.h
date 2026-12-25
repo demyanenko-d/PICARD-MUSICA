@@ -20,6 +20,7 @@ inline constexpr uint8_t kCmdOpll  = 0x51; // YM2413
 inline constexpr uint8_t kCmdOpn   = 0x55; // YM2203
 inline constexpr uint8_t kCmdY8950 = 0x5c;
 inline constexpr uint8_t kCmdAy    = 0xa0;
+inline constexpr uint8_t kCmdNes   = 0xb4;
 inline constexpr uint8_t kCmdPokey = 0xbb;
 inline constexpr uint8_t kCmdSaa   = 0xbd;
 inline constexpr uint8_t kCmdScc   = 0xd2;
@@ -27,9 +28,20 @@ inline constexpr uint8_t kCmdScc   = 0xd2;
 // 0xA0-0xBF - разряд 7 первого байта.
 inline constexpr uint8_t kCmdSecondFm = 0x50;
 inline constexpr uint8_t kSecondChip  = 0x80;
+// Регистр 408A FDS (скорость огибающих) в команде kCmdNes.
+inline constexpr uint8_t kNesFdsSpeed = 0x2a;
 // Свои коды журнала эмулятора, в формате свободны.
 inline constexpr uint8_t kCmdBeeper = 0x32; // уровень (разряд 7) и фаза ступеньки в отсчёте (разряды 0-4)
 inline constexpr uint8_t kCmdSteDma = 0xe2; // звук DMA Atari STE, пять байтов
+// Запись AY с фазой внутри отсчёта: регистр (разряд 7 - второй чип), значение,
+// фаза 0..31 в 1/32 отсчёта. Пишут эмуляторы (.ay, SNDH, KSS) для регистров
+// уровня: digi, SID-голоса и buzzer держатся на времени записи.
+inline constexpr uint8_t kCmdAyPhase = 0xd9;
+// Регистры AY, чья запись меняет уровень между кадрами: микшер, громкости,
+// форма огибающей.
+inline constexpr bool ay_level_reg(uint8_t reg) {
+    return reg == 7 || reg == 8 || reg == 9 || reg == 10 || reg == 13;
+}
 // Паузы и конец журнала.
 inline constexpr uint8_t kCmdWait        = 0x61; // число отсчётов - два байта
 inline constexpr uint8_t kCmdWait60      = 0x62; // kWait60Samples отсчётов
@@ -78,6 +90,7 @@ inline constexpr uint32_t kHdrAyFlags      = 0x79;
 inline constexpr uint32_t kHdrVolume       = 0x7c;
 inline constexpr uint32_t kHdrLoopBase     = 0x7e;
 inline constexpr uint32_t kHdrLoopModifier = 0x7f;
+inline constexpr uint32_t kHdrNesClock     = 0x84; // разряд 31 - FDS
 inline constexpr uint32_t kHdrSccClock     = 0x9c;
 inline constexpr uint32_t kHdrExtra        = 0xbc; // дополнительный заголовок, от самого поля
 inline constexpr uint32_t kHdrSaaClock     = 0xc8;
@@ -85,13 +98,22 @@ inline constexpr uint32_t kHdrSaaClock     = 0xc8;
 inline constexpr uint32_t kHdrBeeperClock  = 0xe4;
 inline constexpr uint32_t kHdrSteDmaClock  = 0xe8;
 inline constexpr uint32_t kHdrPokeyHwClock = 0xec;
+// Журналы проекта (1.71): отсчётов затухания в конце трека; 0 - плеер считает сам.
+inline constexpr uint32_t kHdrTrackFade = 0xf0;
 
 inline constexpr uint32_t kVersion171  = 0x171;
 inline constexpr uint8_t kAyTypeAy8910 = 0x00;
 inline constexpr uint8_t kAyTypeYm2149 = 0x10;
-inline constexpr uint8_t kAyFlagLegacy = 0x01; // выход по таблице AY
-inline constexpr uint8_t kAyFlagSingle = 0x02; // каналы на одном выходе
-inline constexpr uint8_t kAyFlagPin26  = 0x10; // вывод 26 в нуле: вход делится на два
+inline constexpr uint8_t kAyType8930   = 0x03;
+// Команда SAA журналов проекта (.ay SAM): разряд 5 байта регистра - только
+// запись адреса (24/25 тактуют огибающую), разряд 6 - только данные в
+// защёлкнутый адрес. Без них - пара адрес + данные, как в VGM.
+inline constexpr uint8_t kSaaAddressOnly = 0x20;
+inline constexpr uint8_t kSaaDataOnly    = 0x40;
+inline constexpr uint8_t kAyType8914     = 0x04;
+inline constexpr uint8_t kAyFlagLegacy   = 0x01; // выход по таблице AY
+inline constexpr uint8_t kAyFlagSingle   = 0x02; // каналы на одном выходе
+inline constexpr uint8_t kAyFlagPin26    = 0x10; // вывод 26 в нуле: вход делится на два
 // Признаки SN76489 (kHdrSnFlags, с версии 1.51).
 inline constexpr uint8_t kSnFlagFreq0Max = 0x01;
 inline constexpr uint8_t kSnFlagNegate   = 0x02;

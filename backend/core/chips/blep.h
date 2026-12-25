@@ -45,8 +45,7 @@ inline void blep_add(int32_t* buf, uint32_t idx, uint32_t phase, int32_t d) {
 
 // Итог разностей в отсчёт int16: уровень / 2 с ограничением.
 inline int16_t blep_clip(int32_t acc) {
-    const int32_t v = acc >> 1;
-    return static_cast<int16_t>(util::clamp_s16(v));
+    return static_cast<int16_t>(util::sat_s16(acc >> 1));
 }
 
 // Конец батча из n отсчётов для одного канала BlepOut: d - его строка
@@ -91,6 +90,13 @@ public:
     uint64_t last() const { return last_unit_; }
     // Первый такт отсчёта idx батча.
     uint64_t first(uint32_t idx) const { return start_unit_ + (static_cast<uint64_t>(idx) * div_ + start_rem_ + mul_ - 1u) / mul_; }
+    // Такт отсчёта idx батча с фазой phase (1/kBlepPhases отсчёта), не дальше
+    // последнего такта батча.
+    uint64_t first_at(uint32_t idx, uint32_t phase) const {
+        const uint64_t t =
+            start_unit_ + (static_cast<uint64_t>(idx) * div_ + static_cast<uint64_t>(phase) * div_ / kBlepPhases + start_rem_ + mul_ - 1u) / mul_;
+        return t < last_unit_ ? t : last_unit_;
+    }
     uint32_t div() const { return div_; }
     uint32_t mul() const { return mul_; }
     // Период короче отсчёта выхода: перепады чаще отсчёта, канал звучит
@@ -171,5 +177,66 @@ private:
     bool tail_set_[N]           = {}; // в хвосте есть ненулевые разности
     int32_t tail_[N][kBlepTaps] = {};
 };
+
+// Перепады каналов сразу в N сумм (сторон), для чипа с линейным смесителем:
+// строка разностей - на сторону, а не на канал, отсчёт - 32 разряда без
+// среза. Перепад - меньше 65536 по модулю. Строки даёт вызывающий на время
+// от begin() до end(), между батчами живёт хвост ступенек.
+template <uint32_t N, uint32_t kMaxBatch>
+class BlepMix {
+public:
+    using Row = int32_t[kMaxBatch + kBlepTaps];
+
+    void begin(uint32_t n, Row* rows) {
+        rows_ = rows;
+        n_    = n < kMaxBatch ? n : kMaxBatch;
+        for (uint32_t c = 0; c < N; ++c) {
+            std::memcpy(rows[c], tail_[c], sizeof(tail_[c]));
+            std::memset(rows[c] + kBlepTaps, 0, n_ * sizeof(int32_t));
+        }
+    }
+    void step(uint32_t c, uint32_t idx, uint32_t phase, int32_t d) {
+        if (d != 0) blep_add(rows_[c], idx, phase, d);
+    }
+    // f(отсчёт, суммы сторон) - на каждый отсчёт батча.
+    template <class F>
+    void end(F&& f) {
+        int32_t acc[N];
+        std::memcpy(acc, acc_, sizeof(acc));
+        for (uint32_t i = 0; i < n_; ++i) {
+            for (uint32_t c = 0; c < N; ++c) {
+                acc[c] += rows_[c][i];
+            }
+            f(i, acc);
+        }
+        std::memcpy(acc_, acc, sizeof(acc));
+        for (uint32_t c = 0; c < N; ++c) {
+            std::memcpy(tail_[c], rows_[c] + n_, sizeof(tail_[c]));
+        }
+    }
+
+private:
+    Row* rows_                  = nullptr;
+    uint32_t n_                 = 0;
+    int32_t acc_[N]             = {};
+    int32_t tail_[N][kBlepTaps] = {};
+};
+
+// Шаги волны за n отсчётов: фаза растёт на delta за отсчёт, до ближайшего
+// шага осталось left (от 1 до size), между шагами - size. f(отсчёт, фаза
+// ступеньки) - на каждый шаг. size + delta - в 32 разрядах.
+template <class F>
+inline void wave_steps(uint32_t left, uint32_t size, uint32_t delta, uint32_t n, F&& f) {
+    if (delta == 0) return;
+    const uint32_t part = delta / kBlepPhases + 1u;
+    for (uint32_t i = 0;;) {
+        const uint32_t whole  = left / delta;
+        i                    += whole;
+        if (i >= n) return;
+        left -= whole * delta;
+        f(i, left / part);
+        left += size;
+    }
+}
 
 } // namespace soundsinth::chips

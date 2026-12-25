@@ -26,13 +26,20 @@ namespace devices::storage {
 
 // Строк кэша чтения, по сектору SRAM; прямое отображение, степень двойки.
 // Кэш для повторов (FAT, каталог), задержку прячет упреждение и блочный
-// кэш в PSRAM перед ним. 4 строки - 2 КБ SRAM. Замер платы: 32 строки
+// кэш в PSRAM перед ним. 4 строки - 2 КБ. Замер платы: 32 строки
 // против 8 - 7.3% попаданий против 6.4%. Другое число - ключом сборки.
 #ifndef SOUNDSINTH_STORAGE_CACHE_SECTORS
 #define SOUNDSINTH_STORAGE_CACHE_SECTORS 4u
 #endif
 static_assert((SOUNDSINTH_STORAGE_CACHE_SECTORS & (SOUNDSINTH_STORAGE_CACHE_SECTORS - 1u)) == 0, "the row is found by a remainder: a power of two");
 inline constexpr uint32_t kCacheSectors = SOUNDSINTH_STORAGE_CACHE_SECTORS;
+// Строка - сектор, номер, носитель, признак.
+inline constexpr uint32_t kLineCacheBytes = kCacheSectors * (hal::kSectorBytes + 8u);
+
+// Отдать буфер kLineCacheBytes под построчный кэш. Он нужен, только пока
+// нет блочного: его берёт конфигуратор. Без буфера посекторное чтение
+// идёт прямо к носителю.
+void storage_attach_line_cache(uint8_t* buf);
 
 // --- Блочный кэш: буфер даётся снаружи ---
 //
@@ -49,8 +56,8 @@ inline constexpr uint32_t kCacheBlockBytes = kBlockSectors * hal::kSectorBytes;
 inline constexpr uint32_t kBlockCacheBytes = hal::kMediumCount * kBlocksPerMedium * kCacheBlockBytes;
 
 // Отдать буфер под блочный кэш. bytes меньше kBlockCacheBytes - буфер не
-// принимается. Без буфера блочного кэша нет вовсе: чтение идёт посекторно
-// через построчный кэш. to_write - адрес для записи в буфер: у PSRAM запись
+// принимается. Без буфера блочного кэша нет вовсе: чтение идёт посекторно,
+// через построчный кэш, если он подключён. to_write - адрес для записи в буфер: у PSRAM запись
 // идёт мимо кэша XIP, и его строки перед этим сбрасываются; nullptr - писать
 // прямо.
 void storage_attach_block_cache(uint8_t* buf, uint32_t bytes, platform::WriteAliasFn to_write);

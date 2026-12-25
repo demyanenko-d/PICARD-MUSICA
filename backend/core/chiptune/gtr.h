@@ -16,7 +16,7 @@ class Gtr {
 public:
     static constexpr uint32_t kMaxSize = 0x2800; // дальше ZXTune не смотрит
     // Строк паттерна: 64 и пропуск до 63 строк за последней.
-    static constexpr uint32_t kMaxRows = 64 + 64;
+    static constexpr uint32_t kScanLines = 4096; // предел прохода по паттерну при открытии
 
     // Заголовок, позиции и области по проверкам ZXTune, без разбора паттернов.
     static bool sniff(const uint8_t* data, uint32_t size);
@@ -40,10 +40,6 @@ private:
         uint32_t pos_orn     = 0;
         uint32_t attenuation = 0; // 0..14
     };
-    struct Rows {
-        uint32_t size = 0;
-        uint16_t cell[kMaxRows][3]; // начало ячейки в файле, 0 - ячейки нет
-    };
     // Сэмпл (строка 4 байта) или орнамент (1 байт): строки, длина, петля и
     // сколько строк прочитано из файла.
     struct Object {
@@ -54,7 +50,9 @@ private:
     };
     struct Cell;
 
-    int32_t scan(uint32_t pattern, Rows& rows, ScanUse* use) const;
+    int32_t scan(uint32_t pattern, ScanUse& use) const;
+    bool pattern_end() const;
+    void row();
     Object sample(uint32_t off, uint32_t& end) const;
     Object orn(uint32_t off, uint32_t& end) const;
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period) const;
@@ -77,7 +75,12 @@ private:
     uint32_t line_  = 0;
     uint32_t tick_  = 0;
     uint32_t loops_ = 0;
-    Rows rows_;
+    // Паттерн потоком, как у плеера Z80: ячейка канала, пропуск строк до
+    // следующей и его длина; ended_ - канал A дошёл до конца.
+    uint32_t at_[3]      = {};
+    uint32_t counter_[3] = {};
+    uint32_t period_[3]  = {};
+    bool ended_          = false;
     Chan ch_[3];
     ChipRegs regs_;
 };

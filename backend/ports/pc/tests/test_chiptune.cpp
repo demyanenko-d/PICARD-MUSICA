@@ -28,12 +28,16 @@
 #include "core/chiptune/dump.h"
 #include "core/chiptune/ayemul.h"
 #include "core/chiptune/kss.h"
+#include "core/chiptune/nsf.h"
+#include "core/chiptune/s98.h"
 #include "core/chiptune/sap.h"
 #include "core/chiptune/sndh.h"
 #include "core/chiptune/tfe.h"
 #include "core/chiptune/stp.h"
 #include "core/chiptune/tfm.h"
 #include "core/chiptune/unpack.h"
+#include "core/chiptune/ice.h"
+#include "core/chiptune/ym_fx.h"
 #include "core/vgm/vgm_track.h"
 
 namespace {
@@ -155,6 +159,225 @@ void test_hot_window() {
     // Огромный размер не переполняет проверку границы.
     CHECK(arena_alloc(a, 16, 1) != nullptr);
     CHECK(arena_alloc(a, ~static_cast<size_t>(0) - 8u, 1) == nullptr && a.offset == 16);
+}
+
+// Блок MTC: метка, длина старшим байтом вперёд, данные, выравнивание на 2.
+void chunk(Bytes& out, const char* id, const Bytes& d) {
+    out.insert(out.end(), id, id + 4);
+    for (int k = 3; k >= 0; --k) {
+        out.push_back(static_cast<uint8_t>(d.size() >> (8 * k)));
+    }
+    out.insert(out.end(), d.begin(), d.end());
+    if (d.size() % 2 != 0) out.push_back(0);
+}
+
+// ICE: поток с конца. Десять букв как есть, их копия, ещё буква. Битый поток
+// не выходит за буфер.
+void test_ice() {
+    std::printf("test_ice\n");
+    Bytes order  = {0x80};
+    uint32_t bit = 0;
+    size_t slot  = 0;
+    auto put     = [&](uint32_t v, uint32_t n) {
+        for (; n != 0; --n) {
+            if (bit == 0) {
+                order.push_back(0);
+                slot = order.size() - 1;
+                bit  = 8;
+            }
+            --bit;
+            order[slot] = static_cast<uint8_t>(order[slot] | ((v >> (n - 1)) & 1u) << bit);
+        }
+    };
+    const char text[] = "0123456789";
+    put(1, 1); // есть буквы
+    put(1, 1); // не одна
+    put(3, 2); // не 2-4
+    put(3, 2); // не 5-7
+    put(2, 3); // 8 + 2 = 10
+    for (int i = 9; i >= 0; --i) {
+        order.push_back(static_cast<uint8_t>(text[i]));
+    }
+    put(15, 4); // длина от 10
+    put(0, 10); // ровно 10
+    put(2, 2);  // расстояние 5 битами
+    put(1, 5);  // 10 + 1 - 1
+    put(1, 1);
+    put(0, 1); // одна буква
+    order.push_back('X');
+    Bytes f = {'I', 'C', 'E', '!'};
+    for (const uint32_t v : {static_cast<uint32_t>(12 + order.size()), 21u}) {
+        for (int k = 3; k >= 0; --k) {
+            f.push_back(static_cast<uint8_t>(v >> (8 * k)));
+        }
+    }
+    f.insert(f.end(), order.rbegin(), order.rend());
+    const auto n = static_cast<uint32_t>(f.size());
+    CHECK_EQ(soundsinth::chiptune::ice_unpacked(f.data(), n), 21u);
+    Bytes out(64, 0xa5);
+    CHECK(soundsinth::chiptune::ice_unpack(f.data(), n, out.data()));
+    CHECK(std::memcmp(out.data(), "X01234567890123456789", 21) == 0 && out[21] == 0xa5);
+    for (uint32_t i = 12; i < n; ++i) {
+        for (uint32_t k = 0; k < 8; ++k) {
+            Bytes bad  = f;
+            bad[i]    ^= static_cast<uint8_t>(1u << k);
+            Bytes to(64, 0xa5);
+            (void)soundsinth::chiptune::ice_unpack(bad.data(), n, to.data());
+            CHECK(to[21] == 0xa5);
+        }
+    }
+    CHECK_EQ(soundsinth::chiptune::ice_unpacked(f.data(), n - 1), 0u);
+}
+
+// YM6 с эффектами таймеров: SID на канале A (64 * 60 - 640 Гц) и ударная из
+// четырёх отсчётов на канале B. Без эффектов запись играет журналом.
+void test_ym_fx() {
+    std::printf("test_ym_fx\n");
+    using soundsinth::chiptune::YmFx;
+    constexpr uint32_t kFrames = 50;
+    auto be32                  = [](Bytes& b, uint32_t v) {
+        for (int k = 3; k >= 0; --k) {
+            b.push_back(static_cast<uint8_t>(v >> (8 * k)));
+        }
+    };
+    auto file = [&](bool sid, bool drum) {
+        Bytes b = {'Y', 'M', '6', '!', 'L', 'e', 'O', 'n', 'A', 'r', 'D', '!'};
+        be32(b, kFrames);
+        be32(b, 0); // строками, отсчёты без знака
+        b.insert(b.end(), {0, static_cast<uint8_t>(drum ? 1 : 0)});
+        be32(b, 2000000);
+        b.insert(b.end(), {0, 50, 0, 0, 0, 0, 0, 0});
+        if (drum) {
+            be32(b, 4);
+            b.insert(b.end(), {0, 255, 40, 0});
+        }
+        b.insert(b.end(), {'T', 0, 'A', 0, 'C', 0});
+        for (uint32_t i = 0; i < kFrames; ++i) {
+            uint8_t row[16] = {100, 1, 200, 2, 0, 0, 0, 0x38, 12, 0, 0, 0, 0, 0xff, 0, 0};
+            if (sid) {
+                row[1]  |= 0x10; // вид 0 - SID, канал A
+                row[6]  |= 5u << 5;
+                row[14]  = 60;
+            }
+            if (drum && i == 3) {
+                row[3]  |= 0x60; // вид 1 - ударная, канал B
+                row[7]  |= 0x12;
+                row[8]  |= 1u << 5;
+                row[15]  = 100; // 2457600 / 4 / 100 = 6144 Гц
+            }
+            b.insert(b.end(), row, row + 16);
+        }
+        b.insert(b.end(), {'E', 'n', 'd', '!'});
+        return b;
+    };
+    struct Write {
+        uint32_t frame, sample;
+        uint8_t reg, val;
+    };
+    struct Log {
+        std::vector<Write> w;
+        uint32_t frame = 0;
+    };
+    Bytes mem(4096);
+    soundsinth::chiptune::Lh5Work work;
+    for (const bool drum : {false, true}) {
+        const Bytes b = file(true, drum);
+        YmFx fx;
+        CHECK(fx.open(b.data(), static_cast<uint32_t>(b.size()), mem.data(), static_cast<uint32_t>(mem.size()), work));
+        CHECK_EQ(fx.periods(), 2 * kFrames);
+        Log log;
+        const soundsinth::chiptune::CmdSink sink{&log, [](void* self, uint32_t sample, const uint8_t* p, uint32_t n) {
+                                                     auto& l = *static_cast<Log*>(self);
+                                                     if (n == 4) l.w.push_back({l.frame, sample, p[1], p[2]});
+                                                 }};
+        uint32_t samples = 0;
+        for (; log.frame < kFrames; ++log.frame) {
+            fx.frame(sink);
+            samples += fx.period_samples();
+        }
+        CHECK_EQ(samples, 44100u);
+        uint32_t sid = 0;
+        std::vector<Write> hit;
+        for (const Write& w : log.w) {
+            if (w.reg == 8) {
+                CHECK_EQ(w.val, sid % 2 == 0 ? 12 : 0);
+                ++sid;
+            } else {
+                hit.push_back(w);
+            }
+        }
+        CHECK(sid >= 640 && sid <= 641);
+        CHECK_EQ(hit.size(), drum ? 4u : 0u);
+        if (hit.size() == 4) {
+            const uint8_t level[4] = {0, 15, 9, 0};
+            for (uint32_t i = 0; i < 4; ++i) {
+                CHECK(hit[i].frame == 3 && hit[i].reg == 9 && hit[i].val == level[i] && hit[i].sample == i * 44100u / 6144u);
+            }
+        }
+    }
+    const Bytes plain = file(false, false);
+    YmFx fx;
+    CHECK(!fx.open(plain.data(), static_cast<uint32_t>(plain.size()), mem.data(), static_cast<uint32_t>(mem.size()), work));
+    // Ударная длиннее файла - отказ, а не чтение за концом.
+    Bytes bad = file(true, true);
+    bad[34]   = 0x7f;
+    CHECK(!fx.open(bad.data(), static_cast<uint32_t>(bad.size()), mem.data(), static_cast<uint32_t>(mem.size()), work));
+}
+
+// Контейнер MTC: одна, две и три партии AY; третья - SSG YM2203. Два DATA в
+// одной партии - варианты, звучит первый. Битый и с чужой партией - отказ.
+void test_mtc() {
+    std::printf("test_mtc\n");
+    const Bytes m   = module();
+    const Bytes psg = {'P', 'S', 'G', 0x1a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x00, 0x10, 0x08, 0x0f, 0x07, 0x3e, 0xff, 0xfd};
+    auto box        = [&](std::initializer_list<const Bytes*> parts, bool variants) {
+        Bytes tune, file;
+        chunk(tune, "NAME", {'T', 'u', 'n', 'e', '1'});
+        for (const Bytes* p : parts) {
+            Bytes track;
+            chunk(track, "DATA", *p);
+            if (variants) chunk(track, "DATA", psg);
+            chunk(tune, "TRCK", track);
+        }
+        chunk(file, "MTC1", tune);
+        return file;
+    };
+    auto* mem = new soundsinth::memory::TrackMemory();
+    soundsinth::memory::track_memory_create(*mem);
+    auto load = [&](const Bytes& f, soundsinth::chiptune::Track& t) {
+        soundsinth::io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+        const char* error = nullptr;
+        return soundsinth::chiptune::load_track(src.as_byte_source(), *mem, 0, false, t, &error);
+    };
+    struct Case {
+        Bytes file;
+        uint32_t chips;
+    };
+    const Case cases[] = {{box({&m}, true), 1}, {box({&m, &psg}, false), 2}, {box({&m, &psg, &m}, false), 3}};
+    for (const Case& c : cases) {
+        const auto n = static_cast<uint32_t>(c.file.size());
+        CHECK(soundsinth::chiptune::sniff(c.file.data(), n < 512 ? n : 512, c.file.data() + n - 16, n));
+        soundsinth::chiptune::Track t;
+        CHECK(load(c.file, t));
+        if (t.player == nullptr) continue;
+        CHECK(std::strcmp(t.format, "MTC") == 0);
+        const soundsinth::vgm::Info& info = t.player->info();
+        CHECK_EQ(info.count, c.chips);
+        uint32_t opn = 0;
+        for (uint32_t i = 0; i < info.count; ++i) {
+            CHECK_EQ(info.chips[i].layout, 0); // раскладка настройки у всех, и у SSG
+            opn += info.chips[i].kind == soundsinth::vgm::Chip::Ym2203 ? 1u : 0u;
+        }
+        CHECK_EQ(opn, c.chips == 3 ? 1u : 0u);
+    }
+    soundsinth::chiptune::Track t;
+    const Bytes four = box({&m, &m, &m, &m}, false), junk = {'j', 'u', 'n', 'k', 0, 0, 0, 0};
+    CHECK(!load(four, t));
+    CHECK(!load(box({&m, &junk}, false), t));
+    Bytes cut = cases[0].file;
+    cut.resize(40);
+    CHECK(!load(cut, t));
+    delete mem;
 }
 
 void test_pair_and_log() {
@@ -615,6 +838,28 @@ void test_st1_st3() {
         b.frame(rb);
     }
     CHECK_EQ(b.loops(), 1u);
+
+    // Петля сэмпла ST3 3:6: строки 0-5, дальше 2-5 по кругу; шум - ИЛИ каналов.
+    Bytes sl  = s3;
+    sl[0x100] = 3;
+    sl[0x101] = 6;
+    sl[0x1e8] = 0x60; // канал B - та же нота
+    sl[0x1e9] = 48;
+    sl[0x1ea] = 0x81;
+    sl[0x202] = 0xe8;
+    sl[0x204] = 0xeb;
+    sl[0x1eb] = 0xa5;
+    sl[0x1ec] = 0x81;
+    for (uint32_t i = 0; i < 32; ++i) {
+        sl[0x100 + 2 + 4 * i + 2] = static_cast<uint8_t>(i & 15u); // шум включён
+        sl[0x100 + 2 + 4 * i + 3] = static_cast<uint8_t>(i);
+    }
+    CHECK(b.open_st3(sl.data(), static_cast<uint32_t>(sl.size()), img[1]));
+    for (const int row : {0, 1, 2, 3, 4, 5, 2, 3, 4, 5, 2}) {
+        b.frame(rb);
+        CHECK_EQ(rb.r[8], row);
+        CHECK_EQ(rb.r[6], row);
+    }
 
     auto* mem = new soundsinth::memory::TrackMemory();
     soundsinth::memory::track_memory_create(*mem);
@@ -1270,8 +1515,9 @@ void test_ayemul_turbosound() {
     struct Seen {
         uint32_t first, second, reg, val;
     } seen{};
-    const soundsinth::chiptune::AySink sink{&seen, [](void* self, uint32_t, uint32_t chip, uint8_t reg, uint8_t val) {
-                                                auto& s = *static_cast<Seen*>(self);
+    const soundsinth::chiptune::AySink sink{&seen, [](void* self, uint32_t, uint32_t chip_phase, uint8_t reg, uint8_t val) {
+                                                auto& s             = *static_cast<Seen*>(self);
+                                                const uint32_t chip = chip_phase & 0xffu; // выше - фаза записи
                                                 if (chip == 3) {
                                                     ++s.second;
                                                     s.reg = reg;
@@ -1484,7 +1730,9 @@ void test_kss() {
     k.frame(sink);
     CHECK(seen.empty());
     k.frame(sink);
-    const Bytes want = {0xa0, 0x08, 0x0f, 0xd2, 0x03, 0x00, 0x01};
+    // Громкость (регистр 8) - с фазой внутри отсчёта (kCmdAyPhase).
+    CHECK(seen.size() == 8 && seen[3] < 32);
+    const Bytes want = {0xd9, 0x08, 0x0f, seen.size() == 8 ? seen[3] : uint8_t{0}, 0xd2, 0x03, 0x00, 0x01};
     CHECK(seen == want);
     CHECK(k.chips() == (soundsinth::chiptune::Kss::kAy | soundsinth::chiptune::Kss::kScc));
 
@@ -1495,7 +1743,7 @@ void test_kss() {
     const char* error = nullptr;
     CHECK(soundsinth::chiptune::load_track(src.as_byte_source(), *mm, 0, false, t, &error));
     CHECK(std::strcmp(t.format, "KSS") == 0);
-    CHECK_EQ(t.frames, soundsinth::chiptune::Kss::kFrames + soundsinth::vgm::kFadeFrames / 735u);
+    CHECK_EQ(t.frames, 60u * soundsinth::chiptune::Kss::kSeconds + soundsinth::vgm::kFadeFrames / 735u);
     CHECK_EQ(t.player->info().count, 2u);
     soundsinth::memory::track_memory_destroy(*mm);
     delete mm;
@@ -1519,9 +1767,166 @@ Bytes sap_module() {
     return d;
 }
 
+void put32(Bytes& f, uint32_t v) {
+    for (uint32_t i = 0; i < 4; ++i) {
+        f.push_back(static_cast<uint8_t>(v >> (8 * i)));
+    }
+}
+
+// S98: без таблицы - YM2608 PC-98 с каналами 4-6, такт по умолчанию 10 мс;
+// версия 3 - частоты, второй чип того же типа, петля и тег.
+void test_s98() {
+    using namespace soundsinth::vgm;
+    auto convert = [](const Bytes& f, uint32_t cap, uint32_t& at) {
+        Bytes log(cap);
+        soundsinth::chiptune::detail::Writer w;
+        w.out             = log.data();
+        w.cap             = cap;
+        const auto result = soundsinth::chiptune::s98_log(f.data(), static_cast<uint32_t>(f.size()), w, nullptr, nullptr);
+        at                = w.at;
+        if (w.at <= cap) log.resize(w.at);
+        return result.error == nullptr ? log : Bytes{};
+    };
+    auto header = [](char version, uint32_t tag, uint32_t data, uint32_t loop, uint32_t devices) {
+        Bytes f = {'S', '9', '8', static_cast<uint8_t>(version)};
+        for (const uint32_t v : {0u, 0u, 0u, tag, data, loop, devices}) {
+            put32(f, v);
+        }
+        return f;
+    };
+    uint32_t at          = 0;
+    Bytes one            = header('1', 0, 0x20, 0, 0);
+    const uint8_t body[] = {0x00, 0x28, 0xf4, 0xff, 0x01, 0xb4, 0xc0, 0xfe, 0x82, 0x01, 0xfd, 0x00, 0x28, 0x00};
+    one.insert(one.end(), body, body + sizeof(body));
+    CHECK(soundsinth::chiptune::s98_sniff(one.data(), static_cast<uint32_t>(one.size())));
+    const Bytes a = convert(one, 0x400, at);
+    Info info;
+    CHECK(parse(a.data(), at, info));
+    CHECK_EQ(info.count, 1u);
+    CHECK(info.chips[0].kind == Chip::Ym2608);
+    CHECK_EQ(info.chips[0].clock, 7987200u);
+    CHECK_EQ(info.total_samples, 133u * 441u); // 1 + (130 + 2) тактов
+    CHECK_EQ(info.loop_start, 0u);
+    const uint8_t want[] = {0x56, 0x29, 0x80, 0x56, 0x28, 0xf4, 0x61, 0xb9, 0x01, 0x57, 0xb4, 0xc0};
+    CHECK(std::memcmp(&a[info.data_start], want, sizeof(want)) == 0);
+
+    Bytes three = header('3', 0x50 + 13, 0x50, 0x50 + 4, 3);
+    for (const uint32_t v : {2u, 3993600u, 0u, 0u, 2u, 3993600u, 0u, 0u, 1u, 3993600u, 0u, 0u}) {
+        put32(three, v);
+    }
+    const uint8_t music[] = {0x00, 0x07, 0x38, 0xff, 0x02, 0x07, 0x3e, 0xfe, 0x62, 0x04, 0x08, 0x0f, 0xfd};
+    three.insert(three.end(), music, music + sizeof(music));
+    for (const char* c = "[S98]title=\x8f\xee\nartist=Me\ngame=Game\n"; *c != 0; ++c) {
+        three.push_back(static_cast<uint8_t>(*c));
+    }
+    three.push_back(0);
+    const Bytes b = convert(three, 0x400, at);
+    CHECK(parse(b.data(), at, info));
+    CHECK_EQ(info.count, 3u);
+    CHECK(info.chips[1].second && info.chips[1].cmd == 0xa5);
+    CHECK(info.chips[2].kind == Chip::Ay8910 && info.chips[2].variant);
+    CHECK_EQ(info.chips[2].clock, 1996800u);
+    CHECK_EQ(info.total_samples, 101u * 441u);
+    CHECK_EQ(info.loop_samples, 100u * 441u);
+    const uint8_t looped[] = {0xa5, 0x07, 0x3e};
+    CHECK(std::memcmp(&b[info.loop_start], looped, sizeof(looped)) == 0);
+    const uint8_t* text = nullptr;
+    uint32_t units      = 0;
+    CHECK(gd3_field(b.data(), at, fmt::kGd3Title, &text, &units) && units == 4 && text[0] == 'G');
+    CHECK(gd3_field(b.data(), at, fmt::kGd3Author, &text, &units) && units == 2 && text[0] == 'M');
+
+    // Обрезанные и порченые: без выхода за данные; тесный журнал виден по at.
+    for (uint32_t n = 0x20; n < three.size(); ++n) {
+        convert(Bytes(three.begin(), three.begin() + n), 0x400, at);
+        Bytes bad = three;
+        bad[n]    = static_cast<uint8_t>(~bad[n]);
+        convert(bad, 0x400, at);
+    }
+    convert(three, 0x140, at);
+    CHECK(at > 0x140);
+}
+
 // SAP: первый период - состояние регистров после INIT (оба чипа) и первый
 // PLAYER; второй - только записи PLAYER. Загрузка - метка SAP, пара POKEY
 // по сторонам, длина по TIME плюс затухание.
+// NSF: INIT складывает при флаге D (у 2A03 сложение двоичное), PLAY
+// переключает окно 9000 на банк 1 и читает 4015; NSFe - те же поля кусками.
+void test_nsf() {
+    using soundsinth::chiptune::Nsf;
+    Bytes prog(0x2000, 0);
+    const uint8_t init[] = {0x85, 0x00, 0xf8, 0x18, 0xa9, 0x09, 0x69, 0x01, 0x8d, 0x00, 0x40, 0xa9, 0xf8, 0x8d, 0x03, 0x40, 0x60};
+    const uint8_t play[] = {0xa9, 0x01, 0x8d, 0xf9, 0x5f, 0xad, 0x00, 0x90, 0x8d, 0x02, 0x40, 0xad,
+                            0x15, 0x40, 0x8d, 0x06, 0x40, 0xa5, 0x00, 0x8d, 0x0a, 0x40, 0x60};
+    std::memcpy(&prog[0], init, sizeof(init));
+    std::memcpy(&prog[0x20], play, sizeof(play));
+    prog[0x1000] = 0x77;
+    Bytes nsf(0x80, 0);
+    const uint8_t head[] = {'N', 'E', 'S', 'M', 0x1a, 1, 5, 2, 0x00, 0x80, 0x00, 0x80, 0x20, 0x80, 'G', 'a', 'm', 'e'};
+    std::memcpy(&nsf[0], head, sizeof(head));
+    nsf[0x6e] = 0xff; // 16639 мкс
+    nsf[0x6f] = 0x40;
+    nsf[0x71] = 5; // банк 5 - за концом: нули
+    nsf.insert(nsf.end(), prog.begin(), prog.end());
+
+    Bytes nsfe = {'N', 'S', 'F', 'E'};
+    auto chunk = [&nsfe](const char* id, const Bytes& body) {
+        for (uint32_t i = 0; i < 4; ++i) {
+            nsfe.push_back(static_cast<uint8_t>(body.size() >> (8 * i)));
+        }
+        nsfe.insert(nsfe.end(), id, id + 4);
+        nsfe.insert(nsfe.end(), body.begin(), body.end());
+    };
+    chunk("INFO", {0x00, 0x80, 0x00, 0x80, 0x20, 0x80, 0, 0, 5, 0});
+    chunk("BANK", {0, 5, 0, 0, 0, 0, 0, 0});
+    chunk("plst", {1, 0});
+    chunk("tlbl", {'o', 'n', 'e', 0, 't', 'w', 'o', 0});
+    chunk("time", {0xff, 0xff, 0xff, 0xff, 0x10, 0x27, 0, 0}); // -1 и 10 с
+    chunk("auth", {'G', 'a', 'm', 'e', 0, 'M', 'e', 0});
+    chunk("DATA", prog);
+    chunk("NEND", {});
+
+    static uint8_t mem[Nsf::kMemBytes];
+    struct Log {
+        uint8_t reg[0x80] = {};
+        uint32_t writes   = 0;
+    };
+    for (const Bytes* f : {&nsf, &nsfe}) {
+        Nsf s;
+        CHECK(s.open(f->data(), static_cast<uint32_t>(f->size())));
+        CHECK_EQ(s.song(), 1u);
+        CHECK_EQ(s.songs(), 5u);
+        CHECK_EQ(s.rate(), 60u);
+        s.start(mem);
+        Log log;
+        const soundsinth::chiptune::CmdSink sink{&log, [](void* self, uint32_t, const uint8_t* b, uint32_t) {
+                                                     auto& l             = *static_cast<Log*>(self);
+                                                     l.reg[b[1] & 0x7fu] = b[2];
+                                                     ++l.writes;
+                                                 }};
+        s.frame(sink);
+        CHECK_EQ(log.reg[0], 0x0a);
+        CHECK_EQ(log.reg[2], 0);
+        s.frame(sink);
+        CHECK_EQ(log.reg[2], 0x77);
+        CHECK_EQ(log.reg[6], 1); // счётчик длины первого канала идёт
+        CHECK_EQ(log.reg[0x0a], 1);
+        const uint32_t before = log.writes;
+        s.frame(sink);
+        CHECK_EQ(log.writes, before); // повторы значений не пишутся
+    }
+    Nsf s;
+    CHECK(s.open(nsfe.data(), static_cast<uint32_t>(nsfe.size())));
+    CHECK(std::strcmp(s.title(), "two") == 0);
+    CHECK(std::strcmp(s.author(), "Me") == 0);
+    CHECK_EQ(s.periods() / s.rate(), 10u);
+    // Обрезанные и порченые: отказ или разбор без выхода за данные.
+    for (uint32_t n = 0; n < 400; ++n) {
+        const Bytes a(nsf.begin(), nsf.begin() + n), b(nsfe.begin(), nsfe.begin() + n);
+        s.open(a.data(), n);
+        s.open(b.data(), n);
+    }
+}
+
 void test_sap() {
     const Bytes m = sap_module();
     CHECK(soundsinth::chiptune::Sap::sniff(m.data(), static_cast<uint32_t>(m.size())));
@@ -1778,6 +2183,9 @@ void run_chiptune_tests() {
     test_psc();
     test_tfe();
     test_dump();
+    test_mtc();
+    test_ice();
+    test_ym_fx();
     test_mym();
     test_lh5_corrupt();
     test_ayemul();
@@ -1785,6 +2193,8 @@ void run_chiptune_tests() {
     test_ayemul_turbosound();
     test_kss();
     test_sap();
+    test_nsf();
+    test_s98();
     test_sndh();
     test_asc();
     test_stp();

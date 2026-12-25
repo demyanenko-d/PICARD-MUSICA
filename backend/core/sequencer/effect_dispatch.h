@@ -41,6 +41,10 @@ struct DispatchContext {
     // Параметры общих эффектов (SetEffectParam), по model::FxParam. nullptr -
     // команда без действия.
     uint8_t* fx_params = nullptr;
+    // Каналы паттерна, где на этом тике явная установка громкости или
+    // панорамы: их голосам короткий доезд (CHN_FASTVOLRAMP у OpenMPT).
+    // nullptr - не метить (.mid).
+    uint64_t* fast_ramp = nullptr;
     // MOD_PANNING: глубина, на которую сужаются 8xx/E8x MOD. У прочих
     // форматов 100 - панорама как в файле.
     uint8_t mod_pan_percent = 100;
@@ -72,8 +76,8 @@ void dispatch_row_effects(DispatchContext* ctx, const soundsinth::model::Pattern
 // Вызывать каждый тик после dispatch_row_effects/sequencer_tick: для
 // каналов, у которых ChannelState::delayed_cell_tick совпал с
 // tick_in_row, доигрывает отложенную ячейку - сброс строки канала и ячейка,
-// как у прохода строки.
-void dispatch_delayed_notes(DispatchContext* ctx, uint16_t tick_in_row, uint8_t channel_count);
+// как у прохода строки. true - доиграна хоть одна ячейка.
+bool dispatch_delayed_notes(DispatchContext* ctx, uint16_t tick_in_row, uint8_t channel_count);
 
 // Вызывать после каждого sequencer_tick()/sequencer_init(): применяет
 // потиковые эффекты активных на строке каналов. Слайды и портаменто

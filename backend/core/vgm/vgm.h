@@ -141,6 +141,8 @@ inline constexpr uint32_t kMaxChips = 8;
 // Отсчёт журнала идёт на выход один к одному.
 inline constexpr uint32_t kRate = fmt::kLogRate;
 static_assert(kRate == kSampleRateHz, "the player outputs log samples one to one");
+inline constexpr uint8_t kAyAcb  = 0;
+inline constexpr uint8_t kAyAbc  = 1;
 inline constexpr uint8_t kAyMono = 2;
 
 struct ChipSpec {
@@ -183,6 +185,7 @@ struct Info {
     uint32_t loop_start    = 0; // 0 - петли нет
     uint32_t total_samples = 0;
     uint32_t loop_samples  = 0;
+    uint32_t fade_samples  = 0; // затухание в конце из журнала проекта; 0 - нет
     uint32_t rate          = 0; // частота кадров записи, Гц (поле 0x24 с 1.01); 0 - не указана
     // Поправки числа повторов петли: множитель в 1/16 и вычитаемая база.
     uint8_t loop_modifier = 0x10;
@@ -255,7 +258,8 @@ public:
     bool open_loading(const uint8_t* data, uint32_t size, const std::atomic<uint32_t>* ready, void* mem, size_t mem_bytes, uint32_t loops);
     // Батчей, на которых журнал ждал загрузки.
     uint32_t starved() const { return starved_; }
-    // Раскладка каналов AY8910 для следующего open() (ChipSpec::layout).
+    // Раскладка каналов AY8910 и SSG YM2203 для следующего open()
+    // (ChipSpec::layout).
     void set_ay_layout(uint8_t layout) { ay_layout_ = layout; }
     // Прибавить n отсчётов к сумме шины (Q24.8). false - журнал кончился:
     // дальше чипы доигрывают то, что в них записано.

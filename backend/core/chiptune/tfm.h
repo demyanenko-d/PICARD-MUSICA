@@ -93,6 +93,7 @@ private:
     // Кадр канала c; sink == nullptr - только счёт кадров.
     void channel_frame(uint32_t c, Chan& ch, const TfmSink* sink);
     void restart();
+    void restart_channel(uint32_t c);
 
     const uint8_t* data_ = nullptr;
     uint32_t size_       = 0;

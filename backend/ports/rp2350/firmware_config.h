@@ -7,19 +7,19 @@
 
 // --- Флеш и банк ---
 
-// Банк инструментов для .mid - своя область флеша с 1 МБ, а не часть образа:
+// Банк инструментов для .mid - своя область флеша с 2 МБ, а не часть образа:
 // банк меняется редко, а запись по SWD вместе с ним шла бы минуту. Банку
-// 15 МБ из 16, читается через XIP.
-#define SOUNDSINTH_BANK_FLASH_OFFSET (1u * 1024u * 1024u)
+// 14 МБ из 16, читается через XIP.
+#define SOUNDSINTH_BANK_FLASH_OFFSET (2u * 1024u * 1024u)
 
-// Конец первого мегабайта, сверху вниз: настройки (8 КБ, 1016 КБ), два
-// своих ПЗУ по 64 КБ (888 КБ), ПЗУ DivMMC 8 КБ (880 КБ), ударные YM2608
-// 8 КБ (872 КБ), оглавление областей 4 КБ (868 КБ). Образ прошивки обязан
+// Конец области прошивки, сверху вниз: настройки (8 КБ, 2040 КБ), два
+// своих ПЗУ по 64 КБ (1912 КБ), ПЗУ DivMMC 8 КБ (1904 КБ), ударные YM2608
+// 8 КБ (1896 КБ), оглавление областей 4 КБ (1892 КБ). Образ прошивки обязан
 // кончаться ниже оглавления; то же число - в ld/memory_ram.incl.
-#define SOUNDSINTH_ROM_INDEX_FLASH_OFFSET  (868u * 1024u)
-#define SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET (872u * 1024u)
-#define SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET (880u * 1024u)
-#define SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET  (888u * 1024u)
+#define SOUNDSINTH_ROM_INDEX_FLASH_OFFSET  (1892u * 1024u)
+#define SOUNDSINTH_RHYTHM_ROM_FLASH_OFFSET (1896u * 1024u)
+#define SOUNDSINTH_DIVMMC_ROM_FLASH_OFFSET (1904u * 1024u)
+#define SOUNDSINTH_ROM_SLOTS_FLASH_OFFSET  (1912u * 1024u)
 #define SOUNDSINTH_ROM_SLOT_BYTES          (64u * 1024u)
 
 // --- Шина и устройства ---

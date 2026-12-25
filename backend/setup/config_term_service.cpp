@@ -13,19 +13,6 @@ using namespace ui;
 
 namespace {
 
-struct TermMem {
-    ConfigUi ui;
-    TermGrid grid;
-    uint32_t drawn;     // stamp() выложенного кадра
-    uint32_t rendered;  // stamp() кадра в grid
-    uint8_t rom_starts; // счётчик стартов ПЗУ, при котором выложен кадр
-
-    // Следующий кадр - целиком: отметка выложенного заведомо не совпадёт.
-    void force_redraw() { drawn = ui.stamp() - 1u; }
-};
-
-static_assert(sizeof(TermMem) <= kTermMemBytes, "the menu fits its block");
-
 // Блок до config_term_begin - сырой, после - меню.
 TermMem* s_mem = nullptr;
 bool s_on      = false;

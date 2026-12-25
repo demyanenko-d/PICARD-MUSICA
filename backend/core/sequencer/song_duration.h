@@ -42,10 +42,12 @@ struct DurationStats {
 // обходом песни: данные те же, а у .mid второй обход - весь трек через
 // конвертер заново.
 //
+// frame - выходной отсчёт начала строки.
+//
 // Зовётся на настоящей смене строки, в порядке воспроизведения. Позиция
 // может и убывать (переход назад), поэтому первая и последняя позиции
 // сэмпла считаются минимумом и максимумом, а не присваиванием.
-using RowObserver = void (*)(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos);
+using RowObserver = void (*)(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos, uint32_t frame);
 
 // Длина трека в выходных отсчётах (kSampleRateHz). Трекерные файлы почти
 // всегда зациклены через restart_position, и song_ended сам почти не

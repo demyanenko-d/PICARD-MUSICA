@@ -16,7 +16,8 @@ using machine::gs::FxPlayer;
 
 namespace {
 
-constexpr uint8_t kChannels = devices::gs::kFxChannels;
+constexpr uint8_t kChannels    = devices::gs::kFxChannels;
+constexpr uint32_t kRenderHash = 0x82119dc5u;
 
 // Сэмпл-пустышка: постоянная величина, чтобы по сумме было видно, звучит
 // канал или нет.
@@ -226,6 +227,43 @@ void refused_load_clears_current() {
     CHECK(a.dev.write_command(0x39) == devices::gs::Event::None);
 }
 
+// Отсчёты целиком: все 256 значений байта, беззнаковый и знаковый сэмпл,
+// петля и дробный шаг. Сумма снята до переноса полей голоса в локальные
+// петли рендера и обязана не меняться.
+void render_is_bit_exact() {
+    Area a;
+    for (uint32_t i = 0; i < a.pcm.size(); ++i) {
+        a.pcm[i] = static_cast<uint8_t>(i * 7u + (i >> 8));
+    }
+    for (uint8_t h = 0; h < kChannels; ++h)
+        a.add_sample(1000);
+    FxPlayer fx;
+    fx.reset();
+    fx.attach(a.pcm.data());
+    fx.set_fx_volume(0x40);
+    const uint8_t notes[kChannels] = {60, 67, 55, 72};
+    for (uint8_t c = 0; c < kChannels; ++c) {
+        devices::gs::FxStart st = start_of(a, c, static_cast<uint8_t>(c + 1));
+        st.note                 = notes[c];
+        st.signed_pcm           = (c & 1u) != 0;
+        st.loop                 = c != 3; // канал 3 доходит до конца и снимается
+        st.loop_begin           = 300u + c * 50u;
+        fx.request_start(st);
+    }
+    uint32_t hash = 2166136261u;
+    for (uint32_t block = 0; block < 32; ++block) {
+        std::vector<int32_t> l(256, 0), r(256, 0);
+        render_into(fx, l.data(), r.data(), 256);
+        for (uint32_t i = 0; i < 256; ++i) {
+            hash = (hash ^ static_cast<uint32_t>(l[i])) * 16777619u;
+            hash = (hash ^ static_cast<uint32_t>(r[i])) * 16777619u;
+        }
+    }
+    std::printf("  render hash %08x, active %u\n", hash, static_cast<unsigned>(fx.active_mask()));
+    CHECK_EQ(hash, kRenderHash);
+    CHECK_EQ(static_cast<int>(fx.active_mask()), 7);
+}
+
 } // namespace
 
 // Заявка, поставленная до стопа, не играет: ни в том же проходе (запуск,
@@ -263,6 +301,7 @@ void stop_cancels_earlier_and_waiting_starts() {
 
 void run_gs_fx_player_tests() {
     std::printf("gs: effect voices\n");
+    render_is_bit_exact();
     requests_on_all_channels_survive();
     stop_and_start_in_one_pass();
     stop_cancels_earlier_and_waiting_starts();

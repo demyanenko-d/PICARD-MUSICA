@@ -37,9 +37,8 @@ inline constexpr uint32_t kUsbShownMax = 7;
 
 // Буферы, общие для утилит: открыта одна.
 struct ToolBufs {
-    uint8_t buf[2u * devices::hal::kSectorBytes]; // две копии сектора FAT
     uint8_t sector[devices::hal::kSectorBytes];
-    uint8_t run[kToolRunSectors * devices::hal::kSectorBytes]; // и две копии пачки FAT CHECK DISK
+    uint8_t run[kToolRunSectors * devices::hal::kSectorBytes]; // пачка чтения: тест частоты, тест карты, FAT CHECK DISK
     FATFS fs;                                                  // том карты, если его ещё никто не держит
     FATFS usb_fs;                                              // том флешки - так же
     FIL file;

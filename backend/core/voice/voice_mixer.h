@@ -91,6 +91,7 @@ public:
     // тиками. Здесь, а не в Voice: Voice на самом горячем пути декодера.
     FilterCoeffs filter_coeffs[SOUNDSINTH_MAX_SLOTS];
     FilterState filter_state[SOUNDSINTH_MAX_SLOTS];
+    bool filter_fir121 = false; // фильтр SF2 у всей песни (Song::filter_sf2_response)
 
     // --- Ставит тик, на слот ---
     // Множители L/R в масштабе шины (единица 1 << kGainQ24Bits): громкость,
@@ -216,9 +217,17 @@ public:
     }
     // Антиклик: новая громкость - не значение, а цель, до которой голос
     // доезжает за ramp_samples отсчётов. Перезапущенный голос - с тишины.
-    void ramp_to_gains(uint8_t slot);
-    void filter_off(uint8_t slot) { filter_coeffs[slot].active = false; }
-    void set_filter(uint8_t slot, const FilterCoeffs& c) { filter_coeffs[slot] = c; }
+    // fast - короткий доезд и при сглаживании на весь тик: явная установка
+    // громкости или панорамы (CHN_FASTVOLRAMP у OpenMPT).
+    void ramp_to_gains(uint8_t slot, bool fast = false);
+    void filter_off(uint8_t slot) { filter_coeffs[slot].a0 = 0; }
+    // .mid снимает фильтр посреди ноты; включённый снова начинает с нынешнего
+    // значения волны, а не с памяти давно снятого (ступенька). У IT посреди
+    // ноты фильтр не снимается, у запущенной ноты память с нуля (trigger).
+    void set_filter(uint8_t slot, const FilterCoeffs& c) {
+        if (filter_fir121 && !ramp_restart[slot] && !filter_coeffs[slot].active() && c.active()) filter_seed(filter_state[slot], ramp[slot].last_output);
+        filter_coeffs[slot] = c;
+    }
     void set_route(uint8_t slot, bool to_discard, uint8_t send, uint8_t chorus = 0) {
         discard[slot]     = to_discard;
         reverb_send[slot] = send;
@@ -232,15 +241,15 @@ public:
             const uint8_t idx = active[k];
             if (!voices[idx].active) continue;
             // Канал чипа не читает PSRAM: только база и фильтр.
-            sum += voices[idx].stream ? SOUNDSINTH_VOICE_COST_BASE_NS + (filter_coeffs[idx].active ? SOUNDSINTH_VOICE_COST_FILTER_NS : 0u)
-                                      : voice_cost_ns(voices[idx].resident_encoding, voices[idx].step, filter_coeffs[idx].active);
+            sum += voices[idx].stream ? SOUNDSINTH_VOICE_COST_BASE_NS + (filter_coeffs[idx].active() ? SOUNDSINTH_VOICE_COST_FILTER_NS : 0u)
+                                      : voice_cost_ns(voices[idx].resident_encoding, voices[idx].step, filter_coeffs[idx].active());
         }
         // Волновое гашение стоит как живой голос: оно читает сэмпл тем же
         // декодером. Замороженное - одно умножение, в счёт не идёт.
         for (uint8_t k = 0; k < tail_count; ++k) {
             const uint8_t idx = tails[k];
             if (ramp[idx].wave_remaining != 0) {
-                sum += voice_cost_ns(voices[idx].resident_encoding, voices[idx].step, filter_coeffs[idx].active);
+                sum += voice_cost_ns(voices[idx].resident_encoding, voices[idx].step, filter_coeffs[idx].active());
             }
         }
         return sum;

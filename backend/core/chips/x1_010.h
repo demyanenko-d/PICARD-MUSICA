@@ -28,11 +28,13 @@ private:
 
     uint8_t reg_[0x2000]                = {};
     static constexpr uint32_t kChannels = 16;
-    uint32_t smp_[kChannels]            = {};
-    uint32_t env_[kChannels]            = {};
-    uint32_t step_[kChannels]           = {};
-    uint32_t estep_[kChannels]          = {};
-    uint32_t clock_                     = 0;
+    // Позиция Q14: у PCM область до 1 МБ, в 32 битах целой части 18 разрядов
+    // (256 КБ) - длинный сэмпл перескакивал в начало (у VGMPlay так же).
+    uint64_t smp_[kChannels]   = {};
+    uint32_t env_[kChannels]   = {};
+    uint32_t step_[kChannels]  = {};
+    uint32_t estep_[kChannels] = {};
+    uint32_t clock_            = 0;
     RomRead rom_;
 };
 

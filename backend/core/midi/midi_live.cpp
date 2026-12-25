@@ -16,15 +16,6 @@ using model::SampleDescriptor;
 
 namespace {
 
-// Служебная карта конвертера в зоне паттернов PSRAM: паттернов у живой
-// песни нет, карты живут до смены трека. nullptr - зона кончилась.
-template <typename T>
-T* psram_map(memory::PsramStore& psram, uint32_t count) {
-    const uint32_t off = memory::psram_track_alloc(psram, count * static_cast<uint32_t>(sizeof(T)));
-    if (off == memory::kPsramAllocFailed) return nullptr;
-    return reinterpret_cast<T*>(memory::psram_track_ptr(psram, off));
-}
-
 // Сколько раз на одну постройку вытеснить и повторить.
 constexpr uint32_t kMaxEvictions = 8;
 
@@ -114,12 +105,14 @@ const char* LiveMidi::alloc_resident(model::Song& song, memory::TrackMemory& mem
 }
 
 const char* LiveMidi::alloc_maps(memory::TrackMemory& mem, const bank::Bank& bank) {
+    // Карты конвертера - в данных трека PSRAM: паттернов у живой песни нет,
+    // карты живут до смены трека.
     Converter& cv          = *cv_;
-    cv.song_inst_of        = psram_map<uint16_t>(mem.psram, bank.header->instrument_count);
-    cv.bank_to_song_sample = psram_map<uint16_t>(mem.psram, bank.header->sample_count);
-    cv.held                = psram_map<uint8_t>(mem.psram, kHeldBytes);
-    cv.pending             = psram_map<uint8_t>(mem.psram, kPendingBytes);
-    cv.layer_cache         = psram_map<LayerCacheEntry>(mem.psram, kLayerCacheSlots);
+    cv.song_inst_of        = memory::psram_resident_new<uint16_t>(mem.psram, bank.header->instrument_count);
+    cv.bank_to_song_sample = memory::psram_resident_new<uint16_t>(mem.psram, bank.header->sample_count);
+    cv.held                = memory::psram_resident_new<uint8_t>(mem.psram, kHeldBytes);
+    cv.pending             = memory::psram_resident_new<uint8_t>(mem.psram, kPendingBytes);
+    cv.layer_cache         = memory::psram_resident_new<LayerCacheEntry>(mem.psram, kLayerCacheSlots);
     if (!cv.song_inst_of || !cv.bank_to_song_sample || !cv.held || !cv.pending || !cv.layer_cache) {
         return "live input helper maps do not fit PSRAM";
     }

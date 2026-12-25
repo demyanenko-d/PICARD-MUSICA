@@ -15,7 +15,7 @@ struct ByteSource {
     bool (*seek)(void* self, uint32_t offset);           // false - не удалось или за пределами
     uint32_t (*size)(void* self);                        // общий размер, если известен
     // Байты [offset, offset + n) уже лежат в PSRAM страницами подряд с начала
-    // страницы: номер первой. 0xffff (memory::kPsramNoPage) - нет или
+    // страницы: номер первой. memory::kPsramNoPage - нет или
     // источник так не умеет. Умеет только приём модуля GS.
     uint16_t (*pages_at)(void* self, uint32_t offset, uint32_t n) = nullptr;
 };

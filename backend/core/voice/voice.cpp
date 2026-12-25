@@ -30,6 +30,11 @@ uint32_t s_direct_jumps     = 0;
 uint32_t s_step_clamps      = 0;
 uint32_t s_pitch_recalcs    = 0;
 
+// Дельты Dpcm8 страницы: номер таблицы - её метка.
+inline const int16_t* page_deltas(const memory::PsramStore& psram, uint16_t page) {
+    return codec::dpcm8::table_deltas(memory::psram_page_tag(psram, page));
+}
+
 // Продвинуть page/byte_offset на stride байт: Raw8 и Dpcm8 - 1, Raw16 - 2.
 void advance_byte_position(uint16_t& page, uint16_t& byte_offset, memory::PsramStore& psram, uint32_t stride = 1) {
     byte_offset = static_cast<uint16_t>(byte_offset + stride);
@@ -109,7 +114,8 @@ int16_t SOUNDSINTH_HOT_PATH(decode_next_native)(Voice& v, memory::PsramStore& ps
     if constexpr (kEnc == ResidentEncoding::Raw8) {
         sample = raw8_to_s16(byte);
     } else {
-        sample = codec::dpcm8::decode_delta(byte, v.dpcm_state);
+        sample                 = static_cast<int16_t>(codec::dpcm8::decode_step(page_deltas(psram, v.page), v.dpcm_state.predictor, byte));
+        v.dpcm_state.predictor = sample;
     }
     advance_byte_position(v.page, v.byte_offset, psram);
     return sample;
@@ -127,8 +133,9 @@ void SOUNDSINTH_HOT_PATH(dpcm_skip_forward)(Voice& v, memory::PsramStore& psram,
         const uint32_t in_page = memory::kPsramPageBytes - v.byte_offset;
         const uint32_t n       = count < in_page ? count : in_page;
         const uint8_t* q       = page + v.byte_offset;
+        const int16_t* deltas  = page_deltas(psram, v.page);
         for (uint32_t i = 0; i < n; ++i) {
-            predictor = codec::dpcm8::decode_step(predictor, q[i]);
+            predictor = codec::dpcm8::decode_step(deltas, predictor, q[i]);
         }
         v.byte_offset    = static_cast<uint16_t>(v.byte_offset + n);
         v.decoded_count += n;
@@ -191,7 +198,7 @@ SeekPosition seek_dpcm8(memory::PsramStore& psram, uint16_t first_page, uint16_t
 
     int32_t predictor = pos.state.predictor;
     for (uint32_t i = 0; i < remainder; ++i) {
-        predictor = codec::dpcm8::decode_step(predictor, memory::psram_page_ptr(psram, pos.page)[pos.byte_offset]);
+        predictor = codec::dpcm8::decode_step(page_deltas(psram, pos.page), predictor, memory::psram_page_ptr(psram, pos.page)[pos.byte_offset]);
         advance_byte_position(pos.page, pos.byte_offset, psram);
     }
     pos.state.predictor = static_cast<int16_t>(predictor);
@@ -257,6 +264,27 @@ uint32_t step_from_double(double step_f) {
     }
     return static_cast<uint32_t>(step_f + 0.5);
 }
+
+// 2^(i/24) и 2^(j/768): шаг Linear = c5 * 2^(amount/768) без pow. Литералы
+// с 30 верными знаками, компилятор округляет их до ближайшего double.
+constexpr double kPow2Half24[24] = {
+    1.000000000000000000000000000000, 1.029302236643492028782371800773, 1.059463094359295264561825294946, 1.090507732665257659207010655760,
+    1.122462048309372981433533049679, 1.155352696872273010245337098681, 1.189207115002721066717499970560, 1.224053543304655239132160216826,
+    1.259921049894873164767210607278, 1.296839554651009665933754117792, 1.334839854170034364830831881184, 1.373953647458089101776655747749,
+    1.414213562373095048801688724209, 1.455653182842187354355115561467, 1.498307076876681498799280732029, 1.542210825407940823612291862090,
+    1.587401051968199474751705639272, 1.633915453241099843678244050412, 1.681792830507429086062250952466, 1.731073122012286053390184437555,
+    1.781797436280678609480452411181, 1.834008086409342463487083189588, 1.887748625363386993283826313335, 1.943063882307211737486578831642,
+};
+constexpr double kPow2Unit768[32] = {
+    1.000000000000000000000000000000, 1.000902942798977799554442475858, 1.001806700903653824971821050693, 1.002711275050202485430745588450,
+    1.003616665975462913491385514956, 1.004522874416939565302660509299, 1.005429901112802821351383955934, 1.006337746801889587753848509865,
+    1.007246412223703898090343569097, 1.008155898118417515783094890817, 1.009066205226870537018117030411, 1.009977334290571994211469725494,
+    1.010889286051700460020409790561, 1.011802061253104651899930531750, 1.012715660638304037205181135435, 1.013630084951489438840258929063,
+    1.014545334937523641453867857662, 1.015461411341941998182336964946, 1.016378314910953037940493113786, 1.017296046391439073260882627093,
+    1.018214606530956808681836976812, 1.019133996077737949684878095820, 1.020054215780689812181959334972, 1.020975266389395932553038535444,
+    1.021897148654116678234480134783, 1.022819863325789858858783673782, 1.023743411156031337946136520376, 1.024667792897135645148289076270,
+    1.025593009302076589045251181896, 1.026519061124507870495308885634, 1.027445949118763696538861193922, 1.028373674039859394856576870027,
+};
 
 // Шаг Q16.16 модели Linear: c5_speed * 2^(полутоны/12) в выходных отсчётах,
 // не меньше 1 (иначе голос не продвинется). Порядок операций над double -
@@ -440,17 +468,49 @@ void voice_trigger(Voice& voice, memory::PsramStore& psram, const soundsinth::mo
     voice.step = compute_step(sample, note, frequency_model, quirks);
 }
 
+uint32_t voice_note_step(const soundsinth::model::SampleDescriptor& sample, uint8_t note, soundsinth::model::FrequencyModel frequency_model,
+                         soundsinth::model::QuirkFlags quirks) {
+    return compute_step(sample, note, frequency_model, quirks);
+}
+
 uint32_t voice_step_amiga(uint32_t period, uint32_t c5_speed) {
     ++s_pitch_recalcs;
     return amiga_period_to_step_impl(period, c5_speed);
 }
 
-uint32_t voice_step_linear(int32_t amount_units, uint32_t c5_speed) {
+// 2^(amount/768) = 2^q * A[r / 32] * B[r % 32], r = amount - 768q: две таблицы
+// и умножение на точную степень двойки вместо pow, exp, log во флеше.
+// Ошибка не больше 2-3 ulp против запаса до границы округления шага в 120
+// ulp на всех парах корпуса: шаг тот же, что у step_from_semitones (тест).
+uint32_t SOUNDSINTH_HOT_PATH(voice_step_linear)(int32_t amount_units, uint32_t c5_speed) {
     ++s_pitch_recalcs;
-    return step_from_semitones(c5_speed, static_cast<double>(amount_units) / static_cast<double>(kLinearAmountUnitsPerSemitone));
+    constexpr int32_t kOctave = 12 * kLinearAmountUnitsPerSemitone;
+    int32_t q                 = amount_units >= 0 ? amount_units / kOctave : -((kOctave - 1 - amount_units) / kOctave);
+    const auto r              = static_cast<uint32_t>(amount_units - q * kOctave);
+    q                         = q < -1000 ? -1000 : q > 1000 ? 1000 : q;
+    const uint64_t e          = static_cast<uint64_t>(1023 + q) << 52;
+    double two_q;
+    std::memcpy(&two_q, &e, sizeof two_q);
+    const double native_hz = static_cast<double>(c5_speed) * (kPow2Half24[r >> 5] * kPow2Unit768[r & 31u]) * two_q;
+    const double step_f    = native_hz * static_cast<double>(kQ16One) / static_cast<double>(kSampleRateHz);
+    const uint32_t step    = step_from_double(step_f);
+    return step != 0 ? step : 1;
 }
 
 namespace {
+
+// Касание строк PSRAM, которые прочтёт сегмент, подряд и тесным циклом:
+// первая строка - полная транзакция QMI, следующие приходят в окно COOLDOWN
+// и дописываются к ней; сам цикл отсчётов потом идёт по попаданиям. Вне
+// строки - чтобы не менять распределение регистров циклов сегмента.
+constexpr uint32_t kTouchLine = 8;  // строка кэша XIP
+constexpr uint32_t kTouchMin  = 16; // короче - не трогать
+SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(psram_touch)(const uint8_t* p, uint32_t bytes) {
+    const volatile uint8_t* v = p;
+    for (uint32_t i = 0; i < bytes; i += kTouchLine) {
+        (void)v[i];
+    }
+}
 
 // Родной отсчёт прямого кодека по адресу в странице.
 template <ResidentEncoding kEnc>
@@ -493,38 +553,83 @@ SOUNDSINTH_ALWAYS_INLINE uint32_t render_direct_segment(Voice& voice, memory::Ps
     }
     if (n == 0) return 0;
 
-    const uint8_t* p   = memory::psram_page_ptr(psram, voice.page) + voice.byte_offset;
+    const uint8_t* p = memory::psram_page_ptr(psram, voice.page) + voice.byte_offset;
+    // Голос с шагом больше строки читает не каждую строку - касание дороже.
+    if (step <= (kTouchLine / kStride) << kQ16Bits) {
+        const uint32_t bytes = ((frac + n * step) >> kQ16Bits) * kStride;
+        if (bytes >= kTouchMin) psram_touch(p, bytes);
+    }
     int32_t prev       = voice.prev_sample;
     int32_t next       = voice.next_sample;
     uint32_t q         = 0; // съедено родных от start
     uint32_t decodes   = 0;
     uint32_t jumps     = 0;
     uint32_t discarded = 0;
-    for (uint32_t j = 0; j < n; ++j) {
-        out[j]            = static_cast<int16_t>(prev + static_cast<int32_t>((static_cast<int64_t>(next - prev) * static_cast<int64_t>(frac)) >> kQ16Bits));
-        frac             += step;
-        const uint32_t k  = frac >> kQ16Bits;
-        frac             &= kQ16One - 1u;
-        if (k == 0) continue;
-        if (k == 1) {
-            prev = next;
-            next = direct_at<kEnc>(p + q * kStride);
-            ++decodes;
+    if (step < 2u * kQ16One) {
+        // Шаг меньше 2 (обычный IT, .mid): за отсчёт k не больше 2, прыжков и
+        // конца незацикленного сэмпла нет, decodes == q. Вариант цикла - раз на
+        // сегмент. Младшие 16 бит интерполяции зависят только от разрядов
+        // 16..31 произведения: 32-битное умножение даёт то же, что 64-битное.
+        const uint8_t* r = p;
+        if (step < kQ16One) {
+            int32_t d = next - prev; // меняется только на новом родном отсчёте
+            for (uint32_t j = 0; j < n; ++j) {
+                out[j]  = static_cast<int16_t>(prev + (static_cast<int32_t>(static_cast<uint32_t>(d) * frac) >> kQ16Bits));
+                frac   += step;
+                if (frac >= kQ16One) {
+                    frac -= kQ16One;
+                    prev  = next;
+                    next  = direct_at<kEnc>(r);
+                    r    += kStride;
+                    d     = next - prev;
+                }
+            }
         } else {
-            prev = direct_at<kEnc>(p + (q + k - 2u) * kStride);
-            next = direct_at<kEnc>(p + (q + k - 1u) * kStride);
-            if (k < 3u) {
-                decodes += 2u;
-            } else if (q + k == to_end && !voice.loop_enabled) {
-                // Обычный проход здесь не прыгает: незацикленный сэмпл кончается
-                // в этой пачке, и он декодирует её подряд.
-                decodes   += k;
-                discarded += k - 2u;
-            } else {
-                ++jumps;
+            for (uint32_t j = 0; j < n; ++j) {
+                out[j]  = static_cast<int16_t>(prev + (static_cast<int32_t>(static_cast<uint32_t>(next - prev) * frac) >> kQ16Bits));
+                frac   += step;
+                if (frac >= 2u * kQ16One) {
+                    frac -= 2u * kQ16One;
+                    prev  = direct_at<kEnc>(r);
+                    next  = direct_at<kEnc>(r + kStride);
+                    r    += 2u * kStride;
+                } else {
+                    frac -= kQ16One;
+                    prev  = next;
+                    next  = direct_at<kEnc>(r);
+                    r    += kStride;
+                }
             }
         }
-        q += k;
+        q       = static_cast<uint32_t>(r - p) / kStride;
+        decodes = q;
+    } else {
+        for (uint32_t j = 0; j < n; ++j) {
+            out[j]            = static_cast<int16_t>(prev + static_cast<int32_t>((static_cast<int64_t>(next - prev) * static_cast<int64_t>(frac)) >> kQ16Bits));
+            frac             += step;
+            const uint32_t k  = frac >> kQ16Bits;
+            frac             &= kQ16One - 1u;
+            if (k == 0) continue;
+            if (k == 1) {
+                prev = next;
+                next = direct_at<kEnc>(p + q * kStride);
+                ++decodes;
+            } else {
+                prev = direct_at<kEnc>(p + (q + k - 2u) * kStride);
+                next = direct_at<kEnc>(p + (q + k - 1u) * kStride);
+                if (k < 3u) {
+                    decodes += 2u;
+                } else if (q + k == to_end && !voice.loop_enabled) {
+                    // Обычный проход здесь не прыгает: незацикленный сэмпл кончается
+                    // в этой пачке, и он декодирует её подряд.
+                    decodes   += k;
+                    discarded += k - 2u;
+                } else {
+                    ++jumps;
+                }
+            }
+            q += k;
+        }
     }
 
     voice.prev_sample    = static_cast<int16_t>(prev);
@@ -567,36 +672,60 @@ SOUNDSINTH_ALWAYS_INLINE uint32_t render_dpcm8_segment(Voice& voice, memory::Psr
     }
     if (n == 0) return 0;
 
-    const uint8_t* p   = memory::psram_page_ptr(psram, voice.page) + voice.byte_offset;
-    int32_t pred       = voice.dpcm_state.predictor;
-    int32_t prev       = voice.prev_sample;
-    int32_t next       = voice.next_sample;
-    uint32_t q         = 0; // пройдено байтов от start
-    uint32_t decodes   = 0;
-    uint32_t discarded = 0;
-    for (uint32_t j = 0; j < n; ++j) {
-        out[j]      = static_cast<int16_t>(prev + static_cast<int32_t>((static_cast<int64_t>(next - prev) * static_cast<int64_t>(frac)) >> kQ16Bits));
-        frac       += step;
-        uint32_t k  = frac >> kQ16Bits;
-        frac       &= kQ16One - 1u;
-        if (k == 0) continue;
-        if (k >= 3u) {
-            const uint32_t skip = k - 2u;
-            for (uint32_t m = 0; m < skip; ++m) {
-                pred = codec::dpcm8::decode_step(pred, p[q + m]);
+    const uint8_t* p = memory::psram_page_ptr(psram, voice.page) + voice.byte_offset;
+    // Предсказатель проходит каждый байт: касание при любом шаге.
+    if (const uint32_t bytes = (frac + n * step) >> kQ16Bits; bytes >= kTouchMin) psram_touch(p, bytes);
+    const int16_t* deltas = page_deltas(psram, voice.page);
+    int32_t pred          = voice.dpcm_state.predictor;
+    int32_t prev          = voice.prev_sample;
+    int32_t next          = voice.next_sample;
+    uint32_t q            = 0; // пройдено байтов от start
+    uint32_t discarded    = 0;
+    if (step < kQ16One) {
+        // Шаг меньше 1 (банки .mid, обычный IT): за отсчёт не больше одного
+        // нового байта, пропусков нет. Разность - в регистре, байт -
+        // указателем; младшие 16 бит интерполяции те же, что у 64-битного
+        // умножения.
+        const uint8_t* r = p;
+        int32_t d        = next - prev;
+        for (uint32_t j = 0; j < n; ++j) {
+            out[j]  = static_cast<int16_t>(prev + (static_cast<int32_t>(static_cast<uint32_t>(d) * frac) >> kQ16Bits));
+            frac   += step;
+            if (frac >= kQ16One) {
+                frac -= kQ16One;
+                prev  = next;
+                pred  = codec::dpcm8::decode_step(deltas, pred, *r++);
+                next  = pred;
+                d     = next - prev;
             }
-            q         += skip;
-            discarded += skip;
-            k          = 2u;
         }
-        decodes += k;
-        for (uint32_t m = 0; m < k; ++m) {
-            prev = next;
-            pred = codec::dpcm8::decode_step(pred, p[q]);
-            next = pred;
-            ++q;
+        q = static_cast<uint32_t>(r - p);
+    } else {
+        for (uint32_t j = 0; j < n; ++j) {
+            out[j]      = static_cast<int16_t>(prev + static_cast<int32_t>((static_cast<int64_t>(next - prev) * static_cast<int64_t>(frac)) >> kQ16Bits));
+            frac       += step;
+            uint32_t k  = frac >> kQ16Bits;
+            frac       &= kQ16One - 1u;
+            if (k == 0) continue;
+            if (k >= 3u) {
+                const uint32_t skip = k - 2u;
+                for (uint32_t m = 0; m < skip; ++m) {
+                    pred = codec::dpcm8::decode_step(deltas, pred, p[q + m]);
+                }
+                q         += skip;
+                discarded += skip;
+                k          = 2u;
+            }
+            for (uint32_t m = 0; m < k; ++m) {
+                prev = next;
+                pred = codec::dpcm8::decode_step(deltas, pred, p[q]);
+                next = pred;
+                ++q;
+            }
         }
     }
+    // Каждый пройденный байт либо выброшен, либо декодирован в окно.
+    const uint32_t decodes = q - discarded;
 
     voice.prev_sample          = static_cast<int16_t>(prev);
     voice.next_sample          = static_cast<int16_t>(next);

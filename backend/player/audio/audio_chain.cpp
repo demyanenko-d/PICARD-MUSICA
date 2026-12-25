@@ -27,7 +27,6 @@
 #include "player/state/track.h"
 #include "player/audio/buffer_pool.h"
 #include "player/audio/render_task.h"
-#include "player/audio/sequencer_task.h"
 #include "player/audio/sound_provider.h"
 #include "player/base/config.h"
 #include "player/live/live_session.h"
@@ -82,7 +81,6 @@ SOUNDSINTH_NOINLINE void providers_set_out_rate() {
 // движка нет членов с кучей, проверяет static_assert у класса.
 alignas(soundsinth::engine::TrackerEngine) uint8_t s_engine_storage[sizeof(soundsinth::engine::TrackerEngine)];
 alignas(RenderTask) uint8_t s_render_task_storage[sizeof(RenderTask)];
-alignas(SequencerTask) uint8_t s_sequencer_task_storage[sizeof(SequencerTask)];
 // Пул буферов вывода живёт всё время работы, но строится в задаче: его
 // очереди - объекты ОС. Локальная переменная задачи не годится, буферы
 // внутри объекта (6 КБ).
@@ -112,8 +110,7 @@ SOUNDSINTH_NOINLINE void count_voices(uint32_t voices) {
     }
 }
 
-// TickObserver движка: раз за тик из задачи тика (или из рендера при
-// SOUNDSINTH_TICK_IN_RENDER) публикует для другого ядра карту занятых
+// TickObserver движка: раз за тик публикует для другого ядра карту занятых
 // сэмплов, позицию, строку и полифонию. g_order_pos пишется после карты:
 // читатель, увидевший новую позицию, видит и её карту (обратный порядок
 // позволил бы вытеснить сэмпл, только что зазвучавший в этом тике).
@@ -174,7 +171,6 @@ struct AudioChain {
     soundsinth::audio::MixBus* mix            = nullptr;
     soundsinth::engine::TrackerEngine* engine = nullptr;
     RenderTask* render_task                   = nullptr;
-    SequencerTask* sequencer_task             = nullptr;
     uint32_t seen_generation                  = 0;
     uint32_t underrun_at_build                = 0; // провалы вывода с запуска на сборке - база итога трека
     hal::ReadyStats ready_at_build{};              // запас очереди готовых на сборке - база итога трека
@@ -402,9 +398,6 @@ SOUNDSINTH_NOINLINE void print_diag(const char* head, const AudioChain& chain, u
     const uint64_t voice_samples                    = engine.voice_sample_count();
     auto per_1k_vs = [voice_samples](uint64_t n) { return voice_samples > 0 ? static_cast<uint32_t>(1000ull * n / voice_samples) : 0u; };
     const soundsinth::engine::VoiceDebugCounters vdc = soundsinth::engine::voice_debug_counters();
-    // Счётчик тиков пишет задача секвенсора, читается без атомика:
-    // выровненное 32-битное слово читается одной командой.
-    const uint32_t seq_ticks = chain.sequencer_task != nullptr ? chain.sequencer_task->ticks() : 0;
 
     // Буферы строк статические, а не на стеке: их почти килобайт, и лежат
     // они в самом глубоком кадре задачи - через snprintf с плавающей
@@ -428,8 +421,7 @@ SOUNDSINTH_NOINLINE void print_diag(const char* head, const AudioChain& chain, u
     // клиппинг на выходе микшера: на слух перегруз и провалы вывода неразличимы,
     // а лечатся противоположно; at_worst -
     // голоса и триггеры в самом дорогом advance_tick(); ticks - тиков
-    // сделано задачей секвенсора: стоящий секвенсор и стоящий рендер по
-    // остальным числам одинаковы; raw8_jumps_per_1k_vs - прыжки прямых
+    // сделано; raw8_jumps_per_1k_vs - прыжки прямых
     // кодеков на 1000 голосо-сэмплов: они обходят decode_and_advance() и в
     // decode_per_1k_vs не видны; step_clamp - сколько раз voice.step прижат
     // к потолку в step_from_double(), должно быть 0: ненулевое - портаменто,
@@ -450,7 +442,7 @@ SOUNDSINTH_NOINLINE void print_diag(const char* head, const AudioChain& chain, u
         grew(std::snprintf(s_diag_text + at, sizeof(s_diag_text) - at,
                            "clipped=%" PRIu32 " (run %" PRIu32 ") jumps=%" PRIu32 " (max %" PRIu32 ") max_tick_us=%" PRIu32 " ticks=%" PRIu32
                            " at_worst(voices=%" PRIu32 ",trig=%" PRIu32 ",row0=%" PRIu32 ") max_trig=%" PRIu32 " ",
-                           mix.clipped_frames(), mix.longest_clip_run(), mix.jumps(), mix.max_jump(), engine.max_tick_duration_us(), seq_ticks,
+                           mix.clipped_frames(), mix.longest_clip_run(), mix.jumps(), mix.max_jump(), engine.max_tick_duration_us(), engine.ticks(),
                            engine.active_voice_count_at_worst_tick(), engine.voice_triggers_at_worst_tick(),
                            uint32_t{engine.worst_tick_at_row_start() ? 1u : 0u}, engine.max_voice_triggers_per_tick()));
     }
@@ -543,6 +535,10 @@ void log_mix_track_stats(const soundsinth::audio::MixBus& mix) {
 // true - вывод стартовал сейчас (он стартует раз за работу).
 bool start_render(AudioChain& chain) {
     hal::audio_out_set_silent(false);
+    // Глушение сноса прежнего трека (wait_fade_out) - снять по клиенту до
+    // рендера: иначе первые буферы нового трека шли бы под глушением и
+    // нарастанием. Рендер сейчас снят, флаг менять можно.
+    chain.mix->set_muted(state::g_muted.load(std::memory_order_relaxed));
     chain.render_task = new (s_render_task_storage) RenderTask(*chain.mix, *chain.pool);
     if (chain.out_started) return false;
     hal::audio_out_start(*chain.pool, soundsinth::kSampleRateHz);
@@ -570,12 +566,6 @@ void make_engine(AudioChain& chain, soundsinth::engine::TrackerEngine::LiveRowFn
     if (live) chain.engine->set_live_row_source(row, row_user);
     chain.mix->start_track();
     chain.mix->add_source(chain.engine->as_sound_source());
-    // Задача тика - до рендера (start_render): рендер будит её с первого
-    // буфера.
-    chain.sequencer_task = new (s_sequencer_task_storage) SequencerTask(*chain.engine);
-#if !SOUNDSINTH_TICK_IN_RENDER
-    chain.engine->set_tick_runner(&SequencerTask::run_tick, chain.sequencer_task);
-#endif
 }
 
 // Рендер без трека для поставщиков звука (живые чипы, эффекты GS): без него
@@ -629,8 +619,7 @@ void log_stream_track_end(const AudioChain& chain) {
 struct TeardownStats {
     uint32_t stop_us;
     uint32_t render_stack_free;
-    uint32_t sequencer_stack_free;
-    uint32_t sequencer_ticks;
+    uint32_t ticks;
 };
 
 // Погасить выход за буфер и дождаться факта затухания: опоздавший рендер
@@ -695,16 +684,10 @@ void destroy_track(AudioChain& chain, TeardownStats& st) {
     chain.mix->remove_source(chain.track == Track::Stream ? &s_stream.source : chain.engine->as_sound_source());
     if (chain.track == Track::Stream && !s_stream.live_back) providers_on(true);
     chain.render_task->~RenderTask();
-    // Секвенсор - после рендера: пока тот жив, он ждёт от него тика.
-    if (chain.sequencer_task != nullptr) {
-        chain.engine->set_tick_runner(nullptr, nullptr);
-        chain.sequencer_task->stop();
-        st.sequencer_stack_free = platform::os_task_stack_unused_bytes(platform::TaskRole::Sequencer);
-        st.sequencer_ticks      = chain.sequencer_task->ticks();
-        chain.sequencer_task->~SequencerTask();
-        chain.sequencer_task = nullptr;
+    if (chain.engine != nullptr) {
+        st.ticks = chain.engine->ticks();
+        chain.engine->~TrackerEngine();
     }
-    if (chain.engine != nullptr) chain.engine->~TrackerEngine();
     chain.render_task = nullptr;
     chain.engine      = nullptr;
     chain.track       = Track::None;
@@ -738,10 +721,8 @@ void teardown_engine(AudioChain& chain) {
     // следующего складывается из строк обоих ядер.
     // Строка у предела буфера debug_logf (192 байта): новое поле - только
     // взамен старого.
-    debug_logf("app_task: track torn down in %" PRIu32 " ms (stop %" PRIu32 " ms), stack free render %" PRIu32 " seq %" PRIu32 ", ticks %" PRIu32 ", t=%" PRIu32
-               " ms\n",
-               (platform::mono_us() - started_us) / 1000u, st.stop_us / 1000u, st.render_stack_free, st.sequencer_stack_free, st.sequencer_ticks,
-               platform::mono_ms());
+    debug_logf("app_task: track torn down in %" PRIu32 " ms (stop %" PRIu32 " ms), stack free render %" PRIu32 ", ticks %" PRIu32 ", t=%" PRIu32 " ms\n",
+               (platform::mono_us() - started_us) / 1000u, st.stop_us / 1000u, st.render_stack_free, st.ticks, platform::mono_ms());
 }
 
 // Живой MIDI: движок поверх песни, которая рождается из потока. От файлового
@@ -1017,7 +998,7 @@ bool add_sound_provider(const SoundProvider& p) {
     return false;
 }
 
-void audio_chain_task([[maybe_unused]] void* user) {
+SOUNDSINTH_COLD void audio_chain_task([[maybe_unused]] void* user) {
     debug_log("app_task: entered\n");
 
     AudioChain chain;

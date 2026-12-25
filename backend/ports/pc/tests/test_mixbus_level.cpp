@@ -105,6 +105,7 @@ void test_end_fade() {
     const int32_t half = run(bus, 1.1);
     CHECK(half >= 2500 && half <= 3200);
     const int32_t tail = run(bus, 1.0);
+    std::printf("  end fade: before %d, half %d, tail %d\n", before, half, tail);
     CHECK(tail < 40);
     CHECK_EQ(run(bus, 0.2), 0);
 }

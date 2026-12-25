@@ -79,7 +79,9 @@ inline uint32_t track_frames(const Player& p) {
 
 // Кадров затухания перед концом трека.
 inline uint32_t track_fade_frames(const Player& p) {
-    const uint32_t quarter = track_frames(p) / 4u;
+    const uint32_t total = track_frames(p);
+    if (p.info().fade_samples != 0) return p.info().fade_samples < total ? p.info().fade_samples : total;
+    const uint32_t quarter = total / 4u;
     return quarter < kFadeFrames ? quarter : kFadeFrames;
 }
 

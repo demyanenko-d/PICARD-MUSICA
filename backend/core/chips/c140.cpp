@@ -1,25 +1,31 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/c140.h"
 
+#include <new>
+
+#include "core/chips/mulaw.h"
+
 namespace soundsinth::chips {
 
 namespace {
 
 // Разряды режима голоса: знак и модуль (ASIC219), сжатие, петля, инверсия.
-constexpr int32_t kModeSignMagBit    = 0x01;
+constexpr int32_t kModeMuLawBit      = 0x01; // ASIC 219
 constexpr int32_t kModeCompressedBit = 0x08;
 constexpr int32_t kModeLoopBit       = 0x10;
 constexpr int32_t kModeInvertBit     = 0x40;
-constexpr int16_t kPcmTable[8]       = {0, 16, 48, 112, 240, 496, 1008, 2032};
 
 } // namespace
 
 void C140::init(uint32_t clock, uint8_t type, RomRead rom) {
-    *this               = C140{};
-    const uint32_t base = clock < 1000000u ? clock : clock / 384u;
-    rate_               = base;
-    type_               = type;
-    rom_                = rom;
+    new (this) C140();
+    // Такт чипа (12288000, 25401600) - частота отсчётов clock / 288 с шагом
+    // x1, у нас шаг x2: clock / 576, как у libvgm и MAME (VGMPlay 0.4 делит
+    // на 384 - PCM на квинту выше OPM). Старые журналы пишут частоту
+    // отсчётов; 21390 у libvgm - это 12288000 / 576.
+    rate_ = clock >= 1000000u ? clock / 576u : clock == 21390u ? 12288000u / 576u : clock;
+    type_ = type;
+    rom_  = rom;
 }
 
 // Байт сэмпла: адрес через банки платы.
@@ -65,33 +71,24 @@ void C140::next(int32_t& l, int32_t& r) {
                 continue;
             }
         }
-        if ((v.mode & kModeCompressedBit) != 0 && type_ != kAsic219) {
-            // Сжатый: 5 разрядов мантиссы, 3 - порядок, 13 разрядов.
-            const int32_t dt = sample(i, v.start, v.bank, v.pos);
-            int32_t sdt      = dt >> 3;
-            sdt              = sdt < 0 ? (sdt << (dt & 7)) - kPcmTable[dt & 7] : (sdt << (dt & 7)) + kPcmTable[dt & 7];
-            v.prev           = v.last;
-            v.last           = sdt;
-            v.delta          = v.last - v.prev;
-            const int32_t o  = ((v.delta * v.offset) >> 16) + v.prev;
-            lm               = static_cast<int16_t>(lm + ((o * lvol) >> 10));
-            rm               = static_cast<int16_t>(rm + ((o * rvol) >> 10));
-        } else {
-            if (cnt != 0) {
-                v.prev = v.last;
-                if (type_ == kAsic219) {
-                    v.last = sample(i, v.start, v.bank, v.pos ^ 1);
-                    if ((v.mode & kModeSignMagBit) != 0 && (v.last & 0x80) != 0) v.last = -(v.last & 0x7f);
-                    if ((v.mode & kModeInvertBit) != 0) v.last = -v.last;
-                } else {
-                    v.last = sample(i, v.start, v.bank, v.pos);
-                }
-                v.delta = v.last - v.prev;
+        // Один путь чтения (MAME, libvgm): байт - только при смене отсчёта,
+        // в шкале int16; дальше общая интерполяция. Сжатый C140 - таблица
+        // kC140MuLaw, у ASIC 219 разряд 0 - mu-law C352.
+        if (cnt != 0) {
+            v.prev = v.last;
+            if (type_ == kAsic219) {
+                const auto b = static_cast<uint8_t>(sample(i, v.start, v.bank, v.pos ^ 1));
+                v.last       = (v.mode & kModeMuLawBit) != 0 ? kC352MuLaw.v[b] : static_cast<int8_t>(b) * 256;
+                if ((v.mode & kModeInvertBit) != 0) v.last = -v.last;
+            } else {
+                const auto b = static_cast<uint8_t>(sample(i, v.start, v.bank, v.pos));
+                v.last       = (v.mode & kModeCompressedBit) != 0 ? kC140MuLaw.v[b] : static_cast<int8_t>(b) * 256;
             }
-            const int32_t o = ((v.delta * v.offset) >> 16) + v.prev;
-            lm              = static_cast<int16_t>(lm + ((o * lvol) >> 5));
-            rm              = static_cast<int16_t>(rm + ((o * rvol) >> 5));
+            v.delta = v.last - v.prev;
         }
+        const auto o = static_cast<int32_t>((static_cast<int64_t>(v.delta) * v.offset) >> 16) + v.prev;
+        lm           = static_cast<int16_t>(lm + ((o * lvol) >> 13));
+        rm           = static_cast<int16_t>(rm + ((o * rvol) >> 13));
     }
     l = 8 * lm;
     r = 8 * rm;

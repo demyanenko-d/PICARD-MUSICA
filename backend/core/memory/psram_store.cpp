@@ -136,12 +136,13 @@ void psram_reserve_track_bytes(PsramStore& store, uint32_t bytes) {
 }
 
 uint32_t psram_track_alloc(PsramStore& store, uint32_t size) {
-    // На 4: структуры с uint32_t компилятор копирует через LDRD, а LDRD по
-    // невыровненному адресу на Cortex-M33 - HardFault (на x86 проходит молча).
-    // Блок и смещение кратны 4: size влезает - влезает и округлённый.
+    // На 8, как обещает psram_resident_new: структуры с uint32_t компилятор
+    // копирует через LDRD, а LDRD по невыровненному адресу на Cortex-M33 -
+    // HardFault (на x86 проходит молча); uint64_t требует 8.
+    // Граница и смещение кратны 8: size влезает - влезает и округлённый.
     const uint32_t limit = store.temp_floor;
     if (store.track_data_end > limit || size > limit - store.track_data_end) return kPsramAllocFailed;
-    const uint32_t aligned  = align_up(size, 4u);
+    const uint32_t aligned  = align_up(size, 8u);
     const uint32_t offset   = store.track_data_end;
     store.track_data_end   += aligned;
     return offset;
@@ -153,7 +154,7 @@ uint8_t* psram_track_open(PsramStore& store, uint32_t* room_out) {
 }
 
 void psram_track_close(PsramStore& store, uint32_t used) {
-    store.track_data_end += align_up(used, 4u);
+    store.track_data_end += align_up(used, 8u);
 }
 
 uint32_t psram_temp_alloc(PsramStore& store, uint32_t size) {
@@ -174,7 +175,9 @@ uint16_t psram_take_page(PsramStore& store) {
         (void)psram_freeze_track_data(store);
         page = psram_alloc(store.alloc, 1);
     }
-    return page.valid() ? page.first : kPageChainEnd;
+    if (!page.valid()) return kPageChainEnd;
+    store.page_next[page.first] = kPageChainEnd; // метка прошлого владельца снята
+    return page.first;
 }
 
 void psram_free_chain(PsramStore& store, uint16_t first_page) {
@@ -182,7 +185,7 @@ void psram_free_chain(PsramStore& store, uint16_t first_page) {
     // По одной: страницы цепочки лежат вразнобой. Длина ограничена числом
     // страниц чипа - испорченная цепочка не зациклит.
     for (uint32_t guard = 0; page != kPageChainEnd && guard <= kMaxSamplePageCount; ++guard) {
-        const uint16_t next = store.page_next[page];
+        const uint16_t next = psram_page_next(store, page);
         PsramBlock one{page, 1};
         psram_alloc_free(store.alloc, one);
         store.page_next[page] = kPageChainEnd;

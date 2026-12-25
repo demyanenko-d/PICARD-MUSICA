@@ -301,6 +301,14 @@ void MixBus::apply_level(uint32_t n_frames) {
                 auto_log_ += want > auto_log_ ? (want - auto_log_ < up ? want - auto_log_ : up) : -(auto_log_ - want < down ? auto_log_ - want : down);
             }
         }
+    } else if (auto_log_ != 0) {
+        // AUTO выключили на ходу: усиление сходит к 0 дБ с теми же скоростями,
+        // а не пропадает за кадр (ступенька до 18 дБ).
+        const int32_t up   = kUpPerFrame * static_cast<int32_t>(n_frames);
+        const int32_t down = kDownPerFrame * static_cast<int32_t>(n_frames);
+        auto_log_          = auto_log_ > 0 ? (auto_log_ > down ? auto_log_ - down : 0) : (-auto_log_ > up ? auto_log_ + up : 0);
+    }
+    if (auto_volume_ || auto_log_ != 0) {
         // 2^(октавы): целая часть сдвигом, дробная - по таблице с шагом 1/16.
         const int32_t oct  = auto_log_ >> 16;
         const int32_t frac = auto_log_ & 0xffff;
@@ -310,19 +318,37 @@ void MixBus::apply_level(uint32_t n_frames) {
         gain               = oct >= 0 ? static_cast<int64_t>(m) << oct : m >> -oct;
     }
     if (end_fade_ != 0 && end_frame_ != 0) {
-        // rendered_frames_ уже включает этот блок.
-        const uint32_t at   = rendered_frames_ - n_frames;
+        // Усиление на конец блока (rendered_frames_ уже включает его): доезд
+        // ниже ведёт к нему от конца прошлого блока, кривая без задержки.
+        const uint32_t at   = rendered_frames_;
         const uint32_t left = end_frame_ > at ? end_frame_ - at : 0;
         if (left < end_fade_) {
             const int64_t f = (static_cast<int64_t>(left) << 15) / end_fade_;
             gain            = (gain * ((f * f) >> 15)) >> 15;
         }
     }
-    gain = (gain * track_gain_) >> kTrackGainShift;
-    if (gain == kTrackGainUnity) return;
+    gain            = (gain * track_gain_) >> kTrackGainShift;
+    const auto from = level_gain_;
+    level_gain_     = static_cast<int32_t>(gain);
+    if (gain == kTrackGainUnity && from == kTrackGainUnity) return;
+    // Усиление меньше 2^20 (авторегулировка до 2^15, затухание только
+    // уменьшает, трек до 65535 в Q12): int32, умножение кадра - один SMULL.
+    static_assert((int64_t{kExp[16]} << (kMaxLog >> 16)) * 0xffff >> kTrackGainShift < (int64_t{1} << 20));
+    const auto g = static_cast<int32_t>(gain);
+    if (g != from) {
+        // Смена усиления (громкость клиента, AUTO, затухание конца) - за блок
+        // линейно от прошлого, а не ступенькой на границе блока.
+        const int32_t step = (g - from) / static_cast<int32_t>(n_frames);
+        int32_t gi         = from;
+        for (uint32_t i = 0; i < n_frames; ++i, gi += step) {
+            mix_l_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_l_[i]) * gi) >> kTrackGainShift);
+            mix_r_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_r_[i]) * gi) >> kTrackGainShift);
+        }
+        return;
+    }
     for (uint32_t i = 0; i < n_frames; ++i) {
-        mix_l_[i] = static_cast<int32_t>((mix_l_[i] * gain) >> kTrackGainShift);
-        mix_r_[i] = static_cast<int32_t>((mix_r_[i] * gain) >> kTrackGainShift);
+        mix_l_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_l_[i]) * g) >> kTrackGainShift);
+        mix_r_[i] = static_cast<int32_t>((static_cast<int64_t>(mix_r_[i]) * g) >> kTrackGainShift);
     }
 }
 
@@ -360,7 +386,7 @@ void MixBus::render(int16_t* dst_interleaved, uint32_t n_frames) {
         sources_[i]->render_add(sources_[i]->self, mix_l_, mix_r_, n_frames);
     }
     if (hp_a_q30_ != 0) apply_highpass(hp_, mix_l_, mix_r_, n_frames);
-    if (auto_volume_ || end_fade_ != 0 || track_gain_ != kTrackGainUnity) apply_level(n_frames);
+    if (auto_volume_ || auto_log_ != 0 || end_fade_ != 0 || track_gain_ != kTrackGainUnity || level_gain_ != kTrackGainUnity) apply_level(n_frames);
 
     if (limiter_) {
         // Лимитер работает в целых единицах: округление - до него, отдельным
@@ -437,8 +463,10 @@ void MixBus::mix_live(int16_t* dst_interleaved, uint32_t n_frames) {
             int32_t r = round_q24_8(live_r_[i]);
             if (p != kFadeOff) {
                 const int32_t g = fade_gain(p);
-                l               = (l * g) >> 15;
-                r               = (r * g) >> 15;
+                // До умножения - в шкалу: сумма живых бывает выше двух шкал, и
+                // l * g вышло бы за int32 (смена знака - щелчок).
+                l = (util::sat_s16(l) * g) >> 15;
+                r = (util::sat_s16(r) * g) >> 15;
                 fade_step(p, d);
             }
             dst_interleaved[i * 2 + 0] = static_cast<int16_t>(util::sat_s16(dst_interleaved[i * 2 + 0] + l));

@@ -68,3 +68,9 @@ soundsinth_no_exceptions(soundsinth_bdi)
 
 # Диск: сборка дорожек и образ на носителе - вне горячего пути.
 set_source_files_properties(bdi/disk.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
+# HID и тома: разбор описаний и профилей, раскладки, монтирование и проверка
+# FAT - вне горячего пути. keyboard.cpp - нет: страницу клавиатуры читает
+# автомат шины во время перезаписи; diskio.cpp - путь секторов.
+set_source_files_properties(hid/pad_profile.cpp hid/usb_map.cpp hid/report_map.cpp hid/pad_layouts.cpp hid/pad_file.cpp hid/joystick.cpp hid/mouse.cpp
+                            storage/fat_check.cpp storage/partition.cpp storage/volumes.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")

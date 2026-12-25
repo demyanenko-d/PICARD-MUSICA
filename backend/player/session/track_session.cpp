@@ -5,6 +5,8 @@
 #include "player/session/track_session.h"
 
 #include <cinttypes>
+#include <new>
+#include <type_traits>
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
@@ -17,6 +19,7 @@
 
 #include "player/base/config.h" // SOUNDSINTH_MIDI_PREFETCH_SECONDS
 #include "player/live/live_session.h"
+#include "player/load/start_gate.h"
 #include "player/state/playback.h"
 #include "player/state/telemetry.h"
 #include "player/state/track.h"
@@ -42,15 +45,67 @@ constexpr uint16_t kEvictLogStep  = 64;
 // до 810 записей - полный круг около 4 с, а упреждение у .mid 10 с.
 constexpr uint32_t kRescanIntervalUs = 20000;
 
+// Потоки сэмплов читает код трекеров: без него в сборке их нет.
+constexpr bool kWithStreams = SOUNDSINTH_WITH_TRACKER;
+
 // Загрузка сэмпла idx из источника трека - для progressive_load_next.
 bool load_planned_sample(void*, uint16_t idx, const char** reason_out) {
     // Флаг только для диагностики: попадают ли заминки ровно в окно
     // загрузки. Вокруг самой загрузки: шаг Waiting (при тесной памяти у .mid
     // - на каждом проходе цикла) ничего не грузит.
     player::set_background_loading(true);
+    Track& t = g_session.track;
+    if constexpr (kWithStreams) {
+        if (load::stream_worth(t.streams, t.plan.use_map, idx)) {
+            const bool opened = soundsinth::tracker::stream_open(*t.streams.free_slot(), state::g_track_memory, state::g_song, idx, reason_out);
+            player::set_background_loading(false);
+            if (opened) {
+                ++t.streams.opened;
+                t.streams.busy = true;
+            }
+            return opened;
+        }
+    }
     const bool ok = load::load_track_sample(g_session.track.load_result.format, g_session.req->src, state::g_track_memory, state::g_song, idx, reason_out);
     player::set_background_loading(false);
+    // Вернувшийся после вытеснения срока первой ноты не имеет.
+    if (ok && t.streams.enabled && t.plan.evicted == 0) {
+        t.streams.note_late(state::g_playback_frames.load(std::memory_order_relaxed), t.plan.use_map.timing[idx].first_frame, t.streams.late_whole);
+    }
     return ok;
+}
+
+// Очередной кусок потока s; сбой - в журнал, недогруженное остаётся тишиной.
+void step_stream(soundsinth::tracker::SampleStream& s) {
+    const char* reason     = nullptr;
+    load::SampleStreams& t = g_session.track.streams;
+    t.note_late(state::g_playback_frames.load(std::memory_order_relaxed), t.due_frame, t.late);
+    player::set_background_loading(true);
+    bool ok = false;
+    if constexpr (kWithStreams) ok = soundsinth::tracker::stream_step(s, g_session.req->src, state::g_track_memory, state::g_song, &reason);
+    player::set_background_loading(false);
+    if (ok) return;
+    ++g_session.track.plan.plan_failed;
+    log_load_failure(s.sample_index, reason);
+}
+
+// Конец плана - один раз, когда очередь пройдена и потоки дописаны.
+SOUNDSINTH_NOINLINE void report_plan_end() {
+    Track& t = g_session.track;
+    if (t.plan_reported || t.plan.plan_next < t.plan.plan_count || t.streams.busy) return;
+    t.plan_reported = true;
+    finish_plan();
+}
+
+// Кусок самого срочного потока. false - срочнее следующий сэмпл плана.
+SOUNDSINTH_NOINLINE bool step_streams() {
+    Track& t                             = g_session.track;
+    soundsinth::tracker::SampleStream* s = load::stream_due(t.streams, t.plan, state::g_song);
+    if (s == nullptr) return false;
+    step_stream(*s);
+    t.streams.busy = t.streams.any();
+    report_plan_end();
+    return true;
 }
 
 // Шаги загрузки встроены в track_load (SOUNDSINTH_ALWAYS_INLINE): под
@@ -130,10 +185,19 @@ SOUNDSINTH_ALWAYS_INLINE void plan_and_prefetch(uint32_t teardown_wait_ms) {
     publish_load_progress();
     const uint32_t prefetch_started_us = platform::mono_us();
     const uint16_t failed_before       = t.plan.plan_failed;
-    while (t.plan.plan_next < plan.prefetch_count && load_next_planned_sample(/*prefetch=*/true)) {
+    // Источник, который читает по порядку файла, раньше нужного сэмпла тянет
+    // ненужные: ждать сверх первых позиций ему невыгодно.
+    const bool by_playback = g_session.req->order == load::LoadOrder::ByPlayback;
+    t.plan.streams         = &t.streams;
+    t.streams.enabled      = by_playback && t.plan.use_map.timing != nullptr;
+    load::StartGate gate{plan.prefetch_count, by_playback};
+    uint32_t elapsed_us = 0;
+    while (!load::start_ready(gate, t.plan, t.streams, state::g_song, state::g_track_memory.psram, elapsed_us) && load_next_planned_sample(/*prefetch=*/true)) {
+        elapsed_us = platform::mono_us() - prefetch_started_us;
     }
-    log_prefetch(PrefetchReport{plan.prefetch_count, prefetch_positions, (platform::mono_us() - prefetch_started_us) / 1000u,
-                                static_cast<uint16_t>(t.plan.plan_failed - failed_before), teardown_wait_ms, plan_ms});
+    log_prefetch(PrefetchReport{t.plan.plan_next, prefetch_positions, elapsed_us / 1000u, static_cast<uint16_t>(t.plan.plan_failed - failed_before),
+                                teardown_wait_ms, plan_ms});
+    if (t.plan.use_map.timing != nullptr) log_start(plan.prefetch_count, gate.loaded_bytes, load::start_forecast(gate, elapsed_us));
 }
 
 // Сэмплов больше, чем помещается в план, - грузится всё до старта звука,
@@ -223,6 +287,7 @@ bool SOUNDSINTH_HOT_PATH(load_next_planned_sample)(bool prefetch) {
     if (pl.plan_count == 0 || !g_session.open) return false;
     // Загрузку бросили: track_abort или обрыв источника (ожидание окна оборвано).
     if (g_session.aborted || source_aborted()) return false;
+    if (t.streams.busy && step_streams()) return true;
     // Очередь пройдена - дальше только повторный проход. Не было ни
     // вытеснения, ни отказа - возвращать нечего, и шаг кончается здесь, в
     // SRAM, без захода в загрузчик во флеше. Иначе - не чаще раза в
@@ -239,7 +304,6 @@ bool SOUNDSINTH_HOT_PATH(load_next_planned_sample)(bool prefetch) {
                                                                         state::g_playback_frames.load(std::memory_order_relaxed));
     const load::SamplesInUse in_use{state::g_samples_in_use, state::kSamplesInUseBits};
     const uint16_t evicted_before    = pl.evicted;
-    const bool queue_open            = pl.plan_next < pl.plan_count;
     uint16_t idx                     = 0;
     const char* reason               = nullptr;
     const uint32_t step_started_us   = platform::mono_us();
@@ -260,9 +324,7 @@ bool SOUNDSINTH_HOT_PATH(load_next_planned_sample)(bool prefetch) {
         log_evictions(pos);
     }
     if (step == load::ProgressiveStep::Failed) log_load_failure(idx, reason);
-    // Конец очереди плана - один раз, на шаге, который взял её последнюю
-    // запись. Дальше шаги - повторный проход.
-    if (queue_open && pl.plan_next >= pl.plan_count) finish_plan();
+    report_plan_end();
     return true;
 }
 
@@ -354,9 +416,12 @@ SOUNDSINTH_NOINLINE void track_drop(const char* who) {
 }
 
 SOUNDSINTH_NOINLINE void track_close() {
+    session::log_streams();
     g_session.open                = false;
     detail::g_track_flags.playing = false;
-    g_session.track               = session::Track{};
+    // На месте: копии состояния на стеке Core1 нет, а упаковщик потока не присваивается.
+    static_assert(std::is_trivially_destructible_v<session::Track>, "Track is constructed over the previous one");
+    new (&g_session.track) session::Track();
     session::refresh_flags();
 }
 

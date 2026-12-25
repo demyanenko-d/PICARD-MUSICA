@@ -47,6 +47,7 @@ struct Telemetry {
     // читатель. render_busy_us - микросекунды render() без ожидания буфера;
     // voice_count_sq_sum - сумма квадратов числа голосов по тикам.
     std::atomic<uint32_t> render_busy_us{0};
+    std::atomic<uint32_t> live_busy_us{0}; // то же у задачи живых источников
     std::atomic<uint32_t> voice_count_ticks{0};
     std::atomic<uint32_t> voice_count_sq_sum{0};
     // Пик голосов за период: забирает клиент take_voice_count_peak().

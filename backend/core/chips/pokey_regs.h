@@ -8,6 +8,8 @@
 namespace soundsinth::chips {
 
 inline constexpr uint32_t kPokeyChannels = 4;
+// Шум poly17 по битам, 16 КБ: одна таблица на все чипы вида у плеера.
+inline constexpr uint32_t kPokeyP17Bytes = ((1u << 17) - 1u + 7u) / 8u;
 
 // AUDC канала: шум (разряды 5-7) и громкость (0-3).
 inline constexpr uint8_t kAudcNotPoly5   = 0x80;
@@ -44,6 +46,13 @@ inline uint32_t pokey_divisor(uint32_t ch, uint8_t audctl, const uint8_t (&audf)
     if (pair) return hi ? f + 7u : (f + 1u) * mult;
     if (!odd && hi) return f + 4u;
     return (f + 1u) * mult;
+}
+
+// Выход канала ch идёт через фильтр верхних частот (каналы 1 и 2): у такого
+// канала и ультразвуковой тон слышен - фильтр, защёлкиваемый каналом 3 или 4,
+// делает из него звук ("пила" Altirra).
+inline bool pokey_filtered(uint32_t ch, uint8_t audctl) {
+    return (ch == 0 && (audctl & kAudctlCh1Filter) != 0) || (ch == 1 && (audctl & kAudctlCh2Filter) != 0);
 }
 
 // Тик канала ch защёлкивает фильтр верхних частот (каналы 3 и 4).

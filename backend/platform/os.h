@@ -46,16 +46,16 @@ void os_task_create(TaskFn fn, void* arg, const char* name, uint32_t stack_words
 // размер нужен компоновщику. Снимается только перезагрузкой: повторный
 // запуск на то же место рвёт списки планировщика; между работой ждёт на
 // семафоре.
-enum class TaskRole : uint8_t { Render = 0, Sequencer = 1, Live = 2, Count = 3 };
+enum class TaskRole : uint8_t { Render = 0, Live = 1, Count = 2 };
 
 // Стек по ролям, в словах; задача роли получает его целиком. Значения по
 // замеру платы, остаток печатается на сносе трека и в строке "stack free:".
 // Render: тронуто 1064 Б на треке (глубже всего VoiceMixer::mix, 656 Б) и
-// 3904 Б на VGM с YM2608 - что там съедает стек, не найдено. Sequencer:
-// разбор строки, эффекты, арбитр и команды голосам, тронуто 1176 Б; живой
-// MIDI кладёт сверху около 0.3 КБ. Live: AY с FM-частью TurboSound FM, SAA,
-// ЦАП на каждый буфер.
-inline constexpr uint32_t kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Count)] = {1152, 768, 640};
+// 3904 Б на VGM с YM2608 - что там съедает стек, не найдено; тик движка
+// (строка, эффекты, арбитр) - около 1.2 КБ, живой MIDI - ещё 0.3 КБ. Live: AY с FM-частью TurboSound FM, SAA,
+// ЦАП на каждый буфер; тронуто 3644 Б, когда звучат шесть каналов FM (без
+// FM - 830 Б).
+inline constexpr uint32_t kOsTaskStackWords[static_cast<uint32_t>(TaskRole::Count)] = {1152, 1152};
 
 void os_task_create_static(TaskRole role, TaskFn fn, void* arg, const char* name, uint32_t priority);
 

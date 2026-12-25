@@ -19,18 +19,23 @@ class Kss;
 namespace soundsinth::chiptune::detail {
 
 // Эмулируемая машина: .ay (Z80 и AY/SAA/бипер), KSS (Z80 MSX и Sega),
-// SAP (6502 и POKEY), SNDH (68000 и YM).
-enum class Machine : uint8_t { Ay, Kss, Sap, Sndh };
+// SAP (6502 и POKEY), SNDH (68000 и YM), NSF (6502 и 2A03). Ym - запись
+// YM5/YM6 с эффектами таймеров: процессора нет, но записи идут между кадрами.
+enum class Machine : uint8_t { Ay, Kss, Sap, Sndh, Ym, Nsf };
 
 // Итог пробного прогона .ay, KSS, SAP и SNDH и описание трека: берутся из
 // проигрывателей загрузки до scratch_leave, после него те не читаются.
 struct Probe {
-    Machine machine = Machine::Ay;
+    static constexpr uint32_t kDefaultSong = ~0u; // SNDH: подпесня по умолчанию (тег !#)
+    Machine machine                        = Machine::Ay;
     bool beeper = false, saa = false, ay = true, cpc = false, ts = false, pentagon = false;
     uint8_t kss_chips       = 0;
     uint32_t ay_hz          = chips::kAyClockHz;
-    uint32_t song           = 0; // KSS - найденная при открытии, SAP - выбранная
+    uint32_t song           = 0; // номер песни с 0: KSS - найденная при открытии, прочие - выбранная
+    uint16_t pick_seconds   = 0; // длина из плейлиста, 0 - своя
+    uint8_t pick_fade       = 0; // затухание из плейлиста, секунд
     uint32_t length         = 0; // кадров без затухания; у SNDH - после INIT
+    uint32_t fade           = 0; // .ay: затухание внутри длины, кадров (FadeLength); 0 - своё за концом
     char title[kTextBytes]  = {};
     char author[kTextBytes] = {};
     const char* system      = "ZX Spectrum";

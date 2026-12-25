@@ -7,6 +7,7 @@
 #include <cstring>
 #include <type_traits>
 
+#include "platform/compiler.h"
 #include "platform/hot_path.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
@@ -278,7 +279,7 @@ bool track_memory_granted() {
     return s_mem.load(std::memory_order_acquire) == kMemGranted;
 }
 
-bool session_begin(uint32_t now_ms) {
+SOUNDSINTH_COLD bool session_begin(uint32_t now_ms) {
     if (!state::g_flash_bank.valid()) {
         debug_log("live: no bank in flash, live mode impossible\n");
         return false;
@@ -316,7 +317,7 @@ bool session_begin(uint32_t now_ms) {
     return true;
 }
 
-void session_end() {
+SOUNDSINTH_COLD void session_end() {
     // Счётчик событий сбрасывается всегда, даже когда режим так и не
     // включился: иначе неудавшийся вход оставляет счётчик за порогом,
     // и цикл пробует войти каждые пять миллисекунд, заливая журнал.
@@ -330,7 +331,7 @@ void session_end() {
     forget_stream();
 }
 
-void session_reset() {
+SOUNDSINTH_COLD void session_reset() {
     // session_end забывает поток сама, но только у включённого режима.
     const bool was_active = s_state.active.load(std::memory_order_relaxed);
     session_end();
@@ -443,7 +444,7 @@ bool SOUNDSINTH_HOT_PATH(serve_requests)() {
     return worked;
 }
 
-void note_missing(const soundsinth::engine::TrackerEngine& engine) {
+SOUNDSINTH_COLD void note_missing(const soundsinth::engine::TrackerEngine& engine) {
     if (!s_state.active.load(std::memory_order_relaxed)) return;
     const uint32_t total = engine.triggers_without_sample();
     if (total == s_state.stats.missing_seen) return;
@@ -494,7 +495,7 @@ void ay_tap_log_stats() {
     if (s_input != nullptr) s_input->log(s_input->user, false, s_state.seen_events);
 }
 
-void session_log_stats() {
+SOUNDSINTH_COLD void session_log_stats() {
     if (!s_state.active.load(std::memory_order_relaxed)) return;
     const uint32_t now                    = platform::mono_ms();
     const soundsinth::midi::LoadStats& st = s_state.live.stats();

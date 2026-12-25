@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cinttypes>
 #include <cstring>
+#include <new>
 
 #include "platform/hot_path.h"
 #include "platform/log.h"
@@ -39,10 +40,12 @@ struct CacheLine {
     uint8_t data[hal::kSectorBytes] = {};
 };
 
-CacheLine s_cache[kLines];
+static_assert(sizeof(CacheLine) * kLines == kLineCacheBytes);
+
+CacheLine* s_lines = nullptr; // nullptr - построчного кэша нет
 
 CacheLine& line_for(uint32_t lba) {
-    return s_cache[lba % kLines];
+    return s_lines[lba % kLines];
 }
 
 // Попадания и промахи по сторонам: нулевая - плата, дальше хозяева
@@ -99,14 +102,16 @@ void yield_to_host() {
 }
 
 void cache_drop_all() {
+    if (s_lines == nullptr) return;
     for (uint32_t i = 0; i < kLines; ++i) {
-        s_cache[i].valid = false;
+        s_lines[i].valid = false;
     }
 }
 
 // Положить сектор в кэш. Строка одна на класс номеров, чужой сектор
 // вытесняется.
 void SOUNDSINTH_HOT_PATH(cache_put)(uint32_t lba, hal::Medium m, const uint8_t* data) {
+    if (s_lines == nullptr) return;
     CacheLine& ln = line_for(lba);
     std::memcpy(ln.data, data, hal::kSectorBytes);
     ln.lba    = lba;
@@ -116,6 +121,7 @@ void SOUNDSINTH_HOT_PATH(cache_put)(uint32_t lba, hal::Medium m, const uint8_t* 
 
 // Выбросить строку, если она держит этот сектор этого носителя.
 void cache_drop_line(uint32_t lba, hal::Medium m) {
+    if (s_lines == nullptr) return;
     CacheLine& ln = line_for(lba);
     if (ln.lba == lba && ln.medium == m) ln.valid = false;
 }
@@ -275,6 +281,10 @@ Block* block_with(uint32_t lba, hal::Medium m, uint8_t** sector) {
 
 // --- Публичное ---
 
+void storage_attach_line_cache(uint8_t* buf) {
+    s_lines = buf != nullptr ? new (buf) CacheLine[kLines]{} : nullptr;
+}
+
 void storage_attach_block_cache(uint8_t* buf, uint32_t bytes, platform::WriteAliasFn to_write) {
     if (buf != nullptr && bytes < kBlockCacheBytes) return;
     blocks_drop_all();
@@ -306,6 +316,28 @@ uint32_t storage_sector_count() {
 }
 
 namespace {
+// Посекторное чтение без блочного кэша: конфигуратор, старт до его
+// подключения, плата без PSRAM. Во флеше - рабочему режиму не нужно.
+SOUNDSINTH_NOINLINE bool read_sector(hal::Medium m, uint32_t lba, uint8_t* dst, bool background, uint8_t side) {
+    if (s_lines != nullptr) {
+        const CacheLine& ln = line_for(lba);
+        if (ln.valid && ln.lba == lba && ln.medium == m) {
+            std::memcpy(dst, ln.data, hal::kSectorBytes);
+            count(true, side);
+            return true;
+        }
+    }
+    count(false, side);
+
+    if (background) yield_to_host();
+    if (!hal::media_read(m, lba, dst)) return false;
+    // Фоновое чтение в кэш не кладётся: банк читается подряд и вымывал бы
+    // FAT и каталог. У самого фонового попаданий нет (замер платы: 5 на 880
+    // промахов).
+    if (!background) cache_put(lba, m, dst);
+    return true;
+}
+
 // side - сторона счётчиков: kStatBoard или stat_side_of(хозяин). Не встраивается:
 // одна копия в SRAM на всех вызывающих.
 SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t lba, uint8_t* dst, bool background, uint8_t side) {
@@ -353,22 +385,7 @@ SOUNDSINTH_NOINLINE bool SOUNDSINTH_HOT_PATH(read_from)(hal::Medium m, uint32_t 
         }
         return true;
     }
-
-    const CacheLine& ln = line_for(lba);
-    if (ln.valid && ln.lba == lba && ln.medium == m) {
-        std::memcpy(dst, ln.data, hal::kSectorBytes);
-        count(true, side);
-        return true;
-    }
-    count(false, side);
-
-    if (background) yield_to_host();
-    if (!hal::media_read(m, lba, dst)) return false;
-    // Фоновое чтение в кэш не кладётся: банк читается подряд и вымывал бы
-    // FAT и каталог. У самого фонового попаданий нет (замер платы: 5 на 880
-    // промахов).
-    if (!background) cache_put(lba, m, dst);
-    return true;
+    return read_sector(m, lba, dst, background, side);
 }
 } // namespace
 

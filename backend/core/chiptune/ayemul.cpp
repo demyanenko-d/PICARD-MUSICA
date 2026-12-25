@@ -2,10 +2,13 @@
 #include "core/chiptune/ayemul.h"
 
 #include <cstring>
+#include <new>
 
+#include "platform/compiler.h"
 #include "platform/hot_path.h"
 #include "util/le_bytes.h"
 #include "core/chiptune/ay_tables.h"
+#include "core/vgm/vgm_format.h"
 
 namespace soundsinth::chiptune {
 
@@ -22,6 +25,7 @@ constexpr uint32_t kHdrSongs     = 0x12;
 // Данные песни: длина в кадрах, значение регистров, смещения на точки входа
 // и на блоки.
 constexpr uint32_t kSongLength = 4;
+constexpr uint32_t kSongFade   = 6;
 constexpr uint32_t kSongRegs   = 8;
 constexpr uint32_t kSongPoints = 10;
 constexpr uint32_t kSongBlocks = 12;
@@ -61,13 +65,16 @@ const uint8_t* AyEmul::ptr(uint32_t at, uint32_t need) const {
     return d_ + to;
 }
 
-bool AyEmul::open(const uint8_t* d, uint32_t size, uint8_t* mem) {
-    *this = AyEmul();
+SOUNDSINTH_COLD bool AyEmul::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t pick) {
+    new (this) AyEmul();
     d_    = d;
     size_ = size;
     if (!sniff(d, size)) return false;
     songs_               = d[kHdrLastSong] + 1u;
-    const uint32_t song  = d[kHdrFirstSong] <= d[kHdrLastSong] ? d[kHdrFirstSong] : 0u;
+    const uint32_t song  = pick >= 0 && static_cast<uint32_t>(pick) < songs_ ? static_cast<uint32_t>(pick)
+                           : d[kHdrFirstSong] <= d[kHdrLastSong]             ? d[kHdrFirstSong]
+                                                                             : 0u;
+    song_                = song;
     author_              = ptr(kHdrAuthor, 1);
     const uint8_t* table = ptr(kHdrSongs, 4 * songs_);
     if (table == nullptr) return false;
@@ -80,6 +87,7 @@ bool AyEmul::open(const uint8_t* d, uint32_t size, uint8_t* mem) {
     const uint8_t* bl    = ptr(md_at + kSongBlocks, 2);
     if (pt == nullptr || bl == nullptr) return false;
     length_ = be16(md + kSongLength) != 0 ? be16(md + kSongLength) : kDefaultFrames;
+    fade_   = be16(md + kSongFade);
 
     std::memset(mem, 0xc9, 0x100);
     std::memset(mem + 0x100, 0xff, 0x3f00);
@@ -156,7 +164,7 @@ void AyEmul::frame(const AySink& sink) {
 
 // Переключение - в приёмник: отсчёт кадра и фаза в 1/32 отсчёта (регистр),
 // уровень (значение).
-SOUNDSINTH_HOT_PATH_ATTR("z80_ay")
+SOUNDSINTH_HOT_SWAP("z80.ay") // окно Z80: работает только у трека .ay
 void AyEmul::beeper(bool level) {
     if (level == beep_level_) return;
     beep_level_ = level;
@@ -183,11 +191,13 @@ bool AyEmul::write_reg(uint8_t v) {
     if (r >= 14) return false;
     regs_[ts_][r] = v;
     ay_used_      = true;
-    sink_->write(sink_->self, sample(), ts_ != 0 ? 3u : 0u, r, v);
+    // Фаза записи в 1/32 отсчёта - в разрядах 8-12 номера чипа.
+    const uint32_t x = sample_pos();
+    sink_->write(sink_->self, x / kSampleDiv, (ts_ != 0 ? 3u : 0u) | ((x % kSampleDiv) * 32u / kSampleDiv) << 8, r, v);
     return true;
 }
 
-SOUNDSINTH_HOT_PATH_ATTR("z80_ay")
+SOUNDSINTH_HOT_SWAP("z80.ay") // окно Z80: работает только у трека .ay
 uint32_t AyEmul::sample() const {
     return sample_pos() / kSampleDiv;
 }
@@ -201,15 +211,21 @@ uint8_t AyEmul::in(void* self, uint16_t port) {
 
 // Сперва SAA1099, затем порты CPC, пока CPC не опознан: сработавшая запись
 // через PPI включает режим CPC насовсем. Иначе - порты Spectrum.
-SOUNDSINTH_HOT_PATH_ATTR("z80_ay")
+SOUNDSINTH_HOT_SWAP("z80.ay") // окно Z80: работает только у трека .ay
 void AyEmul::out(void* self, uint16_t port, uint8_t v) {
     auto* me = static_cast<AyEmul*>(self);
     if ((port & kSaaPortMask) == kSaaPort) {
         if ((port & kSaaAddress) != 0) {
             me->saa_reg_ = v & 0x1f;
+            // Запись адреса 24/25 - внешний такт огибающей: отдельная команда
+            // "только адрес". Данные дальше - "только данные", без второго такта.
+            if ((me->saa_reg_ & 0x1eu) == 0x18u) {
+                me->saa_used_ = true;
+                me->sink_->write(me->sink_->self, me->sample(), 1, static_cast<uint8_t>(vgm::fmt::kSaaAddressOnly | me->saa_reg_), 0);
+            }
         } else {
             me->saa_used_ = true;
-            me->sink_->write(me->sink_->self, me->sample(), 1, me->saa_reg_, v);
+            me->sink_->write(me->sink_->self, me->sample(), 1, static_cast<uint8_t>(vgm::fmt::kSaaDataOnly | me->saa_reg_), v);
         }
         return;
     }

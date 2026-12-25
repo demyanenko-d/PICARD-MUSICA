@@ -441,7 +441,7 @@ void build_cid(uint8_t* out) {
 }
 
 // Свойства носителя из снимка; CSD с CRC считаются здесь, в потоке.
-void fill_media(Media& m, const hal::MediaState& st) {
+SOUNDSINTH_COLD void fill_media(Media& m, const hal::MediaState& st) {
     m.present = st.present;
     m.pending = st.pending;
     m.sectors = st.sectors;
@@ -1067,7 +1067,7 @@ bool s_task_entered = false;
 
 // --- Публичное ---
 
-void sd_spi_emu_init() {
+SOUNDSINTH_COLD void sd_spi_emu_init() {
     storage::storage_on_sector_written(&drop_written_sector);
     build_cid(s_cid);
     s_cid_crc = crc16(s_cid, kRegisterBytes);
@@ -1115,7 +1115,7 @@ uint32_t sd_spi_media_failures(SdOwner who) {
     return i < kSdOwnerCount ? s_media_fail[i] : 0u;
 }
 
-void sd_spi_log_stats() {
+SOUNDSINTH_COLD void sd_spi_log_stats() {
     debug_logf("sd: writer card=%s usb=%s write_denied=%" PRIu32 " pend=%" PRIu32 "/%" PRIu32 "\n", owner_name(storage::storage_writer(hal::Medium::Card)),
                owner_name(storage::storage_writer(hal::Medium::Usb)), storage::storage_writes_denied(), s_pend_used, s_pend_lost);
     // По хозяину: выбор карты - снимок в момент печати, короткий обмен его не
@@ -1157,7 +1157,7 @@ void sd_spi_log_stats() {
     }
 }
 
-void sd_spi_log_trace_if_new() {
+SOUNDSINTH_COLD void sd_spi_log_trace_if_new() {
     static uint32_t s_last_bad = 0;
     const uint32_t bad         = s_trace_bad;
     if (bad == s_last_bad) return;

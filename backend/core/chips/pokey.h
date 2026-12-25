@@ -18,7 +18,12 @@ namespace soundsinth::chips {
 
 class Pokey {
 public:
-    void init();
+    static void fill_p17(uint8_t* bits); // kPokeyP17Bytes байт
+    // p17 - таблица fill_p17, живёт дольше чипа.
+    void init(const uint8_t* p17);
+    // Порог неслышного чистого тона: делитель меньше clock / 44100 - тон выше
+    // половины частоты вывода (задумка MAME, pokey.c "50% duty cycle").
+    void set_ultrasonic(uint32_t divisor) { ultra_ = divisor; }
     void write(uint8_t reg, uint8_t data);
     // Начало такта: каналы с нулевым счётчиком переключаются; возвращает
     // тактов до следующего события (от 1 до 2^14).
@@ -47,12 +52,12 @@ private:
     uint32_t p9_                = 0;
     uint32_t p17_               = 0;
     uint32_t clockmult_         = kClocks64kHz;
+    uint32_t ultra_             = 0;
     uint8_t audf_[kChannels]    = {};
     uint8_t audc_[kChannels]    = {};
     uint8_t audctl_             = 0;
     uint32_t sum_               = 0;
-    // Шум poly17 по битам: 16 КБ в объекте (в арене трека), считает init().
-    uint8_t p17_bits_[((1u << 17) - 1u + 7u) / 8u] = {};
+    const uint8_t* p17_bits_    = nullptr;
 };
 
 } // namespace soundsinth::chips

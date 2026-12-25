@@ -687,7 +687,7 @@ void test_note_delay_defers_trigger_to_specified_tick() {
     f.dispatch_row(f.note_on(48, Effect::NoteDelay, 3));
     CHECK(!f.channels[0].voice_active); // тик 0 строки - ячейка отложена, не применена
     CHECK(!f.channels[0].triggered_this_row);
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(3));
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(3));
 
     f.dispatch_delayed(1); // не тот тик - ничего не происходит
     CHECK(!f.channels[0].voice_active);
@@ -696,10 +696,10 @@ void test_note_delay_defers_trigger_to_specified_tick() {
     CHECK(f.channels[0].voice_active);
     CHECK(f.channels[0].triggered_this_row);
     CHECK_EQ(f.channels[0].last_note, static_cast<uint8_t>(48));
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(0)); // потреблена, повторно не сработает
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(0)); // потреблена, повторно не сработает
 
     f.dispatch_delayed(3); // повторный вызов с тем же тиком - уже нечего доигрывать
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(0));
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(0));
 }
 
 // param==0 - "без задержки": ячейка не откладывается и обрабатывается
@@ -711,7 +711,7 @@ void test_note_delay_with_zero_param_triggers_immediately() {
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::NoteDelay, 0));
     CHECK(f.channels[0].voice_active);
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(0));
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(0));
 }
 
 // Отложенная ячейка не переживает границу строки: новая строка (даже без
@@ -723,10 +723,10 @@ void test_note_delay_pending_cell_cancelled_by_next_row() {
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::NoteDelay, 5)); // отложено на тик 5
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(5));
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(5));
 
     f.dispatch_row(f.empty_with_effect(Effect::None, 0)); // новая строка без NoteDelay - отменяет старую отсрочку
-    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint16_t>(0));
+    CHECK_EQ(f.channels[0].delayed_cell_tick, static_cast<uint8_t>(0));
 
     f.dispatch_delayed(5); // если бы отсрочка выжила, здесь бы выстрелила
     CHECK(!f.channels[0].voice_active);
@@ -1842,7 +1842,7 @@ void test_volume_column_offset_scales_by_2048() {
     cell.volume.type        = VolumeColumnType::Offset;
     cell.volume.param       = 3;
     f.dispatch_row(cell);
-    CHECK_EQ(f.channels[0].trigger_sample_offset, static_cast<uint32_t>(3 * 2048));
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), static_cast<uint32_t>(3 * 2048));
 }
 
 // VolumeColumnType::VibratoSpeed (только XM): param напрямую как скорость,
@@ -2025,14 +2025,14 @@ void test_note_delay_zero_it_s3m() {
     it.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirkItEffectBeforeVolColumn;
     it.dispatch_row(it.note_on(48, Effect::NoteDelay, 0));
     CHECK(!it.channels[0].voice_active);
-    CHECK_EQ(it.channels[0].delayed_cell_tick, static_cast<uint16_t>(1));
+    CHECK_EQ(it.channels[0].delayed_cell_tick, static_cast<uint8_t>(1));
     it.dispatch_delayed(1);
     CHECK(it.channels[0].voice_active);
     Fixture s3m(FrequencyModel::Amiga);
     s3m.song.quirks = soundsinth::model::kQuirkFineSlideInParam | soundsinth::model::kQuirkS3mVolSlideDownPriority;
     s3m.dispatch_row(s3m.note_on(48, Effect::NoteDelay, 0));
     CHECK(!s3m.channels[0].voice_active);
-    CHECK_EQ(s3m.channels[0].delayed_cell_tick, static_cast<uint16_t>(0));
+    CHECK_EQ(s3m.channels[0].delayed_cell_tick, static_cast<uint8_t>(0));
 }
 
 // J00 у IT и S3M повторяет прошлое арпеджио: J37, затем J00 - на тике 1
@@ -2132,15 +2132,15 @@ void test_sample_offset_scales_by_256_and_remembers_last_nonzero() {
 
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::SampleOffset, 3)); // 3*256
-    CHECK_EQ(f.channels[0].trigger_sample_offset, static_cast<uint32_t>(3 * 256));
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), static_cast<uint32_t>(3 * 256));
 
     f.dispatch_row(f.note_on(48, Effect::SampleOffset, 0)); // "00" повторяет запомненные 3
-    CHECK_EQ(f.channels[0].trigger_sample_offset, static_cast<uint32_t>(3 * 256));
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), static_cast<uint32_t>(3 * 256));
 
     // Строка без SampleOffset - trigger_sample_offset сбрасывается в 0
     // (не переносит значение с давней строки на TrackerEngine).
     f.dispatch_row(f.note_on(48));
-    CHECK_EQ(f.channels[0].trigger_sample_offset, static_cast<uint32_t>(0));
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), static_cast<uint32_t>(0));
 }
 
 // Retrigger: интервал и тип из ниблов параметра (MOD E9x даёт param уже
@@ -2496,17 +2496,17 @@ void test_high_offset_combines_with_sample_offset_and_persists() {
     Fixture f(FrequencyModel::Amiga);
     f.dispatch_row(f.note_on(48, Effect::HighOffset, 2));
     CHECK_EQ(f.channels[0].sample_offset_high, static_cast<uint8_t>(2));
-    CHECK_EQ(f.channels[0].trigger_sample_offset, static_cast<uint32_t>(0)); // сам по себе смещение не задаёт
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), static_cast<uint32_t>(0)); // сам по себе смещение не задаёт
 
     f.dispatch_row(f.note_on(48, Effect::SampleOffset, 5));
     const uint32_t expected = (uint32_t(2) << 16) | (uint32_t(5) << 8);
-    CHECK_EQ(f.channels[0].trigger_sample_offset, expected);
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), expected);
 
     // Строка без HighOffset: старший нибл держится (персистентная память, в
     // отличие от trigger_sample_offset).
     f.dispatch_row(f.note_on(48, Effect::SampleOffset, 7));
     const uint32_t expected2 = (uint32_t(2) << 16) | (uint32_t(7) << 8);
-    CHECK_EQ(f.channels[0].trigger_sample_offset, expected2);
+    CHECK_EQ(f.channels[0].trigger_sample_offset(), expected2);
 }
 
 // NoteCut (ECx/SCx) использует тот же счётчик, что Retrigger

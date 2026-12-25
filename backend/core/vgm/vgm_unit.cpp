@@ -16,10 +16,22 @@ void ay_end(AyChip& chip, Unit& u, int32_t gain, uint32_t n) {
     int16_t* out[AyChip::kChannels];
     rows(out, u.sc->psg.out, AyChip::kChannels);
     if (!chip.end(out)) return;
+    if (u.spec.layout >= kAyMono) {
+        for (uint32_t i = 0; i < n; i++) {
+            const int32_t v  = (out[0][i] + out[1][i] + out[2][i]) * gain;
+            u.mix_l[i]      += v;
+            u.mix_r[i]      += v;
+        }
+        return;
+    }
+    // ACB: A слева, B справа, C пополам; ABC: B пополам. Веса в 1/256.
+    static constexpr int32_t kSide[2][2][AyChip::kChannels] = {{{256, 0, 128}, {0, 256, 128}}, {{256, 128, 0}, {0, 128, 256}}};
+    const int32_t(&l)[AyChip::kChannels]                    = kSide[u.spec.layout][0];
+    const int32_t(&r)[AyChip::kChannels]                    = kSide[u.spec.layout][1];
     for (uint32_t i = 0; i < n; i++) {
-        const int32_t v  = (out[0][i] + out[1][i] + out[2][i]) * gain;
-        u.mix_l[i]      += v;
-        u.mix_r[i]      += v;
+        const int32_t a = out[0][i], b = out[1][i], c = out[2][i];
+        u.mix_l[i] += ((a * l[0] + b * l[1] + c * l[2]) >> 8) * gain;
+        u.mix_r[i] += ((a * r[0] + b * r[1] + c * r[2]) >> 8) * gain;
     }
 }
 

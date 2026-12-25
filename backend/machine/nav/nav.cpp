@@ -258,8 +258,11 @@ pg::Result command(Navigator& nv, Place& picked, uint8_t* page, uint32_t& first,
             return pg::Ok;
         case pg::Emulator:
             return board.switch_emulator((page[pg::kArgDrive] & pg::kArgEmulatorOnBit) != 0);
-        case pg::Run:
-            return run(nv, picked, index, page, port_7ffd, board);
+        case pg::Run: {
+            const pg::Result r = run(nv, picked, index, page, port_7ffd, board);
+            if (r == pg::Last && board.program_started != nullptr) board.program_started();
+            return r;
+        }
         case pg::Files:
             return command_files(nv, picked, page[pg::kArgDrive], port_7ffd, board);
         case pg::MountSet:

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "platform/compiler.h"
 #include "platform/hot_path.h"
 #include "util/single_writer.h"
 
@@ -26,8 +27,9 @@ int fine_eighths(uint8_t finetune) {
 }
 
 // Шаг чтения сэмпла на выходной кадр, целая часть и Q32-дробь. Считается
-// на запуске, то есть редко: double здесь дешевле таблицы.
-void step_for(uint8_t note, uint8_t finetune, uint32_t& step_int, uint32_t& step_frac) {
+// на запуске, то есть редко: double здесь дешевле таблицы. Не встраивается:
+// пять копий с pow и делениями double стоили бы флеша.
+SOUNDSINTH_NOINLINE void step_for(uint8_t note, uint8_t finetune, uint32_t& step_int, uint32_t& step_frac) {
     const double semitones = static_cast<double>(note) + static_cast<double>(fine_eighths(finetune)) / 8.0;
     const double rate      = kRateNote0 * std::pow(2.0, semitones / 12.0);
     double step            = rate / static_cast<double>(soundsinth::kSampleRateHz);
@@ -175,29 +177,40 @@ void FxPlayer::render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n_frames) {
         int32_t* out = c < 2 ? mix_l : mix_r;
         // Громкости на блок: внутри цикла они не меняются.
         const int32_t gain = static_cast<int32_t>(v.volume) * static_cast<int32_t>(fx_vol_.load(std::memory_order_relaxed));
+        // Поля голоса - в локальных: запись out[i] могла бы совпасть с ними, и
+        // компилятор перечитывал бы их на каждом отсчёте. Беззнаковый отсчёт -
+        // старший бит инверсией: (int8_t)(raw ^ 0x80) == raw - 128.
+        const uint8_t* const data = v.data;
+        const uint32_t end        = v.end;
+        const uint32_t step_int   = v.step_int;
+        const uint32_t step_frac  = v.step_frac;
+        const uint8_t flip        = v.signed_pcm ? 0u : 0x80u;
+        uint32_t pos              = v.pos;
+        uint32_t frac             = v.frac;
+        bool ended                = false;
         for (uint32_t i = 0; i < n_frames; ++i) {
-            if (v.pos >= v.end) {
+            if (pos >= end) {
                 // Петля нулевой длины или с началом за концом не крутится
                 // вечно: снимок её не пропускает, но цикл ниже не должен
                 // зависеть от этого.
-                const bool can_loop = v.loop && v.loop_begin < v.end;
-                if (!can_loop) {
-                    end_voice(c);
+                if (!v.loop || v.loop_begin >= end) {
+                    ended = true;
                     break;
                 }
-                const uint32_t span = v.end - v.loop_begin;
+                const uint32_t span = end - v.loop_begin;
                 do {
-                    v.pos -= span;
-                } while (v.pos >= v.end);
+                    pos -= span;
+                } while (pos >= end);
             }
-            const uint8_t raw   = v.data[v.pos];
-            const int32_t samp  = v.signed_pcm ? static_cast<int32_t>(static_cast<int8_t>(raw)) : static_cast<int32_t>(raw) - 128;
+            const int32_t samp  = static_cast<int8_t>(data[pos] ^ flip);
             out[i]             += (samp * gain) << kGainShift;
-
-            const uint32_t was  = v.frac;
-            v.frac             += v.step_frac;
-            v.pos              += v.step_int + (v.frac < was ? 1u : 0u);
+            const uint32_t was  = frac;
+            frac               += step_frac;
+            pos                += step_int + (frac < was ? 1u : 0u);
         }
+        v.pos  = pos;
+        v.frac = frac;
+        if (ended) end_voice(c);
         if (v.active) active = static_cast<uint8_t>(active | (1u << c));
     }
     active_.store(active, std::memory_order_release);

@@ -42,13 +42,16 @@ struct Ym2151Unit : Unit {
     uint32_t heard() const { return fm.engine.heard_channels(OpmEngine::ALL_CHANNELS, kHeard); }
 };
 
-// OPL2 (YM3812, YM3526) и OPL3 на движке OPL3.
+// OPL2 (YM3812, YM3526) и OPL3 на движке OPL3, на частоте чипа: отсчёт
+// выхода - среднее отсчётов чипа (Box). На сетке выхода модулятор с
+// сильной обратной связью (почти шум) доходил до несущей интерполяцией -
+// хрип вместо тона.
 struct Opl3Unit : Unit {
     Fm<Opl3Engine> fm;
     const bool opl3;
     const uint32_t channels;
-    const uint32_t ratio; // отсчётов чипа на отсчёт выхода, Q24
-    bool wave = false;    // OPL2: формы волны разрешены регистром 1
+    Box<2> fmbox;      // стороны L и R на частоте чипа
+    bool wave = false; // OPL2: формы волны разрешены регистром 1
 
     Opl3Unit(const Unit& u, const Blocks&);
     void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t /*d*/);

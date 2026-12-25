@@ -2,6 +2,7 @@
 #include "core/chips/rf5c.h"
 
 #include <cstring>
+#include <new>
 
 namespace soundsinth::chips {
 
@@ -34,7 +35,7 @@ bool clip_fill(uint32_t start, uint32_t& length) {
 // --- RF5C68 ---
 
 void Rf5c68::init(uint32_t clock) {
-    *this = Rf5c68{};
+    new (this) Rf5c68();
     rate_ = clock / 384u;
 }
 
@@ -169,7 +170,7 @@ uint32_t Rf5c68::heard() const {
 // --- RF5C164 ---
 
 void Rf5c164::init(uint32_t clock, bool zero_patch) {
-    *this       = Rf5c164{};
+    new (this) Rf5c164();
     zero_patch_ = zero_patch;
     rate_       = clock / 384u;
     step_k_     = 31.8f * 1024.0f / static_cast<float>(rate_);
@@ -195,12 +196,12 @@ void Rf5c164::next(int32_t& l, int32_t& r) {
         int32_t d = ram_[ram_index(a)];
         if ((d & 0x80u) != 0) {
             d &= 0x7f;
-            l -= d * static_cast<int32_t>(c.mul_l);
-            r -= d * static_cast<int32_t>(c.mul_r);
+            l -= (d * static_cast<int32_t>(c.mul_l)) >> 5;
+            r -= (d * static_cast<int32_t>(c.mul_r)) >> 5;
         } else {
             if (d == 0 && zero_patch_) d = -0x7f;
-            l += d * static_cast<int32_t>(c.mul_l);
-            r += d * static_cast<int32_t>(c.mul_r);
+            l += (d * static_cast<int32_t>(c.mul_l)) >> 5;
+            r += (d * static_cast<int32_t>(c.mul_r)) >> 5;
         }
         uint32_t k = a + 1u;
         c.addr     = (c.addr + c.step) & 0x7ffffffu;
@@ -219,15 +220,18 @@ void Rf5c164::next(int32_t& l, int32_t& r) {
 void Rf5c164::write(uint8_t reg, uint8_t data) {
     Channel& c = ch_[cur_];
     switch (reg) {
+        // ENV*PAN целиком, сдвиг - после умножения на отсчёт (даташит, MAME,
+        // GPGX, BlastEm). Gens (VGMPlay, libvgm) сдвигал произведение: тихие
+        // каналы молчали.
         case 0x00:
             c.env   = data;
-            c.mul_l = (data * (c.pan & 0x0fu)) >> 5;
-            c.mul_r = (data * (c.pan >> 4)) >> 5;
+            c.mul_l = data * (c.pan & 0x0fu);
+            c.mul_r = data * (c.pan >> 4);
             break;
         case 0x01:
             c.pan   = data;
-            c.mul_l = ((data & 0x0fu) * c.env) >> 5;
-            c.mul_r = ((data >> 4) * c.env) >> 5;
+            c.mul_l = (data & 0x0fu) * c.env;
+            c.mul_r = (data >> 4) * c.env;
             break;
         case 0x02:
         case 0x03:

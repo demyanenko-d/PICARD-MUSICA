@@ -191,6 +191,11 @@ public:
 	// SoundSinth: the AM LFO state of a batch and its offset for a channel
 	uint8_t lfo_am_raw() const { return m_lfo_am; }
 	void set_lfo_am_raw(uint8_t raw) { m_lfo_am = raw; }
+
+	// SoundSinth: the modulator delayed by a chip sample, as MODULATOR_DELAY
+	// but set at run time - OPL1/OPL2 chips on the OPL3 engine
+	bool modulator_delay() const { return m_modulator_delay; }
+	void set_modulator_delay(bool on) { m_modulator_delay = on; }
 	uint32_t lfo_am_from_raw(uint32_t choffs, uint8_t raw) const { return raw; }
 
 	// return LFO/noise states
@@ -276,6 +281,7 @@ protected:
 	uint16_t m_lfo_pm_counter;            // LFO PM counter
 	uint32_t m_noise_lfsr;                // noise LFSR state
 	uint8_t m_lfo_am;                     // current LFO AM value
+	bool m_modulator_delay = MODULATOR_DELAY; // see modulator_delay()
 	uint8_t m_regdata[REGISTERS];         // register data
 	uint16_t const (*m_waveform)[WAVEFORM_LENGTH] = nullptr; // SoundSinth: waveforms of the shared fm_tables
 };
@@ -404,6 +410,11 @@ public:
 	// SoundSinth: the AM LFO state of a batch and its offset for a channel
 	uint8_t lfo_am_raw() const { return m_lfo_am; }
 	void set_lfo_am_raw(uint8_t raw) { m_lfo_am = raw; }
+
+	// SoundSinth: the modulator delayed by a chip sample, as MODULATOR_DELAY
+	// but set at run time - OPL1/OPL2 chips on the OPL3 engine
+	bool modulator_delay() const { return m_modulator_delay; }
+	void set_modulator_delay(bool on) { m_modulator_delay = on; }
 	uint32_t lfo_am_from_raw(uint32_t choffs, uint8_t raw) const { return raw; }
 
 	// return LFO/noise states
@@ -496,6 +507,7 @@ private:
 	uint16_t m_lfo_pm_counter;            // LFO PM counter
 	uint32_t m_noise_lfsr;                // noise LFSR state
 	uint8_t m_lfo_am;                     // current LFO AM value
+	bool m_modulator_delay = MODULATOR_DELAY; // see modulator_delay()
 	uint8_t const *m_chinst[CHANNELS];    // pointer to instrument data for each channel
 	uint8_t const *m_opinst[OPERATORS];   // pointer to instrument data for each operator
 	uint8_t m_regdata[REGISTERS];         // register data

@@ -29,7 +29,8 @@ private:
 };
 
 // Строка row паттерна pattern_idx: от источника (Song::row_fetch, у .mid),
-// иначе из PSRAM; у паттерна без данных - пустая. Ровно channels ячеек.
+// иначе из PSRAM; у паттерна без данных - пустая. Пишет все channels ячеек
+// на любой ветке: буфер вызывающего заполнять не нужно.
 void read_song_row(const model::Song& song, memory::PsramStore& psram, uint16_t pattern_idx, uint16_t row, uint8_t channels, model::PatternCell* cells_out);
 
 } // namespace soundsinth::codec

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "dpcm8_reference.h"
 
 #include <cmath>
 #include <cstdio>
@@ -95,7 +96,7 @@ struct Fixture {
     uint16_t add_constant_sample(int16_t value, uint32_t length) {
         std::vector<int16_t> native(length, value);
         codec::SamplePacker packer(mem.psram, model::ResidentEncoding::Dpcm8);
-        CHECK(packer.add_samples(native.data(), length));
+        CHECK(feed_samples(packer, native.data(), length));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
 
@@ -159,7 +160,7 @@ struct Fixture {
         for (uint32_t i = 0; i < length; ++i)
             native[i] = (i % period) < period / 2 ? 1000 : -1000;
         codec::SamplePacker packer(mem.psram, model::ResidentEncoding::Dpcm8);
-        CHECK(packer.add_samples(native.data(), length));
+        CHECK(feed_samples(packer, native.data(), length));
         const codec::PackResult result = packer.finish();
         CHECK(result.ok);
         soundsinth::model::SampleDescriptor sd;
@@ -912,7 +913,7 @@ void test_tail_over_full_list_fades_not_freezes() {
 uint16_t add_raw16(Fixture& f, const std::vector<int16_t>& native) {
     const uint32_t length = static_cast<uint32_t>(native.size());
     codec::SamplePacker packer(f.mem.psram, model::ResidentEncoding::Raw16);
-    CHECK(packer.add_samples(native.data(), length));
+    CHECK(feed_samples(packer, native.data(), length));
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     soundsinth::model::SampleDescriptor sd;

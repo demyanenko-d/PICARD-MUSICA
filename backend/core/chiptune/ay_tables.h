@@ -36,15 +36,11 @@ constexpr uint16_t bcd_version(uint32_t major, uint32_t minor, uint32_t patch = 
 
 // Размер области k по началам областей addr: до ближайшего начала другой
 // области не раньше её. Области нет (начало kUndefined) - 0, у последней
-// размера нет - kUndefined.
+// размера нет - kUndefined. Тело одно на все N (ay_tables.cpp).
+uint32_t area_size(const uint32_t* addr, uint32_t n, uint32_t k);
 template <std::size_t N>
 uint32_t area_size(const uint32_t (&addr)[N], uint32_t k) {
-    if (addr[k] == kUndefined) return 0;
-    uint32_t best = kUndefined;
-    for (uint32_t j = 0; j < N; ++j) {
-        if (j != k && addr[j] != kUndefined && addr[j] >= addr[k] && addr[j] - addr[k] < best) best = addr[j] - addr[k];
-    }
-    return best;
+    return area_size(addr, static_cast<uint32_t>(N), k);
 }
 
 // Область есть, не последняя и не короче need.
@@ -116,8 +112,12 @@ struct ChipRegs {
     void mute(uint32_t index) { r[kAyRegMixer] |= static_cast<uint8_t>((kAyMixerToneOffA | kAyMixerNoiseOffA) << index); }
 };
 
-// Громкость PT3 3.0-3.4: [громкость канала * 16 + уровень сэмпла].
-extern const uint8_t kPt3Volume34[256];
+// Громкость PT3 3.0-3.4: level * (volume + 1) >> 4, старший байт шага
+// 0x10 * (volume + 1) без округления, как у таблицы проигрывателя (совпадает с
+// прежней таблицей во всех 256 клетках).
+inline uint8_t pt3_volume34(uint32_t volume, uint32_t level) {
+    return static_cast<uint8_t>(level * (volume + 1u) >> 4);
+}
 
 // Громкость PT3 3.5+: округлённое volume * level / 15 (совпадает с таблицей
 // Vol35 ZXTune во всех 256 клетках).

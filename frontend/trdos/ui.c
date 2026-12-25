@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "ui.h"
+#include "m3u.h"
 #include "../common/bus_client.h"
 #include "obj/track_meta.h"
 
@@ -554,6 +555,7 @@ u8 ui_vol = UI_VOL_MAX;
 bool_t ui_vol_auto;
 static bool_t s_vol_none;       /* плата громкость не умеет */
 static const char *s_file;     /* играющий файл; 0 - ещё не запускали */
+const char *ui_title;
 static u8 s_seq;                /* bus_track_seq, по которому собраны метаданные */
 
 /* Следующий столбец точек: биты 0..6 - строки шрифта 1..7. Пробел - 3
@@ -671,6 +673,10 @@ static bool_t item_text(u8 it)
         d = put_str(d, s_file);
         break;
     default:
+        if (it == IT_TITLE && ui_title) {
+            d = put_str(d, ui_title);
+            break;
+        }
         /* Пустые и односимвольные теги - мимо круга. */
         s_text = TAG(it);
         s_text_len = HI->tag_len[it];
@@ -1047,8 +1053,8 @@ void ui_draw_path(const char *path, u8 len)
     ui_line6(PATH_ROW, n);
 }
 
-/* Строка списка синяя: каталог или образ TRD/SCL, он открывается как
-   каталог. По строке экрана: цвет курсора меняется без имени. */
+/* Строка списка синяя: каталог, образ TRD/SCL, плейлист или файл с
+   несколькими песнями - они открываются как каталог. По строке экрана: цвет курсора меняется без имени. */
 static bool_t s_row_blue[UI_LIST_ROWS];
 
 /* Имя - образ .TRD/.SCL, Enter открывает его как каталог. Код в _CODE
@@ -1072,7 +1078,7 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
     u8 n, len;
 
     for (p = name; *p; ++p) if (*p == '.') dot = p;
-    if (is_dir) {
+    if (is_dir == UI_ENTRY_DIR) {
         len = p - name > DIR_NAME_MAX + 1 ? DIR_NAME_MAX : (u8)(p - name);
         ui6_buf[0] = '[';
         memcpy(ui6_buf + 1, name, len);
@@ -1086,7 +1092,7 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
         memcpy(ui6_buf, name, len);
         n = len;
         if (dot - name > NAME_COLS) ui6_buf[n++] = '~';
-        s_row_blue[i] = img_is_image(name);
+        s_row_blue[i] = (bool_t)(is_dir || img_is_image(name) || m3u_is(name));
         if (*dot) {
             /* Колонка: " mod", из четырёх знаков - без пробела. Между
                именем и ней ui_line6 пишет нули. */
@@ -1262,6 +1268,7 @@ void ui_set_file(const char *name, u32 size)
     /* Формат по расширению, пока плата не прислала метаданные. */
     set_format(dot ? dot + 1 : "", 3);
     s_file = name;
+    ui_title = 0;
     size_format(size);
     draw_tail();
     s_alarm = 0;

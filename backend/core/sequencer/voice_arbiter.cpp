@@ -10,15 +10,6 @@ namespace soundsinth::engine {
 
 namespace {
 
-// Громкость кандидата на вытеснение. У .mid огибающая хранит децибелы: как
-// амплитуду её брать нельзя, -48 дБ выглядело бы половиной громкости. Шкала
-// 0..64, как у трекеров.
-float slot_loudness(const ChannelState& cand, bool envelope_db) {
-    if (cand.tremor_muted) return 0.0f;
-    const float env = static_cast<float>(envelope_gain_q16(cand, envelope_db)) * (64.0f / 65536.0f);
-    return static_cast<float>(cand.volume) * env * static_cast<float>(cand.channel_volume) * static_cast<float>(cand.fadeout_level);
-}
-
 // Ярусы жертвы сброса по возрастанию ценности для слушателя. Ярус решает
 // всё: голос хвоста уходит раньше любого живого, каким бы дорогим тот ни
 // был, иначе резалась бы мелодия при гаснущих фоновых голосах.
@@ -35,8 +26,8 @@ uint8_t VoiceArbiter::pick_slot(int32_t killed) const {
     // У .mid слоты, где ещё гаснет снятый голос (в том числе только что снятый
     // фоновый голос этого канала), берутся последними: перезапись оборвала бы
     // волновое гашение. Среди занятых - самый тихий (при равенстве - меньший
-    // alloc_seq): volume * огибающая * громкость канала * затухание, при
-    // tremor_muted 0.
+    // alloc_seq) по усилениям прошлого тика: в них все множители громкости,
+    // как nRealVolume у OpenMPT (GetNNAChannel), у .mid - огибающая в амплитуде.
     int32_t target    = -1;
     int32_t busy_tail = -1;
     for (uint8_t i = 0; i < kPool; ++i) {
@@ -50,10 +41,10 @@ uint8_t VoiceArbiter::pick_slot(int32_t killed) const {
     }
     if (target < 0) target = busy_tail;
     if (target < 0) {
-        float best_loudness = 0.0f;
-        uint32_t best_seq   = 0;
+        int64_t best_loudness = 0;
+        uint32_t best_seq     = 0;
         for (uint8_t i = 0; i < kPool; ++i) {
-            const float loudness = slot_loudness(channels_[channel_count_ + i], envelope_db_);
+            const int64_t loudness = link_->loudness(static_cast<uint8_t>(channel_count_ + i));
             if (target < 0 || loudness < best_loudness || (loudness == best_loudness && slots_[i].alloc_seq < best_seq)) {
                 target        = i;
                 best_loudness = loudness;
@@ -120,37 +111,39 @@ void VoiceArbiter::cull_over_budget() {
     // Слоты с волновым гашением в списке тика не лежат, но читают сэмпл и
     // стоят как живые голоса, поэтому входят в потолок наравне с ними.
     // Замороженные хвосты не в счёт - против бюджета они ничего не весят.
-    // Считается раз: за время сброса хвосты не кончаются.
-    const uint8_t fading = link_->fading_count();
+    // Считается раз: за время сброса хвосты не кончаются. Волновое гашение -
+    // только у .mid, у трекеров проход по 96 слотам дал бы 0.
+    const uint8_t fading = wave_tail_ ? link_->fading_count() : 0;
 
     // Порог "тихого" живого голоса - доля самого громкого живого. Меняется
     // только после сброса голоса яруса MainLive: хвост NNA в максимум не
     // входит, тихий живой максимумом не бывает (или максимум и так 0).
     int64_t loudest_live = 0;
     bool loudest_stale   = true;
+    const uint8_t live   = channel_count_; // слоты от него - хвосты NNA
     while (static_cast<uint16_t>(link_->list_size()) + fading > budget_) {
         if (loudest_stale) {
             loudest_live = 0;
             for (uint8_t k = 0; k < link_->list_size(); ++k) {
                 const uint8_t idx = link_->list_at(k);
-                if (!link_->playing(idx) || idx >= channel_count_) continue;
+                if (!link_->playing(idx) || idx >= live) continue;
                 const int64_t l = link_->loudness(idx);
                 if (l > loudest_live) loudest_live = l;
             }
         }
         const int64_t quiet_limit = (loudest_live * SOUNDSINTH_VOICE_CULL_QUIET_NUM) / SOUNDSINTH_VOICE_CULL_QUIET_DEN;
 
-        int32_t victim_k        = -1;
-        CullTier victim_tier    = CullTier::None;
-        uint32_t victim_cost    = 0;
-        int64_t victim_loudness = 0;
+        int32_t victim_k         = -1;
+        CullTier victim_tier     = CullTier::None;
+        uint32_t victim_cost     = 0;
+        uint32_t victim_loudness = 0;
 
         for (uint8_t k = 0; k < link_->list_size(); ++k) {
             const uint8_t idx = link_->list_at(k);
             if (!link_->playing(idx)) continue; // уже гаснет
 
-            const int64_t loudness = link_->loudness(idx);
-            const CullTier tier    = (idx >= channel_count_) ? CullTier::NnaTail : (loudness <= quiet_limit) ? CullTier::QuietLive : CullTier::MainLive;
+            const int64_t loudness = link_->loudness(idx); // |l| + |r| из int32, не отрицательна
+            const CullTier tier    = (idx >= live) ? CullTier::NnaTail : (loudness <= quiet_limit) ? CullTier::QuietLive : CullTier::MainLive;
             const uint32_t cost    = link_->cost_ns(idx);
 
             bool better = false;
@@ -159,14 +152,15 @@ void VoiceArbiter::cull_over_budget() {
             } else if (tier == victim_tier) {
                 // Внутри яруса - худшее отношение цены к громкости: cost/loudness больше -
                 // голос дороже или тише. Перекрёстное умножение вместо деления, +1 у
-                // громкости страхует от нуля.
-                better = static_cast<int64_t>(cost) * (victim_loudness + 1) > static_cast<int64_t>(victim_cost) * (loudness + 1);
+                // громкости страхует от нуля. Множители в 32 битах: цена до 2^16,
+                // громкость + 1 до 2^31 - два umull без выгрузки в стек.
+                better = static_cast<uint64_t>(cost) * (victim_loudness + 1u) > static_cast<uint64_t>(victim_cost) * (static_cast<uint32_t>(loudness) + 1u);
             }
             if (better) {
                 victim_k        = k;
                 victim_tier     = tier;
                 victim_cost     = cost;
-                victim_loudness = loudness;
+                victim_loudness = static_cast<uint32_t>(loudness);
             }
         }
         if (victim_k < 0) break; // все оставшиеся уже гаснут

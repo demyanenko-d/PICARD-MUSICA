@@ -103,6 +103,7 @@ private:
     void consume(int frame_bytes);
     Got decode();
     Got advance();
+    uint32_t copy_run(int32_t* mix_l, int32_t* mix_r, uint32_t n);
 
     uint8_t* ring_  = nullptr;
     uint32_t start_ = 0;

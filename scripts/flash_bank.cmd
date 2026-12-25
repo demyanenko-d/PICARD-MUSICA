@@ -5,9 +5,9 @@ REM
 REM  ASCII ONLY. cmd reads this file as CP866; UTF-8 Cyrillic here turns into
 REM  garbage that breaks command parsing.
 REM
-REM  The bank is a separate flash region at 1 MB (SOUNDSINTH_BANK_FLASH_OFFSET).
-REM  Firmware flashing writes only ELF sections below 1 MB and leaves it alone.
-REM  Run once after baking a new bank: 15 MB over SWD takes minutes.
+REM  The bank is a separate flash region at 2 MB (SOUNDSINTH_BANK_FLASH_OFFSET).
+REM  Firmware flashing writes only ELF sections below 2 MB and leaves it alone.
+REM  Run once after baking a new bank: 14 MB over SWD takes minutes.
 REM ==========================================================================
 setlocal
 
@@ -20,8 +20,8 @@ if not exist "%SSB%" (
     exit /b 1
 )
 
-REM 0x10100000 = XIP base 0x10000000 + SOUNDSINTH_BANK_FLASH_OFFSET 0x100000.
-set "ADDR=0x10100000"
+REM 0x10200000 = XIP base 0x10000000 + SOUNDSINTH_BANK_FLASH_OFFSET 0x200000.
+set "ADDR=0x10200000"
 
 set "OOCD="
 set "OD=%USERPROFILE%\.pico-sdk\openocd"

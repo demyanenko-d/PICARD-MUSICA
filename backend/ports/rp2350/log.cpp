@@ -33,6 +33,7 @@
 #include "player/hal/audio_out.h"
 #include "player/live/live_session.h"
 #include "player/player.h"
+#include "player/state/telemetry.h"
 
 #include "machine/config/config_service.h"
 #include "machine/core1_diag.h"
@@ -153,10 +154,9 @@ void log_core1_liveness() {
 void log_stack_marks() {
     constexpr uint32_t kStackPulseCalls = 4;
     struct Marks {
-        uint32_t app, log, render, seq, live, wifi, idle, msp, core1;
+        uint32_t app, log, render, live, wifi, idle, msp, core1;
         bool operator==(const Marks& o) const {
-            return app == o.app && log == o.log && render == o.render && seq == o.seq && live == o.live && wifi == o.wifi && idle == o.idle && msp == o.msp &&
-                   core1 == o.core1;
+            return app == o.app && log == o.log && render == o.render && live == o.live && wifi == o.wifi && idle == o.idle && msp == o.msp && core1 == o.core1;
         }
     };
     static Marks s_last     = {};
@@ -164,7 +164,6 @@ void log_stack_marks() {
     const Marks m           = {static_cast<uint32_t>(uxTaskGetStackHighWaterMark(s_app_task)) * sizeof(StackType_t),
                                static_cast<uint32_t>(uxTaskGetStackHighWaterMark(nullptr)) * sizeof(StackType_t),
                                platform::os_task_stack_unused_bytes(platform::TaskRole::Render),
-                               platform::os_task_stack_unused_bytes(platform::TaskRole::Sequencer),
                                platform::os_task_stack_unused_bytes(platform::TaskRole::Live),
                                rp2350::wifi::esp_link_stack_free(),
                                static_cast<uint32_t>(uxTaskGetStackHighWaterMark(xTaskGetIdleTaskHandle())) * sizeof(StackType_t),
@@ -175,9 +174,9 @@ void log_stack_marks() {
     s_last  = m;
     char h[192];
     snprintf(h, sizeof(h),
-             "stack free: app %" PRIu32 " log %" PRIu32 " render %" PRIu32 " seq %" PRIu32 " live %" PRIu32 " wifi %" PRIu32 " idle %" PRIu32 " msp %" PRIu32
-             " core1 %" PRIu32 "\n",
-             m.app, m.log, m.render, m.seq, m.live, m.wifi, m.idle, m.msp, m.core1);
+             "stack free: app %" PRIu32 " log %" PRIu32 " render %" PRIu32 " live %" PRIu32 " wifi %" PRIu32 " idle %" PRIu32 " msp %" PRIu32 " core1 %" PRIu32
+             "\n",
+             m.app, m.log, m.render, m.live, m.wifi, m.idle, m.msp, m.core1);
     debug_log(h);
 }
 
@@ -230,6 +229,23 @@ void log_audio_underruns() {
                player::hal::audio_out_underruns_bg(), late, r.ready[0], r.ready[1]);
     s_under = under;
     s_late  = late;
+}
+
+// Доли ядра с прошлой строки: рендер трека и живые чипы. Время живых входит
+// и в рендер, когда их задача его вытеснила. Обе меньше 1% - строки нет.
+void log_render_load(uint32_t now) {
+    static uint32_t s_render = 0, s_live = 0, s_at = 0;
+    const uint32_t render = player::state::g_render_busy_us.load(std::memory_order_relaxed);
+    const uint32_t live   = player::state::g_live_busy_us.load(std::memory_order_relaxed);
+    const uint32_t ms     = now - s_at;
+    if (ms == 0) return;
+    const uint32_t rpm = (render - s_render) / ms, lpm = (live - s_live) / ms; // мкс на мс - промилле
+    s_render = render;
+    s_live   = live;
+    s_at     = now;
+    if (rpm < 10u && lpm < 10u) return;
+    debug_logf("core0: render %" PRIu32 ".%" PRIu32 "%%, live chips %" PRIu32 ".%" PRIu32 "%% over %" PRIu32 " ms\n", rpm / 10u, rpm % 10u, lpm / 10u,
+               lpm % 10u, ms);
 }
 
 // Карта и её владелец, подстановка DivMMC, здоровье носителя.
@@ -304,6 +320,7 @@ void rp2350::log_task(void* /*arg*/) {
             stack_at = now + kStackPeriodMs;
             log_stack_marks();
             log_core1_loop_rate(now);
+            log_render_load(now);
         }
 
         // Осталось в кольцах - через 2 тика (1 мс; FIFO на 32 байта

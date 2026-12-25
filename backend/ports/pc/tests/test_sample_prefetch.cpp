@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <set>
@@ -32,6 +33,8 @@
 #include "core/tracker/xm.h"
 #include "core/io/memory_byte_source.h"
 #include "player/load/sample_prefetch.h"
+#include "player/load/session_loader.h"
+#include "player/load/start_gate.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
 
@@ -393,14 +396,18 @@ void test_plan_collect_row_extremes() {
     map.words                = words;
     player::load::PlanCollector pc;
     player::load::plan_collect_begin(pc, song, indices, kCap, last_use, first_use);
-    pc.use_map     = &map;
+    pc.use_map = &map;
+    player::load::SampleTiming timing[kCap];
+    map.timing     = timing;
+    uint32_t frame = 100;
     const auto row = [&](uint16_t pos, uint16_t ins0, uint16_t ins1) {
         PatternCell cells[2];
         cells[0].note       = 60;
         cells[0].instrument = ins0;
         cells[1].note       = ins1 != 0 ? 60 : soundsinth::model::kNoteNone;
         cells[1].instrument = ins1;
-        player::load::plan_collect_row(&pc, cells, 2, pos);
+        player::load::plan_collect_row(&pc, cells, 2, pos, frame);
+        frame += 100;
     };
     row(5, 3, 0); // сэмпл 2
     row(3, 1, 4); // сэмпл 0; сэмпл 3 за ёмкостью
@@ -409,6 +416,8 @@ void test_plan_collect_row_extremes() {
     CHECK_EQ(pc.count, 2u);
     CHECK_EQ(indices[0], 2u);
     CHECK_EQ(indices[1], 0u);
+    CHECK_EQ(timing[2].first_frame, 100u); // время первой встречи, а не меньшей позиции
+    CHECK_EQ(timing[0].first_frame, 200u);
     CHECK_EQ(first_use[2], 1u);
     CHECK_EQ(last_use[2], 5u);
     CHECK_EQ(first_use[0], 3u);
@@ -418,6 +427,256 @@ void test_plan_collect_row_extremes() {
     CHECK_EQ(player::load::use_map_distance(map, 0, 4), 5u);
     CHECK_EQ(player::load::use_map_distance(map, 2, 2), 3u);
     CHECK_EQ(player::load::use_map_distance(map, 1, 0), player::load::kUseMapNever);
+}
+
+// Расчёт старта: прогноз, срок остатка, предел ожидания, конец памяти.
+void test_start_gate() {
+    std::printf("test_start_gate\n");
+    using namespace player::load;
+    memory::TrackMemory mem;
+    memory::track_memory_create(mem);
+    (void)memory::psram_freeze_track_data(mem.psram); // паттернов нет: блок целиком сэмплам
+    soundsinth::model::SampleDescriptor samples[3];
+    for (uint16_t i = 0; i < 3; ++i) {
+        samples[i].length_samples = samples[i].source_length_samples = 300000;
+        samples[i].file_offset                                       = 1000u + 300000u * i;
+    }
+    samples[1].encoding = soundsinth::model::SampleEncoding::ItCompressed16;
+    Song song;
+    song.samples        = samples;
+    song.sample_count   = 3;
+    uint16_t indices[3] = {0, 1, 2};
+    SampleTiming timing[3];
+    ProgressiveLoader pl;
+    SampleStreams streams;
+    pl.arrays.indices = indices;
+    pl.plan_count     = 3;
+    StartGate by_count{2, true};
+    CHECK(!start_ready(by_count, pl, streams, song, mem.psram, 0)); // сроков нет - по числу
+    pl.plan_next = 2;
+    CHECK(start_ready(by_count, pl, streams, song, mem.psram, 0));
+    pl.plan_next = 0;
+
+    pl.use_map.timing = timing;
+    use_map_source_bytes(pl.use_map, song, indices, 3);
+    CHECK_EQ(timing[0].source_bytes, 300000u);
+    CHECK_EQ(timing[1].source_bytes, 300000u); // сжатый - до следующего сэмпла, не 600000
+
+    // Прогноз 75000 байт/с: сэмплы готовы через 4, 8 и 12 с.
+    const auto at = [&](uint32_t s0, uint32_t s1, uint32_t s2) {
+        timing[0].first_frame = s0 * 44100u;
+        timing[1].first_frame = s1 * 44100u;
+        timing[2].first_frame = s2 * 44100u;
+    };
+    StartGate g{1, true};
+    at(4, 8, 12);
+    CHECK(start_ready(g, pl, streams, song, mem.psram, 0));
+    at(4, 8, 11);
+    CHECK(!start_ready(g, pl, streams, song, mem.psram, 0));
+    // Один загружен за 2 с: 150000 байт/с без 20% - остальным 2.5 и 5 с.
+    pl.plan_next = 1;
+    at(0, 3, 5);
+    CHECK(start_ready(g, pl, streams, song, mem.psram, 2'000'000));
+    CHECK_EQ(start_forecast(g, 2'000'000), 120000u);
+    at(0, 3, 4);
+    CHECK(!start_ready(g, pl, streams, song, mem.psram, 2'000'000));
+    CHECK(start_ready(g, pl, streams, song, mem.psram, kStartWaitMaxUs)); // предел ожидания
+    StartGate file_order{1, false};
+    CHECK(start_ready(file_order, pl, streams, song, mem.psram, 2'000'000));
+    // Следующему сэмплу нет места: ждать нечего.
+    while (memory::psram_free_page_count(mem.psram) > 10u) {
+        (void)memory::psram_take_page(mem.psram);
+    }
+    CHECK(start_ready(g, pl, streams, song, mem.psram, 2'000'000));
+    memory::track_memory_destroy(mem);
+}
+
+// Хвост сэмпла потоком: к кадру старта нужен не весь сэмпл, а то, что голос
+// успеет прочитать.
+void test_start_gate_streams() {
+    std::printf("test_start_gate_streams\n");
+    using namespace player::load;
+    memory::TrackMemory mem;
+    memory::track_memory_create(mem);
+    (void)memory::psram_freeze_track_data(mem.psram);
+    soundsinth::model::SampleDescriptor samples[2];
+    for (uint16_t i = 0; i < 2; ++i) {
+        samples[i].length_samples = samples[i].source_length_samples = 1000000;
+    }
+    Song song;
+    song.samples        = samples;
+    song.sample_count   = 2;
+    uint16_t indices[2] = {0, 1};
+    SampleTiming timing[2];
+    for (SampleTiming& t : timing) {
+        t.source_bytes     = 1000000;
+        t.bytes_per_kframe = 512; // 22050 байт/с при прогнозе 75000
+    }
+    ProgressiveLoader pl;
+    pl.arrays.indices = indices;
+    pl.plan_count     = 2;
+    pl.use_map.timing = timing;
+    SampleStreams streams;
+    StartGate g{2, true};
+    timing[0].first_frame = 44100u;
+    timing[1].first_frame = 44100u;
+    CHECK(!start_ready(g, pl, streams, song, mem.psram, 0)); // целиком не успевает
+    streams.enabled = true;
+    CHECK(start_ready(g, pl, streams, song, mem.psram, 0));         // 2 x 22050 меньше 75000
+    timing[0].bytes_per_kframe = timing[1].bytes_per_kframe = 1024; // 2 x 44100 - больше
+    CHECK(!start_ready(g, pl, streams, song, mem.psram, 0));
+
+    // Срочнее следующего сэмпла - поток, чей хвост кончится раньше его ноты.
+    const char* why = nullptr;
+    CHECK(tracker::stream_open(*streams.free_slot(), mem, song, 0, &why));
+    pl.plan_next = 1;
+    CHECK(streams.holds(0) && !streams.holds(1));
+    CHECK(memory::sample_cache_find(mem.sample_cache, 0) != nullptr); // уже в каталоге
+    CHECK(stream_due(streams, pl, song) == &streams.s[0]);
+    streams.s[0].file_pos = 100000;
+    CHECK(stream_due(streams, pl, song) == nullptr);
+    timing[1].first_frame = 44100u * 10u;
+    CHECK(stream_due(streams, pl, song) == &streams.s[0]);
+    // Слот занял сэмпл, лежащий в файле раньше: отрезок прежнего не в счёт.
+    streams.s[0].packer.reset();
+    CHECK(stream_due(streams, pl, song) == nullptr);
+    CHECK(tracker::stream_open(streams.s[0], mem, song, 0, &why));
+    timing[1].first_frame = 0;
+    CHECK(stream_due(streams, pl, song) == nullptr);
+    memory::track_memory_destroy(mem);
+}
+
+// Потоком сэмпл ложится в память так же, как целиком: те же страницы данных и
+// точек, при чередовании двух сэмплов по куску.
+void check_streams_match(const FormatOps& ops, player::load::TrackFormat format, const char* path) {
+    const std::vector<uint8_t> bytes = read_whole_file(path);
+    if (bytes.empty()) {
+        std::printf("  SKIP (file not found): %s\n", path);
+        return;
+    }
+    memory::TrackMemory whole, streamed;
+    memory::track_memory_create(whole);
+    memory::track_memory_create(streamed);
+    Song a, b;
+    io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    CHECK(ops.load(src.as_byte_source(), whole, a, nullptr, true));
+    CHECK(src.as_byte_source().seek(&src, 0));
+    CHECK(ops.load(src.as_byte_source(), streamed, b, nullptr, true));
+    uint32_t compared = 0, compressed = 0, unrolled = 0;
+    tracker::SampleStream s[2];
+    uint16_t next     = 0;
+    const char* why   = nullptr;
+    const auto refill = [&](tracker::SampleStream& e) {
+        while (!e.active() && next < b.sample_count) {
+            const uint16_t idx = next++;
+            if (soundsinth::model::sample_is_resident(b.samples[idx])) CHECK(tracker::stream_open(e, streamed, b, idx, &why));
+        }
+    };
+    refill(s[0]);
+    refill(s[1]);
+    while (s[0].active() || s[1].active()) {
+        for (auto& e : s) {
+            if (e.active()) CHECK(tracker::stream_step(e, src.as_byte_source(), streamed, b, &why));
+            refill(e);
+        }
+    }
+    for (uint16_t i = 0; i < a.sample_count; ++i) {
+        const auto& sd = a.samples[i];
+        if (!soundsinth::model::sample_is_resident(sd)) continue;
+        CHECK(player::load::load_track_sample(format, src.as_byte_source(), whole, a, i, &why));
+        const auto* x = memory::sample_cache_find(whole.sample_cache, i);
+        const auto* y = memory::sample_cache_find(streamed.sample_cache, i);
+        CHECK(x != nullptr && y != nullptr);
+        if (x == nullptr || y == nullptr) continue;
+        const bool dpcm = sd.resident_encoding == soundsinth::model::ResidentEncoding::Dpcm8;
+        CHECK_EQ(x->checkpoint_first_page != memory::kPageChainEnd, dpcm);
+        CHECK_EQ(y->checkpoint_first_page != memory::kPageChainEnd, dpcm);
+        const auto same = [&](uint16_t p, uint16_t q, uint32_t n) {
+            for (; n > 0; p = memory::psram_page_next(whole.psram, p), q = memory::psram_page_next(streamed.psram, q)) {
+                const uint32_t part = std::min(n, memory::kPsramPageBytes);
+                if (std::memcmp(memory::psram_page_ptr(whole.psram, p), memory::psram_page_ptr(streamed.psram, q), part) != 0) return false;
+                n -= part;
+            }
+            return true;
+        };
+        CHECK(same(x->first_page, y->first_page, sd.length_samples * soundsinth::model::resident_bytes_per_sample(sd.resident_encoding)));
+        if (dpcm) CHECK(same(x->checkpoint_first_page, y->checkpoint_first_page, codec::dpcm8::checkpoint_count(sd.length_samples) * 2u));
+        ++compared;
+        compressed += tracker::it::is_compressed(sd) ? 1u : 0u;
+        unrolled   += sd.loop_unroll != soundsinth::model::LoopUnroll::None ? 1u : 0u;
+    }
+    CHECK_EQ(memory::psram_free_page_count(whole.psram), memory::psram_free_page_count(streamed.psram));
+    std::printf("  %s: samples %u, compressed %u, unrolled loops %u\n", path, compared, compressed, unrolled);
+    memory::track_memory_destroy(whole);
+    memory::track_memory_destroy(streamed);
+}
+
+void test_streams_match_whole_load() {
+    std::printf("test_streams_match_whole_load\n");
+    using player::load::TrackFormat;
+    const FormatOps kIt{&tracker::it::load};
+    const FormatOps kXm{&tracker::xm::load};
+    check_streams_match(kIt, TrackFormat::It, "SD/test_music/it/00009.it");
+    check_streams_match(kIt, TrackFormat::It, "SD/test_music/it/ivi-lite__v61.it");
+    check_streams_match(kXm, TrackFormat::Xm, "SD/test_music/xm/final_fantasy.xm");
+    check_streams_match(kXm, TrackFormat::Xm, "SD/test_music/xm/000h_cara_mia.xm");
+    check_streams_match(kIt, TrackFormat::It, "music/src/it/BIG/lq_eol.it");
+    check_streams_match(kIt, TrackFormat::It, "music/src/it/BIG/b_skycrs.it");
+}
+
+// ModPlug-ADPCM целиком и потоком: сумма приращений переходит через стыки
+// кусков (4096 отсчётов), нечётный хвост - младшая тетрада.
+void test_adpcm_chunks() {
+    std::printf("test_adpcm_chunks\n");
+    constexpr uint32_t kFrames = 10001, kOffset = 7;
+    std::vector<uint8_t> file(kOffset, 0xee);
+    for (uint32_t i = 0; i < 16; ++i) {
+        file.push_back(static_cast<uint8_t>(i * 17u - 119u));
+    }
+    std::vector<int8_t> want;
+    int8_t sum = 0;
+    for (uint32_t i = 0; i < (kFrames + 1u) / 2u; ++i) {
+        const auto b = static_cast<uint8_t>(i * 151u + i / 256u);
+        file.push_back(b);
+        for (const uint32_t nibble : {static_cast<uint32_t>(b) & 15u, static_cast<uint32_t>(b) >> 4u}) {
+            sum = static_cast<int8_t>(sum + static_cast<int8_t>(file[kOffset + nibble]));
+            want.push_back(sum);
+        }
+    }
+    soundsinth::model::SampleDescriptor samples[2];
+    for (auto& sd : samples) {
+        sd.encoding       = soundsinth::model::SampleEncoding::ModPlugAdpcm4;
+        sd.file_offset    = kOffset;
+        sd.length_samples = sd.source_length_samples = kFrames;
+    }
+    Song song;
+    song.samples      = samples;
+    song.sample_count = 2;
+    CHECK_EQ(kOffset + soundsinth::model::sample_source_bytes(samples[0]), static_cast<uint32_t>(file.size()));
+    memory::TrackMemory mem;
+    memory::track_memory_create(mem);
+    (void)memory::psram_freeze_track_data(mem.psram);
+    io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
+    const char* why = nullptr;
+    CHECK(tracker::load_sample_pcm(src.as_byte_source(), mem, song, 0, &why));
+    tracker::SampleStream stream;
+    CHECK(tracker::stream_open(stream, mem, song, 1, &why));
+    while (stream.active()) {
+        CHECK(tracker::stream_step(stream, src.as_byte_source(), mem, song, &why));
+    }
+    for (uint16_t i = 0; i < 2; ++i) {
+        const memory::SampleCacheEntry* e = memory::sample_cache_find(mem.sample_cache, i);
+        CHECK(e != nullptr);
+        if (e == nullptr) continue;
+        uint16_t page = e->first_page;
+        uint32_t bad  = 0;
+        for (uint32_t k = 0; k < kFrames; ++k) {
+            if (k != 0 && k % memory::kPsramPageBytes == 0) page = memory::psram_page_next(mem.psram, page);
+            if (static_cast<int8_t>(memory::psram_page_ptr(mem.psram, page)[k % memory::kPsramPageBytes]) != want[k]) ++bad;
+        }
+        CHECK_EQ(bad, 0u);
+    }
+    memory::track_memory_destroy(mem);
 }
 
 void test_sample_prefetch_matches_independent_walk() {
@@ -467,4 +726,8 @@ void run_sample_prefetch_tests() {
     test_repeated_pattern_marks_last_occurrence();
     test_capacity_and_prefetch_positions();
     test_plan_collect_row_extremes();
+    test_start_gate();
+    test_start_gate_streams();
+    test_streams_match_whole_load();
+    test_adpcm_chunks();
 }

@@ -991,12 +991,12 @@ void fm_channel<RegisterType>::output_2op(output_data &output, uint32_t rshift, 
 	{
 		// some OPL chips use the previous sample for modulation instead of
 		// the current sample
-		opmod = (RegisterType::MODULATOR_DELAY ? m_feedback[1] : op1value) >> 1;
+		opmod = (modulator_delay() ? m_feedback[1] : op1value) >> 1;
 		result = m_op[1]->compute_volume(m_op[1]->phase() + opmod, am_offset) >> rshift;
 	}
 	else
 	{
-		result = (RegisterType::MODULATOR_DELAY ? m_feedback[1] : op1value) >> rshift;
+		result = (modulator_delay() ? m_feedback[1] : op1value) >> rshift;
 		result += m_op[1]->compute_volume(m_op[1]->phase(), am_offset) >> rshift;
 		int32_t clipmin = -clipmax - 1;
 		result = clamp(result, clipmin, clipmax);
@@ -1176,14 +1176,14 @@ void fm_channel<RegisterType>::output_rhythm_ch7(uint32_t phase_select, output_d
 	// and a combination of noise and the operator 13/17 phase select
 	// to compute the phase
 	uint32_t phase = (phase_select << 9) | (0xd0 >> (2 * (noise_state ^ phase_select)));
-	int32_t result = m_op[0]->compute_volume(phase, am_offset) >> rshift;
+	// (each instrument clamped by itself, as in kernel_rhythm)
+	int32_t result = clamp(m_op[0]->compute_volume(phase, am_offset) >> rshift, -clipmax - 1, clipmax);
 
 	// Snare Drum: this uses the envelope from operator 16 (channel 7),
 	// and a combination of noise and operator 13 phase to pick a phase
 	uint32_t op13phase = m_op[0]->phase();
 	phase = (0x100 << bitfield(op13phase, 8)) ^ (noise_state << 8);
-	result += m_op[1]->compute_volume(phase, am_offset) >> rshift;
-	result = clamp(result, -clipmax - 1, clipmax);
+	result += clamp(m_op[1]->compute_volume(phase, am_offset) >> rshift, -clipmax - 1, clipmax);
 
 	// add to the output
 	add_to_output(m_choffs, output, result * 2);
@@ -1203,13 +1203,13 @@ void fm_channel<RegisterType>::output_rhythm_ch8(uint32_t phase_select, output_d
 	uint32_t am_offset = m_regs.lfo_am_offset(m_choffs);
 
 	// Tom Tom: this is just a single operator processed normally
-	int32_t result = m_op[0]->compute_volume(m_op[0]->phase(), am_offset) >> rshift;
+	int32_t result = clamp(m_op[0]->compute_volume(m_op[0]->phase(), am_offset) >> rshift, -clipmax - 1, clipmax);
 
 	// Top Cymbal: this uses the envelope from operator 17 (channel 8),
-	// and the operator 13/17 phase select to compute the phase
-	uint32_t phase = 0x100 | (phase_select << 9);
-	result += m_op[1]->compute_volume(phase, am_offset) >> rshift;
-	result = clamp(result, -clipmax - 1, clipmax);
+	// and the operator 13/17 phase select to compute the phase; the low
+	// part is 0x100 at OPLL, 0x80 at OPL (Nuked-OPLL, Nuked-OPL3)
+	uint32_t phase = (RegisterType::EG_HAS_DEPRESS ? 0x100 : 0x80) | (phase_select << 9);
+	result += clamp(m_op[1]->compute_volume(phase, am_offset) >> rshift, -clipmax - 1, clipmax);
 
 	// add to the output
 	add_to_output(m_choffs, output, result * 2);
@@ -1396,7 +1396,7 @@ void fm_engine_base<RegisterType>::output(output_data &output, uint32_t rshift, 
 		// precompute the operator 13+17 phase selection value
 		uint32_t op13phase = m_operator[13]->phase();
 		uint32_t op17phase = m_operator[17]->phase();
-		uint32_t phase_select = (bitfield(op13phase, 2) ^ bitfield(op13phase, 7)) | bitfield(op13phase, 3) | (bitfield(op17phase, 5) ^ bitfield(op17phase, 3));
+		uint32_t phase_select = (bitfield(op13phase, 2) ^ bitfield(op13phase, 7)) | (bitfield(op13phase, 3) ^ bitfield(op17phase, 5)) | (bitfield(op17phase, 5) ^ bitfield(op17phase, 3));
 
 		// sum over all the desired channels
 		for (uint32_t chnum = 0; chnum < CHANNELS; chnum++)
@@ -1480,6 +1480,11 @@ void fm_engine_base<RegisterType>::write(uint16_t regnum, uint8_t data)
 			m_channel[8]->keyonoff(bitfield(keyon_opmask, 2) | (bitfield(keyon_opmask, 1) << 1), KEYON_RHYTHM, 8);
 		}
 	}
+
+	// своя правка: пары 4-оп OPL3 (0x104) - сразу, как у Nuked и MAME; иначе
+	// нота, взятая в том же отсчёте, не получала операторов 3 и 4
+	if (RegisterType::DYNAMIC_OPS && regnum == 0x104)
+		assign_operators();
 }
 
 
@@ -1701,12 +1706,33 @@ uint32_t fm_channel<RegisterType>::heard(uint32_t limit, bool drums) const
 //  them
 //-------------------------------------------------
 
+// register classes with a run time modulator delay (OPL)
+template<typename R, typename = void>
+struct has_modulator_delay : std::false_type {};
+template<typename R>
+struct has_modulator_delay<R, std::void_t<decltype(std::declval<R const &>().modulator_delay())>> : std::true_type {};
+
+template<class RegisterType>
+bool fm_channel<RegisterType>::modulator_delay() const
+{
+	if constexpr (has_modulator_delay<RegisterType>::value)
+		return m_regs.modulator_delay();
+	else
+		return RegisterType::MODULATOR_DELAY;
+}
+
 template<class RegisterType>
 bool fm_channel<RegisterType>::dead() const
 {
 	for (auto *op : m_op)
+	{
+		// OPLL: the modulator envelope stands after the key off and is not
+		// heard without the carrier; its phase restarts at the key on
+		if (RegisterType::EG_HAS_DEPRESS && op == m_op[0])
+			continue;
 		if (op != nullptr && (op->m_env_state != EG_RELEASE || op->m_env_attenuation != 0x3ff))
 			return false;
+	}
 	return true;
 }
 
@@ -1828,25 +1854,26 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 				return true;
 			}
 
-	// the OPM noise replaces operator 4 of channel 7 with a volume not cut at
-	// the quiet level: per chip sample
-	if (m_regs.noise_enable() && m_choffs == 7)
-	{
-		render_clocked(ctx, out, from, to, active);
-		return true;
-	}
-
 	// a dead channel: silence, the feedback history moves; its phase is not
 	// heard before a key on sets it to 0. Never channels 6-8 of the 2-op
 	// families: the hat and the cymbal read their phases (output() - of operators 13 and 17, in OPLL
 	// that is channel 6), rhythm on or to be turned on. Before the SSG-EG
-	// path: the key on sets the phase and the inversion anew
+	// path: the key on sets the phase and the inversion anew. Before the
+	// noise path too: the noise volume is that of operator 4, 0 when dead
 	bool drums = RegisterType::OPERATORS / RegisterType::CHANNELS == 2 && chnum >= 6 && chnum <= 8;
 	if (!active && !drums && dead())
 	{
 		std::fill(out + from, out + to, int16_t(0));
 		shift_feedback(count);
 		return false;
+	}
+
+	// the OPM noise replaces operator 4 of channel 7 with a volume not cut at
+	// the quiet level: per chip sample
+	if (m_regs.noise_enable() && m_choffs == 7)
+	{
+		render_clocked(ctx, out, from, to, active);
+		return true;
 	}
 
 	// SSG-EG restarts the envelope and the phase at any chip sample: the
@@ -1899,7 +1926,7 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 	{
 		fm_channel &ch8 = *ctx.channel8;
 		kernel_rhythm k{out, out_next, power, ctx.frame.noise, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, ch8.m_op[0]->m_cache.waveform, ch8.m_op[1]->m_cache.waveform,
-			active, active_next, any, ch8.m_regs.ch_output_any(ch8.m_choffs) != 0, rshift, clipmax};
+			active, active_next, any, ch8.m_regs.ch_output_any(ch8.m_choffs) != 0, rshift, clipmax, RegisterType::EG_HAS_DEPRESS ? 0x100u : 0x80u};
 		fm_operator<RegisterType> *ops[4] = {m_op[0], m_op[1], ch8.m_op[0], ch8.m_op[1]};
 		render_ops<4>(ops, ctx, from, to, active || active_next, k);
 		shift_feedback(count);
@@ -1916,7 +1943,7 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 		return active;
 	}
 
-	kernel_2op k{base, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, any, bitfield(m_regs.ch_algorithm(m_choffs), 0) == 0, RegisterType::MODULATOR_DELAY, rshift, clipmax, -1};
+	kernel_2op k{base, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, any, bitfield(m_regs.ch_algorithm(m_choffs), 0) == 0, modulator_delay(), rshift, clipmax, -1};
 	render_ops<2>(&m_op[0], ctx, from, to, active, k);
 	store(k);
 	return active;

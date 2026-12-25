@@ -71,7 +71,7 @@ struct VoiceCommand {
             uint32_t reserved[2];
             uint32_t value; // шаг Q16
         } step;
-        // Коэффициенты фильтра: fir121 и active - в flags и arg команды.
+        // Коэффициенты фильтра; a0 == 0 - фильтра нет.
         struct {
             int32_t a0;
             int32_t b0;
@@ -106,11 +106,14 @@ public:
     // false - кольцо полно, команда не принята: разбирать и повторять - за
     // вызывающим.
     bool push(const VoiceCommand& cmd) {
-        const uint32_t w = write_.load(std::memory_order_relaxed);
-        if (w - read_.load(std::memory_order_acquire) >= kVoiceQueueCapacity) return false;
+        const uint32_t w    = write_.load(std::memory_order_relaxed);
+        const uint32_t used = w - read_.load(std::memory_order_acquire);
+        if (used >= kVoiceQueueCapacity) return false;
         ring_[w & (kVoiceQueueCapacity - 1)] = cmd;
         write_.store(w + 1, std::memory_order_release);
-        if (pending() > peak_) peak_ = pending();
+        // Пик - по прочитанному read_: на одном ядре он равен pending(), на двух
+        // может быть завышен на разобранные за эти такты команды (диагностика).
+        if (used + 1u > peak_) peak_ = used + 1u;
         return true;
     }
 

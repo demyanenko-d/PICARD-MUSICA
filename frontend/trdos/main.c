@@ -16,6 +16,8 @@
 #include <string.h>
 #include "fw.h"
 #include "ui.h"
+#include "m3u.h"
+#include "songs.h"
 #include "../common/bus_client.h"
 
 /* -- Навигатор -- */
@@ -44,7 +46,7 @@ static u32 s_path[MAX_DEPTH];
    влезает 40, длинные всё равно не показать целиком, а прошивка отдаёт до
    260 байт. */
 #define NAME_KEEP 16
-static char s_path_str[MAX_DEPTH * NAME_KEEP + 2];
+#define s_path_str ((char *)0x5E10) /* MAX_DEPTH * NAME_KEEP + 2 байт, область TR-DOS (crt0.s) */
 static u8 s_path_end[MAX_DEPTH];
 
 /* Первая показываемая запись: "." - ссылка каталога на самого себя,
@@ -54,6 +56,11 @@ static u16 s_first_shown;
 static u16 s_first_counted;
 
 static char s_playing[32];      /* имя того, что играет */
+/* Файл с несколькими песнями: имя открытого каталогом и играющего, с
+   номером песни. В области TR-DOS (crt0.s), за s_path_str. */
+#define SONG_FILE_LEN 32
+#define s_song_file ((char *)0x5EA0)
+#define s_play_file ((char *)0x5EC0)
 static u16  s_play_idx;         /* какая запись играет - для автоперехода */
 static bool_t s_play_active;    /* есть чему доигрывать */
 static u8   s_play_attr;        /* его атрибуты: метка пары */
@@ -165,12 +172,18 @@ void img_seek(u32 off);
 extern u8 img_odd;              /* играющее не на границе сектора карты */
 extern u8 img_base[4];          /* начало играющего в файле, младшим вперёд */
 
-static bool_t s_img;            /* показан каталог образа (уровень s_depth) */
+/* Показан каталог образа, плейлиста или песен файла (уровень s_depth).
+   У двух последних строки - песни одного файла (m3u_kss_*). */
+#define VIEW_IMG   1
+#define VIEW_M3U   2
+#define VIEW_SONGS 3
+static u8 s_img;
 
 /* Перемотка бесплатна: fw_seek встаёт на любую позицию. Окно уходит
    в порт порциями по сектору, подряд: плата считает байты порта, порции
    для неё не видны. При сбое чтения часть окна уже ушла, NAK - поверх. */
-static u8 s_chunk[512];
+#define S_CHUNK_BYTES 512u
+#define s_chunk ((u8 *)0x5B00) /* область TR-DOS, после старта свободна (crt0.s) */
 
 /* Ответ на BUS_EV_READ: отдать len байт с offset и подтвердить. Не
    прочиталось - bus_nak, плата попросит то же окно. Смещение кратно
@@ -190,7 +203,7 @@ static void plat_send_data(u32 offset, u16 len)
         if (fw_read_bytes(s_chunk, n)) { bus_nak(); return; }
         bus_send(s_chunk, n);
         left -= n;
-        n = (u16)sizeof(s_chunk);
+        n = (u16)S_CHUNK_BYTES;
     }
     ui_load_frames = UI_LOAD_FRAMES;
     bus_sent_external(len);
@@ -312,7 +325,10 @@ static void row_draw(u16 idx)
         return;
     }
     ent_get(idx);
-    ui_draw_entry(row, fat_ent_name, (u8)((fat_ent_attr & FW_ATTR_DIR) != 0), mark(idx));
+    /* Файл с несколькими песнями - синий, как образ: открывается каталогом. */
+    ui_draw_entry(row, fat_ent_name, (fat_ent_attr & FW_ATTR_DIR) ? UI_ENTRY_DIR
+                  : !s_img && songs_many(idx - s_fake_updir) ? UI_ENTRY_LIST
+                                                             : UI_ENTRY_FILE, mark(idx));
 }
 
 /* Цвет записи idx, если она на экране: текст там уже верный. */
@@ -597,14 +613,14 @@ static void list_reload(void)
     region_t *r = &s_rg[s_rg_cur];
     r->valid = FALSE;
     load_begin();
-    if (s_img ? img_load() : fw_dir_load()) {
+    if (s_img == VIEW_SONGS ? songs_load() : s_img == VIEW_M3U ? m3u_load() : s_img ? img_load() : fw_dir_load()) {
         rg_save();
         ui_alarm("dir read error");
         s_count = 0;
         return;
     }
     /* До любого fw_dir_get: он читает уже упорядоченный список. У образа
-       порядок каталога TR-DOS. */
+       порядок каталога TR-DOS, у плейлиста - его строк. */
     if (!s_img) dir_sort(FALSE);
     rg_save();
     r->valid = TRUE;
@@ -817,9 +833,27 @@ static void go_into_image(void)
 {
     if (!path_push()) return;
     rg_child();
-    s_img = TRUE;
+    s_img = VIEW_IMG;
     show_dir();
     if (!s_count) go_up();
+}
+
+/** Войти в список песен view - запись в fat_ent_*; пустой - назад. */
+static void go_into_list(u8 view)
+{
+    if (!path_push()) return;
+    rg_child();
+    s_img = view;
+    show_dir();
+    if (s_count <= 1) go_up();
+}
+
+/** Войти в плейлист под курсором: строки - песни его KSS. */
+static void go_into_m3u(void)
+{
+    if (m3u_open(s_cursor - s_fake_updir)) { ui_alarm("no kss for m3u"); return; }
+    ent_get(s_cursor);
+    go_into_list(VIEW_M3U);
 }
 
 /* -- Плеер -- */
@@ -842,19 +876,39 @@ static void play_entry(u16 idx)
 {
     const u16 was = s_play_idx;
     u32 size;
+    u16 song = 0xFFFF, seconds = 0;
+    u8 fade = 0;
+    bool_t unnamed = FALSE;
+    const char *name = s_playing, *title = s_playing;
 
     ent_get(idx);
-    size = fat_ent_size;
     s_play_clus = fat_ent_clus;
+    if (s_img >= VIEW_M3U) {
+        /* Строка плейлиста или песня файла: играет файл списка, песня - из
+           записи. */
+        song = M3U_SONG(fat_ent_clus);
+        seconds = M3U_SECONDS(fat_ent_clus);
+        fade = (u8)fat_ent_size;
+        unnamed = SONG_UNNAMED(fat_ent_size);
+        fat_ent_clus = m3u_kss_clus;
+        fat_ent_size = m3u_kss_size;
+    }
+    size = fat_ent_size;
 
     /* Подсветка X2 прежней пары гаснет; число чипов - заново от платы. */
     ui_chips = 0;
     if (s_pair_lit) { s_pair_lit = FALSE; row_attr((u16)(was + 1u)); }
 
     copy_name(s_playing, fat_ent_name, sizeof(s_playing));
+    if (song != 0xFFFF) {
+        /* Точка, добавленная m3u_load к названию с точкой. */
+        char *e = s_playing;
+        while (*e) ++e;
+        if (e != s_playing && e[-1] == '.') e[-1] = 0;
+    }
     s_play_attr = fat_ent_attr;
 
-    img_play(s_img);
+    img_play(s_img == VIEW_IMG);
     if (fw_open()) {
         /* "ovf" - отрезков больше, чем держит страница, иначе карта не
            ответила. */
@@ -865,12 +919,23 @@ static void play_entry(u16 idx)
     }
 
     bus_reset();
+    if (s_img == VIEW_SONGS) {
+        /* FILE - имя файла и номер песни; у "Song N" название - от платы. */
+        char *e = copy_name(s_play_file, s_song_file, SONG_FILE_LEN);
+        *e++ = ' ';
+        *e++ = '#';
+        *put_num(e, idx) = 0;
+        name = s_play_file;
+        if (unnamed) title = 0;
+    }
+    if (song != 0xFFFF) bus_song(song, seconds, fade);
     /* Размер плата должна знать заранее, чтобы понимать, где конец файла.
        Перемотка здесь бесплатна (fw_seek встаёт куда угодно), поэтому
        порядок - по воспроизведению, а не по файлу. */
     bus_start(size, BUS_LOAD_BY_PLAYBACK);
     /* После bus_start: иначе строка инфо начинается с названия плеера. */
-    ui_set_file(s_playing, size);
+    ui_set_file(name, size);
+    if (song != 0xFFFF) ui_title = title;
 
     s_play_idx = idx;
     s_play_active = TRUE;
@@ -895,15 +960,40 @@ static void play_selected(void)
     if (fat_ent_attr & FW_ATTR_DIR) { go_into(); return; }
     /* У файла образа тип в один знак: образом он не окажется. */
     if (img_is_image(fat_ent_name)) { go_into_image(); return; }
+    if (m3u_is(fat_ent_name)) { go_into_m3u(); return; }
+    if (!s_img && songs_many(s_cursor - s_fake_updir)) {
+        copy_name(s_song_file, fat_ent_name, SONG_FILE_LEN - 5); /* место под " #256" */
+        songs_open();
+        go_into_list(VIEW_SONGS);
+        return;
+    }
+    /* KSS с одноимённым плейлистом сам не играет: курсор - на плейлист, и
+       в него. */
+    {
+        const u16 j = m3u_sibling();
+        if (j != 0xFFFF) {
+            cursor_to(j + s_fake_updir);
+            ent_get(s_cursor);
+            go_into_m3u();
+            return;
+        }
+        ent_get(s_cursor);
+    }
     s_rejects = 0;
     play_entry(s_cursor);
 }
 
-/** Запись i - файл, а не каталог. Оставляет её в fat_ent_* (is_twin). */
+/** Запись i - файл для очереди: не каталог, не плейлист, не файл с
+    несколькими песнями и не KSS при одноимённом плейлисте. Оставляет её в
+    fat_ent_* (is_twin). */
 static bool_t is_file(u16 i)
 {
     ent_get(i);
-    return (bool_t)(!(fat_ent_attr & FW_ATTR_DIR));
+    if ((fat_ent_attr & FW_ATTR_DIR) || m3u_is(fat_ent_name)) return FALSE;
+    if (!s_img && songs_many(i - s_fake_updir)) return FALSE;
+    if (m3u_sibling() != 0xFFFF) return FALSE;
+    ent_get(i);
+    return TRUE;
 }
 
 /* Расширение .tfc или .tfd: с точки. */
@@ -1056,7 +1146,8 @@ static void play_prev(void)
 /** Esc: стоп - плата перестаёт играть, автопереход выключен. */
 static void play_stop(void)
 {
-    if (!s_play_active) return;
+    /* И из чужого каталога: там автопереход стоит, а трек на плате играет. */
+    if (!s_play_marked) return;
     bus_reset();
     play_forget();
     row_attr(s_play_idx);

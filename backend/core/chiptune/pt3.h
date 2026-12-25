@@ -53,8 +53,7 @@ private:
     struct Chan {
         bool enabled        = false;
         bool envelope       = false;
-        int32_t note        = 0;
-        int32_t prev_note   = 0; // звучащая нота, пока портаменто не дошло
+        int32_t note        = 0; // звучащая нота; цель портаменто - target
         uint32_t sample     = 1;
         uint32_t pos_sample = 0;
         uint32_t orn        = 0;

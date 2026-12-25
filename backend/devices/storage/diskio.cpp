@@ -60,11 +60,13 @@ DSTATUS disk_status(BYTE pdrv) {
 }
 
 // Носитель поднимают драйверы, здесь - только поиск тома: FatFs зовёт это
-// при каждом монтировании, и сменённая флешка найдётся заново.
+// при каждом монтировании, и сменённая флешка найдётся заново. Буфер поиска -
+// окно самого тома, а не 512 Б стека: монтирует и навигатор на Core1.
 DSTATUS disk_initialize(BYTE pdrv) {
-    if (!present(pdrv)) return STA_NOINIT;
-    BYTE sector[devices::hal::kSectorBytes];
-    const uint32_t base = st::find_fat_volume(&read_for_search, reinterpret_cast<void*>(static_cast<uintptr_t>(pdrv)), sector);
+    FATFS* const fs = st::volume_fs(pdrv);
+    if (!present(pdrv) || fs == nullptr) return STA_NOINIT;
+    static_assert(sizeof(fs->win) >= devices::hal::kSectorBytes, "the volume window holds a sector");
+    const uint32_t base = st::find_fat_volume(&read_for_search, reinterpret_cast<void*>(static_cast<uintptr_t>(pdrv)), fs->win);
     s_base[pdrv]        = base == st::kNoFatVolume ? 0 : base;
     st::volume_remember_medium(pdrv);
     return 0;

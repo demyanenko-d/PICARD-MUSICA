@@ -17,8 +17,11 @@ public:
 
     // Версия по заголовку (0 или 1) и проверки ZXTune; -1 - не ASC.
     static int32_t sniff(const uint8_t* data, uint32_t size);
-    // data живёт дольше объекта; зовётся один раз на свежем объекте.
-    bool open(const uint8_t* data, uint32_t size);
+    // data живёт дольше объекта; зовётся один раз на свежем объекте. early -
+    // поток каналов ASM до 0.12 (проигрыватели 1144 и 1189).
+    bool open(const uint8_t* data, uint32_t size, bool early = false);
+    // Перед модулем at - проигрыватель ASM до 0.12 ("ASM COMPILATION OF").
+    static bool early_player(const uint8_t* file, uint32_t at);
     void frame(ChipRegs& out);
     uint32_t loops() const { return loops_; }
     // Версия формата в BCD (bcd_version): ASC 0.0 или 1.0.
@@ -64,6 +67,7 @@ private:
         uint32_t size        = 0;
         uint32_t loop        = 0;
         uint32_t limit       = 0;
+        bool looped          = false; // есть строка конца петли (бит 6)
     };
     struct Rows {
         uint32_t size  = 0;
@@ -88,6 +92,7 @@ private:
     const uint8_t* data_ = nullptr;
     uint32_t size_       = 0;
     uint32_t version_    = 1;
+    bool early_          = false;
     uint32_t header_     = 0; // байт заголовка с позициями
     uint32_t pat_off_    = 0;
     uint32_t end_        = 0; // конец задействованных данных

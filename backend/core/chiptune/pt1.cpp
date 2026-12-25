@@ -285,6 +285,9 @@ void Pt1::frame(ChipRegs& out) {
 // Ячейка на первом кадре строки.
 void Pt1::new_cell(Chan& c, const Cell& cell) {
     if (cell.enabled >= 0) c.enabled = cell.enabled != 0;
+    // У плеера состояние канала - один байт (#FF пауза, #10 огибающая): пауза
+    // снимает огибающую, следующая нота без команды играет без неё.
+    if (cell.enabled == 0) c.envelope = false;
     if (cell.note >= 0) {
         c.note        = cell.note;
         c.smp_orn_pos = 0;

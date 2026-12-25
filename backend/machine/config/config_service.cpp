@@ -40,6 +40,8 @@ constexpr uint32_t kMinSetBytes = 10;
 constexpr uint32_t kTextBytes = kIniBytesMax;
 static_assert(kStoreBlockBytes + kTextBytes + sizeof(FATFS) <= soundsinth::memory::kConfigBytes, "the scratch holds the block, the text and the volume state");
 static_assert((kStoreBlockBytes + kTextBytes) % alignof(FATFS) == 0, "the volume state is placed aligned after the block and the text");
+// rom_stage_apply пишет гранулу ПЗУ в буфер блока.
+static_assert(platform::kRomSectorBytes <= kStoreBlockBytes, "a ROM granule fits the block buffer");
 
 Settings s_settings;
 // Правленые конфигуратором геймпады, в памяти setup; nullptr - не правили.

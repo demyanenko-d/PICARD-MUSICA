@@ -6,6 +6,7 @@
 // такт.
 
 #include <cstdint>
+#include <numeric>
 
 #include "machine/hal/live_clock.h"
 #include "machine/live/live_tap.h"
@@ -19,6 +20,28 @@ inline constexpr uint64_t kLiveHalvesPerUs = kLiveBusHz / 1000000u;
 // на записи, которых ещё нет; от записи до звука около 21 мс.
 inline constexpr uint32_t kLiveDelayMs     = 9;
 inline constexpr uint64_t kLiveDelayHalves = kLiveBusHz * kLiveDelayMs / 1000u;
+
+// Отношение тактов чипа к полумикросекундам, сокращённое. Знаменатель -
+// степень двойки (SAA: 2/1, AY 1.75 МГц: 7/64) - деление сдвигом, иначе
+// 64-битным делением. Частное то же, что у несокращённого.
+struct TickRatio {
+    uint64_t num  = 1;
+    uint64_t den  = 1;
+    uint8_t shift = 0;
+    bool pow2     = true;
+};
+constexpr TickRatio tick_ratio(uint64_t num, uint64_t den) {
+    const uint64_t g = std::gcd(num, den);
+    TickRatio r;
+    r.num  = num / g;
+    r.den  = den / g;
+    r.pow2 = (r.den & (r.den - 1u)) == 0;
+    while (r.pow2 && (uint64_t{1} << r.shift) < r.den) {
+        ++r.shift;
+    }
+    return r;
+}
+static_assert(tick_ratio(1750000u, 8u * kLiveBusHz).num == 7u && tick_ratio(1750000u, 8u * kLiveBusHz).shift == 6u, "AY 1.75 MHz: 7/64");
 // Один рендер с запасом, 8 мс.
 inline constexpr uint64_t kRenderSlackHalves = kLiveBusHz * 8u / 1000u;
 // Рендер стоял дольше - отсчёт времени заново: записи паузы ложатся разом.
@@ -79,6 +102,15 @@ struct LiveClock {
         const int64_t span = static_cast<int64_t>(at - origin_bus);
         const uint64_t out = static_cast<uint64_t>(span + ((span * g_live_out_skew_q32) >> 32));
         return origin_tick + out * num / den;
+    }
+    uint64_t tick_of(uint32_t stamp, uint64_t now, const TickRatio& r) const {
+        int32_t back = static_cast<int32_t>((static_cast<uint32_t>(now) - stamp) & kTapStampMask);
+        if (back > static_cast<int32_t>(kTapStampMask >> 1)) back -= static_cast<int32_t>(kTapStampMask + 1u);
+        const uint64_t at = now - back;
+        if (at <= origin_bus) return origin_tick;
+        const int64_t span = static_cast<int64_t>(at - origin_bus);
+        const uint64_t out = static_cast<uint64_t>(span + ((span * g_live_out_skew_q32) >> 32));
+        return origin_tick + (r.pow2 ? (out * r.num) >> r.shift : out * r.num / r.den);
     }
 };
 

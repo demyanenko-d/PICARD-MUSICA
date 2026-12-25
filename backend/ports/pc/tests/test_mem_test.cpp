@@ -46,9 +46,9 @@ struct FakeMem {
 
 constexpr uint32_t kWords = 1u << 14;
 
-MemTest run(FakeMem& m, uint32_t budget) {
+MemTest run(FakeMem& m, uint32_t budget, uint32_t words = kWords) {
     MemTest t;
-    util::mem_test_start(t, kWords, kWords, 0x1234u);
+    util::mem_test_start(t, words, words, 0x1234u);
     while (!util::mem_test_step(t, m, budget)) {
     }
     return t;
@@ -61,6 +61,24 @@ void test_mem_test_clean() {
     CHECK_EQ(t.errors, 0u);
     CHECK(t.step == MemStep::Done);
     CHECK_EQ(util::mem_test_permille(t), 1000u);
+}
+
+// Окно не степень двойки, как у платы без хвоста чипа: за окном память не
+// тронута, внутри ошибок нет.
+void test_mem_test_odd_window() {
+    std::printf("test_mem_test_odd_window\n");
+    constexpr uint32_t kOdd  = kWords - 560u;
+    constexpr uint32_t kMark = 0x5a5aa5a5u;
+    FakeMem m(kWords);
+    for (uint32_t i = kOdd; i < kWords; ++i) {
+        m.w[i] = kMark;
+    }
+    CHECK_EQ(run(m, 1000, kOdd).errors, 0u);
+    uint32_t touched = 0;
+    for (uint32_t i = kOdd; i < kWords; ++i) {
+        touched += m.w[i] != kMark ? 1u : 0u;
+    }
+    CHECK_EQ(touched, 0u);
 }
 
 void test_mem_test_faults() {
@@ -105,6 +123,7 @@ void test_mem_test_chunks() {
 
 void run_mem_test_tests() {
     test_mem_test_clean();
+    test_mem_test_odd_window();
     test_mem_test_faults();
     test_mem_test_chunks();
 }

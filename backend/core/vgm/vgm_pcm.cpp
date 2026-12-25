@@ -53,8 +53,31 @@ Okim6258Unit::Okim6258Unit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) 
     chip.init(spec.clock, spec.flags & kOki6258DividerMask);
 }
 
+// "Играть" начинает блок данных с нулевого шага ADPCM. Под потоком очередь
+// к этому месту пуста: хвост прежнего блока и байт команды, который чип
+// ставит в очередь при запуске из стопа, сбили бы новый блок.
+void Okim6258Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
+    reg8_write(*this, at, a, b);
+    const bool play = (a & 0x7fu) == 0x00 && (b & 3u) == 2u;
+    if (!play || !feeds()) return;
+    chip.flush();
+    // Поток только что пошёл: в журнале его начало бывает на 1-6 отсчётов
+    // раньше "играть". Блок - с первого байта.
+    if (stream.s.running && stream.s.target <= (kLead + kFresh) * stream.s.step) rewind();
+}
+
+void Okim6258Unit::rewind() {
+    restart_pass(stream.s);
+    stream.s.sent   = false;
+    stream.s.target = kLead * stream.s.step;
+}
+
 void Okim6258Unit::stream_cmd(uint32_t at, const uint8_t* p) {
+    const bool cut = stream.s.running && stream.s.remain > kLead; // прежний отрезок не доигран
     stream_command(stream, blocks, p, 0x17, spec.second, [&] { run_to(*this, at); });
+    if (!feeds() || p[1] != stream.s.id || p[0] < 0x93) return;
+    if (cut) chip.flush();
+    if (p[0] != 0x94 && stream.s.running) rewind();
 }
 
 // Поток пишет в чип перед каждым отсчётом выхода, после записей журнала.
@@ -191,13 +214,18 @@ void SegaPcmUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint
     chip.write((static_cast<uint32_t>(b & 0x7fu) << 8) | a, d);
 }
 
+// 8 МГц (платы Hang-On) - 62500 Гц, быстрее выхода: среднее по площади.
 void SegaPcmUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    lerp_run(*this, lerp, spec.clock / 128u, chip, l, r, n);
+    const uint32_t rate = spec.clock / 128u;
+    if (rate > kRate) {
+        mean_run(*this, lerp, rate, chip, l, r, n);
+    } else {
+        lerp_run(*this, lerp, rate, chip, l, r, n);
+    }
 }
 
 C352Unit::C352Unit(const Unit& u, const Blocks& b) : Unit(u), rom{b, kC352Rom, u.spec.second} {
-    const bool mute_rear = spec.variant;
-    chip.init(mute_rear, {&pcm_rom_masked_read, &rom});
+    chip.init({&pcm_rom_masked_read, &rom});
     // Делитель частоты из заголовка (байт 0xD6) - в четвёрках, 0 - 288.
     const uint32_t divider = spec.flags != 0 ? spec.flags * 4u : 288u;
     set_span(*this, divider);

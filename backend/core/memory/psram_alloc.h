@@ -22,7 +22,10 @@ inline constexpr uint32_t kPsramChipBytes = 8u * 1024u * 1024u;
 // Страниц на весь чип.
 inline constexpr uint32_t kMaxSamplePageCount = kPsramChipBytes / kPsramPageBytes; // 8192
 
-inline constexpr uint16_t kPsramNoPage = 0xffffu;
+// Номер страницы - 13 бит; наибольший значит "нет страницы". Старшие три бита
+// ссылки на страницу заняты меткой (psram_page_tag).
+inline constexpr uint32_t kPsramPageBits = 13;
+inline constexpr uint16_t kPsramNoPage   = (1u << kPsramPageBits) - 1u;
 
 // Блок страниц. Пустой (valid() == false) - ничего не занято, освобождать
 // нечего.

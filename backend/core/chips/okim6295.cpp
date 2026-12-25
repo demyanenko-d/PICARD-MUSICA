@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/okim6295.h"
 
+#include <new>
+
 #include "core/chips/oki_adpcm.h"
 
 namespace soundsinth::chips {
@@ -12,7 +14,7 @@ constexpr int32_t kVolume[16] = {0x20, 0x16, 0x10, 0x0b, 0x08, 0x06, 0x04, 0x03,
 } // namespace
 
 void Okim6295::init(uint32_t clock, bool pin7, RomRead rom) {
-    *this = Okim6295{};
+    new (this) Okim6295();
     oki_diff_table(diff_);
     clock_ = clock;
     pin7_  = pin7;

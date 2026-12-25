@@ -53,8 +53,8 @@ struct MemFault {
 };
 
 struct MemTest {
-    uint32_t words    = 0; // окно, степень двойки
-    uint32_t span     = 0; // сплошные шаги, степень двойки, не больше words
+    uint32_t words    = 0; // окно
+    uint32_t span     = 0; // сплошные шаги, не больше words
     uint32_t seed     = 0;
     MemStep step      = MemStep::Done;
     bool verify       = false; // второй проход шага - сверка
@@ -95,10 +95,13 @@ inline uint32_t addr_spot(uint32_t e) {
 }
 
 // Нечётный множитель (золотое сечение) - перестановка номеров по модулю
-// степени двойки.
+// степени двойки: номеров scatter_items, лишние за span пропускаются.
 inline constexpr uint32_t kScatterMul = 0x9e3779b1u;
+inline uint32_t scatter_items(const MemTest& t) {
+    return 1u << log2_of(t.span);
+}
 inline uint32_t scatter(const MemTest& t, uint32_t i) {
-    return (i * kScatterMul) & (t.span - 1u);
+    return (i * kScatterMul) & (scatter_items(t) - 1u);
 }
 
 // Слово со своим номером: номер в разрядах 2-24, его инверсия в старших 7 -
@@ -162,6 +165,8 @@ inline uint32_t items(const MemTest& t) {
         case MemStep::Bytes:
         case MemStep::Halves:
             return t.verify ? t.span : t.span * units_per_word(t.step);
+        case MemStep::Scatter:
+            return t.verify ? t.span : scatter_items(t);
         default:
             return t.span;
     }
@@ -222,7 +227,7 @@ void item(MemTest& t, M& m, uint32_t i) {
                 check(t, i, value(t, i), m.rd(i));
             } else {
                 const uint32_t w = scatter(t, i);
-                m.wr(w, value(t, w));
+                if (w < t.span) m.wr(w, value(t, w));
             }
             return;
         case MemStep::Turnaround: {

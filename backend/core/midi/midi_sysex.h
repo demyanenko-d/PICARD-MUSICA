@@ -49,6 +49,8 @@ inline void gm_drum_default(bool* drum_channel) {
 // GM On (F0 7E dev 09 01), GM2 On (09 03), GS Reset (40 00 7F 00) и XG System
 // On (F0 43 1n 4C 00 00 7E 00 F7) возвращают умолчание.
 void sysex_drum_channels(const uint8_t* s, uint32_t len, bool* drum_channel);
+// Сброс синтезатора: GM System On (и GM2), GS Reset, XG System On.
+bool sysex_is_reset(const uint8_t* s, uint32_t len);
 
 // Общая громкость из SysEx: Roland GS (41 dev 42 12 40 00 04 vv) и
 // универсальная (7F dev 04 01 lsb msb). Нужна как событие со временем - в

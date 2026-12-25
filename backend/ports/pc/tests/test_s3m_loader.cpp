@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "adpcm_sample.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -650,27 +651,44 @@ void test_c5_limits_and_reserved_notes() {
 
 namespace {
 
-// Сэмпл S3M со сжатием (pack != 0) не распаковывается: причина названа.
-void test_adpcm_sample_reason() {
-    std::printf("test_s3m_adpcm_sample_reason\n");
+// pack 4 - ModPlug-ADPCM, прочие не распаковываются: причина названа.
+void test_sample_packing() {
+    std::printf("test_s3m_sample_packing\n");
+    {
+        std::vector<uint8_t> f = build_synthetic_s3m();
+        const size_t header    = (f[0x61] | (f[0x62] << 8)) * 16u;
+        f[header + 30]         = 4;
+        f[header + 31]         = 0;
+        f[header + 16]         = 5; // длина
+        f.resize((f.size() + 15u) / 16u * 16u);
+        const size_t data = f.size() / 16u;
+        f[header + 13]    = 0;
+        f[header + 14]    = static_cast<uint8_t>(data);
+        f[header + 15]    = static_cast<uint8_t>(data >> 8);
+        f.insert(f.end(), std::begin(kAdpcmBody), std::end(kAdpcmBody));
+        S3mLoaded m(f);
+        CHECK(m.ok);
+        CHECK(m.song.samples[0].encoding == soundsinth::model::SampleEncoding::ModPlugAdpcm4);
+        check_adpcm_sample(m.mem, 0);
+    }
     std::vector<uint8_t> f = build_synthetic_s3m();
     const size_t header    = (f[0x61] | (f[0x62] << 8)) * 16u;
-    f[header + 30]         = 4; // pack
+    f[header + 30]         = 1; // pack
     S3mLoaded m(f);
     CHECK(m.ok);
     if (!m.ok) return;
-    CHECK(m.song.samples[0].encoding == soundsinth::model::SampleEncoding::S3mAdpcm4);
+    CHECK(m.song.samples[0].encoding == soundsinth::model::SampleEncoding::Unsupported);
     CHECK(memory::sample_cache_find(m.mem.sample_cache, 0) == nullptr);
     io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
     const char* reason = nullptr;
     CHECK(!tracker::load_sample_pcm(src.as_byte_source(), m.mem, m.song, 0, &reason));
-    CHECK(reason != nullptr && std::strcmp(reason, "S3M ADPCM is not supported") == 0);
+    CHECK(reason != nullptr && std::strcmp(reason, "file codec cannot be decoded") == 0);
 }
 
 } // namespace
 
 void run_s3m_loader_tests() {
-    test_adpcm_sample_reason();
+    test_sample_packing();
     test_c5_limits_and_reserved_notes();
     test_st3_combined_fine_slides_quirk();
     test_channel_panning_table();

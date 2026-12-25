@@ -2,7 +2,9 @@
 #include "core/chiptune/dump.h"
 
 #include <cstring>
+#include <new>
 
+#include "platform/compiler.h"
 #include "util/le_bytes.h"
 #include "core/chiptune/ay_tables.h"
 
@@ -10,7 +12,11 @@ namespace soundsinth::chiptune {
 
 namespace {
 
-constexpr uint32_t kYm5Row = 16; // кадр YM5/6: 14 регистров и 2 байта эффектов
+constexpr uint32_t kAtariStClockHz = 2000000; // такт YM2149 Atari ST
+constexpr uint32_t kMinClockHz = 100000, kMaxClockHz = 10000000;
+
+constexpr uint32_t kYm5Row  = 16; // кадр YM5/6: 14 регистров и 2 байта эффектов
+constexpr uint32_t kMaxRate = 1000;
 constexpr uint32_t kYm2Min = 4 + kAySoundRegs * 50, kYm5Min = 34 + kYm5Row * 25, kYm5Max = 34 + kYm5Row * 100 * 1800;
 constexpr uint32_t kYm5Header = 0x22, kAycHeader = 50, kAycRing = 1024;
 
@@ -98,11 +104,24 @@ bool mym_unpack(const uint8_t* d, uint32_t size, uint8_t* out) {
     return end + 2u >= size && end <= size + kMymOver;
 }
 
+// Сжатые данные архива LHA level 0: место и длина. У 16 файлов YM Archive v5
+// (Whittacker) размеры затёрты буквами "xx": место - за именем, длина - до
+// конца файла без нуля в конце, как чинит Ay_Emul.
+struct LhaData {
+    uint32_t from, bytes;
+};
+LhaData lha_data(const uint8_t* d, uint32_t size) {
+    if (d[0] != 'x' || d[1] != 'x' || d[7] != 'x' || d[8] != 'x') return {2u + d[0], le32(d + 7)};
+    const uint32_t from = 24u + d[0x15];
+    return {from, size > from + 1u ? size - from - 1u : 0u};
+}
+
 // Архив LHA level 0 с одним файлом -lh5-, по размеру - распакованный YM.
 bool is_ym_lha(const uint8_t* d, uint32_t head, uint32_t size) {
     if (head < 0x16 || d[0] < 0x16 || std::memcmp(d + 2, "-lh5-", 5) != 0 || (d[0x13] & 0xd8) != 0 || d[0x14] != 0) return false;
-    const uint32_t packed = le32(d + 7), orig = le32(d + 0x0b);
-    return packed <= size && 2u + d[0] + packed + 1u <= size && orig >= kYm5Min && orig <= kYm5Max;
+    const LhaData packed = lha_data(d, size);
+    const uint32_t orig  = le32(d + 0x0b);
+    return packed.bytes <= size && packed.from + packed.bytes + 1u <= size && orig >= kYm5Min && orig <= kYm5Max;
 }
 
 // Длина распакованного VTX: у нового заголовка - с 0x0C, у старого - с 0x0A.
@@ -123,7 +142,7 @@ bool is_vtx(const uint8_t* d, uint32_t head, bool& fresh) {
     fresh               = type == 0x7961 || type == 0x6d79;
     if (!fresh && type != 0x5941 && type != 0x4d59) return false;
     const uint32_t clock = le32(d + 5), unpacked = vtx_unpacked(d, fresh);
-    return (d[2] & 7) <= 6 && d[9] >= 25 && d[9] <= 100 && clock >= 100000 && clock <= 10000000 && unpacked >= kAySoundRegs * 25 &&
+    return (d[2] & 7) <= 6 && d[9] >= 25 && clock >= kMinClockHz && clock <= kMaxClockHz && unpacked >= kAySoundRegs * 25 &&
            unpacked <= kAySoundRegs * 100 * 1800;
 }
 
@@ -231,7 +250,7 @@ uint32_t Dump::mym_need(const uint8_t* d, uint32_t size) {
 }
 
 bool Dump::open_mym_known(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap) {
-    *this = Dump();
+    new (this) Dump();
     return open_mym(d, size, buf, cap);
 }
 
@@ -249,6 +268,10 @@ bool Dump::open_ym(const uint8_t* d, uint32_t size) {
     if (d[2] != '5' && d[2] != '6') {
         version_ = d[2] == '2' ? 0x200u : 0x300u;
         frames_  = (size - 4) / kAySoundRegs;
+        // Дампы Atari ST: YM2149 на 2 МГц, как у ST-Sound (ATARI_CLOCK). Замер по
+        // строю: на 2 МГц в сетку A=440 ложатся 138 из 149 файлов, на 1.75 - ни один.
+        clock_     = kAtariStClockHz;
+        chip_type_ = ChipType::Ym;
         if (d[3] == 'b') {
             if (4 + frames_ * kAySoundRegs + 4 > size) return false;
             // Петля YM3b в файлах встречается в обоих порядках байтов: берётся
@@ -260,17 +283,49 @@ bool Dump::open_ym(const uint8_t* d, uint32_t size) {
         return open_matrix(d + 4, frames_ * kAySoundRegs, true, kAySoundRegs);
     }
     version_ = d[2] == '5' ? 0x500u : 0x600u;
-    if (be16(d + 0x14) != 0) return false; // цифровые ударные
-    frames_          = be32(d + 0x0c);
-    clock_           = be32(d + 0x16);
+    frames_  = be32(d + 0x0c);
+    clock_   = be32(d + 0x16);
+    // Испорченный заголовок: разряд 30 - второй чип, гигагерцы - срыв звука.
+    if (clock_ < kMinClockHz || clock_ > kMaxClockHz) clock_ = kAtariStClockHz;
+    if (clock_ == kAtariStClockHz) chip_type_ = ChipType::Ym; // 1770 из 2072 - Atari ST
     const uint32_t f = be16(d + 0x1a);
-    rate_            = f >= 25 && f <= 100 ? f : 50u;
+    rate_            = f != 0 && f <= kMaxRate ? f : 50u; // таймер Atari: до 300 Гц
     loop_            = be32(d + 0x1c);
-    uint32_t at      = kYm5Header; // ExtraSize не пропускается, как у ZXTune
-    title_           = cstring(d, size, at);
-    author_          = cstring(d, size, at);
+    // Дополнительный заголовок (ExtraSize), затем ударные.
+    uint32_t at         = kYm5Header + be16(d + 0x20);
+    const uint32_t attr = be32(d + 0x10);
+    if (at > size) return false;
+    drums_ = {d + at, be16(d + 0x14), (attr & 2u) != 0, (attr & 4u) != 0};
+    for (uint32_t i = 0; i < drums_.count; ++i) {
+        if (size - at < 4 || be32(d + at) > size - at - 4) return false;
+        at += 4u + be32(d + at);
+    }
+    title_  = cstring(d, size, at);
+    author_ = cstring(d, size, at);
     if (title_ == nullptr || author_ == nullptr || cstring(d, size, at) == nullptr || at + 4 > size) return false;
-    return open_matrix(d + at, size - 4 - at, (be32(d + 0x10) & 1) != 0, kYm5Row);
+    if (!open_matrix(d + at, size - 4 - at, (attr & 1u) != 0, kYm5Row)) return false;
+    fx_ = scan_fx();
+    return true;
+}
+
+// Есть ли в записи кадр с заведённым таймером: канал эффекта в R1 или R3,
+// делитель в R6 или R8, счётчик в R14 или R15.
+SOUNDSINTH_COLD bool Dump::scan_fx() const {
+    for (uint32_t row = 0; row < frames_; ++row) {
+        for (uint32_t s = 0; s < 2; ++s) {
+            if ((value(1 + 2 * s, row) & 0x30) != 0 && (value(6 + 2 * s, row) & 0xe0) != 0 && value(14 + s, row) != 0) return true;
+        }
+    }
+    return false;
+}
+
+const uint8_t* Dump::drum(uint32_t i, uint32_t& size) const {
+    const uint8_t* p = drums_.data;
+    for (; i != 0; --i) {
+        p += 4u + be32(p);
+    }
+    size = be32(p);
+    return p + 4;
 }
 
 // PSG: поток записей регистров с маркерами кадров.
@@ -289,10 +344,11 @@ bool Dump::open_psg(const uint8_t* d, uint32_t size) {
 }
 
 // YM в архиве LHA -lh5-: распаковка в buf.
-bool Dump::open_lha(const uint8_t* d, uint8_t* buf, uint32_t cap, Lh5Work* work) {
-    const uint32_t orig = le32(d + 0x0b), from = 2u + d[0];
+bool Dump::open_lha(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap, Lh5Work* work) {
+    const uint32_t orig  = le32(d + 0x0b);
+    const LhaData packed = lha_data(d, size);
     if (buf == nullptr || cap < orig || work == nullptr) return false;
-    const uint32_t done = lh5_unpack(d + from, le32(d + 7), buf, orig, *work);
+    const uint32_t done = lh5_unpack(d + packed.from, packed.bytes, buf, orig, *work);
     return done != 0 && is_ym_raw(buf, done, done) && open_ym(buf, done);
 }
 
@@ -300,6 +356,7 @@ bool Dump::open_lha(const uint8_t* d, uint8_t* buf, uint32_t cap, Lh5Work* work)
 bool Dump::open_vtx(const uint8_t* d, uint32_t size, bool fresh, uint8_t* buf, uint32_t cap, Lh5Work* work) {
     kind_                 = Kind::Vtx;
     chip_type_            = (d[0] | 0x20) == 'y' ? ChipType::Ym : ChipType::Ay;
+    layout_mode_          = d[2];
     loop_                 = le16(d + 3);
     clock_                = le32(d + 5);
     rate_                 = d[9];
@@ -346,10 +403,10 @@ bool Dump::open_mym(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap)
 }
 
 bool Dump::open(const uint8_t* d, uint32_t size, uint8_t* buf, uint32_t cap, Lh5Work* work) {
-    *this = Dump();
+    new (this) Dump();
     if (size > 16 && std::memcmp(d, "PSG\x1A", 4) == 0) return open_psg(d, size);
     if (is_ym_raw(d, size, size)) return open_ym(d, size);
-    if (is_ym_lha(d, size, size)) return open_lha(d, buf, cap, work);
+    if (is_ym_lha(d, size, size)) return open_lha(d, size, buf, cap, work);
     bool fresh = false;
     if (is_vtx(d, size, fresh)) return open_vtx(d, size, fresh, buf, cap, work);
     if (is_ayc(d, size, size)) return open_ayc(d, size, buf, cap);
@@ -428,14 +485,38 @@ void Dump::frame_psg() {
 }
 
 // Кадр матрицы регистров; R13 = 0xFF - форма огибающей не пишется.
+// YM2! (драйвер Mad Max), как ST-Sound: R0-R10 каждый кадр; огибающая только
+// при записанном R13 - R11 из файла, R12 = 0, форма 10 (в R12 у драйвера
+// делитель ударной). Бит 7 R10 - ударная на канале C: её отсчётов нет, канал
+// молчит, а не играет тоном или шумом с громкостью "номер ударной".
+void Dump::frame_ym2() {
+    for (uint32_t r = 0; r <= 10; ++r) {
+        regs_[r] = value(r, row_);
+    }
+    if (value(13, row_) != 0xff) {
+        regs_[11] = value(11, row_);
+        regs_[12] = 0;
+        regs_[13] = 10;
+        env_      = true;
+    }
+    if ((regs_[10] & 0x80) != 0) {
+        regs_[7]  |= 0x24;
+        regs_[10]  = 0;
+    }
+}
+
 void Dump::frame_matrix() {
-    for (uint32_t r = 0; r < kAySoundRegs; ++r) {
-        const uint8_t v = value(r, row_);
-        if (r != 13) {
-            regs_[r] = v;
-        } else if (v != 0xff) {
-            regs_[r] = v;
-            env_     = true;
+    if (version_ == 0x200u) {
+        frame_ym2();
+    } else {
+        for (uint32_t r = 0; r < kAySoundRegs; ++r) {
+            const uint8_t v = value(r, row_);
+            if (r != 13) {
+                regs_[r] = v;
+            } else if (v != 0xff) {
+                regs_[r] = v;
+                env_     = true;
+            }
         }
     }
     if (++row_ >= frames_) {
@@ -451,7 +532,7 @@ void Dump::frame(ChipRegs& out) {
         frame_matrix();
     }
     for (uint32_t r = 0; r < kAySoundRegs; ++r) {
-        out.r[r] = regs_[r] & chips::AyChip::kRegMask[r];
+        out.r[r] = regs_[r] & chips::AyChip::reg_mask(r);
     }
     out.env = env_;
     env_    = false;

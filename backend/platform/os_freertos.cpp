@@ -102,9 +102,8 @@ constexpr uint32_t role_index(TaskRole r) {
 }
 constexpr uint32_t kRoleCount = role_index(TaskRole::Count);
 StackType_t s_stack_render[kOsTaskStackWords[role_index(TaskRole::Render)]];
-StackType_t s_stack_seq[kOsTaskStackWords[role_index(TaskRole::Sequencer)]];
 StackType_t s_stack_live[kOsTaskStackWords[role_index(TaskRole::Live)]];
-StackType_t* const s_stacks[] = {s_stack_render, s_stack_seq, s_stack_live};
+StackType_t* const s_stacks[] = {s_stack_render, s_stack_live};
 static_assert(std::size(s_stacks) == kRoleCount, "a stack per task role");
 StaticTask_t s_tcbs[kRoleCount];
 // Хэндлы держатся ради запаса стека: задача-логгер меряет чужие, а не свой.

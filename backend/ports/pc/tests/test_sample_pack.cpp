@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "dpcm8_reference.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -30,7 +32,8 @@ uint32_t decode_block_from_checkpoint(memory::PsramStore& psram, uint16_t first_
 
     const soundsinth::codec::dpcm8::BlockPosition pos = soundsinth::codec::dpcm8::locate_block(psram, first_page, checkpoint_first_page, block_index);
     const uint8_t* block_bytes                        = memory::psram_page_ptr(psram, pos.page) + pos.byte_offset;
-    soundsinth::codec::dpcm8::decode_block(reinterpret_cast<const int8_t*>(block_bytes), block_samples, pos.state, out);
+    soundsinth::codec::dpcm8::decode_block(reinterpret_cast<const int8_t*>(block_bytes), block_samples, pos.state, out,
+                                           memory::psram_page_tag(psram, pos.page));
     return block_samples;
 }
 
@@ -46,7 +49,7 @@ void decode_from_page_chain(memory::PsramStore& psram, uint16_t first_page, soun
             page_pos = 0;
         }
         const uint8_t byte = memory::psram_page_ptr(psram, page)[page_pos++];
-        out[i]             = soundsinth::codec::dpcm8::decode_delta(byte, state);
+        out[i]             = soundsinth::codec::dpcm8::decode_delta(byte, state, memory::psram_page_tag(psram, page));
     }
 }
 
@@ -58,17 +61,6 @@ void test_dpcm8_multi_chunk_pack_matches_single_shot() {
     for (uint32_t i = 0; i < kN; ++i) {
         samples[i] = static_cast<int16_t>(((i * 4099) % 30000) - 15000);
     }
-
-    // Эталон - прямой однопроходный encode_block/decode_block.
-    std::vector<int8_t> ref_dpcm(kN);
-    soundsinth::codec::dpcm8::Dpcm8State ref_state;
-    uint32_t ref_cp_count = 0;
-    std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> ref_checkpoints((kN + soundsinth::codec::dpcm8::kCheckpointIntervalSamples - 1) /
-                                                                           soundsinth::codec::dpcm8::kCheckpointIntervalSamples);
-    ref_cp_count = soundsinth::codec::dpcm8::encode_block(samples.data(), kN, 0, ref_state, ref_dpcm.data(), ref_checkpoints.data(),
-                                                          static_cast<uint32_t>(ref_checkpoints.size()));
-    std::vector<int16_t> ref_decoded(kN);
-    soundsinth::codec::dpcm8::decode_block(ref_dpcm.data(), kN, soundsinth::codec::dpcm8::Dpcm8State{}, ref_decoded.data());
 
     // Прогон через SamplePacker несколькими кусками разного размера,
     // пересекающими границу страницы (1024): проверяется склейка между
@@ -89,14 +81,17 @@ void test_dpcm8_multi_chunk_pack_matches_single_shot() {
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
     CHECK_EQ(result.total_samples, kN);
-    CHECK_EQ(result.checkpoint_count, ref_cp_count);
     CHECK(result.first_page != memory::kPageChainEnd);
+
+    // Эталон - однопроходный encode_block/decode_block.
+    const Dpcm8Reference ref = dpcm8_reference(psram, result.first_page, samples.data(), kN);
+    CHECK_EQ(result.checkpoint_count, static_cast<uint32_t>(ref.points.size()));
 
     std::vector<int16_t> chained_decoded(kN);
     decode_from_page_chain(psram, result.first_page, soundsinth::codec::dpcm8::Dpcm8State{}, kN, chained_decoded.data());
 
     for (uint32_t i = 0; i < kN; ++i) {
-        CHECK_EQ(chained_decoded[i], ref_decoded[i]);
+        CHECK_EQ(chained_decoded[i], ref.decoded[i]);
     }
 
     memory::psram_destroy(psram);
@@ -119,18 +114,6 @@ void test_dpcm8_persisted_checkpoints_match_encoder_and_enable_random_access() {
         samples[i] = static_cast<int16_t>(((i * 4099) % 30000) - 15000);
     }
 
-    std::vector<int16_t> ref_decoded(kN);
-    std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> ref_checkpoints((kN + soundsinth::codec::dpcm8::kCheckpointIntervalSamples - 1) /
-                                                                           soundsinth::codec::dpcm8::kCheckpointIntervalSamples);
-    {
-        std::vector<int8_t> ref_dpcm(kN);
-        soundsinth::codec::dpcm8::Dpcm8State ref_state;
-        uint32_t ref_cp_count = 0;
-        ref_cp_count          = soundsinth::codec::dpcm8::encode_block(samples.data(), kN, 0, ref_state, ref_dpcm.data(), ref_checkpoints.data(),
-                                                                       static_cast<uint32_t>(ref_checkpoints.size()));
-        soundsinth::codec::dpcm8::decode_block(ref_dpcm.data(), kN, soundsinth::codec::dpcm8::Dpcm8State{}, ref_decoded.data());
-    }
-
     memory::PsramStore psram;
     memory::psram_create(psram);
     (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
@@ -140,10 +123,11 @@ void test_dpcm8_persisted_checkpoints_match_encoder_and_enable_random_access() {
     CHECK(result.ok);
     CHECK(result.checkpoint_first_page != memory::kPageChainEnd);
     CHECK(result.checkpoint_count > 1); // 4999/256 -> несколько чекпоинтов, не вырожденный случай
+    const Dpcm8Reference ref = dpcm8_reference(psram, result.first_page, samples.data(), kN);
 
     for (uint32_t k = 0; k < result.checkpoint_count; ++k) {
         const soundsinth::codec::dpcm8::Dpcm8Checkpoint persisted = soundsinth::codec::dpcm8::read_checkpoint(psram, result.checkpoint_first_page, k);
-        CHECK_EQ(persisted.predictor, ref_checkpoints[k].predictor);
+        CHECK_EQ(persisted.predictor, ref.points[k].predictor);
     }
 
     // Случайный доступ: декодируем каждый блок независимо через чекпоинт,
@@ -160,7 +144,7 @@ void test_dpcm8_persisted_checkpoints_match_encoder_and_enable_random_access() {
                                          : soundsinth::codec::dpcm8::kCheckpointIntervalSamples;
         CHECK_EQ(got, expected);
         for (uint32_t i = 0; i < got; ++i) {
-            CHECK_EQ(block_out[i], ref_decoded[block_start + i]);
+            CHECK_EQ(block_out[i], ref.decoded[block_start + i]);
         }
     }
 
@@ -221,8 +205,8 @@ void test_decimation_averages_pairs_across_calls() {
     // 70 (finish, без усреднения).
     const int16_t chunk1[] = {10, 20, 30};
     const int16_t chunk2[] = {40, 50, 60, 70};
-    CHECK(packer.add_samples(chunk1, 3));
-    CHECK(packer.add_samples(chunk2, 4));
+    CHECK(feed_samples(packer, chunk1, 3));
+    CHECK(feed_samples(packer, chunk2, 4));
 
     const codec::PackResult result = packer.finish();
     CHECK(result.ok);
@@ -334,7 +318,10 @@ void test_decimation_matches_manual_average_all_encodings() {
         const codec::PackResult ra = dec.finish();
 
         codec::SamplePacker plain(psram_b, mode);
-        CHECK(plain.add_samples(expect.data(), static_cast<uint32_t>(expect.size())));
+        // Прореженный пишет страницы Dpcm8 кусками и потому общей таблицей -
+        // эталон тоже.
+        for (uint32_t at = 0; at < expect.size(); at += 64)
+            CHECK(plain.add_samples(expect.data() + at, std::min<uint32_t>(64, static_cast<uint32_t>(expect.size()) - at)));
         const codec::PackResult rb = plain.finish();
 
         CHECK(ra.ok && rb.ok);
@@ -493,17 +480,13 @@ void test_checkpoint_table_spans_pages() {
     memory::PsramStore psram;
     memory::psram_create(psram);
     (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
-    std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cp(kPoints);
-    {
-        std::vector<int8_t> bytes(kN);
-        soundsinth::codec::dpcm8::Dpcm8State st;
-        CHECK_EQ(soundsinth::codec::dpcm8::encode_block(src.data(), kN, 0, st, bytes.data(), cp.data(), kPoints), kPoints);
-    }
     codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
     CHECK(packer.add_samples(src.data(), kN));
     const codec::PackResult r = packer.finish();
     CHECK(r.ok);
     CHECK_EQ(r.checkpoint_count, kPoints);
+    const std::vector<soundsinth::codec::dpcm8::Dpcm8Checkpoint> cp = dpcm8_reference(psram, r.first_page, src.data(), kN).points;
+    CHECK_EQ(static_cast<uint32_t>(cp.size()), kPoints);
     for (const uint32_t k : {0u, 511u, 512u, 513u, 781u}) {
         CHECK_EQ(soundsinth::codec::dpcm8::read_checkpoint(psram, r.checkpoint_first_page, k).predictor, cp[k].predictor);
     }
@@ -572,7 +555,92 @@ void test_checkpoint_page_failure_and_reason() {
     }
 }
 
+// Таблица дельт - своя у каждой страницы: громкость сигнала по страницам
+// разная, шум против одной общей таблицы падает, а чтение с любого места
+// совпадает с проходом подряд. Последняя страница короче целой - тоже со
+// своей таблицей, если длина названа. Куски короче страницы и прореживание
+// таблицу выбирают, только видя страницу целиком.
+void test_delta_table_per_page() {
+    std::printf("test_sample_pack_delta_table_per_page\n");
+    constexpr uint32_t kN = 10 * memory::kPsramPageBytes + 700;
+    std::vector<int16_t> src(kN);
+    for (uint32_t i = 0; i < kN; ++i) {
+        const double loud = std::pow(2.0, 3.0 + (i / memory::kPsramPageBytes * 7) % 11);
+        src[i]            = static_cast<int16_t>(loud * (std::sin(i * 0.9) + 0.5 * std::sin(i * 0.17)));
+    }
+    auto noise_db = [&](const std::vector<int16_t>& got) {
+        double sum = 0.0;
+        for (uint32_t from = 0; from < kN; from += memory::kPsramPageBytes) {
+            const uint32_t to = std::min(kN, from + memory::kPsramPageBytes);
+            double error      = 0.02 * (to - from);
+            for (uint32_t i = from; i < to; ++i)
+                error += std::pow(double(got[i]) - src[i], 2.0);
+            sum += 10.0 * std::log10(error / (to - from));
+        }
+        return sum / (kN / memory::kPsramPageBytes + 1);
+    };
+    auto pack = [&](memory::PsramStore& psram, uint32_t cut) {
+        memory::psram_create(psram);
+        (void)memory::psram_freeze_track_data(psram); // паттернов нет: блок трека - сэмплам
+        codec::SamplePacker packer(psram, model::ResidentEncoding::Dpcm8);
+        packer.set_length(kN);
+        for (uint32_t at = 0; at < kN; at += cut)
+            CHECK(feed_samples(packer, src.data() + at, std::min(cut, kN - at)));
+        return packer.finish();
+    };
+
+    memory::PsramStore whole, parts;
+    const codec::PackResult a = pack(whole, kN);
+    const codec::PackResult b = pack(parts, 100);
+    CHECK(a.ok && b.ok);
+    std::vector<int16_t> got(kN), common(kN);
+    decode_from_page_chain(whole, a.first_page, soundsinth::codec::dpcm8::Dpcm8State{}, kN, got.data());
+    decode_from_page_chain(parts, b.first_page, soundsinth::codec::dpcm8::Dpcm8State{}, kN, common.data());
+    uint32_t tables = 0;
+    uint16_t pa = a.first_page, pb = b.first_page;
+    for (uint32_t page = 0; page <= kN / memory::kPsramPageBytes; ++page) {
+        tables |= 1u << memory::psram_page_tag(whole, pa);
+        CHECK_EQ(memory::psram_page_tag(parts, pb), 0u);
+        const uint32_t from = page * memory::kPsramPageBytes;
+        soundsinth::codec::dpcm8::TableTrial trial(
+            soundsinth::codec::dpcm8::read_checkpoint(whole, a.checkpoint_first_page, page * soundsinth::codec::dpcm8::kBlocksPerPage));
+        trial.feed(src.data() + from, std::min(memory::kPsramPageBytes, kN - from));
+        CHECK_EQ(memory::psram_page_tag(whole, pa), trial.best());
+        pa = memory::psram_page_next(whole, pa);
+        pb = memory::psram_page_next(parts, pb);
+    }
+    std::printf("  noise %.1f dB, with the common table %.1f dB, tables 0x%02X\n", noise_db(got), noise_db(common), tables);
+    CHECK((tables & (tables - 1u)) != 0u);
+    CHECK(noise_db(got) < noise_db(common) - 3.0);
+    for (uint32_t block = 0; block < a.checkpoint_count; ++block) {
+        int16_t out[soundsinth::codec::dpcm8::kCheckpointIntervalSamples];
+        const uint32_t n = decode_block_from_checkpoint(whole, a.first_page, a.checkpoint_first_page, block, kN, out);
+        CHECK(n > 0 && std::equal(out, out + n, got.data() + block * soundsinth::codec::dpcm8::kCheckpointIntervalSamples));
+    }
+    // Возвращённая страница метку прошлого владельца не несёт.
+    memory::psram_free_chain(whole, a.first_page);
+    for (uint32_t i = 0; i < kN / memory::kPsramPageBytes; ++i)
+        CHECK_EQ(memory::psram_page_tag(whole, memory::psram_take_page(whole)), 0u);
+    memory::psram_destroy(whole);
+    memory::psram_destroy(parts);
+
+    // Прореживание: кусок в 2048 отсчётов даёт целую страницу.
+    memory::PsramStore half;
+    memory::psram_create(half);
+    codec::SamplePacker packer(half, model::ResidentEncoding::Dpcm8, /*decimate=*/true);
+    CHECK(feed_samples(packer, src.data(), 8 * memory::kPsramPageBytes));
+    const codec::PackResult h = packer.finish();
+    CHECK(h.ok);
+    uint32_t picked = 0;
+    uint16_t page   = h.first_page;
+    for (uint32_t i = 0; i < 4; ++i, page = memory::psram_page_next(half, page))
+        picked += memory::psram_page_tag(half, page) != 0u;
+    CHECK(picked > 0);
+    memory::psram_destroy(half);
+}
+
 void run_sample_pack_tests() {
+    test_delta_table_per_page();
     test_checkpoint_table_spans_pages();
     test_checkpoint_page_failure_and_reason();
     test_dpcm8_multi_chunk_pack_matches_single_shot();

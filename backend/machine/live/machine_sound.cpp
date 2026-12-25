@@ -10,6 +10,7 @@
 
 #include "machine/build_config.h"
 #include "machine/config/config_service.h"
+#include "machine/events.h"
 #include "machine/gs/fx_player.h"
 #include "machine/gs/gs_bridge.h"
 #include "machine/live/ay_live.h"
@@ -68,6 +69,16 @@ void live_chips_configure(bool on) {
     dac_live_configure(on && (s.dac & static_cast<uint8_t>(machine::config::Dac::Covox)) != 0,
                        on && (s.dac & static_cast<uint8_t>(machine::config::Dac::Soundrive)) != 0, on ? SOUNDSINTH_BEEPER : 0u,
                        player::track_memory().resident);
+}
+
+void sound_after_program_change(MusicStop why) {
+    ay_live_machine_reset();
+    saa_live_machine_reset();
+    if (machine::config::settings().stop_music_on_reset != 0) {
+        machine::music_stop_request(why);
+    } else {
+        machine::gs::bridge_machine_reset_light();
+    }
 }
 
 } // namespace machine::live

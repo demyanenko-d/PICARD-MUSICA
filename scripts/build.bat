@@ -62,7 +62,7 @@ for %%P in (tsconfig trdos divmmc) do (
 )
 echo.
 echo === [6/8] bank image ===
-REM  The bank is its own .uf2 at 1 MB: a firmware .uf2 never reaches there.
+REM  The bank is its own .uf2 at 2 MB: a firmware .uf2 never reaches there.
 REM  picotool pads the last block to 256 bytes; the bootrom drops a shorter
 REM  block silently and the board does not reboot. uf2_check.js verifies it.
 if not exist "%BANKS%\GeneralUser-GS.ssb" (
@@ -77,8 +77,8 @@ for /f "delims=" %%D in ('dir /b /o:n "%PD%" 2^>nul') do (
 )
 if not defined PICOTOOL ( echo *** picotool.exe not found under %PD% & goto :fail )
 
-REM  0x10100000 = XIP base + SOUNDSINTH_BANK_FLASH_OFFSET (1 MB).
-"%PICOTOOL%" uf2 convert "%BANKS%\GeneralUser-GS.ssb" -t bin "%PICARD%\bank.uf2" -o 0x10100000 --family rp2350-arm-s || goto :fail
+REM  0x10200000 = XIP base + SOUNDSINTH_BANK_FLASH_OFFSET (2 MB).
+"%PICOTOOL%" uf2 convert "%BANKS%\GeneralUser-GS.ssb" -t bin "%PICARD%\bank.uf2" -o 0x10200000 --family rp2350-arm-s || goto :fail
 REM  convert does not add the RP2350-E10 absolute block: copy it from the firmware.
 node "%~dp0tools\uf2_abs_block.js" "%PICARD%\bank.uf2" "%~dp0..\build\rp2350\soundsinth_firmware.uf2" || goto :fail
 node "%~dp0tools\uf2_check.js" "%PICARD%\bank.uf2" || goto :fail

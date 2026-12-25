@@ -113,7 +113,7 @@ uint16_t M6502::fetch16() {
 }
 
 void M6502::wb(uint16_t addr, uint8_t v) {
-    if (io(addr)) {
+    if (io(addr) || (addr >> 8) >= rom_first) {
         bus.write(bus.self, addr, v);
     } else {
         mem[addr] = v;
@@ -146,17 +146,19 @@ void M6502::irq() {
 
 void M6502::run(uint32_t until) {
     while (t < until) {
-        if (pc == stop_pc || jammed) {
+        if (irq_line && !jammed) irq();
+        if (jammed || (pc == stop_pc && stop_idles)) {
             t = until;
             return;
         }
+        if (pc == stop_pc) return;
         step();
     }
 }
 
 void M6502::adc(uint8_t v) {
     const uint32_t c = p & kC;
-    if ((p & kD) == 0) {
+    if ((p & kD) == 0 || !decimal) {
         const uint32_t r = a + v + c;
         p                = static_cast<uint8_t>((p & ~(kC | kV)) | (r > 0xff ? kC : 0) | ((~(a ^ v) & (a ^ r) & 0x80) != 0 ? kV : 0));
         a                = static_cast<uint8_t>(r);
@@ -181,7 +183,7 @@ void M6502::sbc(uint8_t v) {
     const uint32_t r      = static_cast<uint32_t>(a) - v - borrow;
     const uint8_t flags   = static_cast<uint8_t>((r < 0x100 ? kC : 0) | (((a ^ v) & (a ^ r) & 0x80) != 0 ? kV : 0));
     uint8_t out           = static_cast<uint8_t>(r);
-    if ((p & kD) != 0) {
+    if ((p & kD) != 0 && decimal) {
         // NMOS: флаги - по двоичной разности, результат - с поправкой тетрад.
         int32_t lo = static_cast<int32_t>(a & 0x0fu) - static_cast<int32_t>(v & 0x0fu) - static_cast<int32_t>(borrow);
         int32_t hi = static_cast<int32_t>(a >> 4) - static_cast<int32_t>(v >> 4);

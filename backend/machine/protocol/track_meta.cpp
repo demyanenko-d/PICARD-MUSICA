@@ -41,12 +41,12 @@ constexpr uint8_t kGd3Field[] = {kGd3Title, kGd3Author, kGd3Game, kGd3System, kG
 constexpr uint8_t kSlotParams = 1;
 constexpr uint8_t kSlotChips  = 2;
 constexpr uint8_t kSlotTricks = kSlotChips + soundsinth::vgm::kMaxChips;
-constexpr uint8_t kTricks     = 4; // chiptune::kTrick*: SID, цифра, sync-buzzer, пересчёт частоты
+constexpr uint8_t kTricks     = 5; // chiptune::kTrick*: SID, цифра, sync-buzzer, пересчёт частоты, динамик
 constexpr uint32_t kTrickMask = (1u << kTricks) - 1u;
 // Пересчёт частоты (RECALC) строкой чипа не идёт: он - скобки в строке чипов.
 constexpr uint32_t kTrickRecalcIndex = 3;
 static_assert((1u << kTrickRecalcIndex) == soundsinth::chiptune::kTrickRecalc, "RECALC is the fourth trick bit");
-constexpr const char* kTrickNames[kTricks] = {"ESID", "DIGI", "SYNCBUZZER", "RECALC"};
+constexpr const char* kTrickNames[kTricks] = {"ESID", "DIGI", "SYNCBUZZER", "RECALC", "SPEAKER"};
 constexpr uint8_t kSlotTags                = kSlotTricks + kTricks;
 
 #if SOUNDSINTH_WITH_VGM
@@ -389,8 +389,8 @@ void compose_chip_line(TrackMeta& t) {
         }
         first = false;
     }
-    for (uint32_t b = 0; b < kTrickRecalcIndex; ++b) {
-        if (((t.shown_tricks >> b) & 1u) == 0) continue;
+    for (uint32_t b = 0; b < kTricks; ++b) {
+        if (b == kTrickRecalcIndex || ((t.shown_tricks >> b) & 1u) == 0) continue;
         put("  ");
         put(kTrickNames[b]);
     }

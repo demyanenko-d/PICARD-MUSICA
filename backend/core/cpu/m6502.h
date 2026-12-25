@@ -27,7 +27,8 @@ public:
     // Сброс регистров: I = 1, S = 0xFF; PC не трогает.
     void reset();
     // Исполнение до такта until (счёт t). На stop_pc процессор стоит до
-    // конца run; KIL (x2, кроме 82, A2, C2, E2) - тоже, до reset.
+    // конца run (при stop_idles = false - выход сразу, такты не идут); KIL
+    // (x2, кроме 82, A2, C2, E2) - стоит до конца run, до reset.
     void run(uint32_t until);
     // Вызов подпрограммы: на стек - адрес возврата на stop_pc, PC = addr.
     void call(uint16_t addr);
@@ -39,7 +40,13 @@ public:
     uint8_t* mem     = nullptr; // 64 КБ
     uint8_t io_first = 0;
     uint8_t io_pages = 0;
+    // Страницы с этой - ПЗУ: чтение из mem, запись - через bus. 0x100 - нет.
+    uint16_t rom_first = 0x100;
+    // false - у 2A03 флаг D на сложение и вычитание не влияет.
+    bool decimal     = true;
     uint32_t stop_pc = 0x10000; // 0x10000 - нет
+    bool stop_idles  = true;
+    bool irq_line    = false; // уровень IRQ: при I = 0 вход перед командой
 
     uint32_t t  = 0;
     uint16_t pc = 0;

@@ -56,7 +56,7 @@ private:
         uint32_t arp_pos     = 0;
         uint32_t arp[3]      = {};
         uint32_t arp_value   = 0;
-        bool slide_on        = false;
+        uint8_t slide_dir    = 0; // слайд строки: 1 - вверх (1xx), 2 - вниз (2xx), 0 - нет
         int32_t slide_up     = 0;
         int32_t slide_down   = 0;
         bool vib_on          = false;

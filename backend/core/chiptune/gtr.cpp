@@ -23,7 +23,6 @@ constexpr uint32_t kPositionsAt = 0x125;
 constexpr uint32_t kLoopAt      = 0x126;
 constexpr uint32_t kMaxPatterns = 32;
 constexpr uint32_t kMinRows     = 4;
-constexpr uint32_t kRows        = 64;
 constexpr uint32_t kMinSize     = 1500;
 
 using util::le16;
@@ -120,22 +119,18 @@ uint32_t Gtr::decode(uint32_t at, Cell& cell, uint32_t& period) const {
     return at;
 }
 
-// Проход по паттерну: где начинается ячейка каждой
-// строки. Конец - канал A ждёт ячейку и видит 0xFF, либо ждущий канал за
-// концом данных; длина тогда не меньше 4. Без конца за 64 строки длина -
-// последняя разобранная строка + 1. -1 - начало потока до конца заголовка,
-// иначе номер строки на выходе.
-int32_t Gtr::scan(uint32_t pattern, Rows& rows, ScanUse* use) const {
+// Проход по паттерну при открытии: сэмплы, орнаменты, конец данных. Конец -
+// канал A ждёт ячейку и видит 0xFF, либо ждущий канал за концом данных.
+// -1 - начало потока до конца заголовка, иначе номер строки на выходе.
+int32_t Gtr::scan(uint32_t pattern, ScanUse& use) const {
     uint32_t at[3], start[3], period[3] = {}, counter[3] = {};
     for (uint32_t c = 0; c < 3; ++c) {
         const uint32_t word = le16(data_ + kPatternsAt + 6 * pattern + 2 * c);
         if (word < header_ + addr_) return -1;
         at[c] = start[c] = word - addr_;
     }
-    std::memset(rows.cell, 0, sizeof(rows.cell));
-    uint32_t line = 0, last = 0;
-    bool ended = false;
-    for (; line < kRows; ++line) {
+    uint32_t line = 0;
+    for (; line < kScanLines; ++line) {
         uint32_t skip = counter[0] < counter[1] ? counter[0] : counter[1];
         skip          = counter[2] < skip ? counter[2] : skip;
         for (uint32_t c = 0; c < 3; ++c) {
@@ -146,30 +141,24 @@ int32_t Gtr::scan(uint32_t pattern, Rows& rows, ScanUse* use) const {
         for (uint32_t c = 0; c < 3 && has; ++c) {
             if (counter[c] == 0 && (at[c] >= size_ || (c == 0 && data_[at[c]] == 0xff))) has = false;
         }
-        if (!has) {
-            ended = true;
-            break;
-        }
-        last = line;
+        if (!has) break;
         for (uint32_t c = 0; c < 3; ++c) {
             if (counter[c] != 0) {
                 --counter[c];
                 continue;
             }
-            rows.cell[line][c] = static_cast<uint16_t>(at[c]);
             Cell cell;
             at[c] = decode(at[c], cell, period[c]);
-            if (use != nullptr && cell.sample >= 0) use->samples |= 1u << cell.sample;
-            if (use != nullptr && cell.orn >= 0) use->orns |= 1u << cell.orn;
-            if (use != nullptr && cell.note >= 0) use->notes = true;
+            if (cell.sample >= 0) use.samples |= 1u << cell.sample;
+            if (cell.orn >= 0) use.orns |= 1u << cell.orn;
+            if (cell.note >= 0) use.notes = true;
             counter[c] = period[c];
         }
     }
-    rows.size = ended ? (line > kMinRows ? line : kMinRows) : last + 1u;
-    for (uint32_t c = 0; use != nullptr && c < 3; ++c) {
+    for (uint32_t c = 0; c < 3; ++c) {
         if (start[c] >= size_) continue;
         const uint32_t stop = at[c] + 1u < size_ ? at[c] + 1u : size_;
-        use->end            = stop > use->end ? stop : use->end;
+        use.end             = stop > use.end ? stop : use.end;
     }
     return static_cast<int32_t>(line);
 }
@@ -223,7 +212,7 @@ bool Gtr::open(const uint8_t* data, uint32_t size) {
     bool any_pattern = false;
     for (uint32_t p = 0; p < kMaxPatterns; ++p) {
         if ((used & (1u << p)) == 0) continue;
-        const int32_t lines = scan(p, rows_, &use);
+        const int32_t lines = scan(p, use);
         if (lines < 0) return false;
         any_pattern = any_pattern || lines >= static_cast<int32_t>(kMinRows);
     }
@@ -267,25 +256,46 @@ bool Gtr::open(const uint8_t* data, uint32_t size) {
 }
 
 void Gtr::enter(uint32_t pos) {
-    pos_ = pos;
-    scan(data_[kHeader + pos] / 6u, rows_, nullptr);
-    line_ = 0;
-    tick_ = 0;
+    pos_                   = pos;
+    line_                  = 0;
+    tick_                  = 0;
+    const uint32_t pattern = data_[kHeader + pos] / 6u;
+    for (uint32_t c = 0; c < 3; ++c) {
+        const uint32_t word = le16(data_ + kPatternsAt + 6 * pattern + 2 * c);
+        at_[c]              = word >= header_ + addr_ ? word - addr_ : size_;
+        counter_[c] = period_[c] = 0;
+    }
+    ended_ = false;
+}
+
+// Строка начинается, а канал A ждёт ячейку и видит 0xFF (или ждущий канал за
+// концом данных): паттерн кончился.
+bool Gtr::pattern_end() const {
+    for (uint32_t c = 0; c < 3; ++c) {
+        if (counter_[c] == 0 && (at_[c] >= size_ || (c == 0 && data_[at_[c]] == 0xff))) return true;
+    }
+    return false;
+}
+
+// Первый кадр строки: ячейки каналов, чей пропуск кончился.
+void Gtr::row() {
+    if (ended_ || (ended_ = pattern_end())) return;
+    for (uint32_t c = 0; c < 3; ++c) {
+        if (counter_[c] != 0) {
+            --counter_[c];
+            continue;
+        }
+        Cell cell;
+        at_[c]      = decode(at_[c], cell, period_[c]);
+        counter_[c] = period_[c];
+        new_cell(ch_[c], cell);
+    }
 }
 
 void Gtr::frame(ChipRegs& out) {
     regs_.env            = false;
     regs_.r[kAyRegMixer] = 0;
-    if (tick_ == 0 && line_ < rows_.size) {
-        for (uint32_t c = 0; c < 3; ++c) {
-            const uint32_t at = rows_.cell[line_][c];
-            if (at == 0) continue;
-            Cell cell;
-            uint32_t period = 0;
-            decode(at, cell, period);
-            new_cell(ch_[c], cell);
-        }
-    }
+    if (tick_ == 0) row();
     // Шум общий: OR шума строк всех звучащих каналов, R6 - каждый кадр.
     uint32_t noise = 0;
     for (uint32_t c = 0; c < 3; ++c) {
@@ -296,7 +306,11 @@ void Gtr::frame(ChipRegs& out) {
     // Темп - только из заголовка.
     if (++tick_ < data_[kTempoAt]) return;
     tick_ = 0;
-    if (++line_ < rows_.size) return;
+    ++line_;
+    // Конец паттерна - к строке, на которой канал A увидит 0xFF, но не
+    // раньше kMinRows строк.
+    if (!ended_ && pattern_end()) ended_ = true;
+    if (!ended_ || line_ < kMinRows) return;
     if (pos_ + 1u < positions_) {
         enter(pos_ + 1u);
         return;

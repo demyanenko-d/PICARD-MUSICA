@@ -85,15 +85,26 @@ PlaybackPlan plan_playback_order(const soundsinth::model::Song& song, soundsinth
 // use_map_bytes байт, обнулённых.
 inline constexpr uint16_t kUseMapBuckets = 256;
 inline constexpr uint16_t kUseMapNever   = 0xffff; // сэмпл не звучит вовсе
+// Для расчёта старта: когда сэмпл звучит впервые и сколько его читать.
+inline constexpr uint32_t kRateMarginPercent = 25; // скольжения и ноты выше первой
+struct SampleTiming {
+    uint32_t first_frame  = 0; // выходной отсчёт строки с первой нотой
+    uint32_t source_bytes = 0; // в файле; у сжатых - до следующего сэмпла
+    // Сколько байт файла голос проходит за 1024 кадра на первой ноте, с
+    // запасом kRateMarginPercent. До use_map_source_bytes - шаг ноты Q16.16.
+    uint32_t bytes_per_kframe = 0;
+};
 struct UseMap {
     uint32_t* words          = nullptr;
     uint16_t sample_count    = 0;
     uint16_t buckets         = 0;
     uint8_t words_per_sample = 0;
     uint8_t shift            = 0;
+    // По номеру сэмпла, sample_count записей; nullptr - нет (.mid).
+    SampleTiming* timing = nullptr;
 };
 
-// Раскладка под песню, words не задаётся. buckets 0 - позиций нет.
+// Раскладка под песню, words и timing не задаются. buckets 0 - позиций нет.
 UseMap use_map_layout(uint16_t sample_count, uint16_t order_count);
 inline uint32_t use_map_bytes(const UseMap& m) {
     return static_cast<uint32_t>(m.sample_count) * m.words_per_sample * sizeof(uint32_t);
@@ -139,7 +150,12 @@ void plan_collect_begin(PlanCollector& pc, const soundsinth::model::Song& song, 
                         uint16_t* first_use_order_pos_out);
 
 // Ставится RowObserver'ом в compute_song_total_frames, user - сборщик.
-void plan_collect_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos);
+void plan_collect_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count, uint16_t order_pos, uint32_t frame);
+
+// Байты файла и скорость чтения каждого сэмпла плана - в timing карты. У сжатых
+// длины в дескрипторе нет: расстояние до следующего сэмпла в файле, но не
+// больше распакованного.
+void use_map_source_bytes(UseMap& m, const soundsinth::model::Song& song, const uint16_t* indices, uint16_t count);
 
 // Разделить собранный план на префетч и хвост по первой позиции сэмпла и
 // отсортировать части по стратегии. Граница префетча известна только

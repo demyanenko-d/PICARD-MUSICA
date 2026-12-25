@@ -3,8 +3,6 @@
 
 #include "platform/clock.h"
 
-#include "core/sample_rate.h"
-
 #include "player/audio/test_tone.h"
 #include "player/base/config.h"
 #include "player/state/telemetry.h"
@@ -42,8 +40,13 @@ void RenderTask::run() {
         const uint32_t wait_us = t0 - wait0;
         // Проверка выхода: сигнал генератора вместо шины целиком. На частоте
         // вывода выше 44100 шина не считается: буфер короче во столько же раз.
-        if (test_tone_rate() == soundsinth::kSampleRateHz) bus_.render(w, BufferPool::kFramesPerBuffer);
-        if (test_tone_on()) test_tone_fill(w, BufferPool::kFramesPerBuffer);
+        // Слово генератора - одним чтением: иначе выключение между двумя
+        // чтениями оставляет буфер без шины и без тона.
+        if (test_tone_on()) {
+            test_tone_fill(w, BufferPool::kFramesPerBuffer);
+        } else {
+            bus_.render(w, BufferPool::kFramesPerBuffer);
+        }
         const uint32_t done_us   = platform::time_us();
         const uint32_t render_us = done_us - t0;
         // Писатель один - load и store, без RMW (читает другое ядро).

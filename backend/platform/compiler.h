@@ -28,7 +28,8 @@
 #define SOUNDSINTH_ALWAYS_INLINE __attribute__((always_inline)) inline
 #endif
 
-// Редкий вызов (диагностика): тело собирается по размеру, а не по скорости.
+// Редкий вызов (диагностика, открытие и загрузка трека): тело собирается
+// по размеру, а не по скорости, и ложится в .text.unlikely.
 #if defined(_MSC_VER)
 #define SOUNDSINTH_COLD
 #else

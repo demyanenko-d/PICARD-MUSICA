@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/vgm/vgm_opn.h"
 
+#include "platform/compiler.h"
+
 namespace soundsinth::vgm {
 
 namespace {
@@ -14,7 +16,7 @@ void ssg_end(U& u, uint32_t n) {
 
 } // namespace
 
-Ym2203Unit::Ym2203Unit(const Unit& u, const Blocks&) : Unit(u), ssg_gain((kSsgGain * spec.ssg_volume) >> 8) {
+SOUNDSINTH_COLD Ym2203Unit::Ym2203Unit(const Unit& u, const Blocks&) : Unit(u), ssg_gain((kSsgGain * spec.ssg_volume) >> 8) {
     // SSG считает на сетке двух входов: самый быстрый его такт.
     ssg.init(spec.clock * 2u, true, kRate);
     divider();
@@ -57,7 +59,7 @@ void Ym2203Unit::end(uint32_t n) {
     ssg_end(*this, n);
 }
 
-Ym2610Unit::Ym2610Unit(const Unit& u, const Blocks& blocks)
+SOUNDSINTH_COLD Ym2610Unit::Ym2610Unit(const Unit& u, const Blocks& blocks)
     : Unit(u)
     , opna(spec.kind == Chip::Ym2608)
     , rom(blocks, spec.second, 0x82, opna ? 0x81 : 0x83)
@@ -207,12 +209,16 @@ void Ym2612Unit::run(int32_t* l, int32_t* r, uint32_t n) {
     rows(out, sc->fm, kChannels);
     // Ступенька ЦАП YM2612: отрицательный отсчёт канала сдвинут на -7
     // (в микросхеме +4 и -3: постоянная +4 на канал - щелчок на старте
-    // каждого трека, разрыв у нуля тот же). У YM3438 её нет.
+    // каждого трека, разрыв у нуля тот же). Сторона, выключенная
+    // панорамой, получает знак отсчёта (+4 или -4, без постоянной 0 или
+    // -8): тихая тень тона канала (Nuked-OPN2 OPN2_ChOutput, GPGX). У
+    // YM3438 нет ни того, ни другого.
     const auto& regs   = fm.engine.regs();
     const int16_t* dac = sc->fm[kChannels] + done;
     const bool ym3438  = spec.variant;
     const bool ladder  = !ym3438;
     auto step_of       = [ladder](int32_t v) { return ladder && v < 0 ? v - 7 : v; };
+    auto sign_of       = [ladder](int32_t v) { return ladder && v < 0 ? -8 : 0; };
     bool to_l[kChannels], to_r[kChannels];
     for (uint32_t c = 0; c < kChannels; c++) {
         const uint32_t co = ymfm::opna_registers::channel_offset(c);
@@ -220,36 +226,53 @@ void Ym2612Unit::run(int32_t* l, int32_t* r, uint32_t n) {
         to_r[c]           = regs.ch_output_1(co) != 0;
     }
     const int32_t width = static_cast<int32_t>(span);
+    const bool six_part = ladder && !(to_l[kChannels - 1u] && to_r[kChannels - 1u]);
     for (uint32_t i = 0; i < n;) {
         const uint32_t m     = box_piece(span, n - i);
         const uint32_t fresh = box.fresh(m, span);
-        const uint32_t live  = fresh != 0 ? fm.engine.generate_channels((1u << kChannels) - 1u, out, fresh, kRatioOne, kNineBitShift, kNineBitClip) : 0u;
-        // Каналы 1-5 со звуком.
-        uint32_t on[kChannels], count = 0;
+        const uint32_t live  = fresh != 0 ? fm.engine.generate_channels((1u << kChannels) - 1u, out, fresh, kRatioOne, kNineBitShift, kOpn2Clip) : 0u;
+        // Каналы 1-5 со звуком: на обе стороны и с выключенной стороной
+        // (у неё - знак отсчёта, считается только у таких).
+        uint32_t both[kChannels], part[kChannels], nb = 0, np = 0;
         for (uint32_t c = 0; c + 1u < kChannels; c++) {
-            if (((live >> c) & 1u) != 0) on[count++] = c;
+            if (((live >> c) & 1u) == 0) continue;
+            if (to_l[c] && to_r[c]) {
+                both[nb++] = c;
+            } else {
+                part[np++] = c;
+            }
         }
         const bool six = ((live >> (kChannels - 1u)) & 1u) != 0;
         uint32_t k     = 0;
         auto next      = [&](int32_t* cur) {
-            int32_t sl = 0, sr = 0;
-            for (uint32_t q = 0; q < count; q++) {
-                const uint32_t c  = on[q];
-                const int32_t v   = step_of(out[c][k]);
-                sl               += to_l[c] ? v : 0;
-                sr               += to_r[c] ? v : 0;
+            int32_t s = 0, sl = 0, sr = 0;
+            for (uint32_t q = 0; q < nb; q++) {
+                s += step_of(out[both[q]][k]);
             }
-            cur[0] = sl;
-            cur[1] = sr;
+            for (uint32_t q = 0; q < np; q++) {
+                const uint32_t c   = part[q];
+                const int32_t raw  = out[c][k];
+                const int32_t v    = step_of(raw);
+                const int32_t off  = sign_of(raw);
+                sl                += to_l[c] ? v : off;
+                sr                += to_r[c] ? v : off;
+            }
+            cur[0] = s + sl;
+            cur[1] = s + sr;
             cur[2] = six ? step_of(out[kChannels - 1u][k]) : 0;
+            cur[3] = six ? sign_of(out[kChannels - 1u][k]) : 0;
             k++;
         };
         for (uint32_t j = 0; j < m; j++, i++) {
-            int64_t acc[3];
-            box.take(span, acc, next);
-            if (dac[i] != kNoDac) acc[2] = static_cast<int64_t>(step_of(dac[i])) * width;
-            l[i] += box_out(acc[0] + (to_l[kChannels - 1u] ? acc[2] : 0), recip, gain);
-            r[i] += box_out(acc[1] + (to_r[kChannels - 1u] ? acc[2] : 0), recip, gain);
+            int64_t acc[4] = {};
+            // Полоса выключенной стороны канала 6 - только когда она есть.
+            box.take(span, acc, next, six_part ? 4u : 3u);
+            if (dac[i] != kNoDac) {
+                acc[2] = static_cast<int64_t>(step_of(dac[i])) * width;
+                acc[3] = static_cast<int64_t>(sign_of(dac[i])) * width;
+            }
+            l[i] += box_out(acc[0] + (to_l[kChannels - 1u] ? acc[2] : acc[3]), recip, gain);
+            r[i] += box_out(acc[1] + (to_r[kChannels - 1u] ? acc[2] : acc[3]), recip, gain);
         }
     }
 }

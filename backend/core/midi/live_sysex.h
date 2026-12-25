@@ -28,6 +28,7 @@ public:
         drum_changes_   = 0;
         volume_changes_ = 0;
         effect_changes_ = 0;
+        reset_changes_  = 0;
     }
 
     // Тело сообщения (без F0 и F7); len - полная длина, даже если сохранено
@@ -36,6 +37,12 @@ public:
         bool next[midi::kChannels];
         for (uint32_t c = 0; c < midi::kChannels; ++c) {
             next[c] = drums_[c];
+        }
+        // Сброс - до ударных: он возвращает каналы к умолчанию, ударность
+        // объявляют события ниже.
+        if (midi::sysex_is_reset(body, len)) {
+            stream.push(at_ms, midi::kResetStatus, 0, 0);
+            ++reset_changes_;
         }
         midi::sysex_drum_channels(body, len, next);
         for (uint8_t c = 0; c < midi::kChannels; ++c) {
@@ -61,12 +68,14 @@ public:
     uint32_t drum_changes() const { return drum_changes_; }
     uint32_t volume_changes() const { return volume_changes_; }
     uint32_t effect_changes() const { return effect_changes_; }
+    uint32_t reset_changes() const { return reset_changes_; }
 
 private:
     bool drums_[midi::kChannels] = {};
     uint32_t drum_changes_       = 0;
     uint32_t volume_changes_     = 0;
     uint32_t effect_changes_     = 0;
+    uint32_t reset_changes_      = 0;
 };
 
 } // namespace soundsinth::midi

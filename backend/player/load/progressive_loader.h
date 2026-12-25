@@ -14,6 +14,7 @@
 #include "core/memory/track_memory.h"
 
 #include "player/load/sample_prefetch.h" // kSampleNeverUsed
+#include "player/load/sample_streams.h"
 
 namespace player::load {
 
@@ -72,6 +73,8 @@ struct ProgressiveLoader {
     // по самому дальнему следующему использованию, повторный проход
     // возвращает только нужное в пределах упреждения. Нет - по last_use.
     UseMap use_map;
+    // Потоки, чьи сэмплы ещё пишутся: их не вытеснять. nullptr - потоков нет.
+    const SampleStreams* streams = nullptr;
     // Упреждение фоновой догрузки в позициях order: 0 - без упреждения
     // (весь план подряд). У платы - только у .mid.
     uint16_t lead_positions = 0;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "adpcm_sample.h"
 
 #include <cstdio>
 #include <cstring>
@@ -545,12 +546,14 @@ void test_header_rules() {
         } else {
             f[kSample0] = 10;                                // length 10 -> данных 21
             f.insert(f.begin() + kPcm0 + 6, 15, uint8_t(0)); // 6 -> 21 байт
+            std::copy(std::begin(kAdpcmBody), std::end(kAdpcmBody), f.begin() + kPcm0);
         }
         memory::TrackMemory mem;
         Song song;
         CHECK(load(f, mem, song));
-        CHECK_EQ(song.samples[0].unsupported_codec, !wide);
-        CHECK_EQ(memory::sample_cache_find(mem.sample_cache, 0) != nullptr, wide);
+        CHECK_EQ(song.samples[0].encoding == soundsinth::model::SampleEncoding::ModPlugAdpcm4, !wide);
+        CHECK(memory::sample_cache_find(mem.sample_cache, 0) != nullptr);
+        if (!wide) check_adpcm_sample(mem, 0);
         const memory::SampleCacheEntry* e1 = memory::sample_cache_find(mem.sample_cache, 1);
         CHECK(e1 != nullptr);
         if (e1) {

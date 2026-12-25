@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/pokey_hw.h"
 
+#include <new>
+
 #include "core/chips/bit_table.h"
 
 namespace soundsinth::chips {
@@ -11,7 +13,10 @@ namespace {
 // суммам. Своя формула по замеру чипов AMI из ASAP:
 // 40.2 * s / (1 + (s / 27.25)^2.2)^(1 / 2.2), отклонение 0.5% (до 1%);
 // масштаб - громкость 15 одного канала как у Pokey (15 * 32767 / 11 / 4).
-constexpr int16_t kDac[61] = {
+// Динамик GTIA: перепад 8 << 20 у ASAP против полной шкалы POKEY 1023 << 16,
+// то есть 128 / 1023 от kDac[60].
+constexpr int32_t kSpeakerStep = 20986 * 128 / 1023;
+constexpr int16_t kDac[61]     = {
     0,     829,   1656,  2478,  3294,  4101,  4895,  5675,  6439,  7183,  7906,  8606,  9283,  9935,  10560, 11160, 11733, 12280, 12800, 13295, 13764,
     14209, 14629, 15028, 15404, 15759, 16094, 16410, 16708, 16989, 17254, 17504, 17740, 17962, 18171, 18369, 18555, 18731, 18898, 19055, 19203, 19343,
     19476, 19602, 19721, 19834, 19941, 20042, 20138, 20230, 20316, 20399, 20478, 20552, 20623, 20691, 20756, 20817, 20876, 20932, 20986,
@@ -49,13 +54,17 @@ uint32_t back(uint32_t pos, uint32_t ch, uint32_t len) {
 
 } // namespace
 
-void PokeyHw::init() {
-    *this      = PokeyHw{};
+void PokeyHw::fill_p17(uint8_t* bits) {
     uint32_t x = 0x1ffff;
-    for (uint32_t i = 0; i < sizeof(p17_bits_); i++) {
-        x            = (((x >> 5 ^ x) & 0xffu) << 9) + (x >> 8);
-        p17_bits_[i] = static_cast<uint8_t>(x >> 1);
+    for (uint32_t i = 0; i < kPokeyP17Bytes; i++) {
+        x       = (((x >> 5 ^ x) & 0xffu) << 9) + (x >> 8);
+        bits[i] = static_cast<uint8_t>(x >> 1);
     }
+}
+
+void PokeyHw::init(const uint8_t* p17) {
+    new (this) PokeyHw();
+    p17_bits_ = p17;
     // Каналы тикают с такта 0 (как у ASAP): первый тик - сразу.
     reperiod();
 }
@@ -72,7 +81,10 @@ bool PokeyHw::fast(uint32_t ch) const {
 bool PokeyHw::counts(uint32_t ch) const {
     if (reset_ && !fast(ch)) return false;
     const bool sound = (audc_[ch] & 0x0fu) != 0 && (audc_[ch] & kAudcVolumeOnly) == 0;
-    return sound || pokey_clocks_filter(ch, audctl_);
+    // Двухтональный режим: тик канала 2 перезапускает канал 1 (и наоборот при
+    // разряде 7 в нуле) - ведущий считает и молча.
+    const bool two_tone = (skctl_ & 8u) != 0 && (audctl_ & kAudctlCh12Joined) == 0 && (ch == 1 || (ch == 0 && (skctl_ & 0x80u) == 0));
+    return sound || two_tone || pokey_clocks_filter(ch, audctl_);
 }
 
 void PokeyHw::tick(uint32_t ch) {
@@ -100,12 +112,20 @@ void PokeyHw::tick(uint32_t ch) {
 }
 
 uint32_t PokeyHw::start() {
-    bool changed = false;
-    for (uint32_t ch = 0; ch < kChannels; ch++) {
-        if (running_[ch] && counter_[ch] <= 0) {
-            tick(ch);
-            changed = true;
-        }
+    // Порядок тиков такта 3, 4, 1, 2, как у ASAP: тик канала 3 защёлкивает
+    // фильтром выход канала 1 до его собственного тика (у железа путь фильтра
+    // запаздывает на 1.5 такта - защёлка тоже видит старое значение).
+    static constexpr uint8_t kOrder[kChannels] = {2, 3, 0, 1};
+    bool changed                               = false;
+    for (const uint8_t ch : kOrder) {
+        if (!running_[ch] || counter_[ch] > 0) continue;
+        tick(ch);
+        changed = true;
+        // Двухтональный режим SKCTL (ASAP GenerateUntilCycle): тик канала 2 без
+        // пары 1+2 перезапускает канал 1, тик канала 1 при разряде 7 в нуле -
+        // канал 2.
+        if (ch == 1 && (skctl_ & 8u) != 0 && (audctl_ & kAudctlCh12Joined) == 0) restart(0);
+        if (ch == 0 && (skctl_ & 0x88u) == 8u) restart(1);
     }
     if (changed) relevel();
     uint32_t m = kPokeyMaxTicks;
@@ -113,6 +133,16 @@ uint32_t PokeyHw::start() {
         if (running_[ch] && static_cast<uint32_t>(counter_[ch]) < m) m = static_cast<uint32_t>(counter_[ch]);
     }
     return m != 0 ? m : 1u;
+}
+
+// Счётчик канала - с полного периода; у стоящего - его остаток.
+void PokeyHw::restart(uint32_t ch) {
+    if (running_[ch]) {
+        counter_[ch] = static_cast<int32_t>(period_[ch]);
+    } else {
+        rest_[ch]    = static_cast<int32_t>(period_[ch]);
+        stopped_[ch] = now_;
+    }
 }
 
 void PokeyHw::advance(uint32_t ticks) {
@@ -177,15 +207,21 @@ void PokeyHw::write(uint8_t reg, uint8_t data) {
         case 8:
             audctl_ = data;
             break;
-        case 9: // STIMER: счётчики заново
+        case 9: // STIMER: счётчики заново, выходы и защёлки фильтров - 0, как у ASAP
             reperiod();
             for (uint32_t ch = 0; ch < kChannels; ch++) {
                 counter_[ch] = static_cast<int32_t>(period_[ch]);
                 rest_[ch]    = counter_[ch];
                 stopped_[ch] = now_;
+                out_[ch]     = 0;
             }
+            latch_[0] = latch_[1] = 0;
+            break;
+        case 10: // RANDOM у чипа только читается; журнал SAP пишет сюда CONSOL GTIA
+            speaker_ = (data & 8u) == 0 ? kSpeakerStep : 0;
             break;
         case 15: { // SKCTL: сброс - разряды 0-1 в нуле
+            skctl_       = data;
             const bool r = (data & 3u) == 0;
             if (reset_ && !r) {
                 // Выход из сброса: полиномы - с шага 0 на следующем такте, каналы

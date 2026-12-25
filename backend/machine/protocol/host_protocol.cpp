@@ -111,6 +111,7 @@ void HostProtocol::reset() {
 
     telemetry_dirty_  = 0;
     telemetry_cursor_ = 0;
+    song_request_     = SongPick{};
 
     if (callbacks_.on_reset) callbacks_.on_reset(callbacks_.user);
 }
@@ -234,6 +235,11 @@ void HostProtocol::dispatch_host_command() {
             if (awaiting_ack_) rearm();
             return;
 
+        case kHcSong:
+            song_request_ = SongPick{get_u16(&cmd_[1]), get_u16(&cmd_[3]), cmd_[5]};
+            if (awaiting_ack_) rearm();
+            return;
+
         case kHcConfigExit:
             if (cmd_[1] >= static_cast<uint8_t>(ConfigExit::Discard) && cmd_[1] <= static_cast<uint8_t>(ConfigExit::Reenter)) {
                 config_exit_request_ = static_cast<ConfigExit>(cmd_[1]);
@@ -268,8 +274,9 @@ void HostProtocol::end_session() {
     telemetry_dirty_    = 0;
 }
 
-SOUNDSINTH_HOT_PATH_ATTR("hp_retry_armed")
-void HostProtocol::retry_armed() {
+// Во флеше: только по NAK и неизвестной команде, на исправной связке - ни
+// разу.
+SOUNDSINTH_NOINLINE void HostProtocol::retry_armed() {
     // Уже подтверждённую команду не возвращать: poll() тут же выставил бы
     // поверх неё следующую, и подтверждение хоста за старую досталось бы
     // новой (окно с длиной 0 - короткое чтение, запрос потерян).
@@ -398,6 +405,8 @@ void HostProtocol::start_session() {
     file_length_       = get_u32(&cmd_[kStartFileLength]);
     telemetry_flags_   = cmd_[kStartTelemetry];
     readiness_         = Readiness::NotReady;
+    session_song_      = song_request_;
+    song_request_      = SongPick{};
     // Позиция ставится сразу: пока идёт загрузка, хосту есть что показать.
     store_position(to_bcd8(0), to_bcd8(0), static_cast<uint8_t>(PlaybackState::Loading));
     rotate_session_counters();
@@ -680,9 +689,9 @@ HostProtocol::Counters HostProtocol::session_counters() const {
     return d;
 }
 
-// Не встраивается: места вызова редкие, копии раздували бы SRAM.
-SOUNDSINTH_NOINLINE SOUNDSINTH_HOT_PATH_ATTR("hp_push_debug_event")
-void HostProtocol::push_debug_event(DebugEventKind kind, uint8_t arg0, uint16_t arg1, uint32_t arg2) {
+// Во флеше и не встраивается: события журнала - единицы за сессию, копии
+// раздували бы код.
+SOUNDSINTH_NOINLINE void HostProtocol::push_debug_event(DebugEventKind kind, uint8_t arg0, uint16_t arg1, uint32_t arg2) {
     const uint8_t head = debug_head_;
     const uint8_t next = static_cast<uint8_t>(head + 1);
     if (static_cast<uint8_t>(next - debug_tail_) > kDebugEventCapacity) {

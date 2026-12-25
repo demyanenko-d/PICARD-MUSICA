@@ -6,7 +6,8 @@
 // Машина - Atari STe, частоты и порядок вызовов как у psgplay (эталон
 // сверки): YM2149, MFP 68901, VBL, звук DMA 8 бит, громкость LMC1992 по
 // Microwire. PLAY - из прерывания таймера тега (TA-TD) или VBL; вызовы TOS -
-// только те, что зовут драйверы музыки. Файлы, упакованные ICE, не поддержаны.
+// только те, что зовут драйверы музыки. Файлы, сжатые ICE, распаковывает
+// загрузчик (chiptune_track.cpp).
 
 #include <cstdint>
 
@@ -23,11 +24,12 @@ public:
     static constexpr uint32_t kLoad        = 0x40000; // адрес загрузки файла, как у psgplay
     static constexpr uint32_t kDefaultSecs = 180;
     static constexpr uint32_t kTextBytes   = 72;
-    static constexpr uint32_t kMaxSongs    = 32; // песен с длительностью в TIME и FRMS
+    static constexpr uint32_t kMaxSongs    = 32;       // песен с длительностью в TIME и FRMS
+    static constexpr uint32_t kRamMax      = 0x400000; // 4 МБ, как у psgplay: So_Watt_Loader берёт сэмплы с 2.3 МБ
 
     static bool sniff(const uint8_t* d, uint32_t size);
-    // Байт ОЗУ машины под файл этой длины (от 1 МБ, не больше 4 МБ); 0 -
-    // файл не поместится.
+    // Наименьшее ОЗУ машины под файл этой длины (от 1 МБ, не больше kRamMax);
+    // 0 - файл не поместится. Плеер берёт kRamMax, если PSRAM хватает.
     static uint32_t ram_need(uint32_t size);
     // ram - ram_need(size) байт. sub < 1 - подпесня по умолчанию. false - не
     // SNDH, упакован или INIT не вернулся. service - между кусками заливки
@@ -94,7 +96,9 @@ private:
     void ret_trap(uint32_t d0);
     void rte();
     void play_gate();
+    void eoi(uint32_t i);
     void dosound_tick();
+    void ds_write(uint8_t reg, uint8_t v);
     // DMA: догнать отсчёты до текущего такта; регистр; старт и остановка
     // кадра; сигнал кадра в MFP; такт, раньше которого кадр не кончится.
     static void dma_watch(void* self);

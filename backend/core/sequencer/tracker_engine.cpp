@@ -19,6 +19,19 @@ namespace soundsinth::engine {
 
 namespace {
 
+constexpr uint32_t kSmoothRampMax = 1u << 11; // VOLUMERAMPPRECISION 12 у OpenMPT
+
+// Проход NNA при запуске ноты что-то меняет: .mid (свои правила) или
+// инструмент с NNA не Cut или с DCT. У MOD, S3M, XM и таких IT - нет.
+bool song_needs_nna(const soundsinth::model::Song& song) {
+    if (soundsinth::model::is_midi_rules(song.quirks)) return true;
+    for (uint16_t i = 0; i < song.instrument_count; ++i) {
+        const soundsinth::model::Instrument& ins = song.instruments[i];
+        if (ins.nna != soundsinth::model::NewNoteAction::Cut || ins.dct != soundsinth::model::DuplicateCheckType::Off) return true;
+    }
+    return false;
+}
+
 // Шкалы громкости в Q0.16, оба множителя точные.
 constexpr uint32_t kVol64ToQ16  = kQ16One / 64;  // 0..64
 constexpr uint32_t kVol128ToQ16 = kQ16One / 128; // 0..128
@@ -96,7 +109,7 @@ int32_t period_fine_slide(int32_t period, int32_t units) {
 // Фаза этого тика; следующая - на vib_rate дальше.
 SOUNDSINTH_ALWAYS_INLINE uint8_t auto_vib_step(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd) {
     const uint8_t pos = static_cast<uint8_t>(cs.auto_vib_pos);
-    cs.auto_vib_pos   = static_cast<uint16_t>(cs.auto_vib_pos + sd.vib_rate);
+    cs.auto_vib_pos   = static_cast<uint8_t>(cs.auto_vib_pos + sd.vib_rate);
     return pos;
 }
 
@@ -326,7 +339,8 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
                                  static_cast<unsigned>(memory::kResidentMetadataBytes));
         }
     }
-    mixer_.ramp_samples = ramp_samples_;
+    mixer_.ramp_samples  = ramp_samples_;
+    mixer_.filter_fir121 = song_.filter_sf2_response;
     for (bool& r : mixer_.ramp_restart) {
         r = true;
     }
@@ -344,8 +358,9 @@ TrackerEngine::TrackerEngine(const soundsinth::model::Song& song, memory::TrackM
     dispatch_ctx_.fx_params           = fx_params_;
     dispatch_ctx_.mod_pan_percent     = mod_pan;
     dispatch_ctx_.nna_user            = this;
-    dispatch_ctx_.on_note_trigger_nna = &TrackerEngine::on_note_trigger_nna;
+    dispatch_ctx_.on_note_trigger_nna = song_needs_nna(song_) ? &TrackerEngine::on_note_trigger_nna : nullptr;
     dispatch_ctx_.voice_playing       = &TrackerEngine::voice_playing;
+    dispatch_ctx_.fast_ramp           = soundsinth::model::is_midi_rules(song_.quirks) ? nullptr : &fast_ramp_;
 
     for (uint32_t& m : filter_memo_) {
         m = kFilterMemoNone;
@@ -477,6 +492,7 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::sync_voice_pitch() {
 void TrackerEngine::run_tick() {
     const uint32_t t0_us = platform::time_us();
     advance_tick();
+    ++ticks_;
     const uint32_t dt_us  = platform::time_us() - t0_us;
     tick_total_us_       += dt_us;
     if (dt_us > max_tick_duration_us_) {
@@ -523,14 +539,15 @@ void TrackerEngine::advance_tick() {
     } else if (load_ewma_q8_ < kSmoothRampOnQ8) {
         smooth_ramp_on_ = true;
     }
-    mixer_.smooth_ramp_samples = smooth_ramp_on_ ? ps_.last_tick_samples : 0;
-    voice_triggers_this_tick_  = 0; // считает все voice_trigger() ниже, включая row_callback и NoteDelay
+    voice_triggers_this_tick_ = 0;
+    fast_ramp_                = 0; // считает все voice_trigger() ниже, включая row_callback и NoteDelay
     if (live_row_ != nullptr) {
         // Живая песня: строку на этот тик даёт источник, порядка и паттернов нет.
         first_tick_pending_ = false;
         sequencer_live_tick(ps_);
         if (const soundsinth::model::PatternCell* cells = live_row_(live_row_user_)) {
             dispatch_row_effects(&dispatch_ctx_, cells, channel_count_);
+            cells_dispatched_ = true;
         }
     } else if (first_tick_pending_) {
         // Тик 0 строки 0: строку уже применил sequencer_init, двигать секвенсор
@@ -539,13 +556,19 @@ void TrackerEngine::advance_tick() {
     } else {
         sequencer_tick(song_, mem_.psram, ps_, &TrackerEngine::row_callback, this);
     }
+    // Доезд на весь тик - длиной этого тика (секвенсор её только что
+    // пересчитал по темпу), не длиннее 2048, как у OpenMPT (Sndmix.cpp:1999).
+    mixer_.smooth_ramp_samples = smooth_ramp_on_ ? (ps_.last_tick_samples < kSmoothRampMax ? ps_.last_tick_samples : kSmoothRampMax) : 0;
     // NoteDelay: доигрывает ячейки, отложенные на этой строке до текущего
     // тика, - до apply_continuous_effects этого же тика, чтобы слайды и
     // вибрато доигранной ячейки применились сейчас, а не со следующего тика.
-    dispatch_delayed_notes(&dispatch_ctx_, ps_.tick_in_row, channel_count_);
+    if (dispatch_delayed_notes(&dispatch_ctx_, ps_.tick_in_row, channel_count_)) cells_dispatched_ = true;
     // Запуск и остановка голосов по разобранной строке и по NoteDelay - один
-    // проход за тик.
-    sync_voices_after_dispatch();
+    // проход за тик; на тиках без них флаги пусты.
+    if (cells_dispatched_) {
+        cells_dispatched_ = false;
+        sync_voices_after_dispatch();
+    }
     // .mid: огибающие и затухание переведены в тики по default_tempo - при
     // смене темпа они продвигаются на отношение темпов (Song::envelopes_in_real_time).
     const uint32_t envelope_time_step_q8 =
@@ -610,7 +633,7 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_filter(uint8_t idx) {
     } else if (memo != key) {
         const FilterCoeffs computed =
             filter_compute(fcs.filter_cutoff, fcs.filter_resonance, fcs.filter_env_modifier, song_.filter_units_per_octave, song_.filter_sf2_response);
-        if (computed.active || !keep_open) link_.set_filter(idx, computed);
+        if (computed.active() || !keep_open) link_.set_filter(idx, computed);
         memo = key;
     } // иначе входы те же - коэффициенты уже посчитаны
 }
@@ -619,7 +642,7 @@ SOUNDSINTH_ALWAYS_INLINE void TrackerEngine::update_voice_mix(uint8_t idx, uint3
     int32_t gain_l = 0;
     int32_t gain_r = 0;
     voice_gains(idx, global_vol_q24, gain_l, gain_r);
-    link_.set_gains_ramp(idx, gain_l, gain_r);
+    link_.set_gains_ramp(idx, gain_l, gain_r, idx < 64 && ((fast_ramp_ >> idx) & 1u) != 0);
     update_voice_filter(idx);
 }
 
@@ -661,7 +684,7 @@ void TrackerEngine::rebuild_active_indices() {
 
     // Волновое гашение .mid читает сэмпл, как живой голос, хоть в списке тика
     // его и нет. Замороженные хвосты не в счёт: они стоят умножения.
-    voice_count_ = static_cast<uint32_t>(link_.list_size()) + link_.fading_count();
+    voice_count_ = static_cast<uint32_t>(link_.list_size()) + (wave_tail_ ? link_.fading_count() : 0u);
 
     if (voice_count_ > peak_active_count_) peak_active_count_ = voice_count_;
 
@@ -696,6 +719,9 @@ void TrackerEngine::rebuild_active_indices() {
 // NNA звучит посылом канала, с которого сорвался. Входы меняются только
 // внутри тика.
 void TrackerEngine::update_voice_routes() {
+    // Без шин и solo все маршруты (0, 0, 0) - те же, что у микшера с
+    // начала трека: слать нечего.
+    if (reverb_bus_ == nullptr && chorus_bus_ == nullptr && !solo_used_) return;
     for (uint8_t k = 0; k < link_.list_size(); ++k) {
         const uint8_t idx          = link_.list_at(k);
         const bool is_live_channel = idx < channel_count_;
@@ -710,6 +736,7 @@ void TrackerEngine::update_voice_routes() {
 void TrackerEngine::row_callback(void* user, const soundsinth::model::PatternCell* cells, uint8_t channel_count) {
     auto* self = static_cast<TrackerEngine*>(user);
     dispatch_row_effects(&self->dispatch_ctx_, cells, channel_count);
+    self->cells_dispatched_ = true;
 }
 
 SOUNDSINTH_HOT_PATH_ATTR("te_trigger_voice")
@@ -755,11 +782,11 @@ void TrackerEngine::sync_voices_after_dispatch() {
     for (uint8_t ch = 0; ch < channel_count_; ++ch) { // прижат к SOUNDSINTH_MAX_CHANNELS в конструкторе
         ChannelState& cs = channels_[ch];
         if (cs.triggered_this_row) {
-            // Потребляется сразу: из-за NoteDelay метод зовётся каждый тик, и иначе
-            // голос ретриггерился бы на каждом тике строки. SampleOffset - только на
+            // Потребляется сразу: метод зовётся и на тиках NoteDelay той же
+            // строки, и голос ретриггерился бы снова. SampleOffset - только на
             // Note-Trigger этой строки.
             cs.triggered_this_row = false;
-            trigger_voice(ch, cs.trigger_sample_offset, /*note=*/true);
+            trigger_voice(ch, cs.trigger_sample_offset(), /*note=*/true);
         } else if (cs.sample_swap_pending) {
             swap_voice(ch);
             if (cs.stop_voice_pending) link_.stop(ch);
@@ -856,6 +883,12 @@ void TrackerEngine::handle_note_trigger_nna(uint8_t channel, uint16_t new_instru
     }
     const NewNoteAction nna = song_.instruments[live.last_instrument - 1].nna;
     if (nna == NewNoteAction::Cut) return; // Note-Trigger ниже просто перезапишет канал
+    // Громкость нуль: в фоне она уже не меняется, голос рендерился бы впустую
+    // до конца сэмпла, а при полном пуле ещё и отобрал бы слот у слышимого.
+    // OpenMPT такой фоновый канал тоже снимает. У .mid громкость фоновой ноты
+    // ведут контроллеры.
+    const bool silent = live.volume == 0 || live.channel_volume == 0 || live.instrument_global_volume == 0 || live.sample_global_volume == 0;
+    if (silent && !wave_tail_ && link_.loudness(channel) == 0) return;
 
     const uint8_t bg = arbiter_.to_background(channel);
     filter_memo_[bg] = filter_memo_[channel];
@@ -959,11 +992,7 @@ void TrackerEngine::render_block(int32_t* mix_l, int32_t* mix_r, uint32_t n_fram
     while (i < n_frames) {
         if (samples_until_next_tick_ == 0) {
             // Тик делает рендер или отдельная задача; рендер ждёт её здесь.
-            if (tick_runner_ != nullptr) {
-                tick_runner_(tick_runner_user_);
-            } else {
-                run_tick();
-            }
+            run_tick();
             restart_tick_countdown();
         }
         // Внутри батча граница тика не проверяется. Звуковая сторона

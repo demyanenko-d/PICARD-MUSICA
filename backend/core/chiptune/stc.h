@@ -19,9 +19,9 @@ namespace soundsinth::chiptune {
 
 class Stc {
 public:
-    static constexpr uint32_t kMaxSize = 0x2600; // дальше ZXTune не смотрит
-    static constexpr uint32_t kMaxRows = 64;     // разобранных строк паттерна
-    static constexpr int32_t kNoNote   = -128;   // в ячейке нет ноты (у ST1 бывает нота -1)
+    static constexpr uint32_t kMaxSize   = 0x2600; // дальше ZXTune не смотрит
+    static constexpr uint32_t kScanLines = 4096;   // предел прохода по паттерну при открытии
+    static constexpr int32_t kNoNote     = -128;   // в ячейке нет ноты (у ST1 бывает нота -1)
     // Образ ST1: таблицы STC (2877 байт) и до 32 паттернов по 3 потока из 64
     // ячеек до 4 байт (сэмпл, огибающая с периодом, нота) и 0xFF; образ ST3 -
     // таблицы и копия файла до 0x1800 байт.
@@ -66,14 +66,6 @@ private:
         const uint8_t* orn = nullptr; // 33 байта записи орнамента
         Env env            = Off;
     };
-    // Разобранные строки паттерна: номер строки (пропуск доходит до 255
-    // строк, номер - до 318) и начало ячейки канала в файле, 0 - ячейки нет.
-    struct Rows {
-        uint32_t size  = 0;
-        uint32_t count = 0;
-        uint16_t line[kMaxRows];
-        uint16_t cell[kMaxRows][3];
-    };
     struct Cell {
         int32_t note   = kNoNote;
         int8_t enabled = -1;
@@ -85,34 +77,44 @@ private:
         bool env_last  = false; // огибающая позже своего выключения
     };
 
-    bool scan(const uint8_t* entry, Rows& rows, ScanUse* use);
+    bool scan(const uint8_t* entry, ScanUse& use);
+    bool pattern_end() const;
+    void row();
+    void advance();
     uint32_t decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) const;
-    bool table(uint32_t base, uint32_t bytes, uint32_t count, uint32_t used, bool patterns, const uint8_t** out);
+    bool table(uint32_t base, uint32_t bytes, uint32_t count, uint64_t used, bool patterns, const uint8_t** out);
     bool load(const uint8_t* data, uint32_t size);
     void enter(uint32_t pos);
     void new_cell(Chan& c, const Cell& cell);
+    int32_t first_pass(const Chan& c) const;
     void next(Chan& c) const;
 
-    const uint8_t* data_        = nullptr;
-    uint32_t size_              = 0;
-    uint32_t end_               = 0; // конец задействованных данных
-    uint32_t positions_         = 0;
-    Variant variant_            = Variant::Stc;
-    const uint8_t* title_       = nullptr; // поле названия, у ST1 нет
-    uint32_t title_len_         = 0;
-    uint32_t pos_off_           = 0;
-    const uint8_t* pattern_[32] = {};
-    const uint8_t* samples_[16] = {};
-    const uint8_t* orns_[16]    = {};
+    const uint8_t* data_                = nullptr;
+    uint32_t size_                      = 0;
+    uint32_t end_                       = 0; // конец задействованных данных
+    uint32_t positions_                 = 0;
+    Variant variant_                    = Variant::Stc;
+    const uint8_t* title_               = nullptr; // поле названия, у ST1 нет
+    uint32_t title_len_                 = 0;
+    uint32_t pos_off_                   = 0;
+    static constexpr uint32_t kPatterns = 33; // номера 0..32
+    const uint8_t* pattern_[kPatterns]  = {};
+    const uint8_t* samples_[16]         = {};
+    const uint8_t* orns_[16]            = {};
 
-    uint32_t pos_      = 0;
-    uint32_t line_     = 0;
-    uint32_t row_      = 0; // следующая разобранная строка
-    uint32_t tick_     = 0;
-    uint32_t loops_    = 0;
-    uint32_t env_type_ = 0;
-    uint32_t env_tone_ = 0;
-    Rows rows_;
+    uint32_t pos_  = 0;
+    uint32_t line_ = 0;
+    // Паттерн потоком, как у плеера Z80: ячейка канала, пропуск строк до
+    // следующей и его длина; ended_ - канал A дошёл до конца.
+    uint32_t at_[3]      = {};
+    uint32_t counter_[3] = {};
+    uint32_t period_[3]  = {};
+    uint32_t min_lines_  = 0;
+    bool ended_          = false;
+    uint32_t tick_       = 0;
+    uint32_t loops_      = 0;
+    uint32_t env_type_   = 0;
+    uint32_t env_tone_   = 0;
     Chan ch_[3];
     ChipRegs regs_;
 };

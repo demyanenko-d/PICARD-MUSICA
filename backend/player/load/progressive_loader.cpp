@@ -26,6 +26,7 @@ bool evict_farthest(ProgressiveLoader& pl, memory::TrackMemory& mem, uint16_t or
         memory::SampleCacheEntry& e = mem.sample_cache.entries[i];
         const uint16_t idx          = memory::sample_cache_slot_index(e);
         if (idx >= kProgressiveSamplesMax || idx == incoming) continue;
+        if (pl.streams != nullptr && pl.streams->holds(idx)) continue;
         const uint16_t d = use_map_distance(pl.use_map, idx, order_pos);
         if (d <= farthest) continue;
         // Держит голос - не жертва; отказ потолком карты занятых - в счёт.
@@ -169,6 +170,7 @@ bool progressive_evict_one(ProgressiveLoader& pl, memory::TrackMemory& mem, uint
         const uint16_t idx          = memory::sample_cache_slot_index(e);
         static_assert(memory::kSampleCacheFreeSlot >= kProgressiveSamplesMax, "a free slot is cut off by the boundary");
         if (idx >= kProgressiveSamplesMax) continue;
+        if (pl.streams != nullptr && pl.streams->holds(idx)) continue;
         const uint16_t last = pl.arrays.last_use[idx];
         if (last == kSampleNeverUsed || last >= order_pos) continue;
         if (in_use.is_busy(idx)) {

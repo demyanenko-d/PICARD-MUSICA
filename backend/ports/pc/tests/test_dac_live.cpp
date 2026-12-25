@@ -96,6 +96,31 @@ void covox_step_lands_in_time_on_both_sides() {
     CHECK(stats_say("late 0"));
 }
 
+// Повтор того же байта (плеер Soundrive переписывает канал, молчащий
+// держится на #80) уровня не меняет: звук тот же, что без повторов.
+void repeated_writes_change_nothing() {
+    constexpr uint64_t kBase = 1000000;
+    std::vector<Ev> plain, dup;
+    for (uint32_t k = 0; k < 40; ++k) {
+        const uint64_t at  = kBase + 3000u + k * 4100u;
+        const uint8_t data = static_cast<uint8_t>(0x80 + ((k * 37u) & 0x3fu) - 0x20);
+        plain.push_back({at, DacPort::Covox, data});
+        dup.push_back({at, DacPort::Covox, data});
+        for (uint32_t r = 1; r <= 3; ++r) {
+            dup.push_back({at + r * 900u, DacPort::Covox, data});
+        }
+    }
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
+    std::vector<int32_t> rp, rd;
+    const std::vector<int32_t> lp = run(plain, kBase, kRate / 2u, &rp);
+    machine::live::dac_live_configure(true, false, 0, player::track_memory().resident);
+    const std::vector<int32_t> ld = run(dup, kBase, kRate / 2u, &rd);
+    std::printf("  covox with repeated bytes: %s\n", lp == ld && rp == rd ? "same sound" : "DIFFERENT");
+    CHECK(lp == ld);
+    CHECK(rp == rd);
+    CHECK(stats_say("late 0"));
+}
+
 // Запись, лежавшая в кольце, пока рендер стоял 0.3 с (меню NMI): старше
 // полуоборота штампа она выглядит записью из будущего. После простоя она
 // ложится сразу, а не через 0.2 с.
@@ -211,6 +236,7 @@ void run_dac_live_tests() {
     soundsinth::memory::track_memory_reset_for_new_track(player::track_memory());
     pc::g_live_clock = &g_bus_clock;
     covox_step_lands_in_time_on_both_sides();
+    repeated_writes_change_nothing();
     record_through_render_gap();
     soundrive_sides();
     beeper_levels();

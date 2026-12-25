@@ -32,7 +32,10 @@ const BANKS = {
         // обоих ключах банк громче эталона на 6 дБ (Bond.mid: RMS -16.1 против
         // -22.2 дБFS, 96 срезанных кадров против нуля), а живой MIDI играет
         // только из него и перегружает сумму.
-        args: ['--rate-cap', '32000'],
+        // Частоты сэмплов родные. Региону флеша 14 МБ, без --noise-trade
+        // банк занимает 14.4.
+        args: ['--rate-cap', '0', '--rate-cap-low', '0', '--noise-trade', '1.1'],
+        maxBytes: 14 * 1024 * 1024,
     },
     sgm: {
         name: 'SGM-V2.01',
@@ -81,8 +84,12 @@ function main() {
         if (res.error) { console.error('    не запустился: ' + res.error.message); process.exit(1); }
         const text = (res.stdout || '') + (res.stderr || '');
         for (const line of text.split(/\r?\n/))
-            if (/ВНИМАНИЕ|яркость|огибающая|слоёв|записан|Гц/.test(line)) console.log('  ' + line.trim());
+            if (/WARNING|noise against|nested|end-to-end/.test(line)) console.log('  ' + line.trim());
         if (res.status !== 0) { console.error('    код возврата ' + res.status); process.exit(1); }
+        if (b.maxBytes && fs.statSync(out).size > b.maxBytes) {
+            console.error('    не влезает в регион флеша: ' + fs.statSync(out).size + ' Б из ' + b.maxBytes);
+            process.exit(1);
+        }
         const mb = fs.existsSync(out) ? (fs.statSync(out).size / 1048576).toFixed(2) : '?';
         console.log('    готово: ' + mb + ' МБ за ' + ((Date.now() - t0) / 1000).toFixed(0) + ' с');
     }

@@ -26,9 +26,7 @@
 #include "machine/build_config.h"
 #include "machine/config/config_service.h"
 #include "machine/events.h"
-#include "machine/gs/gs_bridge.h"
-#include "machine/live/ay_live.h"
-#include "machine/live/saa_live.h"
+#include "machine/live/machine_sound.h"
 
 #include "hostlink/bus.h"
 
@@ -72,19 +70,13 @@ bool expired(uint32_t deadline) {
     return platform::due(platform::mono_us(), deadline);
 }
 
-// Машину сбросили: замок записи на носители снят, Beta Disk, AY и SAA
-// сброшены, как линией RESET; музыка без хоста и карта GS - по настройке.
+// Машину сбросили: замок записи на носители снят, Beta Disk сброшен, звук
+// машины - как после смены программы.
 SOUNDSINTH_NOINLINE void devices_after_machine_reset() {
-    machine::note_machine_reset();
+    machine::note_host_gone();
     devices::storage::storage_release_writers();
     devices::bdi::bdi_machine_reset();
-    machine::live::ay_live_machine_reset();
-    machine::live::saa_live_machine_reset();
-    if (machine::config::settings().stop_music_on_reset != 0) {
-        machine::music_stop_request(true);
-    } else {
-        machine::gs::bridge_machine_reset_light();
-    }
+    machine::live::sound_after_program_change(machine::MusicStop::MachineReset);
 }
 
 // Перезапуск платы через kHardResetDelayUs. hold_machine - машина в сбросе
@@ -140,7 +132,7 @@ void devices::hal::host_nmi_request() {
 }
 
 void devices::hal::host_music_stop_request() {
-    machine::music_stop_request(false);
+    machine::music_stop_request(machine::MusicStop::F10);
 }
 
 void devices::hal::host_drive_swap_request() {

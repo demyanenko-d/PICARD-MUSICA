@@ -183,7 +183,7 @@ void SOUNDSINTH_HOT_PATH(on_reset)(void* user) {
     player::track_abort();
 }
 
-// Музыка без хоста остановлена (сброс машины или F10): трек и его
+// Музыка без хоста остановлена (сброс машины, запуск программы или F10): трек и его
 // догрузка закрыты, собранный, но не начатый - не собирается, движок с
 // живым MIDI сносит Core0. Карта GS сброшена, если просили.
 SOUNDSINTH_NOINLINE void stop_music(bool gs_reset) {
@@ -194,8 +194,8 @@ SOUNDSINTH_NOINLINE void stop_music(bool gs_reset) {
         debug_log("session: F10 ignored - live MIDI is playing\n");
         return;
     }
-    debug_logf("session: music stopped by %s, playing %u, t=%" PRIu32 " ms\n", gs_reset ? "the machine reset" : "F10", player::track_playing() ? 1u : 0u,
-               platform::mono_ms());
+    const char* const why = !gs_reset ? "F10" : (g_stop_by_program.load(std::memory_order_relaxed) ? "a program start" : "the machine reset");
+    debug_logf("session: music stopped by %s, playing %u, t=%" PRIu32 " ms\n", why, player::track_playing() ? 1u : 0u, platform::mono_ms());
     player::track_close();
     if (gs_reset) {
         gs::bridge_machine_reset();
@@ -253,14 +253,14 @@ SOUNDSINTH_ALWAYS_INLINE void update_engine_load(SessionOrchestrator& orch, Engi
     if (now - w.last_us >= kEngineLoadIntervalUs) report_engine_load(orch, w, now);
 }
 
-// Управление от хоста: прерывание его только накопило. Встроено в виток:
-// опрос идёт на каждом проходе.
-SOUNDSINTH_ALWAYS_INLINE void serve_transport(SessionOrchestrator& orch) {
-    if (const uint8_t v = orch.protocol.take_volume_request(); v != 0) {
+// Управление от хоста по нажатию: громкость v (0 - не трогали) и op. Во
+// флеше - зовётся только на нажатиях.
+SOUNDSINTH_NOINLINE void apply_transport(uint8_t v, protocol::TransportOp op) {
+    if (v != 0) {
         player::set_user_volume(v);
         debug_logf("transport: volume step %u, auto %s\n", v & protocol::kVolumeStepMask, (v & protocol::kVolumeAutoBit) != 0 ? "on" : "off");
     }
-    switch (orch.protocol.take_transport_request()) {
+    switch (op) {
         case protocol::TransportOp::PauseToggle: {
             const bool on = !player::playback().playback_paused.load(std::memory_order_relaxed);
             player::set_paused(on);
@@ -278,6 +278,14 @@ SOUNDSINTH_ALWAYS_INLINE void serve_transport(SessionOrchestrator& orch) {
         default:
             break;
     }
+}
+
+// Прерывание управление только накопило. Ворота встроены в виток: опрос
+// идёт на каждом проходе, разбор - во флеше.
+SOUNDSINTH_ALWAYS_INLINE void serve_transport(SessionOrchestrator& orch) {
+    const uint8_t v                = orch.protocol.take_volume_request();
+    const protocol::TransportOp op = orch.protocol.take_transport_request();
+    if (v != 0 || op != protocol::TransportOp::None) apply_transport(v, op);
 }
 
 ConfigModeServe s_config_mode = nullptr;
@@ -299,8 +307,13 @@ void SOUNDSINTH_HOT_PATH(serve_and_wait)(void* user) {
     devices::zcontroller::zcontroller_tick();
     auto& orch = *static_cast<SessionOrchestrator*>(user);
     send_meters_if_updated(orch);
+    if (!orch.background_load) return;
     // После START хосту уходит Loading нового трека, а не Playing прошлого.
-    if (orch.background_load && !orch.session_pending) send_position_if_due(orch, platform::mono_us());
+    if (!orch.session_pending) send_position_if_due(orch, platform::mono_us());
+    // Хост ушёл в навигатор посреди чтения окна: данных нет, пока он не
+    // вернётся, а навигатору и дисководам ответ нужен сейчас.
+    devices::bdi::bdi_poll();
+    nav::nav_poll();
 }
 
 void session_set_config_mode(ConfigModeServe serve) {
@@ -424,6 +437,10 @@ SOUNDSINTH_NOINLINE void prepare_session(SessionOrchestrator& orch) {
     r.src                   = orch.current_bus_source->as_byte_source();
     r.length                = orch.pending_file_length;
     r.order                 = orch.pending_load_order;
+    const auto pick         = orch.protocol.session_song();
+    r.song                  = pick.song;
+    r.song_seconds          = pick.seconds;
+    r.song_fade             = pick.fade;
     r.src_aborted           = orch.current_bus_source->aborted_flag();
     r.wait                  = &serve_and_wait;
     r.wait_user             = &orch;
@@ -456,7 +473,10 @@ SOUNDSINTH_NOINLINE bool finish_session(SessionOrchestrator& orch, player::LoadO
     }
 }
 
-void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
+namespace {
+
+// Службы ожидания и выпуск машины из сброса - раз за работу платы, во флеше.
+SOUNDSINTH_NOINLINE void session_prologue() {
     // Флеш-банк читает живой MIDI: сэмпл - до 16.8 мс одним чтением, без
     // обслуживания заказы карты и шина всё это время ждут.
     player::set_bank_service(&serve_without_wait);
@@ -478,7 +498,12 @@ void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
 
     hal::host_release_reset();
     debug_log("session_orchestrator_run: host reset released\n");
+}
 
+} // namespace
+
+void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
+    session_prologue();
     orch.last_position_us = platform::mono_us();
     // Прошлые значения монотонных счётчиков нагрузки: период усреднения
     // задаёт этот цикл.

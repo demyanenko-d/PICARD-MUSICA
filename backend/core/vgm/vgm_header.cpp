@@ -2,6 +2,7 @@
 #include <cstring>
 #include <iterator>
 #include <new>
+#include <type_traits>
 
 #include "util/align.h"
 
@@ -58,7 +59,7 @@ constexpr KindInfo kKinds[] = {
     {"POKEY",   256,  0x100, 2},
     {"BEEPER",  128,  0x100, 0}, // в нормировку не входит: AY рядом звучит как без него
     {"STEDMA",  128,  0x100, 0}, // в нормировку не входит: уровень задан против YM (SteDma)
-    {"POKEY",   256,  0x100, 2}, // PokeyHw - SAP
+    {"POKEY",   256,  0x100, 4}, // PokeyHw - SAP: вес 4, как у AY, громкость PT3 и SAP рядом
 };
 // clang-format on
 static_assert(sizeof(kKinds) / sizeof(kKinds[0]) == static_cast<size_t>(Chip::PokeyHw) + 1u, "one KindInfo per Chip");
@@ -103,9 +104,9 @@ constexpr Slot kSlots[] = {
     {Chip::Opl2,       0x0a, 0x54, 0x5b,       0xab,       0,      0,       kRouteNone, 0,                   0}, // YM3526
     {Chip::Y8950,      0x0b, 0x58, kCmdY8950,  0xac,       0,      0,       kRouteNone, 0,                   0},
     {Chip::Opl3,       0x0c, 0x5c, 0x5e,       0xae,       0x5f,   0xaf,    kRouteNone, 0,                   0},
-    {Chip::Ay8910,     0x12, 0x74, kCmdAy,     kCmdAy,     0,      0,       kRouteA,    0,                   0x79},
+    {Chip::Ay8910,     0x12, 0x74, kCmdAy,     kCmdAy,     kCmdAyPhase, kCmdAyPhase, kRouteA, 0,                0x79},
     {Chip::Scc,        0x19, 0x9c, kCmdScc,    kCmdScc,    0,      0,       kRouteA,    0,                   0},
-    {Chip::NesApu,     0x14, 0x84, 0xb4,       0xb4,       0,      0,       kRouteA,    kRowBit31,           0},
+    {Chip::NesApu,     0x14, kHdrNesClock, kCmdNes, kCmdNes,       0,      0,       kRouteA,    kRowBit31,           0},
     {Chip::Huc6280,    0x1b, 0xa4, 0xb9,       0xb9,       0,      0,       kRouteA,    kRowBit31,           0},
     {Chip::Dmg,        0x13, 0x80, 0xb3,       0xb3,       0,      0,       kRouteA,    kRowBit31,           0},
     {Chip::Okim6295,   0x18, 0x98, 0xb8,       0xb8,       0,      0,       kRouteA,    kRowBit31,           0},
@@ -120,7 +121,7 @@ constexpr Slot kSlots[] = {
     {Chip::Rf5c68,     0x05, 0x40, 0xb0,       0xb0,       0xc1,   0xc1,    kRouteNone, 0,                   0},
     {Chip::Rf5c164,    0x10, 0x6c, 0xb1,       0xb1,       0xc2,   0xc2,    kRouteNone, kRowBit31,           0},
     {Chip::SegaPcm,    0x04, 0x38, 0xc0,       0xc0,       0,      0,       kRouteB,    kRowHdrWord,         0x3c},
-    {Chip::C352,       0x27, 0xdc, 0xe1,       0xe1,       0,      0,       kRouteA,    kRowBit31,           0xd6},
+    {Chip::C352,       0x27, 0xdc, 0xe1,       0xe1,       0,      0,       kRouteA,    0,                   0xd6},
     {Chip::MultiPcm,   0x15, 0x88, 0xb5,       0xb5,       0xc3,   0xc3,    kRouteA,    0,                   0},
     {Chip::Ymz280b,    0x0f, 0x68, 0x5d,       0xad,       0,      0,       kRouteNone, 0,                   0},
     {Chip::Pokey,      0x1e, 0xb0, kCmdPokey,  kCmdPokey,  0,      0,       kRouteA,    kRowBit31,           0},
@@ -227,6 +228,18 @@ void parse_chips(const uint8_t* data, uint32_t size, const Header& h, Info& out)
             out.unsupported = "T6W28";
             continue;
         }
+        // Поле 0xE4 у журналов проекта (1.71) - бипер, с VGM 1.72 - Mikey
+        // (Atari Lynx, Furnace).
+        if (s.kind == Chip::Beeper && out.version >= 0x172) {
+            if ((raw & kClockMask) != 0 && out.unsupported == nullptr) out.unsupported = "Mikey";
+            continue;
+        }
+        // AY8930 в расширенном режиме и AY-3-8914 (другая раскладка регистров)
+        // ядром AY8910 звучат не так: молчат с меткой, а не играют неверно.
+        if (ay && raw != 0 && (h.byte(kHdrAyType) == kAyType8930 || h.byte(kHdrAyType) == kAyType8914)) {
+            if (out.unsupported == nullptr) out.unsupported = h.byte(kHdrAyType) == kAyType8930 ? "AY8930" : "AY-3-8914";
+            continue;
+        }
         // Разряд 30 частоты - два чипа; громкость каждого - половина. У AY
         // тип 0x1x - YM2149 и родня; разряд 4 признаков - вывод 26 в нуле,
         // вход делится на два.
@@ -234,8 +247,7 @@ void parse_chips(const uint8_t* data, uint32_t size, const Header& h, Info& out)
         const uint32_t clock = (raw & kClockMask) >> (ay && (h.byte(kHdrAyFlags) & kAyFlagPin26) != 0 ? 1 : 0);
         // Разряд 31 частоты YM2612 - YM3438, YM2413 - VRC7, YM2610 - YM2610B,
         // NES APU - с FDS, HuC6280 - Honey in the Sky, DMG - CGB, OKIM6295 -
-        // вывод 7, RF5C164 - нулевой отсчёт, C352 - без заднего выхода,
-        // POKEY - пара по сторонам (SAP).
+        // вывод 7, RF5C164 - нулевой отсчёт, POKEY - пара по сторонам (SAP).
         const bool flag    = (s.traits & kRowBit31) != 0;
         const bool variant = s.kind == Chip::Ym2203 || (ay && (h.byte(kHdrAyType) & kAyTypeYm2149) != 0) || (flag && (raw & kClockBit31) != 0);
         for (uint32_t i = 0; clock != 0 && i < n && out.count < kMaxChips; i++) {
@@ -318,6 +330,8 @@ void normalize(uint8_t gain, Info& out) {
 template <class T>
 T* make(T* p, const Unit& base, const Blocks& blocks) {
     static_assert(alignof(T) <= 8, "a chip is placed at an 8-byte boundary (chip_bytes)");
+    // Чипы лежат в арене трека, она сбрасывается без деструкторов.
+    static_assert(std::is_trivially_destructible_v<T>, "a chip is trivially destructible");
     return new (p) T(base, blocks);
 }
 
@@ -368,6 +382,7 @@ bool parse(const uint8_t* data, uint32_t size, Info& out) {
     out.total_samples   = le32(data + kHdrSamples);
     out.rate            = out.version >= 0x101 && out.data_start >= kHdrRate + 4 ? le32(data + kHdrRate) : 0u;
     out.loop_samples    = le32(data + kHdrLoopSamples);
+    out.fade_samples    = out.version == 0x171 && out.data_start >= kHdrTrackFade + 4 ? le32(data + kHdrTrackFade) : 0u;
     const uint32_t loop = le32(data + kHdrLoop);
     if (loop != 0 && out.loop_samples != 0 && kHdrLoop + loop >= out.data_start && kHdrLoop + loop < size) out.loop_start = kHdrLoop + loop;
     // Заголовок кончается началом данных или дополнительным заголовком, если
@@ -433,16 +448,36 @@ bool gd3_text(const uint8_t* data, uint32_t size, uint32_t index, char* out, uin
     return true;
 }
 
+// Память чипа в PSRAM: ОЗУ RF5C68/RF5C164; у Y8950 - ОЗУ сэмплов ADPCM,
+// которое пишут регистрами (KSS с MSX-AUDIO), до 256 КБ.
+namespace {
+size_t chip_ram_bytes(Chip kind) {
+    return kind == Chip::Rf5c68 || kind == Chip::Rf5c164 ? 0x10000u : kind == Chip::Y8950 ? kY8950RamBytes : 0u;
+}
+} // namespace
+
 size_t Player::ram_need(const Info& info) {
     size_t n = 0;
     for (uint32_t i = 0; i < info.count; i++) {
-        n += info.chips[i].kind == Chip::Rf5c68 || info.chips[i].kind == Chip::Rf5c164 ? 0x10000u : 0u;
+        n += chip_ram_bytes(info.chips[i].kind);
     }
     return n;
 }
 
+// Виды POKEY в файле: разряд 0 - MAME, 1 - PokeyHw.
+uint32_t pokey_kinds(const Info& info) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < info.count; i++) {
+        k |= info.chips[i].kind == Chip::Pokey ? 1u : info.chips[i].kind == Chip::PokeyHw ? 2u : 0u;
+    }
+    return k;
+}
+
+constexpr size_t kP17Slot = util::align_up(size_t{chips::kPokeyP17Bytes}, size_t{8});
+
 size_t Player::memory_need(const Info& info) {
-    size_t n = util::align_up(sizeof(Scratch), 8u);
+    const uint32_t pk = pokey_kinds(info);
+    size_t n          = util::align_up(sizeof(Scratch), 8u) + kP17Slot * ((pk & 1u) + (pk >> 1));
     for (uint32_t i = 0; i < info.count; i++) {
         n += chip_bytes(info.chips[i].kind);
     }
@@ -469,23 +504,37 @@ bool Player::open_loading(const uint8_t* data, uint32_t size, const std::atomic<
 
 bool Player::setup(void* mem, size_t mem_bytes) {
     if (info_.count == 0 || mem == nullptr || mem_bytes < memory_need(info_)) return false;
-    blocks_.data     = data_;
-    cursor_          = Cursor{};
-    cursor_.pos      = info_.data_start;
-    auto* at         = static_cast<uint8_t*>(mem);
-    auto* const sc   = new (at) Scratch();
-    size_t ram_used  = 0;
-    at              += util::align_up(sizeof(Scratch), 8u);
+    blocks_.data       = data_;
+    cursor_            = Cursor{};
+    cursor_.pos        = info_.data_start;
+    auto* at           = static_cast<uint8_t*>(mem);
+    auto* const sc     = new (at) Scratch();
+    size_t ram_used    = 0;
+    at                += util::align_up(sizeof(Scratch), 8u);
+    const uint32_t pk  = pokey_kinds(info_);
+    if ((pk & 1u) != 0) {
+        chips::Pokey::fill_p17(at);
+        sc->pokey_p17  = at;
+        at            += kP17Slot;
+    }
+    if ((pk & 2u) != 0) {
+        chips::PokeyHw::fill_p17(at);
+        sc->pokey_hw_p17  = at;
+        at               += kP17Slot;
+    }
     for (uint32_t i = 0; i < info_.count; i++) {
         ChipSpec& s = info_.chips[i];
-        if (s.kind == Chip::Ay8910) s.layout = ay_layout_;
+        if (s.kind == Chip::Ay8910 || s.kind == Chip::Ym2203) s.layout = ay_layout_;
         const Unit base{s, (kind_info(s.kind).gain * s.volume) >> 8, sc, &fm_pieces_};
         units_[i] = visit(s.kind, static_cast<void*>(at), [&](auto* c) -> Unit* { return make(c, base, blocks_); });
         // Память чипа в PSRAM - по порядку чипов, как её считает ram_need.
-        if ((s.kind == Chip::Rf5c68 || s.kind == Chip::Rf5c164) && ram_ != nullptr && ram_used + 0x10000u <= ram_bytes_) {
+        const size_t ram_of = chip_ram_bytes(s.kind);
+        if (ram_of != 0 && ram_ != nullptr && ram_used + ram_of <= ram_bytes_) {
             units_[i]->ram  = ram_ + ram_used;
-            ram_used       += 0x10000u;
+            ram_used       += ram_of;
         }
+        // Рип NSF: отсчёты DMC - из памяти машины.
+        if (s.kind == Chip::NesApu && ram_bytes_ >= 0x10000u) units_[i]->ram = ram_;
         at += chip_bytes(s.kind);
     }
     return true;

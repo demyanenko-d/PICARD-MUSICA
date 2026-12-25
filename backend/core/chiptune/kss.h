@@ -23,11 +23,18 @@ namespace soundsinth::chiptune {
 
 class Kss {
 public:
-    static constexpr uint32_t kMemBytes     = 65536 + 8192; // ОЗУ и страница для записей в ПЗУ банка
-    static constexpr uint32_t kFrameTicks   = 59659;        // 3579545 Гц / 60
-    static constexpr uint32_t kFrames       = 60 * 180;
-    static constexpr uint32_t kFrameSamples = 735; // кадр 60 Гц в отсчётах 44100 Гц
-    static constexpr uint32_t kTries        = 64;  // песен в подборе
+    // ОЗУ, страница для записей в ПЗУ банка, неполный последний банк с добивкой нулями.
+    static constexpr uint32_t kMemBytes = 65536 + 8192 + 16384;
+    // Кадр PLAY: 60 Гц, с флагом PAL (разряд 6, как у libkss) - 50 Гц.
+    static constexpr uint32_t kNtscTicks   = 59659; // 3579545 Гц / 60
+    static constexpr uint32_t kPalTicks    = 71591; // 3579545 Гц / 50
+    static constexpr uint32_t kNtscSamples = 735;   // кадр в отсчётах 44100 Гц
+    static constexpr uint32_t kPalSamples  = 882;
+    static constexpr uint32_t kSeconds     = 180;
+    // Песен в подборе: все номера; дальше первой звучащей подбор не идёт, так
+    // что время растёт только у файлов, где младшие песни молчат (у Konami
+    // музыка бывает с 0x80 и выше).
+    static constexpr uint32_t kTries = 256;
 
     enum Chip : uint8_t { kAy = 1, kScc = 2, kOpll = 4, kY8950 = 8, kSn = 16 };
 
@@ -37,10 +44,14 @@ public:
     // Открыть с подбором песни: первая, что звучит на 2.5-3 с; service
     // (может быть nullptr) - обслуживание шины между кадрами подбора.
     bool open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::ServiceFn service = nullptr, void* user = nullptr);
+    // Открыть заданную песню без подбора (song() - она).
+    bool reopen(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song);
     uint32_t song() const { return song_; }
     void frame(const CmdSink& sink);
-    bool done() const { return frame_ >= kFrames; }
-    uint32_t period_samples() const { return kFrameSamples; }
+    bool done() const { return frame_ >= frames(); }
+    uint32_t period_samples() const { return pal_ ? kPalSamples : kNtscSamples; }
+    uint32_t rate() const { return pal_ ? 50u : 60u; }
+    uint32_t frames() const { return rate() * kSeconds; }
     // Звучит ли сейчас хоть один канал (по записанным регистрам).
     bool audible() const;
     uint32_t first_song() const { return first_song_; }
@@ -62,10 +73,10 @@ private:
     static uint8_t in(void* self, uint16_t port);
     static void out(void* self, uint16_t port, uint8_t v);
     static void write(void* self, uint16_t addr, uint8_t v);
-    bool reopen(const uint8_t* d, uint32_t size, uint8_t* mem, uint32_t song);
     void set_bank(uint32_t logical, uint32_t physical);
     // Команда журнала из n байт в момент текущего такта кадра.
     void emit_bytes(const uint8_t* bytes, uint32_t n, Chip chip);
+    uint8_t phase_now() const;
     void emit2(uint8_t a, uint8_t b, Chip chip) {
         const uint8_t bytes[] = {a, b};
         emit_bytes(bytes, 2, chip);
@@ -79,12 +90,14 @@ private:
         emit_bytes(bytes, 4, chip);
     }
     void scc(uint32_t off, uint8_t v);
+    void scc_plus(uint32_t off, uint8_t v);
 
     const uint8_t* d_     = nullptr;
     uint32_t size_        = 0;
     uint8_t* mem_         = nullptr;
     const uint8_t* banks_ = nullptr;
     uint32_t bank_count_  = 0;
+    uint32_t tail_bank_   = ~0u; // номер неполного банка, он в mem_ + kTailBank
     uint32_t bank_bytes_  = 16384;
     uint32_t first_bank_  = 0;
     uint32_t play_        = 0;
@@ -93,6 +106,8 @@ private:
     uint8_t flags_        = 0;
     bool sega_            = false;
     bool ram_mode_        = false;
+    bool scc_plus_        = false; // SCC+ (Sound Cartridge): разряд 5 регистра 0xBFFE
+    bool pal_             = false;
     cpu::Z80 cpu_;
     const CmdSink* sink_ = nullptr;
     uint8_t used_        = 0;

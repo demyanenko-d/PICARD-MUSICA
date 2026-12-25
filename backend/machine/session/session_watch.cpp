@@ -31,9 +31,27 @@ struct Core0Watch {
     uint32_t loops_at_us   = 0;
     uint32_t busy_at_loops = 0;
     uint32_t reported_us   = 0;
+    uint32_t checked_us    = 0; // когда в тело сторожа заходили прошлый раз
     bool stalled           = false;
 };
 Core0Watch s_core0;
+
+// Строки о Core0 - во флеше: путь редкий, а сторож лежит в SRAM.
+SOUNDSINTH_NOINLINE void log_core0_alive(uint32_t ms) {
+    char m[64];
+    std::snprintf(m, sizeof(m), "core0: alive again after %" PRIu32 " ms\n", ms);
+    debug_log(m);
+}
+
+// Занятость рендера растёт вровень со временем - RenderTask не отдаёт
+// ядро; стоит - Core0 встал (assert, отказ, отладчик).
+SOUNDSINTH_NOINLINE void log_core0_stall(uint32_t ms, uint32_t busy_ms) {
+    char m[96];
+    std::snprintf(m, sizeof(m), "core0 stall %" PRIu32 " ms: busy +%" PRIu32 " ms, gen %" PRIu32 "/%" PRIu32 " alive %d\n", ms, busy_ms,
+                  player::playback().song_generation.load(std::memory_order_relaxed), player::telemetry().engine_generation.load(std::memory_order_relaxed),
+                  player::playback().engine_alive.load(std::memory_order_relaxed));
+    platform::log_put_blocking(m);
+}
 
 // Сыгранные кадры: стоят при playing - трек не доиграет никогда.
 struct PlaybackWatch {
@@ -51,16 +69,16 @@ PlaybackWatch s_playback;
 // Зовётся и из serve_and_wait: Core1 ждёт сноса движка в track_load_begin без
 // срока, и стоящий Core0 должен быть виден и там.
 SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_core0)(uint32_t now) {
-    Core0Watch& w        = s_core0;
+    Core0Watch& w = s_core0;
+    // Не чаще четверти порога, как watch_playback: застой ловится с
+    // точностью 0.5 с, на витке остаётся сравнение двух чисел.
+    if (now - w.checked_us < kStallUs / 4u) return;
+    w.checked_us         = now;
     const uint32_t loops = player::telemetry().app_task_loops.load(std::memory_order_relaxed);
     if (loops == 0) return; // app_task ещё не запущен (Core0 грузит банк и прочее)
     const uint32_t busy = player::telemetry().render_busy_us.load(std::memory_order_relaxed);
     if (loops != w.loops) {
-        if (w.stalled) {
-            char m[64];
-            std::snprintf(m, sizeof(m), "core0: alive again after %" PRIu32 " ms\n", (now - w.loops_at_us) / 1000u);
-            debug_log(m);
-        }
+        if (w.stalled) log_core0_alive((now - w.loops_at_us) / 1000u);
         w.loops         = loops;
         w.loops_at_us   = now;
         w.busy_at_loops = busy;
@@ -69,13 +87,7 @@ SOUNDSINTH_NOINLINE void SOUNDSINTH_HOT_PATH(watch_core0)(uint32_t now) {
     }
     if (now - w.loops_at_us < kStallUs) return;
     if (w.stalled && now - w.reported_us < kStallRepeatUs) return;
-    // Занятость рендера растёт вровень со временем - RenderTask не отдаёт
-    // ядро; стоит - Core0 встал (assert, отказ, отладчик).
-    char m[96];
-    std::snprintf(m, sizeof(m), "core0 stall %" PRIu32 " ms: busy +%" PRIu32 " ms, gen %" PRIu32 "/%" PRIu32 " alive %d\n", (now - w.loops_at_us) / 1000u,
-                  (busy - w.busy_at_loops) / 1000u, player::playback().song_generation.load(std::memory_order_relaxed),
-                  player::telemetry().engine_generation.load(std::memory_order_relaxed), player::playback().engine_alive.load(std::memory_order_relaxed));
-    platform::log_put_blocking(m);
+    log_core0_stall((now - w.loops_at_us) / 1000u, (busy - w.busy_at_loops) / 1000u);
     w.stalled     = true;
     w.reported_us = now;
 }

@@ -182,6 +182,7 @@ u16 bus_req_length;
 #define HC_NAK    0x04
 #define HC_TRACE  0x05
 #define HC_TRANS  0x06
+#define HC_SONG   0x07
 
 /* Что плата будет слать сама (поле fields в HC_START). Незаказанное она не
    шлёт вовсе - незачем гонять по шине и подтверждать. */
@@ -287,6 +288,12 @@ typedef struct {
         struct {                /* HC_TRANS */
             u8  op;
         } trans;
+
+        struct {                /* HC_SONG */
+            u16 song;
+            u16 seconds;
+            u8  fade;
+        } song;
 
         struct {                /* HC_TRACE */
             u8  point;
@@ -490,6 +497,14 @@ void bus_transport(u8 op)
 {
     s_cmd.arg.trans.op = op;
     cmd_send(HC_TRANS, sizeof(s_cmd.arg.trans));
+}
+
+void bus_song(u16 song, u16 seconds, u8 fade)
+{
+    s_cmd.arg.song.song = song;
+    s_cmd.arg.song.seconds = seconds;
+    s_cmd.arg.song.fade = fade;
+    cmd_send(HC_SONG, sizeof(s_cmd.arg.song));
 }
 
 void bus_start(u32 file_length, u8 load_order)

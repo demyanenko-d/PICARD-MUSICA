@@ -5,9 +5,17 @@
 // Линейная дельта +-127 на резких перепадах упирается в потолок (лесенка);
 // здесь шаг растёт до полной шкалы, малые дельты точны до 1.
 //
-// Байт: биты 7:5 - scale (индекс kScaleTable), 4:0 - value со знаком
-// (-16..15); delta = value * kScaleTable[scale]. Состояние - один predictor,
-// он же контрольная точка; кодировщик прогоняет декодер после каждого байта.
+// Байт-код - номер ступени со знаком: 0 - нулевая дельта, 1..127 - ступени
+// вверх, -1..-127 - они же вниз, -128 - вниз на всю шкалу. Состояние - один
+// predictor, он же контрольная точка; кодировщик прогоняет декодер после
+// каждого байта.
+//
+// Таблиц ступеней восемь, у каждой страницы PSRAM своя (psram_page_tag):
+// тихому месту - мелкие ступени, громкому - густые там, где его дельты.
+// Шум на 6..9 дБ ниже, чем с одной таблицей. Нулевая таблица - общая: через
+// 1 до 18, дальше каждая больше прошлой на 7.1%, верхняя 32747. Она берёт
+// любой скачок; у остальных верх бывает низким, и выбирать их можно только
+// по всем отсчётам страницы.
 
 #include <cstdint>
 
@@ -38,66 +46,78 @@ inline constexpr uint32_t kBlocksPerPage = memory::kPsramPageBytes / kCheckpoint
 static_assert(memory::kPsramPageBytes % kCheckpointIntervalSamples == 0, "a Dpcm8 block does not cross a page");
 static_assert(memory::kPsramPageBytes % sizeof(Dpcm8Checkpoint) == 0, "a point does not cross a page");
 
-// Прогрессия x3, верх 2048, а не 2187 (3^7): -16*2187 переполняет int16.
-inline constexpr int32_t kScaleTable[8] = {1, 3, 9, 27, 81, 243, 729, 2048};
-
-// Поля байта-кода. Кодировщик и декодер обязаны
-// совпадать, поэтому числа только здесь.
-inline constexpr uint32_t kCodeScaleLsb     = 5;
-inline constexpr uint32_t kCodeValueBits    = 0x1fu;
-inline constexpr uint32_t kCodeValueSignBit = 0x10u;
-inline constexpr int32_t kCodeValueMin      = -static_cast<int32_t>(kCodeValueSignBit);    // -16
-inline constexpr int32_t kCodeValueMax      = static_cast<int32_t>(kCodeValueSignBit) - 1; // 15
-static_assert(kCodeValueMin * kScaleTable[7] >= -32768 && kCodeValueMax * kScaleTable[7] <= 32767, "the code delta is not clipped by int16");
+// Ступени нулевой таблицы строятся накоплением: шаг - не меньше единицы и не меньше
+// kLevelGrowth / 65536 от уже набранного, счёт в долях 1 / 2^kLevelFracBits.
+// Кодировщик и декодер обязаны совпадать, поэтому числа только здесь.
+inline constexpr uint32_t kDeltaTables   = 8;
+inline constexpr int32_t kLevels         = 128; // с нулевой
+inline constexpr uint32_t kLevelGrowth   = 4674;
+inline constexpr uint32_t kLevelFracBits = 4;
+inline constexpr uint32_t level_step(uint32_t sum) {
+    const uint32_t grown = sum * kLevelGrowth >> 16;
+    return grown > (1u << kLevelFracBits) ? grown : 1u << kLevelFracBits;
+}
+// Ступень по набранной сумме, к ближайшему.
+inline constexpr int32_t level_value(uint32_t sum) {
+    return static_cast<int32_t>((sum + (1u << kLevelFracBits) / 2u) >> kLevelFracBits);
+}
+static_assert((32768ull << kLevelFracBits) * kLevelGrowth <= 0xffffffffull, "the level sum is counted in 32 bits");
 
 namespace detail {
 
-constexpr int16_t compute_delta(int code) {
-    const uint8_t scale = static_cast<uint8_t>(code) >> kCodeScaleLsb;
-    int32_t v           = static_cast<int32_t>(code & kCodeValueBits);
-    if (v & kCodeValueSignBit) v -= static_cast<int32_t>(kCodeValueBits) + 1; // расширение знака 5 бит (-16..15)
-    return static_cast<int16_t>(v * kScaleTable[scale]);
-}
-
-// Таблица на все 256 кодов -> дельта, считается при компиляции
-// (constexpr-конструктор). Атрибут держит её в SRAM: иначе каждое чтение
-// value[code] шло бы по общей с PSRAM шине QMI, даже когда код декодера в
-// SRAM.
+// Таблицы на все 256 кодов -> дельта. В SRAM, иначе каждое чтение
+// value[table][code] шло бы по общей с PSRAM шине QMI, даже когда код декодера в
+// SRAM; в .bss, а не в .data: заполняется при старте, и ни
+// образа во флеше, ни места в .data. Конструктор нарочно не constexpr -
+// иначе компилятор посчитает таблицу сам и положит её в .data; определение
+// одно, в dpcm8.cpp, - иначе заполнение копировалось бы в каждую единицу.
 struct DeltaLut {
-    int16_t value[256]{};
-    constexpr DeltaLut() {
-        for (int code = 0; code < 256; ++code) {
-            value[code] = compute_delta(code);
-        }
-    }
+    int16_t value[kDeltaTables][256];
+    DeltaLut();
 };
-// Атрибут на переменной (месте в памяти), а не на типе: section() на
-// определении структуры экземпляры не переносит.
-SOUNDSINTH_HOT_PATH_ATTR("kDeltaLut")
-inline constexpr DeltaLut kDeltaLut{};
+extern const DeltaLut kDeltaLut;
 
 } // namespace detail
+
+// Дельты таблицы table по байту-коду: цикл берёт указатель раз на страницу.
+inline const int16_t* table_deltas(uint32_t table) {
+    return detail::kDeltaLut.value[table];
+}
 
 // Один шаг декодера по значению: предиктор после байта-кода. В цикле
 // предиктор живёт в регистре, в память - после цикла; через Dpcm8State&
 // компилятор писал бы его на каждом байте (запись int16_t и чтение кода
 // uint8_t для него могут перекрываться). В заголовке: зовётся на каждый
 // отсчёт голоса из другой единицы трансляции, LTO выключен.
-inline int32_t decode_step(int32_t predictor, uint8_t code) {
-    return util::sat_s16(predictor + detail::kDeltaLut.value[code]);
+inline int32_t decode_step(const int16_t* deltas, int32_t predictor, uint8_t code) {
+    return util::sat_s16(predictor + deltas[code]);
 }
 
 // Декодирует один байт-код; им же пользуется кодировщик.
-inline int16_t decode_delta(uint8_t code, Dpcm8State& state) {
-    state.predictor = static_cast<int16_t>(decode_step(state.predictor, code));
+inline int16_t decode_delta(uint8_t code, Dpcm8State& state, uint32_t table = 0) {
+    state.predictor = static_cast<int16_t>(decode_step(table_deltas(table), state.predictor, code));
     return state.predictor;
 }
 
-// Байт-код под sample относительно state.predictor: перебор 8
-// масштабов, минимальная ошибка.
-uint8_t quantize_sample(int16_t sample, const Dpcm8State& state);
+// Байт-код под sample относительно state.predictor: ближайшая ступень, при
+// равной ошибке - меньшая.
+uint8_t quantize_sample(int16_t sample, const Dpcm8State& state, uint32_t table = 0);
 
-// Кодирует sample_count моно-отсчётов int16 в sample_count байт и
+// Выбор таблицы под страницу: её отсчёты кодируются всеми таблицами сразу от
+// одного предиктора, лучшая - с меньшей суммой квадратов ошибки. Подавать
+// можно кусками; кодирование - вторым проходом.
+class TableTrial {
+public:
+    explicit TableTrial(const Dpcm8State& state);
+    void feed(const int16_t* samples, uint32_t count);
+    uint32_t best() const;
+
+private:
+    int32_t predictor_[kDeltaTables];
+    uint64_t error_[kDeltaTables] = {};
+};
+
+// Кодирует таблицей table sample_count моно-отсчётов int16 в sample_count байт и
 // контрольные точки через каждые kCheckpointIntervalSamples (состояние
 // перед отсчётом с абсолютным индексом, кратным 256). Возвращает число
 // записанных точек. checkpoints_capacity >= ceil(sample_count /
@@ -109,10 +129,10 @@ uint8_t quantize_sample(int16_t sample, const Dpcm8State& state);
 // global_sample_offset - абсолютная позиция первого отсчёта вызова от
 // начала сэмпла.
 uint32_t encode_block(const int16_t* samples, uint32_t sample_count, uint32_t global_sample_offset, Dpcm8State& state, int8_t* dpcm_out,
-                      Dpcm8Checkpoint* checkpoints_out, uint32_t checkpoints_capacity);
+                      Dpcm8Checkpoint* checkpoints_out, uint32_t checkpoints_capacity, uint32_t table = 0);
 
 // Декодирует ровно sample_count отсчётов от состояния state (обычно из
 // контрольной точки) в samples_out.
-void decode_block(const int8_t* dpcm_in, uint32_t sample_count, Dpcm8State state, int16_t* samples_out);
+void decode_block(const int8_t* dpcm_in, uint32_t sample_count, Dpcm8State state, int16_t* samples_out, uint32_t table = 0);
 
 } // namespace soundsinth::codec::dpcm8

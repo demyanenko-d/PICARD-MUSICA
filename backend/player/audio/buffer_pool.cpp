@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "player/audio/buffer_pool.h"
 
+#include "platform/clock.h"
 #include "platform/hot_path.h"
 #include "util/single_writer.h"
 
 #include "player/base/config.h"
+#include "player/state/telemetry.h"
 
 namespace player::audio {
 
@@ -67,11 +69,13 @@ void BufferPool::live_mix_task(void* arg) {
         // Буфер ушёл мимо: источники отстали бы от вывода на буфер навсегда.
         // Догоняются на один, больше опоздание и не бывает.
         const uint32_t missed = p.missed_.load(std::memory_order_relaxed);
+        const uint32_t t0     = platform::time_us();
         if (missed != seen) {
             seen = missed;
             p.live_mix_(p.live_mix_user_, nullptr, kFramesPerBuffer);
         }
         p.live_mix_(p.live_mix_user_, buf, kFramesPerBuffer);
+        util::single_writer_add(state::g_live_busy_us, platform::time_us() - t0);
         platform::os_queue_send(p.live_slot_queue_, buf);
         p.holding_.store(false, std::memory_order_seq_cst);
     }

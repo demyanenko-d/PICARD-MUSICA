@@ -664,11 +664,27 @@ SOUNDSINTH_NOINLINE void bridge::drain_ring() {
 
 namespace {
 
-// Плеер придержан битом занятости до резерва: отпустить.
-SOUNDSINTH_ALWAYS_INLINE void release_player_hold() {
+// Плеер придержан битом занятости до резерва: отпустить. Во флеше: раз на
+// резерв, и зовут её ещё give_up_reserve и сбросы - тоже из флеша.
+SOUNDSINTH_NOINLINE void release_player_hold() {
     s_mem.reserve_hold = false;
     s_dev.hold_reserve_done();
     publish();
+}
+
+// Итог разбора модуля и .mid - раз на разбор, во флеше: из витка одна
+// проверка.
+SOUNDSINTH_NOINLINE void finish_pending() {
+    if (s_parse.load_pending) {
+        s_parse.load_pending = false;
+        bridge::finish_module();
+        publish();
+    }
+    if (s_parse.midi_pending) {
+        s_parse.midi_pending = false;
+        bridge::finish_midi();
+        publish();
+    }
 }
 
 } // namespace
@@ -785,16 +801,7 @@ void SOUNDSINTH_HOT_PATH(bridge_poll)() {
     drain_fx_ring();
     // Громкости #2B и #3D едут с шины: звук сверяется с автоматом здесь.
     fx_player().set_fx_volume(s_dev.fx_volume_effective());
-    if (s_parse.load_pending) {
-        s_parse.load_pending = false;
-        bridge::finish_module();
-        publish();
-    }
-    if (s_parse.midi_pending) {
-        s_parse.midi_pending = false;
-        bridge::finish_midi();
-        publish();
-    }
+    if (s_parse.load_pending || s_parse.midi_pending) finish_pending();
     // Порция кадра готовится заранее и только когда прошлая забрана: иначе
     // следующий проход собрал бы порцию поверх не отданной и потерял до 51 байта
     // событий, в том числе note off.

@@ -125,7 +125,7 @@ struct Silent {
     uint32_t calls                        = 0;
     static void pump(void* user) {
         auto* self = static_cast<Silent*>(user);
-        if (++self->calls == 100) machine::note_machine_reset();
+        if (++self->calls == 100) machine::note_host_gone();
         if (self->calls == 100000) self->bus->on_reset(); // страховка теста
     }
 };

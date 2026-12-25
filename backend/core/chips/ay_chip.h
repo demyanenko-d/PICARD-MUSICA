@@ -46,8 +46,9 @@ public:
     static constexpr uint32_t kChannels = 3;
     static constexpr uint32_t kMaxBatch = 64;
     static constexpr uint32_t kRegs     = 16;
-    // Значащие разряды регистров: так их видит чип.
-    static constexpr uint8_t kRegMask[kRegs] = {0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0xff, 0x1f, 0x1f, 0x1f, 0xff, 0xff, 0x0f, 0xff, 0xff};
+    // Значащие разряды регистра reg < 16: так их видит чип. Без таблицы -
+    // код в SRAM не читает её из флеша.
+    static constexpr uint8_t reg_mask(uint32_t reg) { return ((0x202au >> reg) & 1u) != 0 ? 0x0f : ((0x0740u >> reg) & 1u) != 0 ? 0x1f : 0xff; }
 
     // clock_hz - вход чипа (у YM2149 с SEL в нуле - уже делённый на 2).
     // single - три выхода соединены (VGM "single output", Atari ST): общий
@@ -78,6 +79,8 @@ public:
     uint32_t sample_at(uint64_t units) const { return out_.at(units).idx; }
     // Первый такт отсчёта sample батча: запись по номеру отсчёта.
     uint64_t units_at(uint32_t sample) const { return out_.first(sample); }
+    // Такт отсчёта sample с фазой в 1/32 отсчёта.
+    uint64_t units_at(uint32_t sample, uint32_t phase) const { return out_.first_at(sample, phase); }
     uint64_t now() const { return now_; }
     uint8_t reg(uint8_t r) const { return regs_[r & 0x0fu]; }
     // Каналов с уровнем ЦАП выше нуля (уровни 0 и 1 молчат), для телеметрии.

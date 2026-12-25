@@ -351,6 +351,7 @@ target_include_directories(soundsinth_firmware PRIVATE backend/ports/rp2350/usb)
 set_source_files_properties(
     backend/ports/rp2350/main.cpp
     backend/ports/rp2350/log.cpp
+    backend/ports/rp2350/remote.cpp
     backend/ports/rp2350/hal/spi.cpp
     backend/ports/rp2350/hal/media.cpp
     backend/ports/rp2350/hal/audio_out.cpp
@@ -368,6 +369,11 @@ set_source_files_properties(
     backend/ports/rp2350/wifi/esp_link.cpp
     backend/ports/rp2350/wifi/esp_tools.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wframe-larger-than=750")
+# Холодные единицы порта - по размеру: задача Wi-Fi, загрузка, запись
+# настроек, перезапуск в загрузчик. Кода в SRAM у них нет. APPEND - чтобы не
+# затереть список выше.
+set_property(SOURCE backend/ports/rp2350/wifi/esp_link.cpp backend/ports/rp2350/wifi/esp_tools.cpp backend/ports/rp2350/main.cpp
+                    backend/ports/rp2350/hal/boot_mode.cpp backend/ports/rp2350/hal/config_flash.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
 # Имена векторов pico-sdk (isr_*) - на обработчики порта FreeRTOS (CMSIS-имена).
 target_link_options(soundsinth_firmware PRIVATE
@@ -375,6 +381,10 @@ target_link_options(soundsinth_firmware PRIVATE
     -Wl,--defsym=isr_pendsv=PendSV_Handler
     -Wl,--defsym=isr_systick=SysTick_Handler
 )
+
+# Куча newlib в образе не нужна: любой вызов _sbrk (malloc, new) падает на
+# компоновке неразрешённым __wrap__sbrk, а не раздаёт SRAM за .bss на плате.
+target_link_options(soundsinth_firmware PRIVATE -Wl,--wrap=_sbrk)
 
 # Верх SRAM - память шины по постоянным адресам: таблицы, ПЗУ и ОЗУ DivMMC,
 # в банках 8-15 ОЗУ DivMMC - код BDI.

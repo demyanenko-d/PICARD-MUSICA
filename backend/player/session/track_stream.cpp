@@ -77,9 +77,11 @@ SOUNDSINTH_NOINLINE soundsinth::audio::StreamTrack* load_chiptune(bool search) {
     const uint32_t started_us = platform::mono_us();
     const PlayerSettings& s   = player::settings();
     const bool ym             = s.chiptune_ym;
+    soundsinth::vgm::set_rhythm_rom(s.rhythm_rom); // YM2608 записей S98
     soundsinth::chiptune::Track t;
+    const soundsinth::chiptune::SongPick pick{g_session.req->song, g_session.req->song_seconds, g_session.req->song_fade};
     if (!soundsinth::chiptune::load_track(g_session.req->src, state::g_track_memory, s.ay_stereo, ym, t, &tr.load_result.error, &serve_long_work, nullptr,
-                                          search)) {
+                                          search, pick)) {
         return nullptr;
     }
     soundsinth::audio::StreamTrack* const stream = soundsinth::vgm::stream_track(*t.player, state::g_track_memory);

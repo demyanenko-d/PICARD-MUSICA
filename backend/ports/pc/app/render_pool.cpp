@@ -6,9 +6,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
-#include "core/sequencer/tracker_engine.h"
 #include "player/audio/render_task.h"
-#include "player/audio/sequencer_task.h"
 #include "pc/wav_writer.h"
 
 #include "app.h"
@@ -93,8 +91,8 @@ void pool_stop_slow(uint32_t waited_ms) {
 // Один круг: потребитель и RenderTask живут, пока потребитель не прочтёт
 // min_reads буферов и не допишет WAV; stop() - при живом потребителе.
 // Возвращает число разных буферов, прошедших через потребителя.
-uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, pc::WavWriter* wav, uint32_t frames, uint32_t min_reads, uint32_t* foreign,
-                    soundsinth::engine::TrackerEngine* engine) {
+uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, pc::WavWriter* wav, uint32_t frames, uint32_t min_reads,
+                    uint32_t* foreign) {
     const size_t heap_at_start = xPortGetFreeHeapSize();
     PoolSink s;
     s.pool = &pool;
@@ -103,15 +101,6 @@ uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& p
     s.exited = platform::os_sem_create(s.exited_place, 0, 1);
     platform::os_task_create(&pool_sink_task, &s, "pool_sink", 256, SOUNDSINTH_RENDER_TASK_PRIORITY + 1);
     {
-        // Секвенсор своей задачей, как на плате: круги проверяют и его
-        // парковку между треками, а WAV обязан совпасть с прямым рендером -
-        // тик через задачу порядок работы не меняет.
-        alignas(player::audio::SequencerTask) static uint8_t s_seq_storage[sizeof(player::audio::SequencerTask)];
-        player::audio::SequencerTask* seq = nullptr;
-        if (engine != nullptr) {
-            seq = new (s_seq_storage) player::audio::SequencerTask(*engine);
-            engine->set_tick_runner(&player::audio::SequencerTask::run_tick, seq);
-        }
         player::audio::RenderTask render_task(bus, pool);
         uint32_t idle_ms    = 0;
         uint32_t last_reads = 0;
@@ -126,12 +115,6 @@ uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& p
             }
         }
         render_task.stop(&pool_stop_slow);
-        // Секвенсор - после рендера: иначе рендер повис бы в ожидании тика.
-        if (seq != nullptr) {
-            seq->stop();
-            engine->set_tick_runner(nullptr, nullptr);
-            seq->~SequencerTask();
-        }
     }
     s.quit.store(true);
     platform::os_sem_wait(s.exited);
@@ -148,8 +131,7 @@ uint32_t pool_cycle(soundsinth::audio::MixBus& bus, player::audio::BufferPool& p
 
 } // namespace
 
-void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, const char* path, uint32_t total_frames,
-                         soundsinth::engine::TrackerEngine* engine) {
+void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, const char* path, uint32_t total_frames) {
     pc::WavWriter wav;
     if (!wav.open(path, kSampleRate)) {
         std::fprintf(stderr, "could not open %s for writing\n", path);
@@ -157,8 +139,7 @@ void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPo
     }
     uint32_t foreign = 0;
     uint32_t bad     = 0;
-    if (pool_cycle(bus, pool, &wav, total_frames, 0, &foreign, engine) != kPoolBuffers &&
-        total_frames >= kPoolBuffers * player::audio::BufferPool::kFramesPerBuffer)
+    if (pool_cycle(bus, pool, &wav, total_frames, 0, &foreign) != kPoolBuffers && total_frames >= kPoolBuffers * player::audio::BufferPool::kFramesPerBuffer)
         ++bad;
     wav.close();
     std::printf("written %s (%u frames, %.2f s) through the pool\n", path, total_frames, static_cast<double>(total_frames) / kSampleRate);
@@ -167,7 +148,7 @@ void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPo
     platform::os_task_delay_ms(10);
     const size_t heap_before = xPortGetFreeHeapSize();
     for (uint32_t c = 0; c < kPoolCycles; ++c) {
-        if (pool_cycle(bus, pool, nullptr, 0, 2 * kPoolBuffers, &foreign, engine) != kPoolBuffers) ++bad;
+        if (pool_cycle(bus, pool, nullptr, 0, 2 * kPoolBuffers, &foreign) != kPoolBuffers) ++bad;
     }
     platform::os_task_delay_ms(10);
     const size_t heap_after = xPortGetFreeHeapSize();

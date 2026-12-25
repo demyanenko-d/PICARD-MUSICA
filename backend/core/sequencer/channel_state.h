@@ -180,14 +180,16 @@ struct ChannelState {
 
     // SampleOffset действует только вместе с реальным Note-Trigger на этой
     // строке. sample_offset_memory - память (00 повторяет последний ненулевой)
-    // в единицах параметра, по 256 отсчётов. trigger_sample_offset - уже в
-    // отсчётах, сбрасывается каждую строку, читается TrackerEngine при
-    // triggered_this_row.
-    uint8_t sample_offset_memory   = 0;
-    uint32_t trigger_sample_offset = 0;
+    // в единицах параметра, по 256 отсчётов. trigger_offset_256 - смещение
+    // строки тоже по 256 отсчётов (не больше 0xFFF), сбрасывается каждую
+    // строку, читается TrackerEngine при triggered_this_row через
+    // trigger_sample_offset().
+    uint8_t sample_offset_memory = 0;
+    uint16_t trigger_offset_256  = 0;
+    uint32_t trigger_sample_offset() const { return static_cast<uint32_t>(trigger_offset_256) << 8; }
     // HighOffset (S3M/IT SAx): старший нибл смещения,
-    // trigger_sample_offset = (high << 16) | (param << 8). Построчно не
-    // сбрасывается, держится до следующего SAx.
+    // trigger_offset_256 = (high << 8) | param. Построчно не сбрасывается,
+    // держится до следующего SAx.
     uint8_t sample_offset_high = 0;
 
     // Retrigger: перезапуск каждые retrig_interval тиков (тик 0 строки не
@@ -208,8 +210,14 @@ struct ChannelState {
     // Instrument::fadeout_rate) за тик, на нуле взводится stop_voice_pending.
     // stop_voice_pending TrackerEngine гасит голос сразу после
     // dispatch_row_effects/apply_continuous_effects.
-    bool stop_voice_pending          = false;
-    bool key_released                = false;
+    bool stop_voice_pending = false;
+    bool key_released       = false;
+    // Номер сэмпла без ноты сменил сэмпл звучащего голоса (kQuirkLoneInstrumentSwap):
+    // голос продолжает с той же позиции новым сэмплом; swap_from_decimated -
+    // прежний сэмпл прорежен (позиция вдвое). Гасит TrackerEngine. Оба поля -
+    // в дырке выравнивания перед fadeout_level.
+    bool sample_swap_pending         = false;
+    bool swap_from_decimated         = false;
     uint32_t fadeout_level           = kQ16One;
     uint32_t instrument_fadeout_rate = 0;
 
@@ -265,10 +273,10 @@ struct ChannelState {
     int16_t filter_env_modifier                        = kFilterEnvNeutral;
     // Выбранный параметрический макрос для Zxx < 0x80 (S3M/IT SFx), 0..15.
     uint8_t active_macro = 0;
-    // Автовибрато сэмпла: фаза (младший байт - позиция волны) и накопленная
-    // развёрткой глубина (1/256 шага). Сбрасываются на Note-Trigger, с
-    // копией ChannelState уезжают в фон NNA.
-    uint16_t auto_vib_pos   = 0;
+    // Автовибрато сэмпла: фаза (позиция волны, заворот через 256) и
+    // накопленная развёрткой глубина (1/256 шага). Сбрасываются на
+    // Note-Trigger, с копией ChannelState уезжают в фон NNA.
+    uint8_t auto_vib_pos    = 0;
     uint16_t auto_vib_depth = 0;
 
     // NoteDelay (MOD/XM EDx, S3M/IT SDx): вся ячейка (нота, инструмент,
@@ -276,18 +284,11 @@ struct ChannelState {
     // ячейка канала пропускается целиком. delayed_cell_tick == 0 - отложенной
     // ячейки нет: EDx с параметром 0 обрабатывается сразу.
     soundsinth::model::PatternCell delayed_cell;
-    uint16_t delayed_cell_tick = 0;
-
-    // Номер сэмпла без ноты сменил сэмпл звучащего голоса (kQuirkLoneInstrumentSwap):
-    // голос продолжает с той же позиции новым сэмплом; swap_from_decimated -
-    // прежний сэмпл прорежен (позиция вдвое). Гасит TrackerEngine. Оба поля -
-    // в хвостовой дырке выравнивания.
-    bool sample_swap_pending = false;
-    bool swap_from_decimated = false;
+    uint8_t delayed_cell_tick = 0;
 };
-// 96 слотов в SRAM, рост ловит static_assert. Поля упакованы без дыр;
-// размер проверяется только при 4-байтовом указателе.
-static_assert(sizeof(void*) != 4 || sizeof(ChannelState) == 156, "ChannelState has grown: 96 slots in SRAM");
+// 96 слотов в SRAM, рост ловит static_assert; размер проверяется только при
+// 4-байтовом указателе.
+static_assert(sizeof(void*) != 4 || sizeof(ChannelState) == 152, "ChannelState has grown: 96 slots in SRAM");
 
 // Отпускание ноты: Note-Off, NNA Off, DCA Off. У IT (it_rules) снимает
 // удержание огибающих, а затухание включает сразу только без огибающей

@@ -20,7 +20,7 @@ const MAGIC_END = 0x0ab16f30;
 
 // Равно SOUNDSINTH_BANK_FLASH_OFFSET прошивки.
 const XIP_BASE = 0x10000000;
-const BANK_OFFSET = 1 * 1024 * 1024;
+const BANK_OFFSET = 2 * 1024 * 1024;
 
 function fail(msg) {
     console.error('uf2_embed_bank: ' + msg);

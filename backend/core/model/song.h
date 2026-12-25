@@ -43,6 +43,12 @@ struct PatternCell {
 };
 static_assert(sizeof(PatternCell) == 8, "PatternCell: 8 bytes, the instrument number is 16-bit");
 
+// Ячейка с данными: нота, инструмент, колонка громкости или эффект. По полям,
+// не по 8 байтам: байт 7 - выравнивание, read_row его не пишет.
+inline bool cell_is_active(const PatternCell& c) {
+    return c.note != kNoteNone || c.instrument != 0 || c.volume.type != VolumeColumnType::None || c.effect.type != Effect::None;
+}
+
 // Скорость и темп по умолчанию (тиков на строку, BPM) и нижний предел
 // темпа: Set Tempo меньше 32 - это Set Speed у MOD/XM и слайд темпа у S3M/IT.
 inline constexpr uint8_t kDefaultSpeed  = 6;

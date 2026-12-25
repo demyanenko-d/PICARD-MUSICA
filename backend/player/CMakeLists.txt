@@ -7,9 +7,10 @@ add_library(soundsinth_player STATIC
     load/session_loader.cpp
     load/sample_prefetch.cpp
     load/progressive_loader.cpp
+    load/sample_streams.cpp
+    load/start_gate.cpp
     audio/render_task.cpp
     audio/test_tone.cpp
-    audio/sequencer_task.cpp
     state/shared_state.cpp
     audio/audio_chain.cpp
     session/track_session.cpp
@@ -34,3 +35,9 @@ else()
 endif()
 
 soundsinth_no_exceptions(soundsinth_player)
+
+# Загрузка, журнал трека, банки .mid и общее состояние - разовый код или
+# задача app раз в 5 мс: по размеру. track_stream.cpp - нет: в нём stream_feed
+# витка Core1.
+set_source_files_properties(session/track_log.cpp load/session_loader.cpp state/shared_state.cpp bank/banks.cpp bank/bank_sd.cpp
+                            PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")

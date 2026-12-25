@@ -227,7 +227,7 @@ bool sample_is_adpcm(uint8_t flags, uint8_t reserved) {
 }
 
 uint32_t sample_data_bytes(uint32_t length_bytes, bool adpcm) {
-    return adpcm ? 16u + (length_bytes + 1u) / 2u : length_bytes;
+    return adpcm ? model::kAdpcmTableBytes + (length_bytes + 1u) / 2u : length_bytes;
 }
 
 using util::le16;
@@ -259,7 +259,8 @@ void fill_sample_descriptor(const RawSampleHdr& rs, bool ft2_finetune_precision,
     const uint32_t loop_start     = is_16bit ? rs.loop_start_bytes / 2 : rs.loop_start_bytes;
     const uint32_t loop_len       = is_16bit ? rs.loop_len_bytes / 2 : rs.loop_len_bytes;
 
-    sd.encoding       = is_16bit ? SampleEncoding::XmDelta16 : SampleEncoding::XmDelta8;
+    sd.encoding = is_16bit ? SampleEncoding::XmDelta16 : SampleEncoding::XmDelta8;
+    if (sample_is_adpcm(rs.flags, rs.reserved)) sd.encoding = SampleEncoding::ModPlugAdpcm4;
     sd.channels       = 1;
     sd.length_samples = length_samples;
     sd.loop_start     = loop_start / channel_div;
@@ -281,7 +282,6 @@ void fill_sample_descriptor(const RawSampleHdr& rs, bool ft2_finetune_precision,
     sd.finetune           = ft2_finetune_precision ? static_cast<int8_t>(rs.finetune & ~7) : rs.finetune;
     sd.default_volume     = (rs.vol > 64) ? 64 : rs.vol;
     sd.default_panning    = static_cast<int8_t>(rs.pan / 4); // 0..255 -> 0..63
-    sd.unsupported_codec  = sample_is_adpcm(rs.flags, rs.reserved);
     // Кодек и прореживание - после всех заголовков (choose_resident_encoding).
     sd.source_length_samples = length_samples;
 }

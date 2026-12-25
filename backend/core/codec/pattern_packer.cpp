@@ -33,7 +33,7 @@ PatternPacker::PatternPacker(uint8_t* buffer, uint32_t buffer_size, uint16_t row
 }
 
 bool PatternPacker::cell_is_active(const model::PatternCell& c) {
-    return c.note != model::kNoteNone || c.instrument != 0 || c.volume.type != model::VolumeColumnType::None || c.effect.type != model::Effect::None;
+    return model::cell_is_active(c);
 }
 
 uint16_t PatternPacker::dict_lookup_or_insert(const model::PatternCell& cell) {

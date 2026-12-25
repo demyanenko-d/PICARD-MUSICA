@@ -79,10 +79,15 @@ struct AppArgs {
     // --no-limiter - выключить лимитер и мягкое насыщение даже там, где
     // загрузчик их просит: перегруз обрезается полкой. Нужно, чтобы отделить
     // их вклад от свойств материала.
-    bool no_limiter      = false;
-    uint8_t ay_stereo    = 0;       // модули AY: 0 ACB, 1 ABC, 2 моно (config::AyStereo)
-    bool ay_ym           = false;   // модули AY: уровни YM2149
-    const char* save_log = nullptr; // модули чипов: журнал VGM в этот файл
+    bool no_limiter   = false;
+    uint8_t ay_stereo = 0;     // модули AY: 0 ACB, 1 ABC, 2 моно (config::AyStereo)
+    bool ay_ym        = false; // модули AY: уровни YM2149
+    // --song, --song-seconds, --song-fade: песня из плейлиста (KSS), как
+    // команда 0x07 хоста.
+    uint16_t song         = 0xffff;
+    uint16_t song_seconds = 0;
+    uint8_t song_fade     = 0;
+    const char* save_log  = nullptr; // модули чипов: журнал VGM в этот файл
     // --linear-interp - линейная интерполяция даже там, где загрузчик
     // просит эрмитову (kQuirkHermiteInterpolation, .mid): для сравнения на
     // слух и замером.
@@ -104,7 +109,7 @@ struct AppArgs {
     // из-за этого не окажется в памяти к первой ноте.
     bool load_plan = false;
     // --board-load - загрузка как на плате (session_orchestrator.cpp): память
-    // трека того же объёма (банк с карты, то есть больше 15 МБ, отнимает
+    // трека того же объёма (банк с карты, то есть больше 14 МБ, отнимает
     // хвост под свои таблицы), метаданные, план, префетч первых позиций, а
     // остальное догружается по ходу рендера с вытеснением отыгравших
     // (io/progressive_loader.h). Что не успело или не влезло, молчит, как на
@@ -167,8 +172,7 @@ void render_by_channel(const AppArgs& args, soundsinth::audio::MixBus& bus, soun
                        soundsinth::engine::TrackerEngine*& engine, uint32_t total_frames);
 
 // render_pool.cpp
-void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, const char* path, uint32_t total_frames,
-                         soundsinth::engine::TrackerEngine* engine);
+void render_through_pool(soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool, const char* path, uint32_t total_frames);
 
 // stream_play.cpp - форматы мимо трекерного движка; не возвращаются.
 void play_vgm(const AppArgs* args, soundsinth::memory::TrackMemory& mem, soundsinth::audio::MixBus& bus, player::audio::BufferPool& pool);

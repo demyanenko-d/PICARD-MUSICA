@@ -12,16 +12,16 @@ namespace {
 // Раскладка образа по версиям: заголовок, паттерн (6 блоков каналов по arrays
 // массивов из 256 строк), смещения полей заголовка.
 struct Layout {
-    uint32_t header; // байт до паттернов
-    uint32_t arrays; // массивов в блоке канала: ноты, громкости, инструменты, эффекты
-    uint32_t signature;
-    uint32_t speeds; // темпы и чередование
-    uint32_t count;  // число позиций
-    uint32_t dates;  // две даты
-    uint32_t author; // автор, за ним название
-    uint32_t positions;
-    uint32_t instruments;
-    uint32_t sizes; // длины паттернов
+    uint16_t header; // байт до паттернов
+    uint16_t arrays; // массивов в блоке канала: ноты, громкости, инструменты, эффекты
+    uint16_t signature;
+    uint16_t speeds; // темпы и чередование
+    uint16_t count;  // число позиций
+    uint16_t dates;  // две даты
+    uint16_t author; // автор, за ним название
+    uint16_t positions;
+    uint16_t instruments;
+    uint16_t sizes; // длины паттернов
     constexpr uint32_t pattern() const { return 6u * arrays * 256u; }
     constexpr uint32_t image() const { return header + 256u * pattern(); }
 };
@@ -165,10 +165,10 @@ struct Tfe::Cell {
                 put(Arpeggio, static_cast<int32_t>(x), static_cast<int32_t>(y));
                 break;
             case 0x1:
-                add(ToneSlide, 0, static_cast<int32_t>(p));
+                add(ToneSlide, 1, static_cast<int32_t>(p));
                 break;
             case 0x2:
-                add(ToneSlide, 0, -static_cast<int32_t>(p));
+                add(ToneSlide, 2, -static_cast<int32_t>(p));
                 break;
             case 0x3:
                 add(Portamento, static_cast<int32_t>(p));
@@ -557,7 +557,8 @@ void Tfe::frame(const TfmSink& sink) {
 
 void Tfe::new_line(const TfmSink& sink) {
     for (Chan& c : ch_) {
-        c.slide_on = c.vib_on = c.vslide_on = c.porta_on = false;
+        c.slide_dir = 0;
+        c.vib_on = c.vslide_on = c.porta_on = false;
         c.retrig = c.cut = c.delay = kNoValue;
     }
     const uint32_t pattern = cur_.pos < positions_ ? head_[layout(v13_).positions + cur_.pos] : 0u;
@@ -655,7 +656,9 @@ void Tfe::new_channel(uint32_t index, const Cell& src, const TfmSink& sink) {
                 }
                 break;
             case ToneSlide:
-                c.slide_on = true;
+                // Действует направление команды строки, память у 1xx и 2xx своя
+                // (справка VGM Music Maker; ZXTune складывает оба).
+                c.slide_dir = static_cast<uint8_t>(k.p1);
                 if (k.p2 > 0) c.slide_up = k.p2;
                 if (k.p2 < 0) c.slide_down = k.p2;
                 break;
@@ -734,7 +737,7 @@ void Tfe::synth(uint32_t index, const TfmSink& sink) {
                                                 : (c.note - c.porta_step > c.porta_target ? c.note - c.porta_step : c.porta_target);
         c.tone_change = true;
     }
-    static constexpr int32_t kSine[32] = {0, 49,  97,  142,  181,  212,  236,  251,  256,  251,  236,  212,  181,  142,  97,  49,
+    static constexpr int16_t kSine[32] = {0, 49,  97,  142,  181,  212,  236,  251,  256,  251,  236,  212,  181,  142,  97,  49,
                                           0, -49, -97, -142, -181, -212, -236, -251, -256, -251, -236, -212, -181, -142, -97, -49};
     if (!c.vib_on) {
         if (c.vib_value != 0) {
@@ -748,10 +751,10 @@ void Tfe::synth(uint32_t index, const TfmSink& sink) {
         c.vib_pos          = (c.vib_pos + c.vib_speed) & 0x3fu;
         if (prev != c.vib_value) c.tone_change = true;
     }
-    if (c.slide_on) {
+    if (c.slide_dir != 0) {
         const int32_t prev = c.note;
-        if (c.slide_up != 0) c.note = c.note + c.slide_up < kNoteMax ? c.note + c.slide_up : kNoteMax;
-        if (c.slide_down != 0) c.note = c.note + c.slide_down > 0 ? c.note + c.slide_down : 0;
+        if (c.slide_dir == 1 && c.slide_up != 0) c.note = c.note + c.slide_up < kNoteMax ? c.note + c.slide_up : kNoteMax;
+        if (c.slide_dir == 2 && c.slide_down != 0) c.note = c.note + c.slide_down > 0 ? c.note + c.slide_down : 0;
         if (prev != c.note) c.tone_change = true;
     }
     const uint32_t prev_arp = c.arp_value;
@@ -777,7 +780,7 @@ void Tfe::synth(uint32_t index, const TfmSink& sink) {
 // Частота: тон в 1/32 полутона, F-number полутона с линейной долей; в
 // спецрежиме у канала 2 - и операторы 1..3 со сдвигом.
 void Tfe::set_tone(uint32_t index, const Chan& c, const TfmSink& sink) const {
-    static constexpr uint32_t kFreqs[14] = {707, 749, 793, 840, 890, 943, 999, 1059, 1122, 1189, 1259, 1334, 1413, 1497};
+    static constexpr uint16_t kFreqs[14] = {707, 749, 793, 840, 890, 943, 999, 1059, 1122, 1189, 1259, 1334, 1413, 1497};
     const int32_t note                   = c.note + static_cast<int32_t>(c.arp_value) * 32 + c.vib_value;
     const uint32_t chip = index / 3u, ch = index % 3u;
     auto write = [&sink, chip](uint32_t hi_reg, uint32_t lo_reg, int32_t t) {

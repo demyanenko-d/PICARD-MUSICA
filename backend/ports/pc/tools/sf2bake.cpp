@@ -24,11 +24,13 @@
 #include <string>
 #include <vector>
 
-#include "core/midi/bank_codec.h"
-#include "core/midi/bank_reader.h"
-#include "core/midi/bank_format.h"
 #include "core/codec/dpcm8.h"
+#include "core/midi/bank_codec.h"
+#include "core/midi/bank_format.h"
+#include "core/midi/bank_reader.h"
 #include "core/model/instrument.h"
+
+#include "bank_runs.h"
 
 namespace {
 
@@ -707,7 +709,7 @@ std::vector<int16_t> resample(const std::vector<int16_t>& in, double ratio) {
 
 // Хеш содержимого прогона PCM - только для дедупликации внутри пекаря,
 // в файл не попадает, поэтому годится быстрый FNV-1a.
-uint64_t content_hash(const int8_t* p, uint32_t n) {
+uint64_t content_hash(const uint8_t* p, size_t n) {
     uint64_t h = 1469598103934665603ull;
     for (uint32_t i = 0; i < n; ++i) {
         h ^= static_cast<uint8_t>(p[i]);
@@ -1286,6 +1288,10 @@ int main(int argc, char** argv) {
     // Прогоны PCM без сжатия (--codec none): подкачка - копирование, таблица
     // распаковки не нужна; банк больше.
     bool pack_pcm = true;
+    // Коды Dpcm8 выбираются с оглядкой на их длину в сжатом банке: вес бита
+    // против шума (--noise-trade). 0 - всегда ближайший код. 1.5 на
+    // GeneralUser: банк меньше на 0.56 МБ, шум выше на 0.24 дБ.
+    double noise_trade = 0.0;
     // Длина сшивки петли в отсчётах, 0 - не сшивать.
     int loop_xfade = 0;
     // Сколько отсчётов после конца петли подменить началом петли.
@@ -1310,7 +1316,9 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "--codec: tans or none\n");
                 return 2;
             }
-        } else if (std::strcmp(argv[i], "--loop-xfade") == 0 && i + 1 < argc)
+        } else if (std::strcmp(argv[i], "--noise-trade") == 0 && i + 1 < argc)
+            noise_trade = std::strtod(argv[++i], nullptr);
+        else if (std::strcmp(argv[i], "--loop-xfade") == 0 && i + 1 < argc)
             loop_xfade = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--loop-seam") == 0 && i + 1 < argc)
             loop_seam = std::atoi(argv[++i]);
@@ -1414,7 +1422,6 @@ int main(int argc, char** argv) {
     std::vector<BankEnvelope> envelopes;
     std::vector<BankKeymapRange> keymap;
     std::vector<BankSample> samples;
-    std::vector<uint8_t> pcm;
 
     // Прогон PCM переиспользуется, если совпали сэмпл, обрезка и частота:
     // один и тот же звук у разных зон не должен лежать в банке дважды.
@@ -1441,7 +1448,7 @@ int main(int argc, char** argv) {
         bool raw8;
         double rms;
     }; // rms исходных отсчётов - для выравнивания зон
-    std::vector<std::vector<uint8_t>> raw_runs;
+    std::vector<sf2bake::BankRun> raw_runs;
     std::map<PcmKey, PcmRun> pcm_runs;
     std::map<uint64_t, PcmRun> pcm_by_hash; // тот же звук из разных зон - один прогон
 
@@ -1670,7 +1677,7 @@ int main(int argc, char** argv) {
     uint32_t stat_xfade      = 0;
     uint32_t stat_seam       = 0;
     uint32_t stat_pcm_shared = 0, stat_inst_shared = 0, stat_gain_clipped = 0, stat_keymap_shared = 0;
-    uint64_t stat_body = 0, stat_pad = 0, stat_cp = 0;
+    uint64_t stat_body = 0;
     std::map<int, int> runs_per_sample;
 
     auto bake_pcm = [&](int sid, const GenSet& g, double bright_db, int fuse_with) -> PcmRun* {
@@ -1875,12 +1882,9 @@ int main(int argc, char** argv) {
         const double run_rms = rms_n ? std::sqrt(rms_acc / rms_n) : 0.0;
 
         // Кодирование тем же кодеком, что играет плата.
-        std::vector<int8_t> enc(len);
-        const uint32_t cp_cap = len / dpcm8::kCheckpointIntervalSamples + 2;
-        std::vector<dpcm8::Dpcm8Checkpoint> cps(cp_cap);
-        dpcm8::Dpcm8State st{};
-        uint32_t cp_count = 0;
-        cp_count          = dpcm8::encode_block(body.data(), len, 0, st, enc.data(), cps.data(), cp_cap);
+        sf2bake::BankRun raw;
+        raw.source = std::move(body);
+        sf2bake::encode_run(raw);
 
         // Кодек выбирается замером ошибки, а не назначается всем подряд.
         //
@@ -1898,12 +1902,12 @@ int main(int argc, char** argv) {
             dpcm8::Dpcm8State ds{};
             double err_dpcm = 0.0, err_raw = 0.0;
             for (uint32_t i = 0; i < len; ++i) {
-                const int32_t dec  = dpcm8::decode_delta(static_cast<uint8_t>(enc[i]), ds);
-                const double d     = double(dec) - double(body[i]);
+                const int32_t dec  = dpcm8::decode_delta(raw.codes[i], ds, raw.tables[i / soundsinth::memory::kPsramPageBytes]);
+                const double d     = double(dec) - double(raw.source[i]);
                 err_dpcm          += d * d;
                 // Raw8: старший байт со знаком, восстановление сдвигом.
-                const int32_t r8  = int32_t(int8_t(body[i] >> 8)) << 8;
-                const double e    = double(r8) - double(body[i]);
+                const int32_t r8  = int32_t(int8_t(raw.source[i] >> 8)) << 8;
+                const double e    = double(r8) - double(raw.source[i]);
                 err_raw          += e * e;
             }
             use_raw8 = force_raw8 || err_dpcm > err_raw;
@@ -1911,19 +1915,16 @@ int main(int argc, char** argv) {
         }
         if (use_raw8) {
             for (uint32_t i = 0; i < len; ++i)
-                enc[i] = static_cast<int8_t>(body[i] >> 8);
-            cp_count = 0;
+                raw.codes[i] = static_cast<uint8_t>(raw.source[i] >> 8);
+            raw.points.clear();
+            raw.tables.clear();
+            raw.source.clear();
+            raw.source.shrink_to_fit();
         }
+        const uint32_t cp_count = static_cast<uint32_t>(raw.points.size());
 
-        // Раскладка прогона: тело, добивка до границы страницы, чекпоинты.
-        // Так их кладёт SamplePacker::finish (чекпоинты строго с новой страницы,
-        // чтобы K-й лежал по offset = K * sizeof от её начала), и подкачка на
-        // плате сводится к копированию прогона подряд.
-        constexpr uint32_t kPage   = 1024;
-        const uint32_t body_padded = ((len + kPage - 1) / kPage) * kPage;
-        const uint32_t cp_bytes    = cp_count * static_cast<uint32_t>(sizeof(dpcm8::Dpcm8Checkpoint));
         PcmRun run{};
-        run.bytes       = body_padded + cp_bytes;
+        run.bytes       = sf2bake::resident_bytes(len, cp_count);
         run.length      = len;
         run.checkpoints = cp_count;
         run.start       = start;
@@ -1935,7 +1936,9 @@ int main(int argc, char** argv) {
         // Один и тот же звук приходит из разных зон под разными ключами (свои
         // смещения обрезки), но байты выходят те же. Сверяем по содержимому и
         // переиспользуем, иначе банк раздувается на ровном месте.
-        const uint64_t hash = content_hash(enc.data(), len);
+        std::vector<uint8_t> content = raw.codes;
+        content.insert(content.end(), raw.tables.begin(), raw.tables.end());
+        const uint64_t hash = content_hash(content.data(), content.size());
         auto hit            = pcm_by_hash.find(hash);
         if (hit != pcm_by_hash.end() && hit->second.length == len && hit->second.checkpoints == cp_count) {
             run.start     = start;
@@ -1947,12 +1950,13 @@ int main(int argc, char** argv) {
         } else {
             run.raw_index  = static_cast<uint32_t>(raw_runs.size());
             stat_body     += len;
-            stat_pad      += body_padded - len;
-            stat_cp       += cp_bytes;
             ++runs_per_sample[sid];
-            std::vector<uint8_t> raw(run.bytes, 0);
-            std::memcpy(raw.data(), enc.data(), len);
-            if (cp_bytes) std::memcpy(raw.data() + body_padded, cps.data(), cp_bytes);
+            raw.raw8     = use_raw8;
+            raw.sample   = sid;
+            raw.partner  = fuse_with;
+            raw.start    = start;
+            raw.rate     = target_rate;
+            raw.verbatim = target_rate == s.rate && bright_q == 0 && loop_seam == 0 && loop_xfade == 0;
             raw_runs.push_back(std::move(raw));
             pcm_by_hash[hash] = run;
         }
@@ -2637,11 +2641,11 @@ int main(int argc, char** argv) {
             if (bs.pcm_offset < raw_runs.size()) live_run[bs.pcm_offset] = 1; // тут ещё индекс прогона
         }
         std::vector<uint32_t> rmap(raw_runs.size(), 0);
-        std::vector<std::vector<uint8_t>> kept_runs;
+        std::vector<sf2bake::BankRun> kept_runs;
         uint64_t dropped_bytes = 0;
         for (size_t i = 0; i < raw_runs.size(); ++i) {
             if (!live_run[i]) {
-                dropped_bytes += raw_runs[i].size();
+                dropped_bytes += raw_runs[i].codes.size();
                 continue;
             }
             rmap[i] = static_cast<uint32_t>(kept_runs.size());
@@ -2668,97 +2672,37 @@ int main(int argc, char** argv) {
     // кодируются независимо: подкачка на плате идёт по одному сэмплу, и
     // распаковывать соседей ради одного незачем. Замер показал, что
     // независимость почти ничего не стоит.
-    BankModel model{};
+    sf2bake::find_nested(raw_runs);
+    if (noise_trade > 0.0 && pack_pcm) sf2bake::trade_noise_for_bits(raw_runs, noise_trade);
+    std::printf("  noise against the common delta table: %+.2f dB\n", sf2bake::noise_change(raw_runs));
+    const uint32_t nested = sf2bake::copy_nested(raw_runs);
     {
-        std::vector<std::vector<uint64_t>> counts(kModelContexts, std::vector<uint64_t>(kModelSymbols, 0));
-        for (const auto& run : raw_runs) {
-            uint8_t prev = 0;
-            for (uint8_t byte : run) {
-                ++counts[model_context(prev)][byte];
-                prev = byte;
-            }
-        }
-        // Нормировка к kModelStates: встретившийся символ - не меньше
-        // единицы, невстретившийся - ноль (его и кодировать не придётся).
-        // Лишнее снимается с самых частых, недостача отдаётся самому частому.
-        for (uint32_t c = 0; c < kModelContexts; ++c) {
-            uint64_t total = 0;
-            for (uint32_t s = 0; s < kModelSymbols; ++s)
-                total += counts[c][s];
-            if (total == 0) {
-                model.freq[c][0] = kModelStates;
-                continue;
-            }
-            uint32_t sum = 0;
-            for (uint32_t s = 0; s < kModelSymbols; ++s) {
-                uint32_t f = 0;
-                if (counts[c][s]) f = std::max<uint32_t>(1, static_cast<uint32_t>((counts[c][s] * kModelStates + total / 2) / total));
-                model.freq[c][s]  = static_cast<uint16_t>(f);
-                sum              += f;
-            }
-            auto most = [&]() {
-                uint32_t best = 0;
-                for (uint32_t s = 1; s < kModelSymbols; ++s)
-                    if (model.freq[c][s] > model.freq[c][best]) best = s;
-                return best;
-            };
-            while (sum > kModelStates) {
-                --model.freq[c][most()];
-                --sum;
-            }
-            model.freq[c][most()] = static_cast<uint16_t>(model.freq[c][most()] + (kModelStates - sum));
-        }
-        if (!model_valid(model)) {
-            std::fprintf(stderr, "ERROR: the compression model did not match\n");
-            return 1;
-        }
+        uint64_t bytes = 0;
+        for (const sf2bake::BankRun& run : raw_runs)
+            if (run.host >= 0) bytes += run.length();
+        std::printf("  runs %zu, nested %u (%.2f MB)\n", raw_runs.size(), nested, bytes / 1048576.0);
     }
-    auto enc_table = std::make_unique<BankEncodeTable>();
-    auto dec_table = std::make_unique<BankDecodeTable>();
-    bank_build_encode_table(model, *enc_table);
+    const BankModel model = sf2bake::build_model(raw_runs);
+    if (!model_valid(model)) {
+        std::fprintf(stderr, "ERROR: the compression model did not match\n");
+        return 1;
+    }
+    std::string pack_error;
+    sf2bake::PackedZone zone = sf2bake::pack_runs(raw_runs, model, pack_pcm, pack_error);
+    if (!pack_error.empty()) {
+        std::fprintf(stderr, "ERROR: %s\n", pack_error.c_str());
+        return 1;
+    }
+    const std::vector<uint8_t>& pcm = zone.bytes;
+    auto dec_table                  = std::make_unique<BankDecodeTable>();
     bank_build_decode_table(model, *dec_table);
-
-    // Сжимаем и тут же проверяем распаковкой. Кодировщик и декодер лежат в
-    // одном заголовке, чтобы не разойтись, но проверка всё равно
-    // обязательна: разойдясь, они молча превратят банк в шум.
-    std::vector<uint32_t> run_offset(raw_runs.size(), 0), run_packed(raw_runs.size(), 0);
-    {
-        std::vector<uint8_t> packed, check;
-        std::vector<uint32_t> scratch;
-        for (size_t i = 0; i < raw_runs.size(); ++i) {
-            const auto& raw = raw_runs[i];
-            run_offset[i]   = static_cast<uint32_t>(pcm.size());
-            if (!pack_pcm) {
-                run_packed[i] = static_cast<uint32_t>(raw.size());
-                pcm.insert(pcm.end(), raw.begin(), raw.end());
-                continue;
-            }
-            packed.assign(raw.size() * 2 + 8, 0);
-            scratch.assign(raw.size(), 0);
-            const uint32_t n = bank_compress(*enc_table, raw.data(), static_cast<uint32_t>(raw.size()), packed.data(), scratch.data());
-            if (n == 0) {
-                std::fprintf(stderr, "ERROR: run %zu: the symbol is missing from the model\n", i);
-                return 1;
-            }
-            check.assign(raw.size(), 0);
-            bank_decompress(*dec_table, packed.data(), n, check.data(), static_cast<uint32_t>(raw.size()));
-            if (std::memcmp(check.data(), raw.data(), raw.size()) != 0) {
-                std::fprintf(stderr, "ERROR: run %zu did not match when checked by decoding\n", i);
-                return 1;
-            }
-            run_packed[i] = n;
-            pcm.insert(pcm.end(), packed.begin(), packed.begin() + n);
-        }
-        // Декодер читает биты с запасом за конец прогона.
-        pcm.insert(pcm.end(), kPcmTailBytes, 0);
-    }
 
     // Записи сэмплов держали индекс прогона; ставим настоящие смещения.
     for (auto& bs : samples) {
         const uint32_t idx  = bs.pcm_offset;
-        bs.pcm_offset       = run_offset[idx];
-        bs.pcm_packed_bytes = run_packed[idx];
-        if (pack_pcm) bs.flags |= kSamplePackedBit;
+        bs.pcm_offset       = zone.offset[idx];
+        bs.pcm_packed_bytes = zone.body_bytes[idx];
+        bs.flags            = static_cast<uint8_t>(bs.flags | zone.flags[idx]);
     }
 
     // Откаты: несуществующая вариация GS - в ту же программу банка 0, а если
@@ -2875,8 +2819,9 @@ int main(int argc, char** argv) {
         uint32_t checked = 0, bad = 0;
         // Каждый сэмпл гонять незачем - их тысячи, а проверяется механизм.
         // Берётся каждый семнадцатый: попадают и разные размеры, и разные
-        // кодеки, и с чекпоинтами, и без.
-        for (uint32_t i = 0; i < samples.size(); i += 17) {
+        // кодеки, и с чекпоинтами, и без. Вложенные прогоны - все.
+        for (uint32_t i = 0; i < samples.size(); ++i) {
+            if (i % 17 != 0 && !(samples[i].flags & kSampleNestedBit)) continue;
             const BankSample& bs = samples[i];
             uint16_t cp_page     = soundsinth::memory::kPageChainEnd;
             soundsinth::memory::psram_reset_track(store);
@@ -2890,15 +2835,21 @@ int main(int argc, char** argv) {
 
             // Собираем цепочку обратно в плоский буфер и сверяем с сырьём.
             std::vector<uint8_t> got(bs.pcm_bytes);
-            uint32_t done = 0;
-            uint16_t page = first;
+            uint32_t done               = 0;
+            uint16_t page               = first;
+            const sf2bake::BankRun& run = raw_runs[sample_raw_index[i]];
+            for (const uint8_t table : run.tables) {
+                if (soundsinth::memory::psram_page_tag(store, page) != table) ++bad;
+                page = soundsinth::memory::psram_page_next(store, page);
+            }
+            page = first;
             while (done < bs.pcm_bytes && page != soundsinth::memory::kPageChainEnd) {
                 const uint32_t chunk = std::min<uint32_t>(bs.pcm_bytes - done, soundsinth::memory::kPsramPageBytes);
                 std::memcpy(got.data() + done, soundsinth::memory::psram_page_ptr(store, page), chunk);
                 done += chunk;
                 page  = soundsinth::memory::psram_page_next(store, page);
             }
-            const std::vector<uint8_t>& want = raw_runs[sample_raw_index[i]];
+            const std::vector<uint8_t> want = sf2bake::resident_image(run);
             if (done != bs.pcm_bytes || got != want) ++bad;
             ++checked;
         }
@@ -2918,7 +2869,7 @@ int main(int argc, char** argv) {
         if (kv.second > multi_max) multi_max = kv.second;
     }
     std::printf("  PCM runs: unique %zu, keys %zu, resampled %u, reused %u\n", pcm_by_hash.size(), pcm_runs.size(), stat_resampled, stat_pcm_shared);
-    std::printf("  PCM bytes: body %.2f MB, padding %.2f MB, checkpoints %.2f MB\n", stat_body / 1048576.0, stat_pad / 1048576.0, stat_cp / 1048576.0);
+    std::printf("  PCM body: %.2f MB\n", stat_body / 1048576.0);
     std::printf("  samples baked more than once: %d (maximum %d)\n", multi, multi_max);
     std::printf("  instruments reused: %u, shared keymap runs: %u\n", stat_inst_shared, stat_keymap_shared);
     if (!decay_override.empty()) {

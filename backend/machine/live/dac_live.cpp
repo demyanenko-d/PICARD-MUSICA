@@ -81,27 +81,27 @@ void drain(uint64_t now, uint32_t n, bool stale) {
     const uint64_t end = s_pos + static_cast<uint64_t>(n) * kBlepPhases;
     uint32_t e         = 0;
     while (g_dac_ring.peek(s_tap, e)) {
-        uint64_t tick = stale ? s_pos : s_time.tick_of(tap_stamp(e), now, static_cast<uint64_t>(soundsinth::kSampleRateHz) * kBlepPhases, kLiveBusHz);
-        if (tick >= end) return;
-        if (tick < s_pos) {
-            tick = s_pos;
-            ++s_late;
-        }
         const auto port = static_cast<DacPort>(tap_port(e));
         const auto src  = static_cast<uint32_t>(port);
-        ++s_writes;
-        if (src < kSources) {
-            const int32_t v = level_of(port, tap_data(e));
-            const int32_t d = v - s_level[src];
-            s_level[src]    = v;
-            if (d != 0) {
-                const auto at = static_cast<uint32_t>(tick - s_pos);
-                for (uint32_t side = 0; side < 2; ++side) {
-                    if (kSides[src] & (1u << side)) blep_add(s_unit->rows[side], at / kBlepPhases, at % kBlepPhases, d);
-                }
-                s_busy = 2; // этот батч и хвост в следующем
+        const int32_t v = src < kSources ? level_of(port, tap_data(e)) : 0;
+        const int32_t d = src < kSources ? v - s_level[src] : 0;
+        // Запись без перепада вклада не даёт ни в каком батче и уровня не
+        // меняет: такт ей не нужен (64-битное деление на запись).
+        if (d != 0) {
+            uint64_t tick = stale ? s_pos : s_time.tick_of(tap_stamp(e), now, static_cast<uint64_t>(soundsinth::kSampleRateHz) * kBlepPhases, kLiveBusHz);
+            if (tick >= end) return;
+            if (tick < s_pos) {
+                tick = s_pos;
+                ++s_late;
             }
+            s_level[src]  = v;
+            const auto at = static_cast<uint32_t>(tick - s_pos);
+            for (uint32_t side = 0; side < 2; ++side) {
+                if (kSides[src] & (1u << side)) blep_add(s_unit->rows[side], at / kBlepPhases, at % kBlepPhases, d);
+            }
+            s_busy = 2; // этот батч и хвост в следующем
         }
+        ++s_writes;
         tap_next(s_tap);
     }
 }

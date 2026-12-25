@@ -633,6 +633,25 @@ void test_session_start_fields() {
     }
 }
 
+// 0x07 до 0x02 - песня этой сессии; 0x02 забирает её, 0x01 сбрасывает.
+void test_song_pick_rides_with_session_start() {
+    std::printf("test_song_pick_rides_with_session_start\n");
+    HostProtocol p;
+    Host h(p);
+    CHECK_EQ(p.session_song().song, 0xffffu);
+    h.command(HostProtocol::kHcSong, 0xb7, 0x00, 30, 0x00, 3);
+    h.command(HostProtocol::kHcStart, 0x00, 0x10, 0x00, 0x00, 2, 0, 1);
+    CHECK_EQ(p.session_song().song, 0xb7u);
+    CHECK_EQ(p.session_song().seconds, 30u);
+    CHECK_EQ(p.session_song().fade, 3u);
+    h.command(HostProtocol::kHcStart, 0x00, 0x10, 0x00, 0x00, 2, 0, 1);
+    CHECK_EQ(p.session_song().song, 0xffffu); // следующая сессия без 0x07
+    h.command(HostProtocol::kHcSong, 0x9d, 0x00, 30, 0x00, 3);
+    h.command(HostProtocol::kHcReset);
+    h.command(HostProtocol::kHcStart, 0x00, 0x10, 0x00, 0x00, 2, 0, 1);
+    CHECK_EQ(p.session_song().song, 0xffffu);
+}
+
 void test_telemetry_is_just_another_command() {
     std::printf("test_telemetry_is_just_another_command\n");
 
@@ -1561,6 +1580,7 @@ void run_host_protocol_tests() {
     test_short_tail_uses_slow_path();
     test_fast_path_table();
     test_session_start_fields();
+    test_song_pick_rides_with_session_start();
     test_telemetry_is_just_another_command();
     test_telemetry_round_robin_order();
     test_telemetry_between_windows();

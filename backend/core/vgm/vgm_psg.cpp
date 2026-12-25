@@ -35,32 +35,24 @@ void Sn76489Unit::end(uint32_t n) {
     }
 }
 
-void Ay8910Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
-    if ((a & 0x7fu) < AyChip::kRegs) ay_write(chip, at, a & 0x0fu, b);
+void Ay8910Unit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d) {
+    if ((a & 0x7fu) < AyChip::kRegs) ay_write(chip, at, a & 0x0fu, b, cmd == fmt::kCmdAyPhase ? d & 31u : 0u);
 }
 
 void Ay8910Unit::end(uint32_t n) {
-    if (spec.layout >= kAyMono) {
-        ay_end(chip, *this, gain, n);
-        return;
-    }
-    // ACB: A слева, B справа, C пополам; ABC: B пополам. Веса в 1/256.
-    static constexpr int32_t kSide[2][2][AyChip::kChannels] = {{{256, 0, 128}, {0, 256, 128}}, {{256, 128, 0}, {0, 128, 256}}};
-    int16_t* out[AyChip::kChannels];
-    rows(out, sc->psg.out, AyChip::kChannels);
-    if (!chip.end(out)) return;
-    const int32_t(&l)[AyChip::kChannels] = kSide[spec.layout][0];
-    const int32_t(&r)[AyChip::kChannels] = kSide[spec.layout][1];
-    for (uint32_t i = 0; i < n; i++) {
-        const int32_t a = out[0][i], b = out[1][i], c = out[2][i];
-        mix_l[i] += ((a * l[0] + b * l[1] + c * l[2]) >> 8) * gain;
-        mix_r[i] += ((a * r[0] + b * r[1] + c * r[2]) >> 8) * gain;
-    }
+    ay_end(chip, *this, gain, n);
 }
 
 void Saa1099Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
     chip.run_to(chip.units_at(at));
-    chip.write_address(a & 0x7fu);
+    const uint8_t reg = a & 0x1fu;
+    if ((a & fmt::kSaaAddressOnly) != 0) {
+        chip.write_address(reg);
+        return;
+    }
+    // Только данные: адрес 24/25 уже защёлкнут своей командой - второго такта
+    // огибающей нет; прочие адреса действия не имеют.
+    if ((a & fmt::kSaaDataOnly) == 0 || (reg & 0x1eu) != 0x18u) chip.write_address(reg);
     chip.write_data(b);
 }
 
@@ -80,8 +72,7 @@ void Saa1099Unit::end(uint32_t n) {
 }
 
 SccUnit::SccUnit(const Unit& u, const Blocks&) : Unit(u) {
-    chip.reset();
-    set_span(*this, 16);
+    chip.init(spec.clock, kRate);
 }
 
 void SccUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) {
@@ -90,7 +81,8 @@ void SccUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t 
 }
 
 void SccUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    box1_run(*this, box, [](void* c, int16_t* o, uint32_t k) { static_cast<SccChip*>(c)->generate(o, k); }, &chip, l, r, n);
+    static_assert(std::is_same_v<SccChip::Row, SaaChip::Row> && kBatch <= SccChip::kMaxBatch, "SCC: the delta row comes from Scratch");
+    chip.render(sc->psg.rows, l, r, gain, n);
 }
 
 void BeeperUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t /*b*/, uint8_t /*d*/) {

@@ -111,6 +111,9 @@ struct Board {
     uint8_t* (*data)();
     // Образ в дисководе - для записи.
     bool (*writable)(int drive);
+    // Программа запущена (последний кусок Run): звук прежней программы -
+    // сбросить. nullptr - не нужно.
+    void (*program_started)();
 };
 
 using ReadFn = int32_t (*)(const Place& file, uint32_t at, uint8_t* dst, uint32_t len);

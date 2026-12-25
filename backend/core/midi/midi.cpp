@@ -418,7 +418,7 @@ struct Replay {
 LoadStats s_replay_stats;
 
 // К началу трека, нумерация инструментов и сэмплов сохраняется.
-void rewind_replay(Replay& r) {
+SOUNDSINTH_COLD void rewind_replay(Replay& r) {
     s_replay_stats   = LoadStats{};
     r.step.cv->stats = &s_replay_stats;
     r.step.cv->reset_for_replay(r.start_tempo, r.global_volume);
@@ -564,7 +564,8 @@ bool sniff(const uint8_t* head, uint32_t bytes) {
     return bytes >= 4 && std::memcmp(head, "MThd", 4) == 0;
 }
 
-bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, const bank::Bank& bank, Song& out, const char** error_out, bool metadata_only) {
+SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::TrackMemory& mem, const bank::Bank& bank, Song& out, const char** error_out,
+                          bool metadata_only) {
     auto fail = [&](const char* why) {
         if (error_out) *error_out = why;
         return false;

@@ -219,9 +219,39 @@ Stream::Got Stream::advance() {
     return Got::Frame;
 }
 
+// 44100 Гц: шаг ровно отсчёт, frac_ на входе отсчёта kOne - интерполяции
+// нет, выход - прошлый отсчёт кадра. Кусок до конца кадра или блока, a_ и b_
+// - как после общего пути.
+uint32_t Stream::copy_run(int32_t* mix_l, int32_t* mix_r, uint32_t n) {
+    const uint32_t m  = n < pcm_len_ - pcm_at_ ? n : pcm_len_ - pcm_at_;
+    const int16_t* s  = pcm_ + pcm_at_ * channels_;
+    const uint32_t st = channels_;
+    const uint32_t rc = channels_ == 2 ? 1u : 0u;
+    int32_t bl = b_[0], br = b_[1], al = a_[0], ar = a_[1];
+    for (uint32_t k = 0; k < m; ++k) {
+        al        = bl;
+        ar        = br;
+        bl        = s[0];
+        br        = s[rc];
+        s        += st;
+        mix_l[k] += al * (1 << audio::kMixFracBits);
+        mix_r[k] += ar * (1 << audio::kMixFracBits);
+    }
+    a_[0]    = al;
+    a_[1]    = ar;
+    b_[0]    = bl;
+    b_[1]    = br;
+    pcm_at_ += m;
+    return m;
+}
+
 bool Stream::render_add(int32_t* mix_l, int32_t* mix_r, uint32_t n) {
     if (ended_) return false;
     for (uint32_t i = 0; i < n; ++i) {
+        if (step_ == kOne && frac_ == kOne && pcm_at_ < pcm_len_) {
+            i += copy_run(mix_l + i, mix_r + i, n - i) - 1u;
+            continue;
+        }
         while (frac_ >= kOne) {
             const Got g = advance();
             if (g == Got::Ended) {

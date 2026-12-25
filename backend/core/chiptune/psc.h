@@ -60,6 +60,7 @@ private:
         int32_t attenuation = 0;
         uint32_t noise_acc  = 0;
         bool env_enabled    = false;
+        bool slide_on       = false; // бит 4 флагов канала у плеера: шаг 0 держит сдвиг
     };
     struct Rows {
         uint32_t size = 0;
@@ -92,6 +93,7 @@ private:
     uint32_t loops_      = 0;
     uint32_t env_tone_   = 0;
     uint32_t noise_base_ = 0;
+    bool v100_           = false; // смещения до 1.03: квирк счётчика плеера V1.00
     Rows rows_;
     Chan ch_[3];
     ChipRegs regs_;

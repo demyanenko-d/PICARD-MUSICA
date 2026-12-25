@@ -10,6 +10,7 @@
 
 #include "platform/hot_path.h"
 #include "platform/log.h"
+#include "util/saturate.h"
 
 #include "core/chips/ay_chip.h"
 #include "core/chips/fm_tables.h"
@@ -49,12 +50,12 @@ struct Unit {
     AyChip ay;
     AyChip::Row rows[AyChip::kChannels];
 };
-Unit* s_unit     = nullptr;
-uint32_t s_units = 0; // сколько взято в арене
-uint32_t s_count = 0; // сколько в работе
-uint32_t s_chip  = 0; // куда идут записи
-bool s_ts        = false;
-uint32_t s_clock = soundsinth::chips::kAyClockHz;
+Unit* s_unit           = nullptr;
+uint32_t s_units       = 0; // сколько взято в арене
+uint32_t s_count       = 0; // сколько в работе
+uint32_t s_chip        = 0; // куда идут записи
+bool s_ts              = false;
+TickRatio s_tick_ratio = tick_ratio(soundsinth::chips::kAyClockHz, 8u * kLiveBusHz); // такт AY к полумикросекундам
 LiveClock s_time;
 uint8_t s_reg[kChips] = {};
 bool s_reg_ok[kChips] = {};
@@ -75,20 +76,29 @@ constexpr int32_t kGainTwoThirdsQ8 = 170;
 constexpr int32_t kFmGain = kGainUnityQ8;
 // Канал FM слышен, если несущая громче -48 дБ полного уровня.
 constexpr uint32_t kFmHeardLevel = 0x200;
-// Шаг отсчёта FM на отсчёт вывода, Q24: такт * kFmInputMul / (kFmPrescale * частота вывода).
-constexpr uint64_t kFmInputMul = 2u;
-constexpr uint64_t kFmPrescale = 72u;
+// FM - на частоте чипа (такт * kFmInputMul / kFmPrescale), отсчёт вывода -
+// среднее отсчётов чипа по площади своего окна, как у YM2203 плеера VGM.
+// Отсчётов чипа на отсчёт вывода, Q16 - s_fm_span.
+constexpr uint64_t kFmInputMul  = 2u;
+constexpr uint64_t kFmPrescale  = 72u;
+constexpr uint32_t kFmOne       = 1u << 16; // целый отсчёт чипа, Q16
+constexpr uint32_t kFmChipChunk = 32;       // отсчётов чипа за одну генерацию
+constexpr uint32_t kFmRatioOne  = 1u << 24; // шаг движка - отсчёт чипа
 struct FmIntf : ymfm::ymfm_interface {};
 struct FmUnit {
     FmIntf intf;
     FmEngine engine{intf};
     int16_t out[kFmChannels][AyChip::kMaxBatch];
-    uint32_t done = 0;     // отсчётов текущего батча посчитано
-    bool sound    = false; // в текущем батче движок считался
+    int16_t chip[kFmChannels][kFmChipChunk]; // отсчёты чипа порции
+    int32_t cur[kFmChannels] = {};           // текущий отсчёт чипа
+    uint32_t used            = kFmOne;       // сколько его ушло в вывод, Q16
+    uint32_t done            = 0;            // отсчётов текущего батча посчитано
+    bool sound               = false;        // в текущем батче движок считался
 };
 FmUnit* s_fm_store  = nullptr; // пара, в той же памяти арены
 FmUnit* s_fm        = nullptr; // она же, пока режим - TurboSound FM
-uint32_t s_fm_ratio = 0;       // отсчётов FM на отсчёт выхода, Q24
+uint32_t s_fm_span  = 0;       // отсчётов чипа на отсчёт вывода, Q16
+uint32_t s_fm_recip = 0;       // 2^32 / s_fm_span
 bool s_fm_sound     = false;   // FM включён управлением
 // Раскладка: доля канала слева и справа, 256 - целиком.
 int32_t s_gain_l[AyChip::kChannels] = {};
@@ -110,13 +120,43 @@ void fm_run(FmUnit& fm, uint32_t to) {
     };
     if (fm.engine.idle()) {
         if (fm.sound) zero(fm.done, to);
+        std::fill(std::begin(fm.cur), std::end(fm.cur), 0);
     } else {
         if (!fm.sound) zero(0, fm.done);
-        int16_t* out[FmEngine::CHANNELS] = {};
+        int16_t* rows[FmEngine::CHANNELS] = {};
         for (uint32_t c = 0; c < kFmChannels; ++c) {
-            out[c] = fm.out[c] + fm.done;
+            rows[c] = fm.chip[c];
         }
-        fm.engine.generate_channels(kFmMask, out, to - fm.done, s_fm_ratio, 0, 32767);
+        const uint32_t span = s_fm_span;
+        for (uint32_t i = fm.done; i < to;) {
+            // Отсчётов вывода в порции: их отсчёты чипа влезают в fm.chip.
+            uint32_t m           = ((kFmChipChunk - 1u) << 16) / span;
+            m                    = m == 0 ? 1u : (m < to - i ? m : to - i);
+            const uint32_t fresh = (fm.used + m * span - 1u) >> 16;
+            if (fresh != 0) fm.engine.generate_channels(kFmMask, rows, fresh, kFmRatioOne, 0, 32767);
+            uint32_t k = 0;
+            for (const uint32_t end = i + m; i < end; ++i) {
+                int64_t acc[kFmChannels] = {};
+                for (uint32_t need = span; need != 0;) {
+                    if (fm.used == kFmOne) {
+                        for (uint32_t c = 0; c < kFmChannels; ++c) {
+                            fm.cur[c] = fm.chip[c][k];
+                        }
+                        ++k;
+                        fm.used = 0;
+                    }
+                    const uint32_t part = kFmOne - fm.used < need ? kFmOne - fm.used : need;
+                    for (uint32_t c = 0; c < kFmChannels; ++c) {
+                        acc[c] += static_cast<int64_t>(fm.cur[c]) * part;
+                    }
+                    fm.used += part;
+                    need    -= part;
+                }
+                for (uint32_t c = 0; c < kFmChannels; ++c) {
+                    fm.out[c][i] = static_cast<int16_t>((acc[c] * s_fm_recip) >> 32);
+                }
+            }
+        }
         fm.sound = true;
     }
     fm.done = to;
@@ -168,7 +208,7 @@ void drain(uint64_t now, bool stale) {
         const auto port = static_cast<TapPort>(tap_port(e));
         if (port == TapPort::AySelect || port == TapPort::AyData) {
             // Такт ядра - вход чипа / 8.
-            const uint64_t tick = stale ? s_time.origin_tick : s_time.tick_of(tap_stamp(e), now, s_clock, 8u * kLiveBusHz);
+            const uint64_t tick = stale ? s_time.origin_tick : s_time.tick_of(tap_stamp(e), now, s_tick_ratio);
             if (tick > s_unit[0].ay.last_units()) return;
             apply(port, tap_data(e), tick);
         }
@@ -209,7 +249,9 @@ SOUNDSINTH_ALWAYS_INLINE void mix_fm(uint32_t c, uint32_t k, int32_t both, int32
     fm_run(fm, k);
     if (!s_fm_sound || !fm.sound) return;
     for (uint32_t i = 0; i < k; ++i) {
-        const int32_t v  = ((fm.out[0][i] + fm.out[1][i] + fm.out[2][i]) * kFmGain >> 8) * both;
+        // Сумма трёх каналов - в шкалу ЦАП чипа, как у ymfm и плеера VGM
+        // (mono_run, kClamp): громкий аккорд не выходит за неё втрое.
+        const int32_t v  = (util::sat_s16(fm.out[0][i] + fm.out[1][i] + fm.out[2][i]) * kFmGain >> 8) * both;
         mix_l[i]        += v;
         mix_r[i]        += v;
     }
@@ -309,13 +351,16 @@ bool take_fm(soundsinth::memory::Arena& arena) {
 void start_fm(uint32_t clock_hz) {
     for (uint32_t c = 0; c < kChips; ++c) {
         s_fm[c].engine.reset();
+        s_fm[c].used = kFmOne;
+        std::fill(std::begin(s_fm[c].cur), std::end(s_fm[c].cur), 0);
     }
-    s_fm_ratio = static_cast<uint32_t>(((clock_hz * kFmInputMul) << 24) / (kFmPrescale * kSampleRateHz));
+    s_fm_span  = static_cast<uint32_t>(((clock_hz * kFmInputMul) << 16) / (kFmPrescale * kSampleRateHz));
+    s_fm_recip = static_cast<uint32_t>((uint64_t{1} << 32) / s_fm_span);
 }
 
 void port_start(uint8_t mode) {
     for (uint32_t r = 0; r < kAyRegs; ++r) {
-        g_ay_port.mask[r] = mode == 1 ? AyChip::kRegMask[r] : 0xff;
+        g_ay_port.mask[r] = mode == 1 ? AyChip::reg_mask(r) : 0xff;
     }
     g_ay_port.reset();
     std::fill(std::begin(g_ay_port_page), std::end(g_ay_port_page), 0xffffffffu);
@@ -346,7 +391,7 @@ void ay_live_configure(uint8_t mode, uint32_t clock_hz, uint8_t stereo, soundsin
     // Чтение #FFFD - машине, пока чипы не заведены.
     devices::hal::z80_port_clear_read(kAyPort);
     g_ay_port.mode = 0;
-    s_clock        = clock_hz;
+    s_tick_ratio   = tick_ratio(clock_hz, 8u * kLiveBusHz);
     if (mode == 0) return;
     set_stereo(stereo);
     const bool fm        = mode == 4;

@@ -268,6 +268,13 @@ bool Psc::open(const uint8_t* data, uint32_t size) {
     pos_off_               = le16(data + kPositionsAt);
     const bool fresh       = new_bases(data);
     const uint32_t orn_tab = le16(data + kOrnsAt);
+    // Плеер V1.00: до первой 0x70 в слоте шага - DEC B (-1).
+    v100_ = !fresh;
+    if (v100_) {
+        for (Chan& c : ch_) {
+            c.vs_delta = -1;
+        }
+    }
 
     // Служебные области: заголовок, записи
     // позиций с хвостом, записи таблиц. use.end - конец задействованных данных.
@@ -377,17 +384,22 @@ void Psc::new_cell(Chan& c, const Cell& cell) {
     if (cell.enabled > 0) {
         c.smp.pos = c.orn.pos = 0;
         c.smp.brk = c.orn.brk = false;
-        c.vs_counter          = 0;
-        c.sliding             = 0;
-        c.tone_acc            = 0;
-        c.noise_acc           = 0;
-        c.attenuation         = 0;
+        // V1.00 пишет в счётчик 0x37 вместо 0 (тот же A, что для заплаток кода):
+        // скольжение громкости нотой не снимается, а откладывается на 55 кадров.
+        c.vs_counter  = v100_ ? 0x37u : 0u;
+        c.sliding     = 0;
+        c.tone_acc    = 0;
+        c.noise_acc   = 0;
+        c.attenuation = 0;
     } else if (cell.enabled == 0) {
         c.smp.brk = c.orn.brk = false;
         c.smp.pos             = c.smp.obj->size;
         c.orn.pos             = c.orn.obj->size;
     }
-    if (cell.enabled >= 0) c.glissade = 0;
+    if (cell.enabled >= 0) {
+        c.glissade = 0;
+        c.slide_on = false;
+    }
     if (cell.note >= 0) c.note = cell.note;
     if (cell.sample >= 0) c.smp.obj = &samples_[cell.sample];
     if (cell.orn >= 0) c.orn.obj = &orns_[cell.orn];
@@ -428,11 +440,13 @@ void Psc::new_cell(Chan& c, const Cell& cell) {
                 c.sliding             = sliding;
                 c.glissade            = sliding >= 0 ? -step : step;
                 c.steps               = step != 0 ? 1u + static_cast<uint32_t>((sliding < 0 ? -sliding : sliding) / step) : 0u;
+                c.slide_on            = step != 0;
                 break;
             }
             case Cmd::Slide:
                 c.glissade = k.p2;
                 c.steps    = 0;
+                c.slide_on = c.slide_on || k.p2 != 0;
                 break;
             case Cmd::VolumeSlide:
                 c.vs_period = c.vs_counter = static_cast<uint32_t>(k.p1);
@@ -474,13 +488,13 @@ void Psc::synth(Chan& c, uint32_t index) {
     }
     c.tone_acc    = static_cast<int16_t>(c.tone_acc + (l[0] | l[1] << 8));
     int32_t slide = 0;
-    if (c.glissade != 0) {
+    if (c.slide_on) {
         c.sliding += c.glissade;
+        slide      = c.sliding;
         if (c.steps != 0) {
             --c.steps;
-            if (c.steps == 0) c.glissade = 0;
+            c.slide_on = c.steps != 0;
         }
-        slide = c.sliding;
     }
     const uint32_t tone = static_cast<uint32_t>(note_period(kAsm, c.note) + c.tone_acc + slide) & 0xfffu;
     regs_.set_tone(index, tone);

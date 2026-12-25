@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/x1_010.h"
 
+#include <new>
+
 namespace soundsinth::chips {
 
 namespace {
@@ -17,11 +19,12 @@ constexpr uint8_t kFlagDiv2    = 0x80u;
 constexpr uint32_t kEnvTable    = 0;
 constexpr uint32_t kWaveTable   = 0x1000;
 constexpr uint32_t kTableStride = 128;
+constexpr uint32_t kRegMask     = 0x1fffu; // память регистров и таблиц, 8 КБ
 
 } // namespace
 
 void X1010::init(uint32_t clock, RomRead rom) {
-    *this  = X1010{};
+    new (this) X1010();
     clock_ = clock;
     rom_   = rom;
     for (uint32_t ch = 0; ch < kChannels; ch++) {
@@ -55,7 +58,7 @@ void X1010::next(int32_t& l, int32_t& r) {
         if ((c[0] & kFlagWave) == 0) {
             // PCM из ПЗУ: начало и конец - по 4 КБ.
             const uint32_t start = c[4] * 0x1000u, end = (0x100u - c[5]) * 0x1000u;
-            const uint32_t delta = smp_[ch] >> kFreqBits;
+            const auto delta = static_cast<uint32_t>(smp_[ch] >> kFreqBits);
             if (start + delta >= end) {
                 c[0] &= static_cast<uint8_t>(~kFlagKeyOn);
                 continue;
@@ -71,8 +74,10 @@ void X1010::next(int32_t& l, int32_t& r) {
                 c[0] &= static_cast<uint8_t>(~kFlagKeyOn);
                 continue;
             }
-            const uint32_t vol  = reg_[kEnvTable + c[5] * kTableStride + (delta & (kTableStride - 1u))];
-            const int32_t data  = static_cast<int8_t>(reg_[kWaveTable + c[1] * kTableStride + ((smp_[ch] >> kFreqBits) & (kTableStride - 1u))]);
+            // Номер таблицы - весь байт регистра, адрес памяти 13 бит, как
+            // у записи: номер больше 31 уходит по кругу, а не за reg_.
+            const uint32_t vol  = reg_[(kEnvTable + c[5] * kTableStride + (delta & (kTableStride - 1u))) & kRegMask];
+            const int32_t data  = static_cast<int8_t>(reg_[(kWaveTable + c[1] * kTableStride + ((smp_[ch] >> kFreqBits) & (kTableStride - 1u))) & kRegMask]);
             l                  += data * (static_cast<int32_t>((vol >> 4) & 15) * kVolBase) / 256;
             r                  += data * (static_cast<int32_t>(vol & 15) * kVolBase) / 256;
             smp_[ch]           += step_[ch];
@@ -82,9 +87,12 @@ void X1010::next(int32_t& l, int32_t& r) {
 }
 
 void X1010::write(uint32_t reg, uint8_t data) {
-    reg               &= 0x1fffu;
+    reg               &= kRegMask;
     const uint32_t ch  = reg / 8u;
-    if (ch < kChannels && (reg & 7u) == 0 && (reg_[reg] & kFlagKeyOn) == 0 && (data & kFlagKeyOn) != 0) smp_[ch] = env_[ch] = 0;
+    if (ch < kChannels && (reg & 7u) == 0 && (reg_[reg] & kFlagKeyOn) == 0 && (data & kFlagKeyOn) != 0) {
+        smp_[ch] = 0;
+        env_[ch] = 0;
+    }
     reg_[reg] = data;
     if (ch < kChannels && ((reg & 7u) == 0 || ((reg & 7u) >= 2 && (reg & 7u) <= 4))) update_steps(ch);
 }

@@ -231,14 +231,18 @@ void Tfc::channel_frame(uint32_t c, Chan& ch, const TfmSink* sink) {
     ++s.frame;
 }
 
+void Tfc::restart_channel(uint32_t c) {
+    Chan& ch             = ch_[c];
+    const uint32_t start = static_cast<uint32_t>(byte(10 + 2 * c) | byte(11 + 2 * c) << 8);
+    ch.s                 = State{};
+    ch.s.at              = start;
+    ch.has_loop          = false;
+    ch.ended             = start == 0;
+}
+
 void Tfc::restart() {
     for (uint32_t c = 0; c < kChannels; ++c) {
-        Chan& ch             = ch_[c];
-        const uint32_t start = static_cast<uint32_t>(byte(10 + 2 * c) | byte(11 + 2 * c) << 8);
-        ch.s                 = State{};
-        ch.s.at              = start;
-        ch.has_loop          = false;
-        ch.ended             = start == 0;
+        restart_channel(c);
     }
 }
 
@@ -268,14 +272,26 @@ bool Tfc::open(const uint8_t* data, uint32_t size) {
     return true;
 }
 
-// Кадр трека: каналы 0..5 по порядку. После самого длинного канала трек
-// начинается заново всеми каналами (петля трека - кадр 0, как у ZXTune);
-// короткие каналы до этого крутятся на своих метках 0x7E.
+// Кадр трека: каналы 0..5 по порядку. Короткие каналы крутятся на своих
+// метках 0x7E. После самого длинного канала: есть у него метка - каналы с
+// метками идут на неё сами (0x7F), без метки - с начала, трек - с кадра
+// метки (как пара TFD той же песни); метки нет - все каналы с начала.
 void Tfc::frame(const TfmSink& sink) {
     if (frame_ == total_) {
-        restart();
-        frame_ = 0;
         ++loops_;
+        const Chan* longest = nullptr;
+        for (const Chan& ch : ch_) {
+            if (ch.size == total_ && (longest == nullptr || ch.has_loop)) longest = &ch;
+        }
+        if (longest != nullptr && longest->has_loop) {
+            frame_ = longest->loop.frame;
+            for (uint32_t c = 0; c < kChannels; ++c) {
+                if (!ch_[c].has_loop) restart_channel(c);
+            }
+        } else {
+            restart();
+            frame_ = 0;
+        }
     }
     for (uint32_t c = 0; c < kChannels; ++c) {
         channel_frame(c, ch_[c], &sink);

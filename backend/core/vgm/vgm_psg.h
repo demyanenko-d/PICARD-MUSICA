@@ -41,7 +41,6 @@ struct Saa1099Unit : Unit {
 
 struct SccUnit : Unit {
     SccChip chip;
-    Box<1> box;
 
     SccUnit(const Unit& u, const Blocks&);
     // Порт, регистр, данные.
@@ -50,11 +49,11 @@ struct SccUnit : Unit {
 };
 
 // Бипер: уровень 0 или kLevel, каждое переключение - ступенька BLEP в своём
-// отсчёте и фазе. Уровень - как у трёх каналов AY на громкости 15 в
-// раскладке ACB. Зазвучал (live) - с kLive переключений: одиночные щелчки
-// порта бипером не считаются.
+// отсчёте и фазе. Уровень - как у живого бипера (dac_live, по WoS 16384) и у
+// Fuse: два канала AY на громкости 15 в раскладке ACB. Зазвучал (live) - с
+// kLive переключений: одиночные щелчки порта бипером не считаются.
 struct BeeperUnit : Unit {
-    static constexpr int32_t kLevel        = 24576;
+    static constexpr int32_t kLevel        = 16384;
     static constexpr uint32_t kLive        = 16;
     uint32_t toggles                       = 0;
     int32_t row[kBatch + chips::kBlepTaps] = {};

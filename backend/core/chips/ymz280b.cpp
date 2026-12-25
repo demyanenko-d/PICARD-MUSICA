@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/ymz280b.h"
 
+#include <new>
+
 #include "util/saturate.h"
 
 namespace soundsinth::chips {
@@ -20,7 +22,7 @@ inline int32_t adpcm_diff(uint32_t nib) {
 } // namespace
 
 void Ymz280b::init(uint32_t clock, RomRead rom) {
-    *this   = Ymz280b{};
+    new (this) Ymz280b();
     master_ = static_cast<double>(clock) / 384.0;
     rate_   = master_ * 2.0;
     rom_    = rom;
@@ -123,7 +125,7 @@ int16_t Ymz280b::next(Voice& v) {
         const uint32_t val  = static_cast<uint32_t>(byte(v.position) >> ((~v.position & 1u) << 2));
         v.signal            = (v.signal * 254) / 256;
         v.signal           += (v.step * adpcm_diff(val & 15u)) / 8;
-        v.signal            = util::clamp_s16(v.signal);
+        v.signal            = util::sat_s16(v.signal);
         v.step              = (v.step * kIndexScale[val & 7u]) >> 8;
         v.step              = util::clamp_i32(v.step, 0x7f, 0x6000);
         out                 = v.signal;

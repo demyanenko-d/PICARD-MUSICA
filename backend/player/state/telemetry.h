@@ -50,6 +50,7 @@ inline constexpr auto& g_meter_seq = detail::g_telemetry.meter_seq;
 // монотонные: разницу и период считает читатель. g_render_busy_us -
 // микросекунды render() без ожидания буфера.
 inline constexpr auto& g_render_busy_us    = detail::g_telemetry.render_busy_us;
+inline constexpr auto& g_live_busy_us      = detail::g_telemetry.live_busy_us; // задача живых источников
 inline constexpr auto& g_voice_count_ticks = detail::g_telemetry.voice_count_ticks;
 
 // Сумма квадратов числа голосов по тикам, из неё квадратичное среднее:

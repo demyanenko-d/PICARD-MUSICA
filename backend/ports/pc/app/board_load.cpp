@@ -107,9 +107,9 @@ bool board_prepare(const AppArgs* args, std::vector<uint8_t>& file_bytes, sounds
             return false;
         }
         player::load::session_loader_set_bank(&g_bank);
-        // Больше 15 МБ во флеш платы не встаёт - такой банк лежит на карте, и
+        // Больше 14 МБ во флеш платы не встаёт - такой банк лежит на карте, и
         // его таблицы отнимают у трека хвост PSRAM (main.cpp платы).
-        if (g_bank_bytes.size() > 15u * 1024u * 1024u) {
+        if (g_bank_bytes.size() > 14u * 1024u * 1024u) {
             soundsinth::memory::psram_set_track_bytes(mem.psram, soundsinth::memory::kBankTableOffset);
         }
     }

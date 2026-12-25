@@ -52,9 +52,9 @@ public:
     uint8_t* ram       = nullptr;
     uint32_t ram_bytes = 0;
     uint32_t stop_pc   = 0xffffffff;
-    // Вызывается, когда PC попал в [hook_from, hook_to): машина исполняет
-    // свою подпрограмму (вызовы TOS) вместо кода.
-    uint32_t hook_from = 0, hook_to = 0;
+    // Вызывается, когда PC попал в [hook_from, hook_from + hook_span): машина
+    // исполняет свою подпрограмму (вызовы TOS) вместо кода. span 0 - нет.
+    uint32_t hook_from = 0, hook_span = 0;
     void (*hook)(void* self, uint32_t pc) = nullptr;
     // Запись в ОЗУ по [watch_from, watch_from + watch_span): машина узнаёт о
     // ней до записи (звук DMA догоняет чтение памяти). span 0 - не следить.

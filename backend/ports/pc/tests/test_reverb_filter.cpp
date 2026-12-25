@@ -94,14 +94,14 @@ void test_filter_tail_after_impulse() {
         for (uint8_t co = 0; co < 128; co = static_cast<uint8_t>(co + 14)) {
             for (const uint8_t res : {0, 32, 64, 96, 127}) {
                 const engine::FilterCoeffs c = engine::filter_compute(co, res, 256, sf2 ? 16 : 24, sf2);
-                if (!c.active) continue;
+                if (!c.active()) continue;
                 ++cases;
                 engine::FilterState s;
                 int16_t buf[kBlock] = {};
                 buf[0]              = 32767;
                 int tail            = 0;
                 for (uint32_t done = 0; done < tail_frames; done += kBlock) {
-                    engine::filter_apply(buf, kBlock, c, s);
+                    engine::filter_apply(buf, kBlock, c, s, sf2);
                     if (done + kBlock >= tail_frames - kBlock) {
                         for (const int16_t v : buf)
                             tail = std::abs(v) > tail ? std::abs(v) : tail;

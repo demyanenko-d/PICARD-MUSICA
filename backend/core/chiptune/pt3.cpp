@@ -442,6 +442,7 @@ void Pt3::new_line(Chip& chip, const Rows& rows) {
 // Ячейка на первом кадре строки.
 void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
     const int32_t prev_slide = c.tone.value;
+    const int32_t prev_note  = c.note;
     if (cell.enabled >= 0) {
         c.pos_sample    = 0;
         c.pos_orn       = 0;
@@ -454,15 +455,7 @@ void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
         c.vib_counter   = 0;
         c.enabled       = cell.enabled != 0;
     }
-    if (cell.note >= 0) {
-        // Нота ячейки - цель портаменто; звучащая остаётся источником.
-        if (cell.has(Cmd::GlissNote)) {
-            if (c.target < 0) c.prev_note = c.note;
-        } else {
-            c.prev_note = cell.note;
-        }
-        c.note = cell.note;
-    }
+    if (cell.note >= 0) c.note = cell.note;
     if (cell.sample >= 0) c.sample = static_cast<uint32_t>(cell.sample);
     if (cell.orn >= 0) {
         c.orn     = static_cast<uint32_t>(cell.orn);
@@ -483,8 +476,11 @@ void Pt3::new_cell(Chip& chip, Chan& c, const Cell& cell) {
                 c.vib_counter = 0;
                 c.tone.period = c.tone.counter = static_cast<uint32_t>(k.p1);
                 c.tone.delta                   = k.p2 < 0 ? -k.p2 : k.p2;
-                c.target                       = c.note;
-                c.slide_delta                  = note_period(*table_, c.target) - note_period(*table_, c.prev_note);
+                // Как у Z80: цель - нота после разбора ячейки (без ноты - звучащая,
+                // и идущее портаменто идёт обратно), звучит нота до разбора.
+                c.target      = c.note;
+                c.note        = prev_note;
+                c.slide_delta = note_period(*table_, c.target) - note_period(*table_, prev_note);
                 if (version_ >= 6) c.tone.value = prev_slide;
                 if (c.slide_delta - c.tone.value < 0) c.tone.delta = -c.tone.delta;
                 break;
@@ -562,19 +558,21 @@ void Pt3::synth_channel(Chip& chip, uint32_t index, int32_t& env_addon) {
 
     const int32_t tone_addon = line.tone + c.tone_acc;
     if (line.keep_tone) c.tone_acc = tone_addon;
-    const uint32_t tone = static_cast<uint32_t>(note_period(*table_, c.prev_note + orn_shift) + c.tone.value + tone_addon) & 0xfffu;
+    const uint32_t tone = static_cast<uint32_t>(note_period(*table_, c.note + orn_shift) + c.tone.value + tone_addon) & 0xfffu;
     chip.regs.set_tone(index, tone);
     if (line.tone_mask) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
 
     c.vol_slide                 = clamp(c.vol_slide + line.vol_slide, -15, 15);
     const uint32_t level        = static_cast<uint32_t>(clamp(c.vol_slide + static_cast<int32_t>(line.level), 0, 15));
-    regs[kAyRegVolumeA + index] = version_ <= 4 ? kPt3Volume34[c.volume * 16u + level] : pt3_volume35(c.volume, level);
+    regs[kAyRegVolumeA + index] = version_ <= 4 ? pt3_volume34(c.volume, level) : pt3_volume35(c.volume, level);
     if (c.envelope && !line.env_mask) regs[kAyRegVolumeA + index] |= kAyVolumeEnvelope;
 
     if (line.noise_mask) {
-        const int32_t a = line.noe + c.env_sliding;
+        // Байты, как у плеера Z80 (CrEnSl, AddToEn): долгая нота с накоплением
+        // даёт пилу периода огибающей, а не уход через 0.
+        const int32_t a = static_cast<int8_t>(line.noe + c.env_sliding);
         if (line.keep_noe) c.env_sliding = a;
-        env_addon         += a;
+        env_addon          = static_cast<int8_t>(env_addon + a);
         regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << index);
     } else {
         chip.noise_addon = static_cast<uint32_t>(line.noe + c.noise_sliding);
@@ -583,10 +581,10 @@ void Pt3::synth_channel(Chip& chip, uint32_t index, int32_t& env_addon) {
 
     if (c.tone.update() && c.target >= 0) {
         if ((c.tone.delta < 0 && c.tone.value <= c.slide_delta) || (c.tone.delta >= 0 && c.tone.value >= c.slide_delta)) {
-            c.prev_note = c.note = c.target;
-            c.target             = -1;
-            c.tone.value         = 0;
-            c.tone.counter       = 0;
+            c.note         = c.target;
+            c.target       = -1;
+            c.tone.value   = 0;
+            c.tone.counter = 0;
         }
     }
     if (++c.pos_sample >= smp.size) c.pos_sample = smp.loop;

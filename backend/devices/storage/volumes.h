@@ -29,6 +29,9 @@ bool volume_refresh(uint8_t drive);
 void volume_detach(uint8_t drive);
 // Том смонтирован кем-то: снимать его может только тот, кто монтировал.
 bool volume_mounted(uint8_t drive);
+// Объект тома, который монтируется или уже смонтирован; nullptr - никакой.
+// Его окно свободно в disk_initialize: FatFs сбрасывает его после поиска.
+FATFS* volume_fs(uint8_t drive);
 
 // Путь тома: "0:" или "1:", kVolumePrefixBytes знаков.
 inline constexpr uint32_t kVolumePrefixBytes = 2;

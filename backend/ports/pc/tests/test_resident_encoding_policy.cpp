@@ -93,9 +93,8 @@ void test_raw16_and_exact_size_boundaries() {
         samples[0].length_samples = samples[0].source_length_samples = 10240;
         samples[1].encoding                                          = SampleEncoding::Pcm8;
         samples[1].length_samples = samples[1].source_length_samples = 3072;
-        samples[2].encoding                                          = SampleEncoding::Pcm16;
         samples[2].length_samples = samples[2].source_length_samples = 100000;
-        samples[2].unsupported_codec                                 = true;
+        samples[2].encoding                                          = SampleEncoding::Unsupported;
         Song song;
         song.samples      = samples;
         song.sample_count = 3;

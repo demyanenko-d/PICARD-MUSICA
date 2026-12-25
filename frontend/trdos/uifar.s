@@ -116,9 +116,11 @@ _ui_frame_isr::
         ret
 
 ;; Из crt0 до обнуления переменных: страница лежит в файле с s__DATA,
-;; переписать ее в 0xC000 страницы UI_PAGE. Хвост файла за
-;; 0xC000 загрузка положила в страницу 0: он идет через место ниже 0xC000,
-;; уже переписанное. Окно - назад в страницу 0.
+;; переписать ее в 0xC000 страницы UI_PAGE. Хвост файла за 0xC000 загрузка
+;; положила в страницу 0: он идет через место ниже 0xC000, уже
+;; переписанное, порциями по UI_CHUNK (место не меньше, проверяет
+;; cutbin.js). Окно - назад в страницу 0.
+UI_CHUNK .equ   0x1000
 _ui_bank_load::
         ld      a, #P7FFD_ROM48 | UI_PAGE
         call    bank_out
@@ -145,24 +147,40 @@ _ui_bank_load::
         ld      hl, #s__DATA
         ld      de, #0xC000
         ldir
-        pop     bc
-        ld      a, b
-        or      c
-        jr      z, 00002$
+        pop     hl
+        ld      ix, #0xC000             ; IX - хвост в странице 0, DE - куда
+00002$:
+        ld      a, h
+        or      l
+        jr      z, 00004$
+        ld      bc, #UI_CHUNK
+        sbc     hl, bc
+        jr      nc, 00003$
+        add     hl, bc
+        ld      b, h
+        ld      c, l
+        ld      hl, #0
+00003$:                                 ; BC - порция, HL - хвост за ней
+        push    hl
         push    de
         push    bc
         ld      a, #P7FFD_ROM48
         call    bank_out
-        ld      hl, #0xC000
+        push    ix
+        pop     hl
         ld      de, #s__DATA
         ldir
-        ld      a, #P7FFD_ROM48 | UI_PAGE
-        call    bank_out
+        push    hl
+        pop     ix
         pop     bc
         pop     de
+        ld      a, #P7FFD_ROM48 | UI_PAGE
+        call    bank_out
         ld      hl, #s__DATA
         ldir
-00002$:
+        pop     hl
+        jr      00002$
+00004$:
         ld      a, #P7FFD_ROM48
 bank_out:
         push    bc

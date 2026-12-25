@@ -110,6 +110,7 @@ struct WalkCtx {
     const PlayState* ps       = nullptr;
     uint16_t prev_order_pos   = kNoOrderPos;
     uint32_t rows_in_loops    = 0;
+    uint64_t frames           = 0; // отсчётов до текущей строки
     DurationStats stats;
 };
 
@@ -117,7 +118,9 @@ void walk_row(void* user, const soundsinth::model::PatternCell* cells, uint8_t c
     WalkCtx& c          = *static_cast<WalkCtx*>(user);
     const PlayState& ps = *c.ps;
     ++c.stats.rows;
-    if (c.on_row != nullptr) c.on_row(c.on_row_user, cells, channel_count, ps.order_pos);
+    if (c.on_row != nullptr) {
+        c.on_row(c.on_row_user, cells, channel_count, ps.order_pos, c.frames > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(c.frames));
+    }
     // Граница позиции: обслужить цикл Core1.
     if (ps.order_pos != c.prev_order_pos) util::serve_long_work();
     // Повтор - строка, пройденная при том же состоянии счётчиков петель (как
@@ -167,6 +170,7 @@ WalkResult walk(const soundsinth::model::Song& song, memory::PsramStore& psram, 
     uint64_t guard    = 0;
     for (; guard < kTickGuard && r.frames < frame_limit; ++guard) {
         ++c.stats.ticks;
+        c.frames = r.frames;
         if (!sequencer_tick(song, psram, ps, &walk_row, &c)) {
             c.stats.stop = DurationStop::SongEnd;
             break;

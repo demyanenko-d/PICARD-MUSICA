@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "adpcm_sample.h"
 
 #include <cstdio>
 #include <cstring>
@@ -698,9 +699,39 @@ void test_source_end_matches_file_size() {
     }
 }
 
+// ModPlug-ADPCM: метка перед данными, за сжатым сэмплом - обычный.
+void test_adpcm() {
+    std::printf("test_mod_adpcm\n");
+    std::vector<uint8_t> f = build_synthetic_mod();
+    const size_t data      = 1084 + 1024;
+    const std::vector<uint8_t> second(f.begin() + data, f.end());
+    f[20 + 23]      = 100; // слов
+    f[20 + 30 + 23] = 4;
+    f.resize(data);
+    for (const char ch : {'A', 'D', 'P', 'C', 'M'})
+        f.push_back(static_cast<uint8_t>(ch));
+    f.insert(f.end(), std::begin(kAdpcmBody), std::end(kAdpcmBody));
+    f.resize(data + 5 + 16 + 100);
+    f.insert(f.end(), second.begin(), second.end());
+    io::MemoryByteSource src(f.data(), static_cast<uint32_t>(f.size()));
+    memory::TrackMemory mem;
+    memory::track_memory_create(mem);
+    Song song;
+    CHECK(tracker::mod::load(src.as_byte_source(), mem, song, nullptr));
+    CHECK(song.samples[0].encoding == soundsinth::model::SampleEncoding::ModPlugAdpcm4);
+    CHECK(song.samples[1].encoding == soundsinth::model::SampleEncoding::Pcm8);
+    CHECK_EQ(soundsinth::tracker::g_tracker_load_stats.source_end, static_cast<uint32_t>(f.size()));
+    check_adpcm_sample(mem, 0);
+    const memory::SampleCacheEntry* e = memory::sample_cache_find(mem.sample_cache, 1);
+    CHECK(e != nullptr);
+    if (e != nullptr) CHECK_EQ(memory::psram_page_ptr(mem.psram, e->first_page)[7], static_cast<uint8_t>(-40));
+    memory::track_memory_destroy(mem);
+}
+
 } // namespace
 
 void run_mod_loader_tests() {
+    test_adpcm();
     test_source_end_matches_file_size();
     test_full_load_counts_failures();
     test_first_failure_kept();

@@ -100,9 +100,19 @@ struct Okim6258Unit : Unit {
     Lerp<2> lerp;
 
     Okim6258Unit(const Unit& u, const Blocks& b);
-    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/);
     void stream_cmd(uint32_t at, const uint8_t* p);
     void run(int32_t* l, int32_t* r, uint32_t n);
+
+private:
+    // Поток идёт в регистр данных.
+    bool feeds() const { return stream.s.id != kNoStream && stream.reg == kDataReg; }
+    static constexpr uint8_t kDataReg = 0x01;
+    // Поток опережает чип на столько байт: частота потока в журнале целая, и
+    // без запаса очередь пустела бы раз в несколько секунд.
+    static constexpr uint32_t kLead  = 8;
+    static constexpr uint32_t kFresh = 2; // байт от начала потока, пока он "только что пошёл"
+    void rewind();
 };
 
 // K054539: команда - порт (разряд 7 - второй чип), регистр, данные; ПЗУ -

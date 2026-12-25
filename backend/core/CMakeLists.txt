@@ -86,6 +86,7 @@ set_source_files_properties(sequencer/effect_dispatch.cpp PROPERTIES COMPILE_OPT
 soundsinth_core_module(soundsinth_tracker
     tracker/effect_decode.cpp
     tracker/pack_file_pcm.cpp
+    tracker/sample_stream.cpp
     tracker/mod.cpp
     tracker/s3m.cpp
     tracker/xm.cpp
@@ -163,6 +164,9 @@ soundsinth_core_module(soundsinth_chiptune
     chiptune/psc.cpp
     chiptune/ftc.cpp
     chiptune/etracker.cpp
+    chiptune/ice.cpp
+    chiptune/mtc.cpp
+    chiptune/ym_fx.cpp
     chiptune/tfe.cpp
     chiptune/dump.cpp
     chiptune/lh5.cpp
@@ -171,6 +175,8 @@ soundsinth_core_module(soundsinth_chiptune
     chiptune/kss.cpp
     cpu/m6502.cpp
     chiptune/sap.cpp
+    chiptune/nsf.cpp
+    chiptune/s98.cpp
     cpu/m68k.cpp
     chiptune/sndh.cpp
     chiptune/tfm.cpp
@@ -188,6 +194,9 @@ set_source_files_properties(
     chiptune/asc.cpp
     chiptune/ay_tables.cpp
     chiptune/etracker.cpp
+    chiptune/ice.cpp
+    chiptune/mtc.cpp
+    chiptune/ym_fx.cpp
     chiptune/ftc.cpp
     chiptune/gtr.cpp
     chiptune/psc.cpp
@@ -204,10 +213,18 @@ set_source_files_properties(
     chiptune/dump.cpp
     chiptune/lh5.cpp
     chiptune/sap.cpp
+    chiptune/nsf.cpp
+    chiptune/s98.cpp
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
-# Заголовок VGM и заведение чипов - раз на трек: по размеру, не по скорости.
-set_source_files_properties(vgm/vgm_header.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+# Разбор трекерных файлов - раз на трек: по размеру. Упаковка сэмплов
+# (pack_file_pcm, it_decompress, sample_pack) - на скорость: идёт вместе со звуком.
+set_source_files_properties(tracker/it.cpp tracker/xm.cpp tracker/mod.cpp tracker/s3m.cpp
+                            PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
+# Заголовок VGM, заведение чипов и загрузка - раз на трек: по размеру, не по
+# скорости.
+set_source_files_properties(vgm/vgm_header.cpp vgm/vgm_track.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
 soundsinth_core_module(soundsinth_mp3
     mp3/mp3.cpp

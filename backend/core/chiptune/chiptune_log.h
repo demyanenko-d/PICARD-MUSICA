@@ -18,6 +18,7 @@
 namespace soundsinth::chiptune::detail {
 
 constexpr uint32_t kFadeSeconds = vgm::kFadeFrames / vgm::kRate;
+constexpr uint32_t kMaxSeconds  = 30u * 60u; // длиннее модуль в журнал не пишется
 constexpr uint32_t kLogHeader   = 0x100;
 // Длина названия и автора: как у SAP и SNDH.
 constexpr uint32_t kTextBytes = 72;
@@ -88,6 +89,8 @@ void vgm_header(Writer& w, uint32_t gd3_at, uint32_t data_at, uint32_t samples, 
 // Плеер журнала в постоянной памяти трека: feed.self == nullptr - журнал
 // целиком, иначе подача кусками в буфер cap байт. nullptr - плеер в
 // out.player, иначе причина отказа.
-const char* make_player(Track& out, uint8_t* log, uint32_t bytes, uint32_t cap, const vgm::Feed& feed, uint8_t layout, memory::TrackMemory& mem);
+// ram - память чипов (Player::ram_need), выделенная до заморозки данных трека.
+const char* make_player(Track& out, uint8_t* log, uint32_t bytes, uint32_t cap, const vgm::Feed& feed, uint8_t layout, memory::TrackMemory& mem, uint8_t* ram,
+                        size_t ram_bytes);
 
 } // namespace soundsinth::chiptune::detail

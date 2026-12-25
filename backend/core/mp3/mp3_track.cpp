@@ -4,6 +4,7 @@
 #include <cinttypes>
 #include <cstring>
 
+#include "platform/compiler.h"
 #include "platform/log.h"
 #include "util/cp866.h"
 #include "util/le_bytes.h"
@@ -201,7 +202,7 @@ bool feed_paced(Track& t, ByteSource src, uint32_t now_us) {
     return true;
 }
 
-Track* load_track(ByteSource src, memory::TrackMemory& mem, const char** error) {
+SOUNDSINTH_COLD Track* load_track(ByteSource src, memory::TrackMemory& mem, const char** error) {
     auto fail = [error](const char* why) -> Track* {
         *error = why;
         return nullptr;

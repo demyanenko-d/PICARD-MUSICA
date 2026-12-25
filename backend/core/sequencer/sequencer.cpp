@@ -94,7 +94,13 @@ SOUNDSINTH_NOINLINE void add_tempo_slide(PlayState& ps, uint8_t param) {
 // горячем пути тика: в SRAM, не делит QMI с кодом из флеша.
 void SOUNDSINTH_HOT_PATH(read_row_and_scan)(const Song& song, memory::PsramStore& psram, PlayState& ps, RowCallback on_new_row, void* user) {
     const Pattern& pat = song.patterns[ps.pattern_idx];
-    PatternCell cells[soundsinth::model::kMaxPatternChannels];
+    // Без умолчаний: ячейки целиком пишет read_song_row, а заполнение 64
+    // ячеек стоило бы около 830 команд на каждой строке.
+    union Row {
+        Row() {}
+        PatternCell c[soundsinth::model::kMaxPatternChannels];
+    } row;
+    PatternCell* const cells = row.c;
 
     codec::read_song_row(song, psram, ps.pattern_idx, ps.row, pat.channel_count, cells);
 

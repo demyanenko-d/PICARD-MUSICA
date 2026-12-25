@@ -100,6 +100,10 @@ public:
     // Управление воспроизведением: arg0 - TransportOp. Обмен не меняет, как
     // и TRACE: неподтверждённая команда платы возвращается на шину.
     static constexpr uint8_t kHcTransport = 0x06;
+    // Песня следующей сессии (плейлист): arg0-1 номер, arg2-3 длина в
+    // секундах, arg4 затухание в секундах. Обмен не меняет; сбрасывается 0x01,
+    // забирается 0x02.
+    static constexpr uint8_t kHcSong = 0x07;
     // Конфигуратор: уйти в перезагрузку. arg0 - ConfigExit.
     static constexpr uint8_t kHcConfigExit = kInternalBase;
 
@@ -149,7 +153,10 @@ public:
     // время выставления (poll).
     using HideFn = void (*)(void* user);
 
-    HostProtocol() { reset(); }
+    // Без кода: все поля с умолчаниями, глобальный объект ложится в .bss без
+    // статического конструктора. Событие Reset загрузки даёт reset() в
+    // hostlink::init.
+    HostProtocol() = default;
 
     void set_callbacks(const Callbacks& cb) { callbacks_ = cb; }
     void set_arm(ArmFn fn, void* user, HideFn hide = nullptr) {
@@ -273,6 +280,13 @@ public:
 
     // Запрос управления от хоста; забирает его и обнуляет. Зовёт сеанс.
     TransportOp take_transport_request();
+    // Песня, пришедшая до 0x02 этой сессии; без 0x07 - song 0xFFFF.
+    struct SongPick {
+        uint16_t song    = 0xffff;
+        uint16_t seconds = 0;
+        uint8_t fade     = 0;
+    };
+    SongPick session_song() const { return session_song_; }
     // Запрос громкости (байт kVolumeOp...); 0 - не было. Своя ячейка: пауза
     // и громкость подряд не затирают друг друга.
     uint8_t take_volume_request() {
@@ -410,7 +424,9 @@ private:
     uint8_t file_info_[8] = {};
     uint8_t position_[3]  = {};
     // Последний запрос управления от хоста; пишет poll, сеанс забирает.
-    TransportOp transport_request_  = TransportOp::None;
+    TransportOp transport_request_ = TransportOp::None;
+    SongPick song_request_; // 0x07 до 0x02
+    SongPick session_song_; // забранная 0x02
     uint8_t volume_request_         = 0;
     ConfigExit config_exit_request_ = ConfigExit::None;
     uint8_t vu_[2]                  = {};

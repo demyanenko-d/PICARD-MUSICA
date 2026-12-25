@@ -12,6 +12,7 @@
 #include "platform/log.h"
 #include "platform/mono_time.h"
 
+#include "core/codec/loop_unroll.h"
 #include "core/midi/midi.h"
 #include "core/sample_rate.h"
 #include "core/sequencer/song_duration.h"
@@ -56,12 +57,15 @@ SOUNDSINTH_NOINLINE void report_load_failure() {
 SOUNDSINTH_NOINLINE void log_load_failure(uint16_t idx, const char* reason) {
     const uint32_t slots_used = soundsinth::memory::sample_cache_used_count(state::g_track_memory.sample_cache);
     const TrackClient& c      = g_session.req->client;
+    const auto& sd            = state::g_song.samples[idx];
     char m[320];
     // Прервано - не отказ, а смена трека посреди догрузки: источник закрыт,
     // чтение короткое.
     std::snprintf(m, sizeof(m),
-                  "sample %u NOT loaded (failure #%u%s): %s [pages free %" PRIu32 "/%" PRIu32 ", slots used %" PRIu32 "/%u, window missed %" PRIu32 "]\n", idx,
-                  g_session.track.plan.plan_failed, source_aborted() ? ", ABORTED by track change" : "", reason != nullptr ? reason : "?",
+                  "sample %u NOT loaded (failure #%u%s): %s [pages needed %" PRIu32 ", free %" PRIu32 "/%" PRIu32 ", slots used %" PRIu32
+                  "/%u, window missed %" PRIu32 "]\n",
+                  idx, g_session.track.plan.plan_failed, source_aborted() ? ", ABORTED by track change" : "", reason != nullptr ? reason : "?",
+                  soundsinth::codec::resident_pages(sd.resident_encoding, sd.length_samples),
                   soundsinth::memory::psram_free_page_count(state::g_track_memory.psram),
                   // Фактическое число страниц, а не константа: граница зон подвижная,
                   // по константе свободных выходит больше, чем всего.
@@ -159,9 +163,21 @@ SOUNDSINTH_NOINLINE void log_prefetch(const PrefetchReport& r) {
     // map - байт карты позиций; 0 - карты нет, вытеснение по last_use.
     const load::UseMap& m = g_session.track.plan.use_map;
     debug_logf("prefetch: %u of %u samples, %u order pos, %" PRIu32 " ms, failed %u, teardown waited %" PRIu32 " ms, plan %" PRIu32 " ms, map %" PRIu32
-               " B, t=%" PRIu32 " ms\n",
+               " B, meta in arena %" PRIu32 " B, t=%" PRIu32 " ms\n",
                r.samples, g_session.track.plan.plan_count, r.positions, r.prefetch_ms, r.failed, r.teardown_ms, r.plan_ms,
-               m.words != nullptr ? load::use_map_bytes(m) : 0u, platform::mono_ms());
+               m.words != nullptr ? load::use_map_bytes(m) : 0u, g_session.track.load_result.meta_in_arena, platform::mono_ms());
+}
+
+SOUNDSINTH_NOINLINE void log_streams() {
+    const load::SampleStreams& st = g_session.track.streams;
+    if (st.opened == 0 && st.late_whole == 0) return;
+    debug_logf("streams: opened %u, late chunks %u, late samples %u, worst %" PRIu32 " ms\n", st.opened, st.late, st.late_whole,
+               static_cast<uint32_t>(static_cast<uint64_t>(st.worst_late) * 1000u / kSampleRateHz));
+}
+
+SOUNDSINTH_NOINLINE void log_start(uint16_t by_positions, uint32_t loaded_bytes, uint32_t forecast) {
+    debug_logf("start: %u samples by the first positions, %" PRIu32 " KB loaded before the sound, forecast %" PRIu32 " KB/s\n", by_positions,
+               loaded_bytes / 1024u, forecast / 1000u);
 }
 
 } // namespace player::session

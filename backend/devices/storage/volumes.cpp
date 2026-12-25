@@ -11,6 +11,7 @@ namespace devices::storage {
 namespace {
 
 FATFS* s_fs[kVolumeCount];        // смонтированный объект тома
+FATFS* s_mounting[kVolumeCount];  // объект тома внутри f_mount в volume_attach
 uint32_t s_sectors[kVolumeCount]; // носитель на монтировании
 uint32_t s_serial[kVolumeCount];
 
@@ -84,12 +85,24 @@ bool volume_attach(uint8_t drive, FATFS* fs) {
         (void)volume_refresh(drive);
         return true;
     }
-    if (f_mount(fs, volume_prefix(drive), 1) != FR_OK) {
+    // Объект другого тома не берётся: f_mount сменил бы ему pdrv, а FatFs
+    // оставил бы тот том на нём же - пути "1:" пошли бы на носитель тома 0.
+    for (const FATFS* other : s_fs) {
+        if (other == fs) return false;
+    }
+    s_mounting[drive] = fs;
+    const bool ok     = f_mount(fs, volume_prefix(drive), 1) == FR_OK;
+    s_mounting[drive] = nullptr;
+    if (!ok) {
         f_mount(nullptr, volume_prefix(drive), 0);
         return false;
     }
     s_fs[drive] = fs;
     return true;
+}
+
+FATFS* volume_fs(uint8_t drive) {
+    return s_fs[drive] != nullptr ? s_fs[drive] : s_mounting[drive];
 }
 
 bool volume_mounted(uint8_t drive) {

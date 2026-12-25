@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/vsu.h"
 
+#include <new>
+
 #include "platform/compiler.h"
 
 namespace soundsinth::chips {
@@ -12,7 +14,7 @@ constexpr int32_t kTaps[8] = {14, 10, 13, 4, 8, 6, 9, 11};
 } // namespace
 
 void Vsu::init(uint32_t clock) {
-    *this      = Vsu{};
+    new (this) Vsu();
     clock_     = static_cast<int32_t>(clock);
     rate_      = clock_ / kLatchPeriod;
     ts_step_   = clock_ / rate_;
@@ -30,14 +32,23 @@ void Vsu::reset_dividers(uint32_t ch) {
     env_div_[ch]  = kEnvDiv;
 }
 
+// Огибающая неповторная и стоит на крае своего направления: заперта.
+namespace {
+bool env_at_end(int32_t env, uint16_t ctl) {
+    return (ctl & 0x200u) == 0 && ((env == 0 && (ctl & 0x0008u) == 0) || (env == 0xf && (ctl & 0x0008u) != 0));
+}
+} // namespace
+
 void Vsu::write(uint32_t addr, uint8_t data) {
-    addr = (addr << 2) & 0x7ffu;
+    addr      = (addr << 2) & 0x7ffu;
+    mod_lock_ = 0;
     if (addr < 0x280) {
         wave_[addr >> 7][(addr >> 2) & 0x1fu] = data & 0x3fu;
         return;
     }
     if (addr < 0x400) {
-        mod_[(addr >> 2) & 0x1fu] = data;
+        // Таблица модуляции не пишется, пока звучит пятый канал.
+        if ((intl_[kSweepChannel] & kIntlOn) == 0) mod_[(addr >> 2) & 0x1fu] = data;
         return;
     }
     if (addr >= 0x600) return;
@@ -54,7 +65,7 @@ void Vsu::write(uint32_t addr, uint8_t data) {
         case 0x0:
             intl_[ch] = data & static_cast<uint8_t>(~0x40u);
             if ((data & kIntlOn) != 0) {
-                eff_freq_[ch] = freq_[ch];
+                // Частоту после свипа запуск не возвращает (libvgm, Red Viper).
                 freq_cnt_[ch] = (ch == kNoiseChannel ? 10 : 1) * (2048 - eff_freq_[ch]);
                 intl_cnt_[ch] = (data & 0x1fu) + 1;
                 env_cnt_[ch]  = (env_ctl_[ch] & 7) + 1;
@@ -62,9 +73,11 @@ void Vsu::write(uint32_t addr, uint8_t data) {
                     sweep_cnt_ = (sweep_ctl_ >> 4) & 7;
                     sweep_div_ = (sweep_ctl_ & 0x80u) != 0 ? 8 : 1;
                     mod_pos_   = 0;
+                    mod_state_ = 0;
                 }
                 wave_pos_[ch] = 0;
                 if (ch == kNoiseChannel) lfsr_ = 1;
+                env_mask_[ch] = env_at_end(env_[ch], env_ctl_[ch]) ? 1u : 0u;
                 reset_dividers(ch);
             }
             break;
@@ -75,17 +88,23 @@ void Vsu::write(uint32_t addr, uint8_t data) {
         case 0x2:
             freq_[ch]     = static_cast<uint16_t>((freq_[ch] & 0xff00u) | data);
             eff_freq_[ch] = (eff_freq_[ch] & 0xff00) | data;
+            if (ch == kSweepChannel) mod_lock_ = 1;
             break;
         case 0x3:
             freq_[ch]     = static_cast<uint16_t>((freq_[ch] & 0x00ffu) | ((data & 7u) << 8));
             eff_freq_[ch] = (eff_freq_[ch] & 0x00ff) | ((data & 7) << 8);
+            if (ch == kSweepChannel) mod_lock_ = 2;
             break;
         case 0x4:
-            env_ctl_[ch] = static_cast<uint16_t>((env_ctl_[ch] & 0xff00u) | data);
-            env_[ch]     = (data >> 4) & 0xfu;
+            env_ctl_[ch]    = static_cast<uint16_t>((env_ctl_[ch] & 0xff00u) | data);
+            env_[ch]        = (data >> 4) & 0xfu;
+            env_reload_[ch] = static_cast<uint8_t>(env_[ch]);
+            if (env_mask_[ch] == 1) env_mask_[ch] = 2;
             break;
         case 0x5:
             env_ctl_[ch] = static_cast<uint16_t>((env_ctl_[ch] & 0x00ffu) | (static_cast<uint32_t>(data & (ch >= 4 ? 0x73u : 0x03u)) << 8));
+            if (ch == kNoiseChannel) lfsr_ = 1;
+            if (env_mask_[ch] == 0 && env_at_end(env_[ch], env_ctl_[ch])) env_mask_[ch] = 1;
             break;
         case 0x6:
             ram_addr_[ch] = data & 0xfu;
@@ -115,7 +134,8 @@ SOUNDSINTH_ALWAYS_INLINE void Vsu::clock_wave(uint32_t ch, int32_t chunk) {
     freq_cnt_[ch] -= chunk;
     while (freq_cnt_[ch] <= 0) {
         if (ch == kNoiseChannel) {
-            const uint32_t fb  = ((lfsr_ >> 7) & 1u) ^ ((lfsr_ >> kTaps[(env_ctl_[kNoiseChannel] >> 12) & 7u]) & 1u);
+            // XNOR, как у железа (Tech Scroll; libvgm, Furnace).
+            const uint32_t fb  = ((lfsr_ >> 7) & 1u) ^ ((lfsr_ >> kTaps[(env_ctl_[kNoiseChannel] >> 12) & 7u]) & 1u) ^ 1u;
             lfsr_              = ((lfsr_ << 1) & 0x7fffu) | fb;
             freq_cnt_[ch]     += 10 * (2048 - eff_freq_[ch]);
         } else {
@@ -144,14 +164,23 @@ SOUNDSINTH_ALWAYS_INLINE void Vsu::clock_envelope(uint32_t ch) {
         if ((intl_[ch] & kIntlAutoStop) != 0 && --intl_cnt_[ch] == 0) intl_[ch] &= static_cast<uint8_t>(~kIntlOn);
         env_div_[ch]--;
         while (env_div_[ch] <= 0) {
-            env_div_[ch] += kEnvDiv;
+            env_div_[ch]     += kEnvDiv;
+            const bool up     = (env_ctl_[ch] & 0x0008u) != 0;
+            int32_t next_env  = env_[ch];
+            if (env_[ch] < 0xf && up) {
+                ++next_env;
+            } else if (env_[ch] > 0 && !up) {
+                --next_env;
+            } else if ((env_ctl_[ch] & 0x200u) != 0 && env_mask_[ch] != 2) {
+                // Повтор - заново с записанного начального значения.
+                next_env      = env_reload_[ch];
+                env_mask_[ch] = 0;
+            } else if (env_mask_[ch] == 0) {
+                env_mask_[ch] = 1;
+            }
             if ((env_ctl_[ch] & 0x0100u) != 0 && --env_cnt_[ch] == 0) {
                 env_cnt_[ch] = (env_ctl_[ch] & 7) + 1;
-                if ((env_ctl_[ch] & 0x0008u) != 0) {
-                    if (env_[ch] < 0xf || (env_ctl_[ch] & 0x200u) != 0) env_[ch] = (env_[ch] + 1) & 0xfu;
-                } else if (env_[ch] > 0 || (env_ctl_[ch] & 0x200u) != 0) {
-                    env_[ch] = (env_[ch] - 1) & 0xfu;
-                }
+                if (env_mask_[ch] == 0) env_[ch] = next_env;
             }
         }
     }
@@ -160,6 +189,17 @@ SOUNDSINTH_ALWAYS_INLINE void Vsu::clock_envelope(uint32_t ch) {
 // Такт свипа и модуляции частоты пятого канала.
 SOUNDSINTH_ALWAYS_INLINE void Vsu::clock_sweep_mod() {
     constexpr uint32_t ch = kSweepChannel;
+    // Свип считается на каждом такте эффектов: вверх с переполнением глушит
+    // канал, даже если свип выключен (libvgm, PR 2446).
+    const int32_t delta = eff_freq_[ch] >> (sweep_ctl_ & 7u);
+    int32_t swept       = eff_freq_[ch] + ((sweep_ctl_ & 8u) != 0 ? delta : -delta);
+    if ((env_ctl_[ch] & 0x1000u) == 0) {
+        if (swept < 0) {
+            swept = 0;
+        } else if (swept > 0x7ff) {
+            intl_[ch] &= static_cast<uint8_t>(~kIntlOn);
+        }
+    }
     sweep_div_--;
     while (sweep_div_ <= 0) {
         sweep_div_ += (sweep_ctl_ & 0x80u) != 0 ? 8 : 1;
@@ -168,22 +208,21 @@ SOUNDSINTH_ALWAYS_INLINE void Vsu::clock_sweep_mod() {
         if (sweep_cnt_ != 0) continue;
         sweep_cnt_ = (sweep_ctl_ >> 4) & 7;
         if ((env_ctl_[ch] & 0x1000u) != 0) {
-            if (mod_pos_ < 32 || (env_ctl_[ch] & 0x2000u) != 0) {
-                mod_pos_      &= 0x1f;
-                eff_freq_[ch]  = eff_freq_[ch] + static_cast<int8_t>(mod_[mod_pos_]);
-                eff_freq_[ch]  = eff_freq_[ch] < 0 ? 0 : eff_freq_[ch] > 0x7ff ? 0x7ff : eff_freq_[ch];
-                mod_pos_++;
+            // Модуляция: смещение от записанной частоты с заворотом по 11
+            // разрядам, без накопления.
+            if (mod_state_ == 0 || (env_ctl_[ch] & 0x2000u) != 0) eff_freq_[ch] = (freq_[ch] + static_cast<int8_t>(mod_[mod_pos_])) & 0x7ff;
+            if (mod_state_ == 1) mod_state_ = 2;
+            if (mod_lock_ == 1) {
+                eff_freq_[ch] = (eff_freq_[ch] & 0x700) | (freq_[ch] & 0xff);
+            } else if (mod_lock_ == 2) {
+                eff_freq_[ch] = (eff_freq_[ch] & 0xff) | (freq_[ch] & 0x700);
             }
-        } else {
-            const int32_t delta = eff_freq_[ch] >> (sweep_ctl_ & 7u);
-            const int32_t f     = eff_freq_[ch] + ((sweep_ctl_ & 8u) != 0 ? delta : -delta);
-            if (f < 0) {
-                eff_freq_[ch] = 0;
-            } else if (f > 0x7ff) {
-                intl_[ch] &= static_cast<uint8_t>(~kIntlOn);
-            } else {
-                eff_freq_[ch] = f;
-            }
+        } else if (mod_state_ < 2) {
+            eff_freq_[ch] = swept;
+        }
+        if (++mod_pos_ >= 32) {
+            if (mod_state_ == 0) mod_state_ = 1;
+            mod_pos_ = 0;
         }
     }
 }

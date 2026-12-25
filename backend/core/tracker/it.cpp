@@ -334,116 +334,26 @@ bool load_sample_pcm_impl(memory::TrackMemory& mem, BinaryReader& r, const Song&
         if (reason_out) *reason_out = msg;
         return false;
     };
-    // Внутри цикла причина ставится без выхода: после первой add_samples
-    // цепочка страниц обязана дойти до finish_and_publish.
-    auto set_reason = [&](const char* msg) {
-        if (reason_out) *reason_out = msg;
-    };
-
-    constexpr uint32_t kPcmChunkSamples = 4096; // кусок нулей хвоста
-    // Предел на объявленный размер блока. По формату блок -
-    // 32768 отсчётов (8 бит) или 16384 (16 бит) при ширине поля 9 и 17 бит, то
-    // есть 36864 и 34816 байт. Больше - битый файл или не IT; поле длины
-    // 16-битное и позволяет объявить до 65535.
-    constexpr uint32_t kMaxSaneBlockBytes = 40960;
-
-    static_assert(kWindowBytes + kPcmChunkSamples * sizeof(int16_t) <= memory::kSampleRepackBufferBytes, "the IT repack buffer overflowed");
     const SampleDescriptor& sd = song.samples[sample_index];
     if (sd.length_samples == 0) return fail("zero length");
-    if (sd.unsupported_codec) return fail("ModPlug-ADPCM is not supported");
-    const bool is_compressed = (sd.encoding == SampleEncoding::ItCompressed8 || sd.encoding == SampleEncoding::ItCompressed16);
     // Несжатый путь берёт буфер SampleRepack сам, поэтому до развилки он не занимается.
-    if (!is_compressed) return pack_file_pcm(mem, r, sd, sample_index, reason_out);
+    if (!is_compressed(sd)) return pack_file_pcm(mem, r, sd, sample_index, reason_out);
 
-    // Окно сжатого блока, за ним отсчёты шага.
-    uint8_t* window = memory::scratch_take(mem.scratch, memory::Scratch::SampleRepack, memory::kSampleRepackBufferBytes);
-    if (!window) return fail("resident memory overflowed (repack buffer)");
-    auto* pcm_chunk     = reinterpret_cast<int16_t*>(window + kWindowBytes);
-    const bool is_16bit = (sd.encoding == SampleEncoding::ItCompressed16);
-    auto fail_holding   = [&](const char* msg) {
+    uint8_t* scratch = memory::scratch_take(mem.scratch, memory::Scratch::SampleRepack, memory::kSampleRepackBufferBytes);
+    if (!scratch) return fail("resident memory overflowed (repack buffer)");
+    auto fail_holding = [&](const char* msg) {
         memory::scratch_leave(mem.scratch, memory::Scratch::SampleRepack);
         return fail(msg);
     };
     if (!resident_pages_fit(mem, sd)) return fail_holding(kPsramFull);
     if (!r.seek(sd.file_offset)) return fail_holding("cannot seek to compressed sample data");
 
-    // Решение о кодеке уже в дескрипторе. sd.length_samples к этому моменту
-    // децимирован, поэтому из файла читается sd.source_length_samples.
-    const uint32_t source_length = sd.source_length_samples;
-    codec::SamplePacker packer(mem.psram, sd.resident_encoding, sd.decimated);
-    if (sd.loop_unroll != model::LoopUnroll::None) {
-        packer.set_loop_unroll(sd.loop_unroll, sd.loop_start, model::loop_end_before_unroll(sd));
+    codec::SamplePacker packer = make_packer(mem, sd);
+    uint32_t written           = 0;
+    bool ok                    = true;
+    while (ok && written < sd.source_length_samples) {
+        ok = pack_compressed_block(r, sd, written, packer, scratch, reason_out);
     }
-    bool ok = true;
-
-    const uint32_t block_capacity = is_16bit ? 16384u : 32768u;
-    const uint32_t file_size      = r.size();
-    uint32_t written_total        = 0;
-    // Как у OpenMPT: блок, которому не хватило данных, отдаёт то, что
-    // успел, распаковка идёт со следующего блока; пустой блок
-    // пропускается; файл кончился - остаток сэмпла нули. Сэмпл звучит, а
-    // не теряется целиком. Недочтение внутри файла - сбой источника, отказ.
-    while (written_total < source_length) {
-        const uint32_t size_field_offset = r.tell();   // для диагностики ниже
-        if (size_field_offset + 2u > file_size) break; // файл кончился
-        const uint16_t compressed_size = r.u16();
-        // Числа в сообщении: по ним видно, на каком байте файла и сколько
-        // готово.
-        if (!r.ok()) {
-            if (reason_out) {
-                *reason_out = load_reason_format("compressed block size not read", "compressed block size not read: @%lu (%lu of %lu samples done)",
-                                                 static_cast<unsigned long>(size_field_offset), static_cast<unsigned long>(written_total),
-                                                 static_cast<unsigned long>(source_length));
-            }
-            ok = false;
-            break;
-        }
-        if (compressed_size == 0) continue;
-        // Предел - от формата, а не от буфера: блок целиком в буфер не кладётся.
-        if (compressed_size > kMaxSaneBlockBytes) {
-            if (reason_out) {
-                *reason_out = load_reason_format(
-                    "compressed block size over the format cap", "compressed block size %u > format cap %lu: @%lu (%lu of %lu samples done)",
-                    static_cast<unsigned>(compressed_size), static_cast<unsigned long>(kMaxSaneBlockBytes), static_cast<unsigned long>(size_field_offset),
-                    static_cast<unsigned long>(written_total), static_cast<unsigned long>(source_length));
-            }
-            ok = false;
-            break;
-        }
-        const uint32_t block_file_offset = r.tell();
-        // Блок за концом файла - только то, что в файле есть.
-        const uint32_t block_bytes = std::min<uint32_t>(compressed_size, file_size - block_file_offset);
-        uint32_t written           = 0;
-        ok = unpack_it_block(r, block_bytes, std::min(block_capacity, source_length - written_total), is_16bit, sd.it_is215, window, pcm_chunk, packer, written,
-                             reason_out);
-        written_total += written;
-        if (!ok) break;
-        if (block_bytes < compressed_size) break; // блок оборван концом файла
-        // Встать на конец блока явно: чтение окнами останавливается там, где
-        // кончилось последнее окно, и до конца блока может остаться хвост, а
-        // следующий r.u16() должен попасть ровно на длину следующего блока.
-        if (!r.seek(block_file_offset + compressed_size)) {
-            set_reason("seek to the end of the compressed block failed");
-            ok = false;
-            break;
-        }
-    }
-    // Файл кончился раньше сэмпла - остаток нулями, длина прежняя.
-    if (ok && written_total < source_length) {
-        for (uint32_t k = 0; k < kPcmChunkSamples; ++k) {
-            pcm_chunk[k] = 0;
-        }
-        while (written_total < source_length) {
-            const uint32_t chunk = std::min(source_length - written_total, kPcmChunkSamples);
-            if (!packer.add_samples(pcm_chunk, chunk)) {
-                set_reason("PSRAM exhausted while packing (compressed)");
-                ok = false;
-                break;
-            }
-            written_total += chunk;
-        }
-    }
-
     // Пропускается только этот сэмпл, а не весь файл.
     memory::scratch_leave(mem.scratch, memory::Scratch::SampleRepack);
     return codec::finish_and_publish(packer, ok, mem.psram, mem.sample_cache, sample_index, reason_out);
@@ -681,13 +591,14 @@ SOUNDSINTH_NOINLINE void parse_sample_header(const uint8_t* hdr, uint16_t cwtv, 
     // cvt 0xFF у несжатого 8-битного - ModPlug-ADPCM. Бит дельты у
     // несжатого не применяется, как у libxmp: у всех проверенных таких
     // сэмплов данные - обычный PCM, сумма дельт даёт шум.
-    sd.unsupported_codec = !ri.is_compressed && !ri.is_16bit && cvt == 0xff;
+    const bool is_adpcm = !ri.is_compressed && !ri.is_16bit && cvt == 0xff;
 
     const bool data_present = (sflags & kItSampleData) != 0;
     if (!data_present || length_samples == 0) return;
 
-    const uint32_t bytes_per_frame  = (ri.is_16bit ? 2u : 1u) * (ri.is_stereo ? 2u : 1u);
-    const uint64_t length_bytes_raw = static_cast<uint64_t>(length_samples) * bytes_per_frame;
+    const uint32_t bytes_per_frame = (ri.is_16bit ? 2u : 1u) * (ri.is_stereo ? 2u : 1u);
+    const uint64_t length_bytes_raw =
+        is_adpcm ? model::kAdpcmTableBytes + (static_cast<uint64_t>(length_samples) + 1u) / 2u : static_cast<uint64_t>(length_samples) * bytes_per_frame;
     if (!ri.is_compressed && sample_pointer + length_bytes_raw > file_size) { // битая длина
         ++g_tracker_load_stats.samples_dropped;
         return;
@@ -708,6 +619,7 @@ SOUNDSINTH_NOINLINE void parse_sample_header(const uint8_t* hdr, uint16_t cwtv, 
 
     sd.encoding = ri.is_compressed ? (ri.is_16bit ? SampleEncoding::ItCompressed16 : SampleEncoding::ItCompressed8)
                                    : (ri.is_16bit ? SampleEncoding::Pcm16 : SampleEncoding::Pcm8);
+    if (is_adpcm) sd.encoding = SampleEncoding::ModPlugAdpcm4;
     // Стерео - левый канал (0.66% проверенных сэмплов IT/S3M): каналы лежат подряд,
     // левый первым. (L+R)/2 требует двух курсоров в разных концах данных, а у
     // Wild Commander шаг назад - перемотка файла с начала.
@@ -1258,6 +1170,87 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         }
     }
 
+    return true;
+}
+
+bool is_compressed(const model::SampleDescriptor& sd) {
+    return sd.encoding == SampleEncoding::ItCompressed8 || sd.encoding == SampleEncoding::ItCompressed16;
+}
+
+// Как у OpenMPT: блок, которому не хватило данных, отдаёт то, что успел,
+// распаковка идёт со следующего блока; пустой блок пропускается; файл
+// кончился - остаток сэмпла нули. Сэмпл звучит, а не теряется целиком.
+// Недочтение внутри файла - сбой источника, отказ.
+bool pack_compressed_block(BinaryReader& r, const model::SampleDescriptor& sd, uint32_t& written, codec::SamplePacker& packer, uint8_t* scratch,
+                           const char** reason_out) {
+    constexpr uint32_t kPcmChunkSamples = 4096; // кусок нулей хвоста
+    // Предел на объявленный размер блока. По формату блок -
+    // 32768 отсчётов (8 бит) или 16384 (16 бит) при ширине поля 9 и 17 бит, то
+    // есть 36864 и 34816 байт. Больше - битый файл или не IT; поле длины
+    // 16-битное и позволяет объявить до 65535.
+    constexpr uint32_t kMaxSaneBlockBytes = 40960;
+    static_assert(kWindowBytes + kPcmChunkSamples * sizeof(int16_t) <= memory::kSampleRepackBufferBytes, "the IT repack buffer overflowed");
+    // Окно сжатого блока, за ним отсчёты шага.
+    uint8_t* window              = scratch;
+    auto* pcm_chunk              = reinterpret_cast<int16_t*>(window + kWindowBytes);
+    const bool is_16bit          = sd.encoding == SampleEncoding::ItCompressed16;
+    const uint32_t source_length = sd.source_length_samples;
+    const uint32_t file_size     = r.size();
+
+    const uint32_t size_field_offset = r.tell(); // для диагностики ниже
+    bool file_ended                  = size_field_offset + 2u > file_size;
+    if (!file_ended) {
+        const uint16_t compressed_size = r.u16();
+        // Числа в сообщении: по ним видно, на каком байте файла и сколько
+        // готово.
+        if (!r.ok()) {
+            if (reason_out) {
+                *reason_out = load_reason_format("compressed block size not read", "compressed block size not read: @%lu (%lu of %lu samples done)",
+                                                 static_cast<unsigned long>(size_field_offset), static_cast<unsigned long>(written),
+                                                 static_cast<unsigned long>(source_length));
+            }
+            return false;
+        }
+        if (compressed_size == 0) return true;
+        // Предел - от формата, а не от буфера: блок целиком в буфер не кладётся.
+        if (compressed_size > kMaxSaneBlockBytes) {
+            if (reason_out) {
+                *reason_out = load_reason_format(
+                    "compressed block size over the format cap", "compressed block size %u > format cap %lu: @%lu (%lu of %lu samples done)",
+                    static_cast<unsigned>(compressed_size), static_cast<unsigned long>(kMaxSaneBlockBytes), static_cast<unsigned long>(size_field_offset),
+                    static_cast<unsigned long>(written), static_cast<unsigned long>(source_length));
+            }
+            return false;
+        }
+        const uint32_t block_file_offset = r.tell();
+        // Блок за концом файла - только то, что в файле есть.
+        const uint32_t block_bytes    = std::min<uint32_t>(compressed_size, file_size - block_file_offset);
+        const uint32_t block_capacity = is_16bit ? 16384u : 32768u;
+        uint32_t got                  = 0;
+        const bool ok  = unpack_it_block(r, block_bytes, std::min(block_capacity, source_length - written), is_16bit, sd.it_is215, window, pcm_chunk, packer,
+                                         got, reason_out);
+        written       += got;
+        if (!ok) return false;
+        file_ended = block_bytes < compressed_size; // блок оборван концом файла
+        // Встать на конец блока явно: чтение окнами останавливается там, где
+        // кончилось последнее окно, и до конца блока может остаться хвост, а
+        // следующий r.u16() должен попасть ровно на длину следующего блока.
+        if (!file_ended && !r.seek(block_file_offset + compressed_size)) {
+            if (reason_out) *reason_out = "seek to the end of the compressed block failed";
+            return false;
+        }
+    }
+    if (!file_ended) return true;
+    // Файл кончился раньше сэмпла - остаток нулями, длина прежняя.
+    std::fill_n(pcm_chunk, kPcmChunkSamples, static_cast<int16_t>(0));
+    while (written < source_length) {
+        const uint32_t chunk = std::min(source_length - written, kPcmChunkSamples);
+        if (!packer.add_samples(pcm_chunk, chunk)) {
+            if (reason_out) *reason_out = "PSRAM exhausted while packing (compressed)";
+            return false;
+        }
+        written += chunk;
+    }
     return true;
 }
 

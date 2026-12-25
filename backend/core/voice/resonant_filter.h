@@ -16,17 +16,15 @@ namespace soundsinth::engine {
 
 // Коэффициенты одного голоса на тик, Q24: меньше - шумит на низком срезе.
 struct FilterCoeffs {
-    int32_t a0 = 0;
+    int32_t a0 = 0; // 0 - фильтра нет; у включённого не меньше 1
     int32_t b0 = 0;
     int32_t b1 = 0;
-    // Числитель [1 2 1]/4 на входе рекурсии (sf2_response у filter_compute):
-    // вместе с полюсами - биквад ФНЧ RBJ, как у SF2-синтезаторов.
-    bool fir121 = false;
     // false - фильтровать не надо (срез открыт, резонанса нет). Вызывающий
     // обязан пропускать filter_apply() на этом голосе целиком, а не звать её
     // с нейтральными коэффициентами: экономия в том, чтобы не входить в цикл.
-    bool active = false;
+    bool active() const { return a0 != 0; }
 };
+static_assert(sizeof(FilterCoeffs) == 12);
 
 // Состояние - две ячейки на голос. Сбрасывается на триггере ноты, иначе
 // новая нота начинает с хвоста предыдущей и щёлкает.
@@ -56,8 +54,14 @@ FilterCoeffs filter_compute(uint8_t cutoff, uint8_t resonance, int32_t env_modif
 // в это время не идёт.
 void filter_prepare(uint8_t units_per_octave);
 
+// Память фильтра в установившемся состоянии на значении v: ФНЧ с единичным
+// усилением на нуле продолжает с него без ступеньки.
+void filter_seed(FilterState& s, int16_t v);
+
 // Фильтрует n отсчётов на месте. Горячий путь: три умножения с
 // накоплением, сдвиг, две пересылки на отсчёт.
-void filter_apply(int16_t* samples, uint32_t n, const FilterCoeffs& c, FilterState& s);
+// fir121 - числитель [1 2 1]/4 на входе рекурсии (sf2_response у
+// filter_compute, свойство песни): вместе с полюсами - биквад ФНЧ RBJ.
+void filter_apply(int16_t* samples, uint32_t n, const FilterCoeffs& c, FilterState& s, bool fir121);
 
 } // namespace soundsinth::engine

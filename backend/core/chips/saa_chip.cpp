@@ -314,14 +314,19 @@ void SaaChip::run_to(uint64_t units) {
 }
 
 void SaaChip::write_address(uint8_t reg) {
-    catch_up();
-    reg_ = reg & 0x1fu;
-    if (reg_ == 24 || reg_ == 25) {
-        Env& e = env_[reg_ - 24];
-        if (e.enabled && e.external) env_tick(e);
-        update_activity();
-        reload_ = false;
+    // Действие у адреса есть только у 24 и 25 (внешний такт огибающей). У
+    // прочих уровни не меняются: догон неслышных генераторов сделает
+    // следующая запись данных, от числа шагов он не зависит.
+    if ((reg & 0x1eu) != 24u) {
+        reg_ = reg & 0x1fu;
+        return;
     }
+    catch_up();
+    reg_   = reg & 0x1fu;
+    Env& e = env_[reg_ - 24];
+    if (e.enabled && e.external) env_tick(e);
+    update_activity();
+    reload_ = false;
     emit(now_);
 }
 

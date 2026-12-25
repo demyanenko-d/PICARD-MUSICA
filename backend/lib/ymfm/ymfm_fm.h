@@ -347,6 +347,9 @@ private:
 	int32_t first_output(output_data const &output) const;
 	void shift_feedback(uint32_t count);
 	bool dead() const;
+	// the modulator is delayed by a chip sample: MODULATOR_DELAY, or the
+	// register class says so at run time (modulator_delay())
+	bool modulator_delay() const;
 	template<uint32_t N, class Kernel>
 	void render_ops(fm_operator<RegisterType> *const *ops, batch_context const &ctx, uint32_t from, uint32_t to, bool active, Kernel &kernel);
 

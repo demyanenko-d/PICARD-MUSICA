@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <iterator>
+#include <new>
 
 #include "platform/compiler.h"
 #include "core/chips/ay_chip.h"
@@ -86,6 +87,7 @@ constexpr uint32_t kMfpFirst     = 0xfffa01;
 constexpr uint32_t kMfpEnd       = 0xfffa40;
 constexpr uint32_t kAciaKbd      = 0xfffc00;
 constexpr uint32_t kVideoBase    = 0xff8200;
+constexpr uint32_t kSyncMode     = 0xff820a; // разряд 1: 1 - 50 Гц (PAL)
 constexpr uint32_t kVideoEnd     = 0xff8300;
 // Регистры MFP по номеру (адрес kMfpFirst + 2 * номер).
 enum MfpReg : uint32_t {
@@ -188,11 +190,11 @@ bool Sndh::sniff(const uint8_t* d, uint32_t size) {
 
 uint32_t Sndh::ram_need(uint32_t size) {
     const uint32_t need = (kLoad + size + 0x40000u + 0xffffu) & ~0xffffu;
-    if (need > 0x400000u) return 0;
+    if (need > kRamMax) return 0;
     return need < 0x100000u ? 0x100000u : need;
 }
 
-void Sndh::header(const uint8_t* d, uint32_t size) {
+SOUNDSINTH_COLD void Sndh::header(const uint8_t* d, uint32_t size) {
     const uint32_t end = size < 0x1000u ? size : 0x1000u;
     uint32_t at        = 16;
     while (at + 4u <= end) {
@@ -232,8 +234,8 @@ void Sndh::header(const uint8_t* d, uint32_t size) {
     }
 }
 
-bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub, util::ServiceFn service, void* user) {
-    *this = Sndh();
+SOUNDSINTH_COLD bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_bytes, int32_t sub, util::ServiceFn service, void* user) {
+    new (this) Sndh();
     if (!sniff(d, size) || ram_bytes < ram_need(size) || ram_need(size) == 0) return false;
     ram_ = ram;
     // Кусками: между ними обслуживается шина.
@@ -263,14 +265,14 @@ bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, uint32_t ram_byte
 
 // Машина после загрузки TOS: процессор, векторы, обработчик PLAY,
 // системные переменные, cookie jar, стеки и таймеры.
-void Sndh::boot_tos(uint32_t ram_bytes, uint32_t size) {
+SOUNDSINTH_COLD void Sndh::boot_tos(uint32_t ram_bytes, uint32_t size) {
     cpu_.reset();
     cpu_.ram       = ram_;
     cpu_.ram_bytes = ram_bytes;
     cpu_.bus       = {this, &Sndh::read8, &Sndh::write8, &Sndh::write16, &Sndh::ack};
     cpu_.stop_pc   = kStop;
     cpu_.hook_from = kRom;
-    cpu_.hook_to   = kRom + 0x40000u;
+    cpu_.hook_span = 0x40000u;
     cpu_.hook      = &Sndh::tos;
     cpu_.watch     = &Sndh::dma_watch;
     // Векторы - на RTE, ловушки TOS - на вызовы машины.
@@ -284,11 +286,19 @@ void Sndh::boot_tos(uint32_t ram_bytes, uint32_t size) {
         cpu_.w32((kVecMfp | kTimerChannel[i]) * 4u, kTimerVec[i]);
     }
     // Обработчик PLAY: маска 2 (прерывания эффектов проходят), регистры
-    // сохранены, jsr PLAY, RTE. Слова: move #$2200,sr / movem.l d0-d7/a0-a6,-(sp) /
-    // jsr PLAY / movem.l (sp)+,d0-d7/a0-a6 / rte.
-    static constexpr uint16_t kStub[] = {0x46fc, 0x2200, 0x48e7, 0xfffe, 0x4eb9, (kLoad + 8u) >> 16, (kLoad + 8u) & 0xffffu, 0x4cdf, 0x7fff, 0x4e73};
-    for (uint32_t i = 0; i < std::size(kStub); ++i) {
-        cpu_.w16(kPlayStub + 2u * i, kStub[i]);
+    // сохранены, jsr PLAY, снятие бита обслуживания таймера (после PLAY, как
+    // у psgplay; нужно при VR.S), RTE. Слова: move #$2200,sr /
+    // movem.l d0-d7/a0-a6,-(sp) / jsr PLAY / bclr #n,ISRA|ISRB.w /
+    // movem.l (sp)+,d0-d7/a0-a6 / rte. От VBL вместо bclr - три nop.
+    uint16_t stub[] = {0x46fc, 0x2200, 0x48e7, 0xfffe, 0x4eb9, (kLoad + 8u) >> 16, (kLoad + 8u) & 0xffffu, 0x4e71, 0x4e71, 0x4e71, 0x4cdf, 0x7fff, 0x4e73};
+    if (play_on_ < 4) {
+        const uint32_t ch = kTimerChannel[play_on_];
+        stub[7]           = 0x08b8;
+        stub[8]           = static_cast<uint16_t>(ch & 7u);
+        stub[9]           = ch >= 8 ? 0xfa0fu : 0xfa11u;
+    }
+    for (uint32_t i = 0; i < std::size(stub); ++i) {
+        cpu_.w16(kPlayStub + 2u * i, stub[i]);
     }
     // Системные переменные TOS, которые читают драйверы.
     cpu_.w32(kTosPhystop, ram_bytes);
@@ -319,7 +329,7 @@ void Sndh::boot_tos(uint32_t ram_bytes, uint32_t size) {
 }
 
 // INIT подпесни (D0 - её номер) с ограничением по времени.
-bool Sndh::run_init() {
+SOUNDSINTH_COLD bool Sndh::run_init() {
     cpu_.d[0] = sub_;
     if (!call(kLoad, kCpuHz * kInitSecs)) return false;
     base_  += cpu_.t;
@@ -328,7 +338,7 @@ bool Sndh::run_init() {
 }
 
 // Источник и период PLAY, длина подпесни в периодах.
-void Sndh::setup_play() {
+SOUNDSINTH_COLD void Sndh::setup_play() {
     // PLAY - из прерывания: таймер тега или VBL; в простое маска 2.
     if (play_on_ < 4) {
         play_timer(play_on_, rate_);
@@ -345,7 +355,7 @@ void Sndh::setup_play() {
     }
 }
 
-bool Sndh::call(uint32_t addr, uint32_t budget) {
+SOUNDSINTH_COLD bool Sndh::call(uint32_t addr, uint32_t budget) {
     cpu_.call(addr);
     const uint32_t end = cpu_.t + budget;
     while (cpu_.pc != kStop && cpu_.t < end && !cpu_.dead) {
@@ -363,7 +373,7 @@ bool Sndh::call(uint32_t addr, uint32_t budget) {
 // Таймер PLAY с частотой hz: предделитель, счёт и делитель прерываний - с
 // наименьшей ошибкой частоты, при равенстве - меньший делитель (как у
 // psgplay).
-void Sndh::play_timer(uint32_t which, uint32_t hz) {
+SOUNDSINTH_COLD void Sndh::play_timer(uint32_t which, uint32_t hz) {
     uint64_t best = ~0ull;
     uint32_t ctrl = 1, count = 1;
     for (uint32_t div = 1; div <= 8; ++div) {
@@ -403,7 +413,16 @@ void Sndh::play_gate() {
         cpu_.pc = kPlayStub;
         return;
     }
+    eoi(play_on_);
     rte();
+}
+
+// Конец обслуживания таймера i из ПЗУ: снять его бит ISR (как psgplay после
+// обработчика таймера); при VBL ничего.
+void Sndh::eoi(uint32_t i) {
+    if (i >= 4) return;
+    isr_ = static_cast<uint16_t>(isr_ & ~(1u << kTimerChannel[i]));
+    update_irq();
 }
 
 void Sndh::rte() {
@@ -436,7 +455,7 @@ void Sndh::frame(const CmdSink& sink) {
     if (!primed_) {
         primed_ = true;
         for (uint32_t r = 0; r < 14; ++r) {
-            const uint8_t b[3] = {kCmdAy, static_cast<uint8_t>(r), ym_[r]};
+            const uint8_t b[3] = {kCmdAy, static_cast<uint8_t>(r), static_cast<uint8_t>(ym_[r] & chips::AyChip::reg_mask(r))};
             sink.write(sink.self, 0, b, 3);
         }
         // DMA, начатый в INIT: его уровень и громкость.
@@ -448,18 +467,30 @@ void Sndh::frame(const CmdSink& sink) {
     cpu_.t  = cpu_.t > period_ ? cpu_.t - period_ : 0u;
 }
 
-void Sndh::emit(uint8_t reg, uint8_t v) {
+// ym_ - байт целиком, как записан: YM2149, в отличие от AY-3-8910, читается
+// обратно без маски (драйвер The Toyottes ждёт в цикле, пока прочитанное не
+// совпадёт с записанным; psgplay - так же). В журнал - значение с маской.
+void Sndh::emit(uint8_t reg, uint8_t raw) {
     if (reg >= chips::kAySoundRegs) {
-        ym_[reg & 15u] = v;
+        ym_[reg & 15u] = raw;
         return;
     }
-    v = static_cast<uint8_t>(v & chips::AyChip::kRegMask[reg]);
-    if (primed_ && reg != chips::kAyRegEnvShape && ym_[reg] == v) return;
-    ym_[reg] = v;
+    const auto v    = static_cast<uint8_t>(raw & chips::AyChip::reg_mask(reg));
+    const bool same = (ym_[reg] & chips::AyChip::reg_mask(reg)) == v;
+    ym_[reg]        = raw;
+    if (primed_ && reg != chips::kAyRegEnvShape && same) return;
     if (!primed_ || sink_ == nullptr) return;
     dma_run(); // отсчёты DMA до этой записи - раньше неё в журнале
+    const uint64_t now = base_ + cpu_.t;
+    const uint32_t at  = sample_in_period(now, kCpuHz, s0_, dma_lim_);
+    if (vgm::fmt::ay_level_reg(reg)) {
+        // Фаза записи в 1/32 отсчёта: SID-голоса и digi держатся на времени.
+        const uint8_t b[4] = {vgm::fmt::kCmdAyPhase, reg, v, static_cast<uint8_t>(now * vgm::fmt::kLogRate % kCpuHz * 32u / kCpuHz)};
+        sink_->write(sink_->self, at, b, 4);
+        return;
+    }
     const uint8_t b[3] = {kCmdAy, reg, v};
-    sink_->write(sink_->self, sample_in_period(base_ + cpu_.t, kCpuHz, s0_, dma_lim_), b, 3);
+    sink_->write(sink_->self, at, b, 3);
 }
 
 // ---- MFP ----
@@ -489,10 +520,20 @@ uint8_t Sndh::timer_count(const Timer& tm) const {
     return static_cast<uint8_t>((left + tm.step - 1u) / tm.step);
 }
 
+// Срабатывание после now (next <= now): события ставятся ровно на
+// срабатывание, и опоздание почти всегда меньше периода - без 64-битного
+// деления.
+namespace {
+uint64_t next_fire(uint64_t next, uint64_t now, uint64_t period) {
+    const uint64_t late = now - next;
+    return next + (late < period ? period : (late / period + 1u) * period);
+}
+} // namespace
+
 void Sndh::timer_fire(Timer& tm) {
     const uint64_t period = tm.reload() * tm.step;
     const uint64_t now    = units();
-    if (tm.next <= now) tm.next += ((now - tm.next) / period + 1u) * period;
+    if (tm.next <= now) tm.next = next_fire(tm.next, now, period);
     const uint16_t bit = static_cast<uint16_t>(1u << tm.channel);
     if ((ier_ & bit) != 0) ipr_ = static_cast<uint16_t>(ipr_ | bit);
 }
@@ -515,8 +556,8 @@ void Sndh::set_ier(uint16_t ier) {
     for (Timer& tm : timer_) {
         const uint32_t bit = 1u << tm.channel;
         if (tm.step == 0 || (ier_ & bit) != 0 || (ier & bit) == 0 || tm.next > now) continue;
-        const uint64_t period  = tm.reload() * tm.step;
-        tm.next               += ((now - tm.next) / period + 1u) * period;
+        const uint64_t period = tm.reload() * tm.step;
+        tm.next               = next_fire(tm.next, now, period);
     }
     ier_  = ier;
     ipr_ &= ier_;
@@ -648,6 +689,9 @@ uint8_t Sndh::read8(void* self, uint32_t addr) {
     }
     if (addr >= kDmaBase && addr < kMwData) return (addr & 1u) != 0 ? me->dma_read((addr - kDmaBase) >> 1) : 0;
     if (addr == kAciaKbd) return 0x02; // ACIA клавиатуры: передача готова
+    // PAL, свободные разряды - 1, как у Hatari: драйверы Mad Max, Jas Brooke
+    // на 60 Гц пропускают каждый шестой вызов PLAY.
+    if (addr == kSyncMode) return 0xfe;
     if (addr >= kVideoBase && addr < kVideoEnd) return 0;
     if (addr >= kRom && addr < kRom + sizeof(kRomHead)) return kRomHead[addr - kRom];
     // Остальное ПЗУ - RTE: вектор, прочитанный драйвером как данные, тот
@@ -765,9 +809,10 @@ void Sndh::write16(void* self, uint32_t addr, uint16_t v) {
     write8(self, addr + 1u, static_cast<uint8_t>(v));
 }
 
-// Сценарий Dosound: 0x00-0x7F рег (младшие 4 бита), значение; 0x80 x -
-// рабочий байт; 0x81 рег, шаг, предел - шаг к рабочему байту и запись, по
-// тику до предела; 0x82-0xFF n - ждать n тиков (0 - конец).
+// Сценарий Dosound, как soundirq TOS (EmuTOS bios/sound.c, sndirq):
+// 0x00-0x7F рег, значение (YM выше 15 не отвечает); 0x80 x - рабочий байт;
+// 0x81 рег, шаг, предел - шаг к рабочему байту, запись, до предела по тику;
+// 0x82-0xFF n - пропустить n тиков (0 - конец).
 void Sndh::dosound_tick() {
     if (ds_ptr_ == 0) return;
     if (ds_wait_ != 0) {
@@ -777,7 +822,7 @@ void Sndh::dosound_tick() {
     for (uint32_t guard = 0; guard < 256 && ds_ptr_ != 0; ++guard) {
         const uint8_t cmd = cpu_.r8(ds_ptr_);
         if (cmd < 0x80) {
-            emit(cmd & 15u, cpu_.r8(ds_ptr_ + 1u));
+            ds_write(cmd, cpu_.r8(ds_ptr_ + 1u));
             ds_ptr_ += 2;
         } else if (cmd == 0x80) {
             ds_temp_  = cpu_.r8(ds_ptr_ + 1u);
@@ -786,17 +831,23 @@ void Sndh::dosound_tick() {
             const uint8_t reg = cpu_.r8(ds_ptr_ + 1u);
             const auto inc    = static_cast<int8_t>(cpu_.r8(ds_ptr_ + 2u));
             const uint8_t end = cpu_.r8(ds_ptr_ + 3u);
-            emit(reg & 15u, ds_temp_);
-            ds_temp_ = static_cast<uint8_t>(ds_temp_ + inc);
+            ds_temp_          = static_cast<uint8_t>(ds_temp_ + inc);
+            ds_write(reg, ds_temp_);
             if (ds_temp_ == end) ds_ptr_ += 4;
             return;
         } else {
             const uint8_t n = cpu_.r8(ds_ptr_ + 1u);
             ds_ptr_         = n == 0 ? 0u : ds_ptr_ + 2u;
-            ds_wait_        = n != 0 ? n - 1u : 0u;
+            ds_wait_        = n;
             return;
         }
     }
+}
+
+// Запись Dosound: регистр 7 сохраняет разряды портов 6-7, как у TOS.
+void Sndh::ds_write(uint8_t reg, uint8_t v) {
+    if (reg >= 16) return;
+    emit(reg, reg == 7 ? static_cast<uint8_t>((ym_[7] & 0xc0u) | (v & 0x3fu)) : v);
 }
 
 // ---- Звук DMA STE ----
@@ -1006,8 +1057,10 @@ uint32_t Sndh::gemdos(uint16_t fn, uint32_t args) {
             return 0x1500;
         case GemdosFn::Malloc: {
             const uint32_t n = cpu_.r32(args + 2u);
-            if (n == 0xffffffffu) return cpu_.ram_bytes > heap_ + 0x10000u ? cpu_.ram_bytes - heap_ - 0x10000u : 0u;
-            if (heap_ + n + 0x10000u > cpu_.ram_bytes) return 0;
+            // Остаток без переполнения: n из файла может быть любым.
+            const uint32_t room = cpu_.ram_bytes > heap_ + 0x10000u ? cpu_.ram_bytes - heap_ - 0x10000u : 0u;
+            if (n == 0xffffffffu) return room;
+            if (n > room) return 0;
             const uint32_t at = heap_;
             heap_             = (heap_ + n + 15u) & ~15u;
             return at;
@@ -1114,6 +1167,7 @@ void Sndh::tos(void* self, uint32_t pc) {
         if (src == me->play_on_) {
             me->play_gate();
         } else {
+            me->eoi(src);
             me->rte();
         }
         return;

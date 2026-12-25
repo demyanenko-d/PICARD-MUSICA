@@ -26,18 +26,21 @@ namespace soundsinth::chips {
 
 class PokeyHw {
 public:
-    void init();
+    static void fill_p17(uint8_t* bits); // kPokeyP17Bytes байт
+    // p17 - таблица fill_p17, живёт дольше чипа.
+    void init(const uint8_t* p17);
     // Регистры 0x00-0x08 (AUDF/AUDC 1-4, AUDCTL), 0x09 STIMER, 0x0F SKCTL.
     void write(uint8_t reg, uint8_t data);
     uint32_t start();
     void advance(uint32_t ticks);
-    int32_t level() const { return level_; }
+    int32_t level() const { return level_ + speaker_; }
     uint32_t heard() const;
 
 private:
     static constexpr uint32_t kChannels = kPokeyChannels;
 
     void tick(uint32_t ch);
+    void restart(uint32_t ch);
     void reperiod();
     void relevel();
     bool counts(uint32_t ch) const;
@@ -54,15 +57,17 @@ private:
     uint8_t audc_[kChannels]     = {};
     uint8_t audctl_              = 0;
     bool reset_                  = false; // SKCTL: сброс
+    uint8_t skctl_               = 3;     // SKCTL целиком: разряд 3 - двухтональный режим
     uint32_t now_                = 0;     // такт от начала (по модулю 2^32)
     // Шаг полиномов; poly9 - не с нуля: общий счёт ASAP 15 * 31 * 131071
     // по модулю 511 (у чипа начальная фаза случайна).
-    uint32_t p4_                                   = 0;
-    uint32_t p5_                                   = 0;
-    uint32_t p9_                                   = 23;
-    uint32_t p17_                                  = 0;
-    int32_t level_                                 = 0;
-    uint8_t p17_bits_[((1u << 17) - 1u + 7u) / 8u] = {};
+    uint32_t p4_             = 0;
+    uint32_t p5_             = 0;
+    uint32_t p9_             = 23;
+    uint32_t p17_            = 0;
+    int32_t level_           = 0;
+    int32_t speaker_         = 0; // динамик GTIA (SAP): запись регистра 10, разряд 3 в нуле - ступенька
+    const uint8_t* p17_bits_ = nullptr;
 };
 
 } // namespace soundsinth::chips

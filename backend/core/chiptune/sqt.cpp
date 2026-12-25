@@ -385,8 +385,11 @@ void Sqt::synth(Chan& c, uint32_t index) {
     }
     if ((b1 & 0x40u) == 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
 
-    int32_t n = static_cast<int32_t>(c.note);
-    if (c.orn != nullptr) {
+    // Сэмпл без петли кончается в этом кадре: проигрыватель Z80 снимает
+    // орнамент до тона (C389), последний кадр звучит без него.
+    const bool ends = c.smp_tick == 1 && c.smp[0] >= 32;
+    int32_t n       = static_cast<int32_t>(c.note);
+    if (c.orn != nullptr && !ends) {
         n += c.orn_pos < 32 ? static_cast<int8_t>(c.orn[2 + c.orn_pos]) : 0;
         ++c.orn_pos;
         if (--c.orn_tick == 0) {

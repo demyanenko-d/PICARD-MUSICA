@@ -5,6 +5,13 @@
 
 namespace soundsinth::engine {
 
+// Одно тело на все места вызова; тик зовёт его из SRAM.
+SOUNDSINTH_HOT_PATH_ATTR("voice_link_push")
+void VoiceLink::push(const VoiceCommand& cmd) {
+    flush_pending_list(); // порядок команд - как у вызовов
+    push_raw(cmd);
+}
+
 // Команды, которые случаются на ноте и на тике, а не на каждый голос: тела
 // во флеше, чтобы не раздувать горячие функции тика в SRAM.
 void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor& sample, uint16_t first_page, uint32_t start_offset,
@@ -12,8 +19,7 @@ void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor&
     // Начало ноты разбирает тик: вниз уходит отсчёт, годность петли и
     // интерполяция, а не квирки формата. Нота может и не зазвучать.
     const TriggerStart start = voice_trigger_start(sample, first_page, start_offset, quirks);
-    // Голос собирается заново: шаг ему поставит высота этого же тика, кэш
-    // входов питча сбрасывается вместе с ним.
+    // Голос собирается заново: шаг ему поставит высота этого же тика.
     restart_[slot] = true;
     // Модель звучания: начальное состояние ровно как у voice_trigger_prepared -
     // петля и её границы, позиция после подготовки интерполяции (один отсчёт,
@@ -27,10 +33,16 @@ void VoiceLink::trigger(uint8_t slot, const soundsinth::model::SampleDescriptor&
         sounding_decoded_[slot]    = decoded_after_prime(start.offset, start.loop_ok, sample.loop_start, sounding_loop_end_[slot], sample.length_samples);
         sounding_frac_[slot]       = 0;
     }
-    step_[slot]          = 0;
-    enc_[slot]           = sample.resident_encoding;
-    pitch_memo_[slot]    = 0;
-    pitch_memo_c5_[slot] = 0;
+    enc_[slot] = sample.resident_encoding;
+    // Повтор той же высоты на слоте (ударные, бас) - без пересчёта шага: pow
+    // у Linear, 64-битное деление у Amiga. Незвучащему голосу шаг не нужен.
+    if (start.sounds) {
+        pitch_memo_c5_[slot] |= kStepResend;
+    } else {
+        step_[slot]          = 0;
+        pitch_memo_[slot]    = 0;
+        pitch_memo_c5_[slot] = 0;
+    }
 
     VoiceCommand cmd{VoiceOp::Trigger, slot, 0, 0, {}};
     if (start.sounds) cmd.flags |= kTriggerSounds;
@@ -88,6 +100,7 @@ void VoiceLink::move(uint8_t from, uint8_t to) {
     // приехавшему голосу, дальше состояние и сглаживание переезжают целиком.
     model_tail(to);
     filter_on_[to] = filter_on_[from]; // фильтр переезжает вместе с голосом
+    loudness_[to]  = loudness_[from];  // по ней арбитр выбирает слот для кражи на этом же тике
     restart_[to]   = false;            // переехавший голос уже разогнан, как и у микшера
     // Голос переезжает целиком - вместе с моделью его звучания.
     sounding_[to]            = sounding_[from];
@@ -147,8 +160,8 @@ void VoiceLink::fade_stopped(bool wave_tail) {
 }
 
 void VoiceLink::set_filter(uint8_t slot, const FilterCoeffs& c) {
-    filter_on_[slot] = c.active;
-    VoiceCommand cmd{VoiceOp::SetFilter, slot, static_cast<uint8_t>(c.active ? 1 : 0), static_cast<uint8_t>(c.fir121 ? 1 : 0), {}};
+    filter_on_[slot] = c.active();
+    VoiceCommand cmd{VoiceOp::SetFilter, slot, 0, 0, {}};
     cmd.u.filter.a0 = c.a0;
     cmd.u.filter.b0 = c.b0;
     cmd.u.filter.b1 = c.b1;
@@ -159,7 +172,7 @@ void VoiceLink::set_filter(uint8_t slot, const FilterCoeffs& c) {
 // строго как их положили: гашение снятых читает список прошлого тика, а
 // список этого тика приходит после него.
 SOUNDSINTH_HOT_PATH_ATTR("vl_flush")
-void VoiceLink::flush() {
+SOUNDSINTH_NOINLINE void VoiceLink::flush() {
     VoiceMixer& mixer         = *mixer_;
     memory::PsramStore& psram = *psram_;
     queue_.drain([&](const VoiceCommand& cmd) {
@@ -206,18 +219,16 @@ void VoiceLink::flush() {
                 break;
             case VoiceOp::SetGainsRamp:
                 mixer.set_gains(cmd.slot, cmd.u.gains.l, cmd.u.gains.r);
-                mixer.ramp_to_gains(cmd.slot);
+                mixer.ramp_to_gains(cmd.slot, cmd.flags != 0);
                 break;
             case VoiceOp::FilterOff:
                 mixer.filter_off(cmd.slot);
                 break;
             case VoiceOp::SetFilter: {
                 FilterCoeffs c;
-                c.a0     = cmd.u.filter.a0;
-                c.b0     = cmd.u.filter.b0;
-                c.b1     = cmd.u.filter.b1;
-                c.fir121 = cmd.flags != 0;
-                c.active = cmd.arg != 0;
+                c.a0 = cmd.u.filter.a0;
+                c.b0 = cmd.u.filter.b0;
+                c.b1 = cmd.u.filter.b1;
                 mixer.set_filter(cmd.slot, c);
                 break;
             }

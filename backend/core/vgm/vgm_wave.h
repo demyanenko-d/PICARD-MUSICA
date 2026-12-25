@@ -27,10 +27,9 @@ using chips::Vsu;
 using chips::WsAudio;
 
 // NES APU: регистр - первый байт команды без разряда 7 (второй чип), память
-// DMC - записи в память вида 0xC2. Счёт на частоте вход / 4.
+// DMC - записи в память вида 0xC2. Счёт сразу на частоте выхода.
 struct NesApuUnit : Unit {
     NesApu chip;
-    Box<1> box;
     const Blocks& blocks;
     uint32_t last = 0;
 
@@ -51,15 +50,13 @@ struct Huc6280Unit : Unit {
 };
 
 // Game Boy: регистр - первый байт команды без разряда 7 (второй чип). Счёт
-// на частоте вход / 64, стерео.
+// сразу на частоте выхода, стерео.
 struct DmgUnit : Unit {
     GbApu chip;
-    Box<2> box;
 
     DmgUnit(const Unit& u, const Blocks&) : Unit(u) {
         const bool cgb = spec.variant;
-        chip.init(spec.clock, cgb);
-        set_span(*this, 64);
+        chip.init(spec.clock, cgb, kRate);
     }
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
     void run(int32_t* l, int32_t* r, uint32_t n);
@@ -77,19 +74,20 @@ struct VsuUnit : Unit {
 };
 
 // WonderSwan: 0xBC - порт 0x80 + первый байт (разряд 7 - второй чип), 0xC6 -
-// запись в ОЗУ волн (адрес в 15 разрядах, разряд 15 - второй чип). Счёт сразу
-// на частоте выхода.
+// запись в ОЗУ волн (адрес в 15 разрядах, разряд 15 - второй чип). Счёт на
+// 24000 Гц, как у чипа, к выходу - прямой между отсчётами.
 struct WonderSwanUnit : Unit {
     WsAudio chip;
+    Lerp<2> lerp;
 
-    WonderSwanUnit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, kRate); }
+    WonderSwanUnit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock); }
     void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d);
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 
-// Atari POKEY: регистр - первый байт 0xBB без разряда 7 (второй чип). Выход -
-// среднее ступенек за отсчёт, моно; разряд 31 частоты (ym) - стерео SAP,
-// первый чип слева. Pokey - ядро для VGM (MAME 0.144, как у VGMPlay), PokeyHw -
+// Atari POKEY: регистр - первый байт 0xBB без разряда 7 (второй чип). Моно;
+// разряд 31 частоты (ym) - стерео SAP, первый чип слева. Выход Pokey -
+// ступеньки BLEP на переключениях каналов. Pokey - ядро для VGM (MAME 0.144, как у VGMPlay), PokeyHw -
 // для SAP (по ASAP).
 //
 // Выход PokeyHw: среднее по четвертям отсчёта, КИХ 64 отвода прореживает в
@@ -102,13 +100,16 @@ struct PokeyHwOut {
     int64_t dc                      = 0; // постоянная составляющая, Q16
     uint64_t recip                  = 0; // 2^34 / clock: среднее четверти без деления
 };
-struct NoPokeyHwOut {};
+struct PokeyBlepOut {
+    chips::BlepMix<1, kBatch> mix;
+    int32_t last = 0; // уровень в строке разностей
+};
 
 template <class C>
 struct PokeyBaseUnit : Unit {
     static constexpr bool kHw = std::is_same_v<C, PokeyHw>;
     C chip;
-    [[no_unique_address]] std::conditional_t<kHw, PokeyHwOut, NoPokeyHwOut> out;
+    std::conditional_t<kHw, PokeyHwOut, PokeyBlepOut> out;
     uint32_t span_ticks     = 0;     // длина текущего участка без событий, тактов
     uint32_t span_rest      = 0;     // его остаток, в 1/44100 такта
     uint32_t pre_write_rest = 0;     // остаток такта, начатого до записи, в 1/44100 такта
@@ -120,8 +121,9 @@ struct PokeyBaseUnit : Unit {
     void run(int32_t* l, int32_t* r, uint32_t n);
 
 private:
-    // Сумма уровня по времени за need долей (1/44100 такта).
-    int64_t take(uint32_t need);
+    // Уровни за need долей (1/44100 такта): f(уровень, долей) подряд.
+    template <class F>
+    void walk(uint32_t need, F&& f);
     // Отсчёт выхода PokeyHw: четыре четверти через КИХ, без постоянной.
     int32_t hw_sample();
 };

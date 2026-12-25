@@ -30,6 +30,10 @@ void ui_draw_path(const char *path, u8 len);
 #define UI_MARK_CURSOR  1
 #define UI_MARK_PLAYING 2
 
+/* is_dir у ui_draw_entry: файл, каталог (в скобках), файл-каталог (синий). */
+#define UI_ENTRY_FILE 0
+#define UI_ENTRY_DIR  1
+#define UI_ENTRY_LIST 2
 /** Одна строка списка: i - номер строки на экране, 0..UI_LIST_ROWS-1. */
 void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark);
 
@@ -56,6 +60,8 @@ void ui_plate_read(u16 count);
 /** Запущен файл: формат по расширению, имя и размер - в строку инфо.
     name должен жить, пока файл играет. */
 void ui_set_file(const char *name, u32 size);
+/* Название вместо TITLE платы (строка плейлиста); ui_set_file сбрасывает. */
+extern const char *ui_title;
 
 /** Режим повтора 0..3: один раз, всё, один, шафл - значок на деке. */
 void ui_set_repeat(u8 mode);

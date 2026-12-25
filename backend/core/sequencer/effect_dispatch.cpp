@@ -386,9 +386,16 @@ uint32_t channel_note_period(const Song& song, const ChannelState& cs, uint8_t n
 // +arpeggio_y полутонов (схема MOD/S3M/XM/IT, как в libxmp). Amiga берёт
 // период ноты с finetune и C5 канала, как Note-Trigger и OpenMPT: период
 // нелинеен по ноте, дельтой не выразить. Linear - offset*64 (полутон = 64
-// единицы). Возвращает смещение высоты этого тика.
-int32_t arpeggio_offset(const Song& song, const ChannelState& cs, uint16_t tick_in_row, bool amiga_pitch) {
-    const uint8_t phase  = static_cast<uint8_t>(tick_in_row % 3);
+// единицы). FastTracker 2 (kQuirkXmFt2ArpeggioTable) идёт по таблице с
+// конца строки, как OpenMPT kFT2Arpeggio (Sndmix.cpp:1543-1567): фаза
+// speed - tick % speed, больше 16 - 2, ровно 16 - 0, иначе % 3; тик 0 - база.
+// Возвращает смещение высоты этого тика.
+int32_t arpeggio_offset(const Song& song, const ChannelState& cs, uint16_t tick_in_row, uint8_t speed, bool amiga_pitch) {
+    uint32_t phase = tick_in_row % 3u;
+    if ((song.quirks & soundsinth::model::kQuirkXmFt2ArpeggioTable) != 0 && speed != 0) {
+        const uint32_t pos = tick_in_row == 0 ? 0u : speed - tick_in_row % speed;
+        phase              = pos > 16u ? 2u : pos == 16u ? 0u : pos % 3u;
+    }
     const uint8_t offset = phase == 1 ? cs.arpeggio_x : (phase == 2 ? cs.arpeggio_y : 0);
     if (!amiga_pitch) return static_cast<int32_t>(offset) * kLinearAmountUnitsPerSemitone;
     if (offset == 0) return 0;
@@ -717,7 +724,7 @@ void process_volume_column(ChannelState& cs, const VolumeColumnCommand& vc, cons
             // Только IT (vol 223..232): param 1..9 - смещение param*2048 отсчётов, точки
             // по умолчанию OpenMPT; свои точки файла не поддержаны. param 0 поле не
             // трогает: смещение от Oxx этой строки или 0.
-            if (vc.param != 0) cs.trigger_sample_offset = static_cast<uint32_t>(vc.param) * 2048;
+            if (vc.param != 0) cs.trigger_offset_256 = static_cast<uint16_t>(vc.param * 8u);
             break;
         case VolumeColumnType::VibratoSpeed:
             // Только XM: ставит скорость, вибрато не включает (FT2) - его включают Vx
@@ -880,7 +887,7 @@ void begin_row(ChannelState& cs) {
     cs.retrig_active               = false;
     cs.arpeggio_active             = false;
     cs.channel_volume_slide_active = false;
-    cs.trigger_sample_offset       = 0;     // SampleOffset ниже поставит заново
+    cs.trigger_offset_256          = 0;     // SampleOffset ниже поставит заново
     cs.stop_voice_pending          = false; // защитно: обычно уже потреблён TrackerEngine
     cs.triggered_this_row          = false; // взводится ниже только на настоящий Note-Trigger
 }
@@ -1076,7 +1083,27 @@ void restore_note_state(ChannelState& cs, const KeptNoteState& k, bool with_enve
 // Ячейка канала ch поверх его состояния: Note-Trigger, колонки ноты,
 // громкости и эффекта. NoteDelay здесь не перехватывается. Не встраивается:
 // разбор ячейки один на проход строки и доигрыш NoteDelay.
+// Ячейка ставит громкость или панораму явно, как у OpenMPT с флагом
+// CHN_FASTVOLRAMP: Cxx и громкость колонки, Mxx, панорама 8xx, S8x, колонки,
+// S90/S91, номер инструмента без ноты (сброс громкости).
+bool cell_sets_level(const PatternCell& cell) {
+    const VolumeColumnType vt = cell.volume.type;
+    if (vt == VolumeColumnType::SetVolume || vt == VolumeColumnType::SetPanning) return true;
+    switch (cell.effect.type) {
+        case Effect::SetVolume:
+        case Effect::SetChannelVolume:
+        case Effect::SetPanning:
+        case Effect::SetPanning4Bit:
+            return true;
+        case Effect::SoundControl:
+            return cell.effect.param <= 0x01;
+        default:
+            return cell.instrument != 0 && cell.note == soundsinth::model::kNoteNone;
+    }
+}
+
 SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const PatternCell& cell) {
+    if (ctx->fast_ramp != nullptr && ch < 64 && cell_sets_level(cell)) *ctx->fast_ramp |= uint64_t{1} << ch;
     const Song& song       = *ctx->song;
     ChannelState& cs       = ctx->channels[ch];
     const SlideRules slide = slide_rules(song.quirks);
@@ -1456,7 +1483,7 @@ SOUNDSINTH_NOINLINE void dispatch_cell(DispatchContext* ctx, uint8_t ch, const P
                 uint8_t param = recall(effect.param, cs.sample_offset_memory);
                 // sample_offset_high (Effect::HighOffset) - постоянная память, построчно
                 // не сбрасывается.
-                cs.trigger_sample_offset = (static_cast<uint32_t>(cs.sample_offset_high) << 16) | (static_cast<uint32_t>(param) << 8);
+                cs.trigger_offset_256 = static_cast<uint16_t>((cs.sample_offset_high << 8) | param);
                 break;
             }
             case Effect::Retrigger: {
@@ -1637,6 +1664,8 @@ void dispatch_row_effects(DispatchContext* ctx, const PatternCell* cells, uint8_
             }
         }
         begin_row(cs);
+        // Пустая ячейка ничего не меняет: dispatch_cell на ней только читает.
+        if (!soundsinth::model::cell_is_active(*cell)) continue;
         PatternCell tmp;
         dispatch_cell(ctx, ch, lone_instrument_cell(ctx, ch, *cell, tmp));
     }
@@ -1677,7 +1706,8 @@ int32_t glissando_linear_pitch(const ChannelState& cs, int8_t finetune, bool nea
     return note * kUnit + offset;
 }
 
-void SOUNDSINTH_HOT_PATH(dispatch_delayed_notes)(DispatchContext* ctx, uint16_t tick_in_row, uint8_t channel_count) {
+bool SOUNDSINTH_HOT_PATH(dispatch_delayed_notes)(DispatchContext* ctx, uint16_t tick_in_row, uint8_t channel_count) {
+    bool any = false;
     for (uint8_t ch = 0; ch < channel_count; ++ch) {
         ChannelState& cs = ctx->channels[ch];
         if (cs.delayed_cell_tick != 0 && cs.delayed_cell_tick == tick_in_row) {
@@ -1685,8 +1715,10 @@ void SOUNDSINTH_HOT_PATH(dispatch_delayed_notes)(DispatchContext* ctx, uint16_t 
             // без новой строки, и ячейка сыграла бы ещё раз.
             cs.delayed_cell_tick = 0;
             dispatch_delayed_cell(ctx, ch);
+            any = true;
         }
     }
+    return any;
 }
 
 // Каждый тик - поэтому в SRAM. dispatch_row_effects (раз на строку) во флеше: SRAM на всё не хватает.
@@ -1720,7 +1752,7 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
         if (cs.voice_active) {
             int32_t offset = 0;
             if (cs.arpeggio_active) {
-                offset = arpeggio_offset(song, cs, ps.tick_in_row, amiga_pitch);
+                offset = arpeggio_offset(song, cs, ps.tick_in_row, ps.speed, amiga_pitch);
             }
             // Вибрато - временное отклонение: period и linear_pitch не трогаются.
             if (cs.vibrato_active) {
@@ -1744,8 +1776,9 @@ void SOUNDSINTH_HOT_PATH(apply_continuous_effects)(PlayState& ps, ChannelState* 
                 cs.pan_offset = 0; // панбрелло нет - панорама равна чистому pan с огибающей
             }
         }
-        // Огибающие и затухание - общая с фоновыми хвостами NNA функция.
-        advance_envelope_and_fadeout(cs, amiga_pitch, quirks, envelope_time_step_q8);
+        // Огибающие и затухание - общая с фоновыми хвостами NNA функция. Без
+        // голоса она ничего не пишет, кроме дроби шага у .mid (шаг не 1).
+        if (cs.voice_active || envelope_time_step_q8 != kQ8One) advance_envelope_and_fadeout(cs, amiga_pitch, quirks, envelope_time_step_q8);
     }
 
     if (!tick_slides) return; // остальные слайды стартуют с тика 1 - тик 0 уже отработан dispatch_row_effects

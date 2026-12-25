@@ -47,6 +47,7 @@ inline constexpr uint32_t kBootSectorBytes = 512;
 // FatFs. Постоянного места им не надо - живут они одну загрузку, а на
 // стеке Core0 до планировщика всего 4 КБ.
 inline constexpr uint32_t kConfigBytes = 4096 + 8192 + 1024;
+static_assert(kConfigBytes <= kResidentMetadataBytes, "the startup config buffer fits the empty arena");
 
 // Проход секвенсора: отметки посещённых (order_pos, row) 256x256 бит,
 // отпечатки строк при идущих петлях (1536 слов) и PlayState прохода. Размер

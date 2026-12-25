@@ -48,8 +48,9 @@ __force_inline void direct_cmd(uint32_t tx) {
 } // namespace
 
 // Целиком из SRAM (__not_in_flash_func): в direct mode окно флеш XIP
-// (M0) заблокировано, выборка из 0x10xxxxxx - fault. Тайминги считаются
-// до входа в direct mode.
+// (M0) заблокировано, выборка из 0x10xxxxxx - fault; настройка окна M1 из
+// флеша тоже не проходит - плата встаёт (проверено 2026-12-21). Тайминги
+// считаются до входа в direct mode.
 void __not_in_flash_func(psram_init)(uint32_t clkdiv, uint32_t rxdelay) {
     gpio_set_function(rp2350::hostlink::kPinPsramCs, GPIO_FUNC_XIP_CS1);
 

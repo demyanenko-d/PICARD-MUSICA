@@ -109,6 +109,8 @@ inline constexpr uint32_t kMidiFrameAt = kMidiInfoAt + devices::gs::kMidiInfoByt
 inline constexpr uint8_t kMidiFrameSlots = 2;
 inline constexpr uint32_t kMidiWorkSize  = kMidiFrameAt + kMidiFrameMax * kMidiFrameSlots;
 
+// Умолчания полей нулевые: глобальный объект ложится в .bss, без образа во
+// флеше. Всё, что нужно для игры, ставит begin.
 class MidiSched {
 public:
     // Разобрать файл. file - начало .mid в памяти, work - рабочая область
@@ -153,7 +155,7 @@ private:
         uint32_t end    = 0;
         uint32_t tick   = 0; // абсолютный тик следующего события
         uint8_t running = 0;
-        bool done       = true;
+        bool done       = false; // ставит begin до первого чтения
     };
 
     // Переменная длина MIDI. false - вышли за дорожку.
@@ -207,7 +209,7 @@ private:
     Track tracks_[kMidiTracksMax] = {};
     uint8_t track_count_          = 0;
     uint16_t division_            = 0;
-    uint32_t tempo_us_            = 500000; // умолчание MIDI: 120 долей в минуту
+    uint32_t tempo_us_            = 0; // begin ставит умолчание MIDI 500000 (120 долей в минуту)
     // Положение в тиках MIDI, Q16: от опоры, опора переставляется на смене темпа.
     uint64_t tick_base_q16_ = 0;
     uint64_t us_since_base_ = 0;
@@ -215,10 +217,10 @@ private:
     uint8_t frame_slot_     = 0;
     // Хвост дампа, не влезшего в кадр; отдаётся прежде выбора дорожки. Кадр
     // обрывается на первом непоместившемся событии, поэтому такой дамп один.
-    uint8_t sysex_track_ = kMidiTracksMax;
+    uint8_t sysex_track_ = 0; // kMidiTracksMax - хвоста нет; ставит begin
     uint32_t sysex_left_ = 0;
     bool ready_          = false;
-    bool finished_       = true;
+    bool finished_       = false;
     uint32_t events_     = 0;
     uint32_t bytes_out_  = 0;
     // Сколько голосов держит каждую клавишу: нота бывает взята на

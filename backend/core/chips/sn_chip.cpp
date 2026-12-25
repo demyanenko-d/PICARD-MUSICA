@@ -219,11 +219,11 @@ void SnChip::write(uint8_t data) {
             const uint32_t c = r >> 1;
             period_[c]       = (regs_[r] != 0 || !v_.freq0_max) ? regs_[r] : 0x400u;
             set_period(c);
-            if (r == 4 && (regs_[6] & kNoiseRateMask) == kNoiseRateTone2) period_[kNoise] = period_[2] << 1;
+            if (r == 4 && (regs_[6] & kNoiseRateMask) == kNoiseRateTone2) period_[kNoise] = period(2) << 1;
             break;
         }
         case 6:
-            period_[kNoise] = (regs_[6] & kNoiseRateMask) == kNoiseRateTone2 ? period_[2] << 1 : 1u << (5u + (regs_[6] & kNoiseRateMask));
+            period_[kNoise] = (regs_[6] & kNoiseRateMask) == kNoiseRateTone2 ? period(2) << 1 : 1u << (5u + (regs_[6] & kNoiseRateMask));
             if (!v_.ncr) lfsr_ = feedback_;
             break;
         default: // громкость: пересчитывать нечего

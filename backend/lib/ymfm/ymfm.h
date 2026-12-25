@@ -40,6 +40,7 @@
 #include <cassert>
 #include <cstdint>
 #include <new>     // SoundSinth: inplace
+#include <type_traits> // SoundSinth: inplace
 #include <utility> // SoundSinth: inplace
 #include <cstdio>
 #include <cstring>
@@ -54,19 +55,20 @@ namespace ymfm
 
 // SoundSinth: object stored inside its owner instead of on the heap
 // (the firmware has no heap); same -> and get() as std::unique_ptr.
+// The owner lives in an arena that is reset without destructors, so T
+// must not need one.
 template<typename T>
 class inplace
 {
+	static_assert(std::is_trivially_destructible_v<T>, "inplace objects are trivially destructible");
+
 public:
 	inplace() = default;
 	inplace(inplace const &) = delete;
 	inplace &operator=(inplace const &) = delete;
-	~inplace() { if (m_live) get()->~T(); }
 	template<typename... Args> void emplace(Args &&... args)
 	{
-		if (m_live) get()->~T();
 		new (m_storage) T(std::forward<Args>(args)...);
-		m_live = true;
 	}
 	T *get() const { return reinterpret_cast<T *>(const_cast<unsigned char *>(m_storage)); }
 	T *operator->() const { return get(); }
@@ -74,7 +76,6 @@ public:
 
 private:
 	alignas(T) unsigned char m_storage[sizeof(T)];
-	bool m_live = false;
 };
 
 

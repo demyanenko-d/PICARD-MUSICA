@@ -136,6 +136,10 @@ bool_t bus_reset(void);
  * load_order - BUS_LOAD_* выше.
  */
 void bus_start(u32 file_length, u8 load_order);
+/* Песня из плейлиста для следующего bus_start: номер в файле, длина и
+   затухание в секундах (0 - по формату, без затухания). Слать после
+   bus_reset. */
+void bus_song(u16 song, u16 seconds, u8 fade);
 
 /** Один проход: опросить плату и разобрать её команду. Возвращает событие. */
 u8 bus_poll(void);

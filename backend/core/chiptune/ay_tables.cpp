@@ -148,24 +148,6 @@ const FreqTable kFastTracker = {{
     0x01a, 0x018, 0x017, 0x016, 0x014, 0x013, 0x012, 0x011, 0x010, 0x00f, 0x00e, 0x00d,
 }};
 
-const uint8_t kPt3Volume34[256] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
-    0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
-    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
-    0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4,
-    0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5,
-    0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 5, 5, 6, 6,
-    0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
-    0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6, 7, 7, 8,
-    0, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 6, 7, 8, 8, 9,
-    0, 0, 1, 2, 2, 3, 4, 4, 5, 6, 6, 7, 8, 8, 9, 10,
-    0, 0, 1, 2, 3, 3, 4, 5, 6, 6, 7, 8, 9, 9, 10, 11,
-    0, 0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12,
-    0, 0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10, 11, 12, 13,
-    0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-};
 // clang-format on
 
 void clean_text(const uint8_t* s, const uint8_t* end, char* out, uint32_t cap) {
@@ -206,6 +188,15 @@ bool ServiceRanges::add(uint32_t a, uint32_t n, uint32_t limit) {
     len[count] = static_cast<uint16_t>(n);
     ++count;
     return true;
+}
+
+uint32_t area_size(const uint32_t* addr, uint32_t n, uint32_t k) {
+    if (addr[k] == kUndefined) return 0;
+    uint32_t best = kUndefined;
+    for (uint32_t j = 0; j < n; ++j) {
+        if (j != k && addr[j] != kUndefined && addr[j] >= addr[k] && addr[j] - addr[k] < best) best = addr[j] - addr[k];
+    }
+    return best;
 }
 
 } // namespace soundsinth::chiptune

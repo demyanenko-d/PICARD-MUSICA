@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "core/chips/blep.h"
 
+#include "platform/hot_path.h"
+
 namespace soundsinth::chips {
 
 const int16_t kBlepTable[kBlepPhases][kBlepTaps] = {
 #include "core/chips/blep_table.inc"
 };
 
+// В SRAM, как и код AY: конец каждого батча, по разу на канал.
+SOUNDSINTH_HOT_PATH_ATTR("blep_end_row")
 bool blep_end_row(int32_t* d, bool open, uint32_t n, int32_t& acc, bool& tail_set, int32_t* tail, int16_t* to) {
     int32_t v = acc;
     // Ступеньки в батче, хвост прошлых или уровень не ноль - канал звучал.

@@ -9,8 +9,9 @@
 // тактов, кадр 312 строк (262 NTSC); PLAYER - каждые FASTPLAY строк.
 // Типы: B - INIT с A = номер песни, PLAYER - подпрограмма; C - CMC: INIT
 // по PLAYER+3 (A = 0x70, X/Y - адрес MUSIC), затем PLAYER+3 с A = 0 и X =
-// песня, PLAYER+6 - каждый период. Типы D и S (свой цикл с прерываниями)
-// не поддержаны.
+// песня, PLAYER+6 - каждый период. D и S - программа со своим циклом: INIT
+// с A = песня не возвращается; у D PLAYER входит каждый период как
+// прерывание, у S вместо него $45 -= 1 (при нуле $B07B += 1).
 //
 // Регистры: POKEY 0xD200-0xD20F (второй - 0xD210-0xD21F, без STEREO -
 // зеркало первого), RANDOM 0xD20A, VCOUNT 0xD40B, WSYNC 0xD40A, PAL 0xD014.
@@ -62,40 +63,67 @@ private:
     bool header(const uint8_t* d, uint32_t size, uint32_t& body);
     bool load(const uint8_t* d, uint32_t size, uint32_t at);
     bool call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget);
+    void run_to(uint32_t until);
+    void enter_player();
+    void leave_player();
+    void push(uint8_t v) { mem_[0x100u | cpu_.s--] = v; }
+    uint8_t pull() { return mem_[0x100u | ++cpu_.s]; }
+    bool program() const { return type_ == 'D' || type_ == 'S'; }
+    // Таймеры POKEY 1, 2 и 4 первого чипа: тики каналов и разовые запросы IRQ,
+    // как у ASAP (pokey.fu: TickCycle, TimerCycle, Irqst).
+    void sync_ticks();
+    void set_periods();
+    void set_mutes();
+    void irqen(uint8_t v);
+    void fire_timers();
+    uint64_t next_fire() const;
     void emit(uint32_t chip, uint8_t reg, uint8_t v);
     uint64_t now() const { return base_ + cpu_.t; }
 
     cpu::M6502 cpu_;
-    const CmdSink* sink_         = nullptr;
-    uint8_t* mem_                = nullptr;
-    uint64_t base_               = 0; // тактов машины до начала периода
-    uint64_t periods_done_       = 0;
-    uint32_t period_             = 0; // тактов в периоде
-    uint64_t s0_                 = 0; // отсчёт журнала начала периода
-    uint32_t lim_                = 0; // отсчётов журнала в периоде
-    uint32_t fastplay_           = 312;
-    uint32_t periods_            = 0;
-    uint32_t song_               = 0;
-    uint32_t songs_              = 1;
-    uint32_t defsong_            = 0;
-    uint32_t time_ms_[kMaxSongs] = {};
-    bool loop_flags_[kMaxSongs]  = {};
-    uint16_t init_               = 0;
-    uint16_t music_              = 0;
-    uint16_t player_             = 0;
-    char type_                   = 'B';
-    bool stereo_                 = false;
-    bool ntsc_                   = false;
-    bool loop_                   = false;
-    bool have_init_              = false;
-    bool have_player_            = false;
-    bool have_music_             = false;
-    bool primed_                 = false; // начальные регистры отданы
-    uint32_t random_             = 0x1ffff;
-    uint8_t regs_[2][16]         = {};
-    char name_[kTextBytes]       = {};
-    char author_[kTextBytes]     = {};
-    char date_[kTextBytes]       = {};
+    const CmdSink* sink_             = nullptr;
+    uint8_t* mem_                    = nullptr;
+    uint64_t base_                   = 0; // тактов машины до начала периода
+    uint64_t periods_done_           = 0;
+    uint32_t period_                 = 0; // тактов в периоде
+    uint64_t s0_                     = 0; // отсчёт журнала начала периода
+    uint32_t lim_                    = 0; // отсчётов журнала в периоде
+    uint32_t fastplay_               = 0; // 0 - не задан
+    uint32_t periods_                = 0;
+    uint32_t song_                   = 0;
+    uint32_t songs_                  = 1;
+    uint32_t defsong_                = 0;
+    uint32_t time_ms_[kMaxSongs]     = {};
+    bool loop_flags_[kMaxSongs]      = {};
+    uint16_t init_                   = 0;
+    uint16_t music_                  = 0;
+    uint16_t player_                 = 0;
+    char type_                       = 'B';
+    bool stereo_                     = false;
+    bool ntsc_                       = false;
+    bool loop_                       = false;
+    bool have_init_                  = false;
+    bool have_player_                = false;
+    bool have_music_                 = false;
+    bool primed_                     = false; // начальные регистры отданы
+    uint32_t random_                 = 0x1ffff;
+    static constexpr uint64_t kNever = ~uint64_t{0};
+    uint64_t tick_[4]                = {kNever, kNever, kNever, kNever}; // ближайший тик канала
+    uint64_t fire_[4]                = {kNever, kNever, kNever, kNever}; // запрос IRQ таймера
+    uint32_t tick_period_[4]         = {28, 28, 28, 28};
+    uint8_t irqst_                   = 0xff;  // 0 в разряде - запрос
+    bool skctl_set_                  = false; // до записи SKCTL - 3, как после ОС
+    // NMIST ANTIC, как у ASAP: состояние и число обработанных начал кадра.
+    enum class Nmi : uint8_t { Reset, OnVBlank, WasVBlank };
+    Nmi nmist_            = Nmi::OnVBlank;
+    uint64_t nmist_frame_ = 0;
+    uint8_t consol_       = 8; // последняя запись GTIA CONSOL
+    void nmist_sync();
+    uint32_t frame_cycle() const { return static_cast<uint32_t>(now() % (frame_lines() * kLineCycles)); }
+    uint8_t regs_[2][16]     = {};
+    char name_[kTextBytes]   = {};
+    char author_[kTextBytes] = {};
+    char date_[kTextBytes]   = {};
 };
 
 } // namespace soundsinth::chiptune

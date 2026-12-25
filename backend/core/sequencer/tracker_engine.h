@@ -62,6 +62,7 @@ public:
         const bool ok        = ch >= 0 && discard != nullptr && discard_frames > 0;
         solo_channel_        = ok ? ch : -1;
         solo_discard_frames_ = ok ? discard_frames : 0;
+        solo_used_           = solo_used_ || ok;
         mixer_.discard_l     = ok ? discard : nullptr;
         mixer_.discard_r     = ok ? discard + discard_frames : nullptr;
     }
@@ -168,9 +169,9 @@ public:
     const PlayState& play_state() const { return ps_; }
 
     // Тик: строка, эффекты, арбитр и команды голосам. Его делает рендер между
-    // батчами или своя задача через tick_runner - рендер ждёт её здесь же.
-    // Замер самого дорогого тика внутри, ожидание задачи в него не входит.
+    // батчами. Замер самого дорогого тика внутри.
     void run_tick();
+    uint32_t ticks() const { return ticks_; }
 
     // Перемотка вперёд: тики прогоняются без сведения, поэтому состояние
     // каналов (инструменты, громкости, панорама, бенд, темп) приходит в
@@ -186,12 +187,6 @@ public:
     //
     // Тик полноценный, на минуту .mid их тысячи. Звать при погашенном выходе.
     bool seek_to_frame(uint32_t target_frames);
-
-    using TickRunner = void (*)(void* user);
-    void set_tick_runner(TickRunner fn, void* user) {
-        tick_runner_      = fn;
-        tick_runner_user_ = user;
-    }
 
     // Живой источник строк: строку на каждый тик даёт он, а не паттерны.
     // Порядка, паттернов и длины трека у такой песни нет. nullptr в ответе -
@@ -318,8 +313,6 @@ private:
     TickObserver tick_observer_          = nullptr;
     LiveRowFn live_row_                  = nullptr;
     void* live_row_user_                 = nullptr;
-    TickRunner tick_runner_              = nullptr;
-    void* tick_runner_user_              = nullptr;
     void* tick_observer_user_            = nullptr;
     uint32_t peak_active_count_          = 0;
 
@@ -333,6 +326,7 @@ private:
 
     uint32_t voice_loop_total_us_ = 0;
     uint32_t tick_total_us_       = 0;
+    uint32_t ticks_               = 0;
     uint32_t render_total_us_     = 0;
     uint64_t voice_sample_count_  = 0;
 
@@ -398,6 +392,14 @@ private:
     uint32_t solo_discard_frames_ = 0;
     // В конце: поля горячего пути не сдвигаются.
     bool worst_tick_row_start_ = false;
+    // Solo включали хоть раз: выключенный должен вернуть маршруты слотов в 0.
+    bool solo_used_ = false;
+    // На тике разобрана строка или доиграна ячейка NoteDelay: только они
+    // ставят флаги, которые разбирает sync_voices_after_dispatch.
+    bool cells_dispatched_ = false;
+    // Каналы с явной установкой громкости или панорамы на этом тике
+    // (DispatchContext::fast_ramp): короткий доезд вместо доезда на весь тик.
+    uint64_t fast_ramp_ = 0;
 };
 
 // Движок пересоздаётся в статическом хранилище размещающим new: член с

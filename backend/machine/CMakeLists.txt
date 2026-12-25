@@ -47,6 +47,9 @@ set_source_files_properties(config/config.cpp config/config_store.cpp config/con
 # Навигатор образов - со скоростью человека, вне горячего пути.
 set_source_files_properties(nav/nav.cpp nav/nav_board.cpp nav/nav_run.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 
+# Кадр сведений о треке для экрана - раз на трек и по запросу хоста.
+set_source_files_properties(protocol/track_meta.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+
 target_include_directories(soundsinth_machine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(soundsinth_machine PUBLIC soundsinth_player soundsinth_devices)
 # FatFs - ПЗУ ударных YM2608 с карты; FM-часть живого TurboSound FM - ymfm.

@@ -458,10 +458,12 @@ extern "C" usbh_class_driver_t const* usbh_app_driver_get_cb(uint8_t* driver_cou
     return kAppDrivers;
 }
 
+SOUNDSINTH_HOT_PATH_ATTR("usb_host_task")
 void platform::usb_host_task() {
     rp2350::usb::host_task();
 }
 
+SOUNDSINTH_HOT_PATH_ATTR("usb_host_task_in_wait")
 void platform::usb_host_task_in_wait() {
     static uint32_t s_last_us = 0;
     if (!platform::period_elapsed(s_last_us, platform::mono_us(), 1000u)) return; // виток не чаще раза в мс

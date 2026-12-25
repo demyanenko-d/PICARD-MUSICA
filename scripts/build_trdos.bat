@@ -43,7 +43,7 @@ node "%~dp0tools\mkui.js" res obj\ui_res.s
 if errorlevel 1 ( echo FAIL mkui && exit /b 1 )
 sdasz80 %ASFLAGS% obj\ui_res.rel obj\ui_res.s >nul
 if errorlevel 1 ( echo FAIL ui_res.s && exit /b 1 )
-for %%F in (crt0 fw_glue img ui6 dots dirsort uifar) do (
+for %%F in (crt0 fw_glue m3u_glue img ui6 dots dirsort uifar) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %%F.s >nul
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
@@ -54,6 +54,10 @@ node "%~dp0tools\mkcdefs.js" ..\..\backend\machine\protocol\track_meta.h obj\tra
 if errorlevel 1 ( echo FAIL track_meta.h && exit /b 1 )
 sdcc %CFLAGS% -c main.c -o obj\main.rel
 if errorlevel 1 ( echo FAIL main.c && exit /b 1 )
+sdcc %CFLAGS% -c m3u.c -o obj\m3u.rel
+if errorlevel 1 ( echo FAIL m3u.c && exit /b 1 )
+sdcc %CFLAGS% -c songs.c -o obj\songs.rel
+if errorlevel 1 ( echo FAIL songs.c && exit /b 1 )
 REM ui.c runs from page 1: code and constants go to area _UIBANK.
 sdcc %CFLAGS% --codeseg UIBANK --constseg UIBANK -c ui.c -o obj\ui.rel
 if errorlevel 1 ( echo FAIL ui.c && exit /b 1 )
@@ -69,9 +73,11 @@ REM cutbin.js fails the build if they do not or areas overlap.
 sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x6000 --data-loc 0 -Wl-b_FONT=0xC000 -Wl-b_UIBANK=0xC700 ^
     obj\crt0.rel ^
     obj\main.rel ^
+    obj\m3u.rel ^
+    obj\songs.rel ^
     obj\ui.rel ^
     obj\bus_client.rel ^
-    obj\fw_glue.rel obj\img.rel ^
+    obj\fw_glue.rel obj\m3u_glue.rel obj\img.rel ^
     obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel ^
     obj\kbd.rel obj\irq.rel obj\ui6.rel obj\dots.rel obj\dirsort.rel obj\ui_res.rel obj\uifar.rel ^
     -o obj\player.ihx

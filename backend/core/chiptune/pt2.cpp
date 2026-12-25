@@ -158,10 +158,11 @@ uint32_t Pt2::decode(uint32_t at, Cell& cell, uint32_t& period) const {
 // концом данных; длина тогда не меньше 5. Без конца за 64 строки длина -
 // последняя разобранная строка + 1. -1 - поток канала вне данных, иначе
 // номер строки на выходе.
-int32_t Pt2::scan(uint32_t pattern, Rows& rows, ScanUse* use) const {
+int32_t Pt2::scan(uint32_t pattern, Rows& rows, ScanUse* use, Skip* carry) const {
     const uint32_t entry = pat_off_ + pattern * 6u;
     if (entry + 6u > size_) return -1;
-    uint32_t at[3], period[3] = {}, counter[3] = {};
+    Skip s = carry != nullptr ? *carry : Skip{};
+    uint32_t at[3], *const period = s.period, *const counter = s.counter;
     for (uint32_t c = 0; c < 3; ++c) {
         at[c] = le16(data_ + entry + 2u * c);
         if (at[c] < min_cell_ || at[c] >= size_) return -1;
@@ -202,6 +203,7 @@ int32_t Pt2::scan(uint32_t pattern, Rows& rows, ScanUse* use) const {
         }
     }
     rows.size = ended ? (line > kMinRows ? line : kMinRows) : last + 1u;
+    if (carry != nullptr) *carry = s;
     return static_cast<int32_t>(line);
 }
 
@@ -253,12 +255,10 @@ bool Pt2::open(const uint8_t* data, uint32_t size) {
 // значение 0 скорость не меняет.
 void Pt2::enter(uint32_t pos) {
     pos_ = pos;
-    scan(data_[kPositions + pos], rows_, nullptr);
+    scan(data_[kPositions + pos], rows_, nullptr, &skip_);
     line_ = 0;
     tick_ = 0;
     if (rows_.tempo[0] != 0) tempo_ = rows_.tempo[0];
-    const uint32_t loop = data_[kLoopAt];
-    if (pos == loop && loop_tempo_ == 0) loop_tempo_ = tempo_;
 }
 
 void Pt2::frame(ChipRegs& out) {
@@ -288,11 +288,13 @@ void Pt2::frame(ChipRegs& out) {
         enter(pos_ + 1u);
         return;
     }
-    // Петля: скорость - та, что была на первом входе в позицию петли.
+    // Петля. Повтор с середины - как PT2Play на Z80 (CHECKLP, Delay не
+    // трогается): текущая скорость остаётся. Повтор с позиции 0 - скорость
+    // заголовка, как на первом входе.
     ++loops_;
-    const uint32_t saved = loop_tempo_;
-    enter(data_[kLoopAt] < positions_ ? data_[kLoopAt] : 0u);
-    if (saved != 0) tempo_ = saved;
+    const uint32_t loop = data_[kLoopAt];
+    if (loop == 0) tempo_ = data_[kTempoAt];
+    enter(loop < positions_ ? loop : 0u);
 }
 
 // Ячейка на первом кадре строки.
@@ -335,11 +337,17 @@ void Pt2::new_cell(Chan& c, const Cell& cell) {
             case Cmd::NoiseAdd:
                 c.noise = k.p2;
                 break;
-            case Cmd::GlissNote:
-                c.sliding = 0;
-                c.gliss   = k.p2;
-                c.target  = c.note;
+            case Cmd::GlissNote: {
+                // Как PT2Play Булбы: предел из файла отбрасывается, знак шага - по
+                // разнице нот (компилятор в первой ноте паттерна считает её от C-1).
+                // Шаг -128 остаётся -128, как NEG на Z80.
+                const int32_t range = note_period(kProTracker2, c.note) - note_period(kProTracker2, c.prev);
+                const int32_t step  = k.p2 < 0 && k.p2 != -128 ? -k.p2 : k.p2;
+                c.sliding           = 0;
+                c.gliss             = range >= 0 || k.p2 == -128 ? step : -step;
+                c.target            = c.note;
                 break;
+            }
             case Cmd::Gliss:
                 c.gliss  = k.p2;
                 c.target = -1;
@@ -377,8 +385,8 @@ void Pt2::synth(Chan& c, uint32_t index) {
     regs_.set_tone(index, tone);
     if ((line[0] & 2u) != 0) regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerToneOffA << index);
     const uint32_t level = line[1] >> 4;
-    // Без округления (+128), как у ZXTune.
-    regs[kAyRegVolumeA + index] = pt_volume(c.volume, level, false);
+    // С округлением, как таблица PT2Play и INITVOL PT 2.101 (ZXTune - вниз).
+    regs[kAyRegVolumeA + index] = pt_volume(c.volume, level, true);
     if (c.envelope) regs[kAyRegVolumeA + index] |= kAyVolumeEnvelope;
     if ((line[0] & 1u) == 0) {
         regs[kAyRegNoise] = static_cast<uint8_t>(static_cast<uint32_t>((line[0] >> 3) + c.noise) & 0x1fu);

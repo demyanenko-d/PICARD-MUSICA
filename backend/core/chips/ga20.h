@@ -2,8 +2,8 @@
 #pragma once
 
 // Irem GA20: четыре канала PCM 8 разрядов без знака из ПЗУ, громкость по
-// гиперболе. Поведение - как у ядра MAME, которым играет VGMPlay: частота
-// вход / 4, моно.
+// гиперболе. Поведение - как у MAME 0.203+ и libvgm: частота вход / 4, моно,
+// конец сэмпла - байт 0x00 (регистры 2-3, второй адрес, не читаются).
 
 #include <cstdint>
 
@@ -21,7 +21,7 @@ public:
 
 private:
     struct Channel {
-        uint32_t rate = 0, start = 0, pos = 0, frac = 0, end = 0, volume = 0;
+        uint32_t rate = 0, start = 0, pos = 0, frac = 0, volume = 0;
         bool play = false;
     };
     Channel ch_[4];

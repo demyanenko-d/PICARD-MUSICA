@@ -24,6 +24,7 @@ private:
     struct Channel {
         uint32_t rate = 0, delta = 1, size = 0, start = 0, bank = 0, volume = 0, pan = 0, pos = 0;
         bool play = false, loop = false, ppcm = false;
+        bool reverse     = false; // 0x28 разряды 4-7: сэмпл от start назад
         int8_t ppcm_data = 0;
     };
     uint32_t delta_of(uint32_t rate) const;

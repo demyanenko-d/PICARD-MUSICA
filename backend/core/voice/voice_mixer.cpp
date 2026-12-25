@@ -23,15 +23,6 @@ int32_t q16_scale(int32_t a, int32_t b_q16) { // знаковое: у surround �
 }
 #endif
 
-// Ограничение промаха интерполяции: рампа не должна перескочить через ноль
-// в чужой знак. У surround-канала правое усиление законно отрицательное, и
-// ограничение "g < 0 ? 0 : g" глушило бы правый канал на всё время
-// сглаживания.
-int32_t clamp_ramp_gain(int32_t g, int32_t toward_sign_of) {
-    if (toward_sign_of >= 0) return g < 0 ? 0 : g;
-    return g > 0 ? 0 : g;
-}
-
 // Вклад голоса за отсчёт: (gain * sample) >> 16 - на RP2350 одна SMLAWB
 // (усиление все 32 бита, до 134 млн), на ПК та же формула, побитово.
 void SOUNDSINTH_HOT_PATH(mix_native_sample)(int16_t native_sample, int32_t gain_l_q24, int32_t gain_r_q24, int32_t* mix_l, int32_t* mix_r) {
@@ -44,21 +35,45 @@ void SOUNDSINTH_HOT_PATH(mix_native_sample)(int16_t native_sample, int32_t gain_
 #endif
 }
 
-// Гладкая кривая гашения: s(x) = x*x*(3 - 2x), x = позиция/длина.
-// Производная на обоих концах нулевая, изломов нет. Прямая даёт
-// треугольник с изломами на концах, а излом - широкополосный всплеск,
-// слышимый как тихий щелчок.
-int32_t tail_curve_q15(uint32_t pos, uint32_t len) {
-    if (pos >= len) return 32768;
-    const int32_t x  = static_cast<int32_t>((pos * 32768u) / len);
-    const int32_t xx = (x * x) >> 15;
-    return (xx * (98304 - 2 * x)) >> 15; // 98304 == 3 << 15
-}
-
 // Усиление хвоста на кривую гашения Q15.
 int32_t scale_by_curve_q15(int32_t gain, int32_t curve_q15) {
     return static_cast<int32_t>((static_cast<int64_t>(gain) * curve_q15) >> 15);
 }
+
+// Гладкая кривая гашения: s(x) = x*x*(3 - 2x), x = позиция/длина.
+// Производная на обоих концах нулевая, изломов нет. Прямая даёт
+// треугольник с изломами на концах, а излом - широкополосный всплеск,
+// слышимый как тихий щелчок.
+// Кривая по убывающей позиции (pos >= len - 32768): без деления на отсчёт,
+// x = pos * 32768 / len ведётся частным и остатком, на шаг вниз - вычитание
+// 32768 / len. 98304 == 3 << 15; кривая 0..32768 - в uint16, умножение - smull.
+struct TailCurve {
+    uint32_t pos, len, x = 0, rem = 0, dx = 0, drem = 0;
+    TailCurve(uint32_t from, uint32_t length) : pos(from), len(length) {
+        if (len == 0) return;
+        x    = pos * 32768u / len;
+        rem  = pos * 32768u % len;
+        dx   = 32768u / len;
+        drem = 32768u % len;
+    }
+    // Кривая в pos, затем pos - 1.
+    int32_t next() {
+        int32_t c = 32768;
+        if (pos < len) {
+            const auto xi = static_cast<int32_t>(x);
+            c             = static_cast<uint16_t>((((xi * xi) >> 15) * (98304 - 2 * xi)) >> 15);
+        }
+        if (rem >= drem) {
+            rem -= drem;
+            x   -= dx;
+        } else {
+            rem += len - drem;
+            x   -= dx + 1u;
+        }
+        --pos;
+        return c;
+    }
+};
 
 } // namespace
 
@@ -102,7 +117,7 @@ void VoiceMixer::fade_stopped(bool wave_tail) {
 
 // Считается раз в тик, в горячем цикле остаётся сложение.
 SOUNDSINTH_HOT_PATH_ATTR("vm_ramp_to_gains")
-void VoiceMixer::ramp_to_gains(uint8_t slot) {
+void VoiceMixer::ramp_to_gains(uint8_t slot, bool fast) {
     VoiceRamp& r = ramp[slot];
     if (ramp_restart[slot]) {
         // Перезапущенный голос стартует с тишины, иначе первый отсчёт новой ноты
@@ -128,7 +143,7 @@ void VoiceMixer::ramp_to_gains(uint8_t slot) {
     } else {
         // На весь тик - только между ненулевыми громкостями: начало ноты и
         // обрыв остаются короткими.
-        const bool smooth  = smooth_ramp_samples > ramp_samples && (r.gain_l | r.gain_r) != 0 && (target_l | target_r) != 0;
+        const bool smooth  = !fast && smooth_ramp_samples > ramp_samples && (r.gain_l | r.gain_r) != 0 && (target_l | target_r) != 0;
         const uint32_t len = smooth ? (smooth_ramp_samples < kMaxSmoothRamp ? smooth_ramp_samples : kMaxSmoothRamp) : ramp_samples;
         const int32_t n    = static_cast<int32_t>(len);
         r.step_l           = (target_l - r.gain_l) / n;
@@ -237,10 +252,12 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             if (r.tail_remaining == 0 || from >= batch) return;
             const uint32_t room = batch - from;
             const uint32_t n    = (r.tail_remaining < room) ? r.tail_remaining : room;
+            TailCurve curve(r.tail_remaining - 1u, ramp_samples);
+            const int32_t gl = r.tail_start_gain_l, gr = r.tail_start_gain_r;
+            const int16_t s = r.fading_sample;
             for (uint32_t j = 0; j < n; ++j) {
-                const int32_t c = tail_curve_q15(r.tail_remaining - j - 1, ramp_samples);
-                mix_native_sample(r.fading_sample, scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c),
-                                  &out_l[at + from + j], &out_r[at + from + j]);
+                const int32_t c = curve.next();
+                mix_native_sample(s, scale_by_curve_q15(gl, c), scale_by_curve_q15(gr, c), &out_l[at + from + j], &out_r[at + from + j]);
             }
             r.tail_remaining = static_cast<uint8_t>(r.tail_remaining - n);
             if (r.tail_remaining == 0) {
@@ -261,10 +278,11 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             v.active            = true;
             const uint32_t got  = voice_render(v, psram, voice_scratch, want);
             v.active            = false;
+            TailCurve curve(r.wave_remaining - 1u, ramp_samples);
+            const int32_t gl = r.tail_start_gain_l, gr = r.tail_start_gain_r;
             for (uint32_t j = 0; j < got; ++j) {
-                const int32_t c = tail_curve_q15(r.wave_remaining - j - 1, ramp_samples);
-                mix_native_sample(voice_scratch[j], scale_by_curve_q15(r.tail_start_gain_l, c), scale_by_curve_q15(r.tail_start_gain_r, c), &out_l[at + j],
-                                  &out_r[at + j]);
+                const int32_t c = curve.next();
+                mix_native_sample(voice_scratch[j], scale_by_curve_q15(gl, c), scale_by_curve_q15(gr, c), &out_l[at + j], &out_r[at + j]);
             }
             if (got > 0) r.last_output = voice_scratch[got - 1];
             r.wave_remaining = static_cast<uint8_t>(r.wave_remaining - got);
@@ -316,21 +334,31 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
             // часть тракта сэмпла, а не мастер-шины (у OpenMPT тот же порядок:
             // интерполяция, фильтр, громкость, сведение). Ветка на голос, а не
             // проверка на отсчёт: голосов с фильтром единицы.
-            if (filter_coeffs[idx].active && produced > 0) {
-                filter_apply(voice_scratch, produced, filter_coeffs[idx], filter_state[idx]);
+            if (filter_coeffs[idx].active() && produced > 0) {
+                filter_apply(voice_scratch, produced, filter_coeffs[idx], filter_state[idx], filter_fir121);
             }
 
             uint32_t j = 0;
-            // Сглаживаемый кусок: два сложения и два ограничения на отсчёт. Он короткий
-            // (ramp_samples отсчётов) и бывает, только когда громкость изменилась.
+            // Сглаживаемый кусок: два сложения на отсчёт. Он бывает, только когда
+            // громкость изменилась. Доезд линейный и через ноль, как у OpenMPT:
+            // шаг усечён к нулю, значения лежат между началом и целью, и правое
+            // усиление surround меняет знак без ступеньки. Шаги - в локальных:
+            // запись в out_l могла бы задеть поля VoiceRamp.
             if (r.ramp_remaining != 0) {
-                uint32_t n = (r.ramp_remaining < produced - j) ? r.ramp_remaining : (produced - j);
-                int32_t gl = r.gain_l;
-                int32_t gr = r.gain_r;
+                uint32_t n       = (r.ramp_remaining < produced - j) ? r.ramp_remaining : (produced - j);
+                int32_t gl       = r.gain_l;
+                int32_t gr       = r.gain_r;
+                const int32_t sl = r.step_l;
+                const int32_t sr = r.step_r;
+                // По 4 отсчёта: накладные цикла (adds, cmp, взятый bne) - раз на
+                // четыре; формула та же.
+#if defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
                 for (uint32_t e = j + n; j < e; ++j) {
-                    mix_native_sample(voice_scratch[j], clamp_ramp_gain(gl, gain_l), clamp_ramp_gain(gr, gain_r), &out_l[at + done + j], &out_r[at + done + j]);
-                    gl += r.step_l;
-                    gr += r.step_r;
+                    mix_native_sample(voice_scratch[j], gl, gr, &out_l[at + done + j], &out_r[at + done + j]);
+                    gl += sl;
+                    gr += sr;
                 }
                 r.ramp_remaining = static_cast<uint16_t>(r.ramp_remaining - n);
                 // Доехали - садимся точно на цель: деление на ramp с остатком иначе
@@ -339,6 +367,9 @@ void VoiceMixer::mix(memory::PsramStore& psram, int32_t* mix_l, int32_t* mix_r, 
                 r.gain_r = (r.ramp_remaining == 0) ? gain_r : gr;
             }
             // Остальное - постоянная громкость.
+#if defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
             for (; j < produced; ++j) {
                 mix_native_sample(voice_scratch[j], gain_l, gain_r, &out_l[at + done + j], &out_r[at + done + j]);
             }

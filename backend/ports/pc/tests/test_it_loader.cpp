@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "testing.h"
+#include "adpcm_sample.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -564,14 +565,14 @@ void test_modplug_signature() {
 } // namespace
 
 // Несжатый 8-битный IT: бит дельты в cvt не применяется (данные - PCM), cvt
-// 0xFF - ModPlug-ADPCM, сэмпл не публикуется.
+// 0xFF - ModPlug-ADPCM.
 void test_uncompressed_delta_and_adpcm() {
     std::printf("test_it_uncompressed_delta_and_adpcm\n");
     struct Case {
         uint8_t cvt;
-        bool published;
+        bool adpcm;
     };
-    const Case cases[] = {{0x05, true}, {0xff, false}};
+    const Case cases[] = {{0x05, false}, {0xff, true}};
     for (const Case& c : cases) {
         std::vector<uint8_t> file = build_synthetic_it();
         const char kImps[4]       = {'I', 'M', 'P', 'S'};
@@ -579,13 +580,22 @@ void test_uncompressed_delta_and_adpcm() {
         CHECK(it != file.end());
         if (it == file.end()) return;
         *(it + 46) = c.cvt;
+        if (c.adpcm) {
+            const uint32_t data = static_cast<uint32_t>(file.size());
+            *(it + 18)          = 0x01; // без петли
+            *(it + 48)          = 5;    // длина
+            for (int k = 0; k < 4; ++k)
+                *(it + 72 + k) = static_cast<uint8_t>(data >> (8 * k));
+            file.insert(file.end(), std::begin(kAdpcmBody), std::end(kAdpcmBody));
+        }
         io::MemoryByteSource src(file.data(), static_cast<uint32_t>(file.size()));
         memory::TrackMemory mem;
         memory::track_memory_create(mem);
         Song song;
         CHECK(tracker::it::load(src.as_byte_source(), mem, song, nullptr));
         const memory::SampleCacheEntry* e = memory::sample_cache_find(mem.sample_cache, 0);
-        CHECK_EQ(e != nullptr, c.published);
+        CHECK(e != nullptr);
+        if (c.adpcm) check_adpcm_sample(mem, 0);
         if (e) {
             const auto* p        = reinterpret_cast<const int8_t*>(memory::psram_page_ptr(mem.psram, e->first_page));
             const int8_t want[4] = {10, -10, 20, -20};

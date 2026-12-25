@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/cpu/z80.h"
 
+#include <new>
 #include <utility>
 
 #include "platform/compiler.h"
@@ -67,8 +68,8 @@ uint8_t lo(uint16_t v) {
 } // namespace
 
 void Z80::reset() {
-    const Z80Wiring wiring         = *this;
-    *this                          = Z80();
+    const Z80Wiring wiring = *this;
+    new (this) Z80();
     static_cast<Z80Wiring&>(*this) = wiring;
 }
 
@@ -1415,8 +1416,10 @@ void Z80::exec_ed(uint8_t op) {
             return;
         }
         case 1: // OUT (C),r
-            bus.out(bus.self, static_cast<uint16_t>(b << 8 | c), y == 6 ? 0 : reg8(y, 0));
+            // Такты до записи, как у OUT (n),A и OUTI: запись - в последнем
+            // M-цикле, у всех трёх - на конце команды.
             t += 12;
+            bus.out(bus.self, static_cast<uint16_t>(b << 8 | c), y == 6 ? 0 : reg8(y, 0));
             return;
         case 2:
             if ((op & 0x08) != 0) {

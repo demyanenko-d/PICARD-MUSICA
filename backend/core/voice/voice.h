@@ -128,6 +128,9 @@ void voice_release_sustain(Voice& voice, memory::PsramStore& psram, uint32_t loo
 // c5_speed; каждый вызов - в pitch_recalcs.
 uint32_t voice_step_amiga(uint32_t period, uint32_t c5_speed);
 uint32_t voice_step_linear(int32_t amount_units, uint32_t c5_speed);
+// Шаг ноты без эффектов: с какой скоростью голос читает сэмпл.
+uint32_t voice_note_step(const soundsinth::model::SampleDescriptor& sample, uint8_t note, soundsinth::model::FrequencyModel frequency_model,
+                         soundsinth::model::QuirkFlags quirks);
 
 // Рендерит до n_frames моно-отсчётов int16 без громкости (её накладывает
 // сведение) в out; возвращает число отрендеренных. У

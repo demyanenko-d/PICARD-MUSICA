@@ -18,36 +18,30 @@ static_assert(sizeof(kPokeyFir) / sizeof(kPokeyFir[0]) == PokeyHwOut::kTaps);
 
 // Память DMC 0x8000-0xFFFF; запись, ушедшая за 0xFFFF, продолжается с 0x8000.
 uint8_t nes_read(void* ctx, uint32_t addr) {
-    NesApuUnit& n     = *static_cast<NesApuUnit*>(ctx);
+    NesApuUnit& n = *static_cast<NesApuUnit*>(ctx);
+    if (n.ram != nullptr) return n.ram[addr & 0xffffu];
     const RomBlock* b = n.blocks.rom_find(kNesRam, n.spec.second, addr, n.last);
     const uint32_t a  = b != nullptr ? addr : addr + 0x8000u;
     if (b == nullptr) b = n.blocks.rom_find(kNesRam, n.spec.second, a, n.last);
     return b != nullptr ? n.blocks.data[b->file_offset + (a - b->start)] : uint8_t{0};
 }
 
-// Чип со стерео в 32 разрядах на частоте выхода (HuC6280, WonderSwan):
-// отсчёты прямо в сумму шины.
-template <class Chip>
-void wide_add(Unit& u, Chip& chip, int32_t* l, int32_t* r, uint32_t n) {
-    int32_t* const sl = u.sc->wide[0];
-    int32_t* const sr = u.sc->wide[1];
-    chip.generate(sl, sr, n);
-    for (uint32_t i = 0; i < n; i++) {
-        l[i] += sl[i] * u.gain;
-        r[i] += sr[i] * u.gain;
-    }
-}
-
 } // namespace
 
 NesApuUnit::NesApuUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
     const bool fds = spec.variant;
-    chip.init(spec.clock, fds, {&nes_read, this});
-    set_span(*this, 4);
+    chip.init(spec.clock, fds, {&nes_read, this}, kRate);
 }
 
 void NesApuUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    box1_run(*this, box, [](void* c, int16_t* o, uint32_t k) { static_cast<NesApu*>(c)->generate(o, k); }, &chip, l, r, n);
+    static_assert(std::is_same_v<NesApu::Row, SaaChip::Row> && kBatch <= NesApu::kMaxBatch, "NES: the delta row comes from Scratch");
+    int16_t* const out = sc->psg.out[0];
+    if (!chip.render(sc->psg.rows, out, n)) return;
+    for (uint32_t i = 0; i < n; i++) {
+        const int32_t v  = out[i] * gain;
+        l[i]            += v;
+        r[i]            += v;
+    }
 }
 
 void Huc6280Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
@@ -56,11 +50,19 @@ void Huc6280Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint
 }
 
 void Huc6280Unit::run(int32_t* l, int32_t* r, uint32_t n) {
-    wide_add(*this, chip, l, r, n);
+    static_assert(std::is_same_v<Huc6280::Row, SaaChip::Row> && kBatch <= Huc6280::kMaxBatch, "HuC6280: the delta rows come from Scratch");
+    chip.render(sc->psg.rows, l, r, gain, n);
 }
 
 void DmgUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    box2_run(*this, box, [](void* c, int16_t* a, int16_t* b, uint32_t k) { static_cast<GbApu*>(c)->generate(a, b, k); }, &chip, l, r, n);
+    static_assert(std::is_same_v<GbApu::Row, SaaChip::Row> && kBatch <= GbApu::kMaxBatch, "GB: the delta rows come from Scratch");
+    int16_t* const out_l = sc->psg.out[0];
+    int16_t* const out_r = sc->psg.out[1];
+    if (!chip.render(sc->psg.rows, out_l, out_r, n)) return;
+    for (uint32_t i = 0; i < n; i++) {
+        l[i] += out_l[i] * gain;
+        r[i] += out_r[i] * gain;
+    }
 }
 
 void VsuUnit::run(int32_t* l, int32_t* r, uint32_t n) {
@@ -77,12 +79,13 @@ void WonderSwanUnit::write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8
 }
 
 void WonderSwanUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    wide_add(*this, chip, l, r, n);
+    lerp_run(*this, lerp, chip.rate(), chip, l, r, n);
 }
 
 template <class C>
 PokeyBaseUnit<C>::PokeyBaseUnit(const Unit& u, const Blocks&) : Unit(u) {
-    chip.init();
+    chip.init(kHw ? sc->pokey_hw_p17 : sc->pokey_p17);
+    if constexpr (!kHw) chip.set_ultrasonic(spec.clock / kRate);
     // Такты записей - как у VGMPlay. Он выполняет команды момента k перед
     // отсчётом k - 1, а первый отсчёт чипа выдаёт без хода времени. Поэтому
     // чип стоит отсчёт выхода и ещё такт, звуча текущим уровнем.
@@ -113,15 +116,15 @@ void PokeyBaseUnit<C>::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b,
 }
 
 template <class C>
-int64_t PokeyBaseUnit<C>::take(uint32_t need) {
-    int64_t acc = 0;
+template <class F>
+SOUNDSINTH_ALWAYS_INLINE void PokeyBaseUnit<C>::walk(uint32_t need, F&& f) {
     while (need != 0) {
         if (pre_write_rest != 0) {
-            const uint32_t part  = need < pre_write_rest ? need : pre_write_rest;
-            acc                 += static_cast<int64_t>(rest_is_initial ? chip.level() : pre_write_level) * part;
-            pre_write_rest      -= part;
-            need                -= part;
-            rest_is_initial      = rest_is_initial && pre_write_rest != 0;
+            const uint32_t part = need < pre_write_rest ? need : pre_write_rest;
+            f(rest_is_initial ? chip.level() : pre_write_level, part);
+            pre_write_rest  -= part;
+            need            -= part;
+            rest_is_initial  = rest_is_initial && pre_write_rest != 0;
             continue;
         }
         if (span_rest == 0) {
@@ -129,12 +132,11 @@ int64_t PokeyBaseUnit<C>::take(uint32_t need) {
             span_ticks = chip.start();
             span_rest  = span_ticks * kRate;
         }
-        const uint32_t part  = need < span_rest ? need : span_rest;
-        acc                 += static_cast<int64_t>(chip.level()) * part;
-        span_rest           -= part;
-        need                -= part;
+        const uint32_t part = need < span_rest ? need : span_rest;
+        f(chip.level(), part);
+        span_rest -= part;
+        need      -= part;
     }
-    return acc;
 }
 
 template <class C>
@@ -146,7 +148,9 @@ SOUNDSINTH_ALWAYS_INLINE int32_t PokeyBaseUnit<C>::hw_sample() {
         uint32_t from = 0;
         for (uint32_t k = 1; k <= 4; ++k) {
             const uint32_t to = static_cast<uint32_t>(static_cast<uint64_t>(spec.clock) * k / 4u);
-            const auto level  = static_cast<int32_t>(static_cast<uint64_t>(take(to - from)) * out.recip >> 32);
+            int64_t acc       = 0;
+            walk(to - from, [&acc](int32_t level, uint32_t part) { acc += static_cast<int64_t>(level) * part; });
+            const auto level  = static_cast<int32_t>(static_cast<uint64_t>(acc) * out.recip >> 32);
             from              = to;
             out.hist[out.pos] = out.hist[out.pos + PokeyHwOut::kTaps] = level;
             out.pos                                                   = (out.pos + 1u) % PokeyHwOut::kTaps;
@@ -165,17 +169,28 @@ SOUNDSINTH_ALWAYS_INLINE int32_t PokeyBaseUnit<C>::hw_sample() {
 
 template <class C>
 void PokeyBaseUnit<C>::run(int32_t* l, int32_t* r, uint32_t n) {
-    if (spec.clock == 0) return; // чип с нулевой частотой не заводится
-    for (uint32_t i = 0; i < n; i++) {
-        int32_t v = 0;
-        if constexpr (kHw) {
-            v = hw_sample() * gain;
-        } else {
-            v = static_cast<int32_t>(take(spec.clock) * gain / spec.clock);
-        }
-        const bool sap_pair = spec.variant; // пара POKEY по сторонам (SAP)
+    if (spec.clock == 0) return;        // чип с нулевой частотой не заводится
+    const bool sap_pair = spec.variant; // пара POKEY по сторонам (SAP)
+    auto add            = [&](uint32_t i, int32_t v) {
         if (!sap_pair || !spec.second) l[i] += v;
         if (!sap_pair || spec.second) r[i] += v;
+    };
+    if constexpr (kHw) {
+        for (uint32_t i = 0; i < n; i++) {
+            add(i, hw_sample() * gain);
+        }
+    } else {
+        static_assert(std::is_same_v<typename decltype(out.mix)::Row, SaaChip::Row>, "POKEY: the delta row comes from Scratch");
+        out.mix.begin(n, sc->psg.rows);
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t at = 0; // место в отсчёте выхода, долей
+            walk(spec.clock, [&](int32_t level, uint32_t part) {
+                if (level != out.last) out.mix.step(0, i, at * chips::kBlepPhases / spec.clock, level - out.last);
+                out.last  = level;
+                at       += part;
+            });
+        }
+        out.mix.end([&](uint32_t i, const int32_t* v) { add(i, v[0] * gain); });
     }
 }
 

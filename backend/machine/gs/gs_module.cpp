@@ -192,10 +192,11 @@ SOUNDSINTH_NOINLINE void finish_module() {
     // Тот же вызов, что грузит трек с карты. Своего разбора у эмуляции GS
     // нет: приходит обычный MOD, загрузчик выбирает формат по содержимому
     // (имени у потока нет). kQuirkGsModule - модуль звучит как у карты: её
-    // раскладка каналов и без интерполяции.
+    // раскладка каналов и без интерполяции. 8xx и E8x прошивка пропускает
+    // (FXNOP/FXRET в TABLES_H): разводка - только по номеру канала.
     const uint32_t parse_started_us = platform::mono_us();
-    const bool ok                   = player::image_parse(src.as_byte_source(), soundsinth::model::kQuirkGsModule, load);
-    const uint32_t parse_ms         = (platform::mono_us() - parse_started_us) / 1000u;
+    const bool ok           = player::image_parse(src.as_byte_source(), soundsinth::model::kQuirkGsModule | soundsinth::model::kQuirkModIgnorePanning, load);
+    const uint32_t parse_ms = (platform::mono_us() - parse_started_us) / 1000u;
     // Недобор: конец файла по его же заголовкам дальше принятого. У MOD
     // длины сэмплов точные, и это ловит третье место потери байта - очередь
     // записи шины, откуда байт до автомата не доходит и ни в одном счётчике

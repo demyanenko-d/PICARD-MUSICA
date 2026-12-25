@@ -34,20 +34,21 @@ private:
         uint8_t ar = 0, dr1 = 0, dr2 = 0, dl = 0, rr = 0, krs = 0, lfovib = 0, am = 0;
     };
     enum State : uint8_t { kAttack, kDecay1, kDecay2, kRelease };
+    // Поля по убыванию ширины: без дырок выравнивания на 28 слотах.
     struct Lfo {
-        uint16_t phase = 0;
         uint32_t step  = 0;
+        uint16_t phase = 0;
         uint8_t depth  = 0;
     };
     struct Slot {
         uint8_t regs[8] = {};
         bool playing    = false;
+        State state     = kAttack;
         Sample smp;
         uint32_t base = 0, offset = 0, step = 0;
         uint32_t pan = 0, tl = 0, dst_tl = 0;
         int32_t tl_step = 0;
         int32_t prev    = 0;
-        State state     = kAttack;
         int32_t volume  = 0;
         int32_t ar = 0, d1r = 0, d2r = 0, rr = 0, dl = 0;
         Lfo plfo, alfo;

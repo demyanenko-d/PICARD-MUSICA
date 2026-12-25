@@ -2,6 +2,7 @@
 #include "core/chips/k054539.h"
 
 #include <cmath>
+#include <new>
 
 #include "util/saturate.h"
 
@@ -9,9 +10,12 @@ namespace soundsinth::chips {
 
 namespace {
 
-constexpr float kVolCap        = 1.80f;
-constexpr int16_t kDpcm[16]    = {0 * 256,   1 * 256,   4 * 256,   9 * 256,   16 * 256,  25 * 256, 36 * 256, 49 * 256,
-                                  -64 * 256, -49 * 256, -36 * 256, -25 * 256, -16 * 256, -9 * 256, -4 * 256, -1 * 256};
+constexpr float kVolCap = 1.80f;
+// Шаги DPCM - степени двойки, как у MAME (PR 9778, 2022) и libvgm: с
+// квадратами (VGMPlay 0.4) 2832 из 2834 сэмплов корпуса упирались в край
+// шкалы и кончались ступенькой - кодировщик Konami писал под степени двойки.
+constexpr int16_t kDpcm[16]    = {0 * 256, 1 * 256,   2 * 256,   4 * 256,   8 * 256,  16 * 256, 32 * 256, 64 * 256,
+                                  0 * 256, -64 * 256, -32 * 256, -16 * 256, -8 * 256, -4 * 256, -2 * 256, -1 * 256};
 constexpr uint8_t kNoReverbBit = 2;
 constexpr uint8_t kAtKeyOnBit  = 4;
 // Регистры: канал - kChStride байт с нуля, режим канала - по 2 байта с
@@ -39,7 +43,7 @@ void K054539::make_tables() {
 }
 
 void K054539::init(uint32_t clock, uint8_t flags, RomRead rom) {
-    *this = K054539{};
+    new (this) K054539();
     make_tables();
     clock_ = k054539_input_clock(clock);
     flags_ = flags;
@@ -176,8 +180,8 @@ void K054539::generate(int16_t* l, int16_t* r, uint32_t n) {
         reverb_pos_ = (reverb_pos_ + 1u) & 0x1fffu;
         // Половина шкалы: восемь каналов с реверберацией выходят за 16 разрядов.
         const int32_t lo = static_cast<int32_t>(lval) / 2, ro = static_cast<int32_t>(rval) / 2;
-        l[i] = static_cast<int16_t>(util::clamp_s16(lo));
-        r[i] = static_cast<int16_t>(util::clamp_s16(ro));
+        l[i] = static_cast<int16_t>(util::sat_s16(lo));
+        r[i] = static_cast<int16_t>(util::sat_s16(ro));
     }
 }
 

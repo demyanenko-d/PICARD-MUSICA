@@ -194,7 +194,34 @@ constexpr std::array<Combo, 512> build_keymap() {
     return m;
 }
 
-constexpr std::array<Combo, 512> kKeymap = build_keymap();
+// Во флеше - две половины по фактической длине: из 512 записей заполнено
+// около 160.
+constexpr std::array<Combo, 512> kKeymapFull = build_keymap();
+
+constexpr bool combo_empty(const Combo& c) {
+    return c.first == kNoKey && c.second == kNoKey;
+}
+
+// Длина половины от base: до последней заполненной записи.
+constexpr size_t keymap_len(uint16_t base) {
+    for (size_t i = 256; i > 0; --i) {
+        if (!combo_empty(kKeymapFull[base + i - 1])) return i;
+    }
+    return 0;
+}
+
+template <size_t N>
+constexpr std::array<Combo, N> keymap_half(uint16_t base) {
+    std::array<Combo, N> m{};
+    for (size_t i = 0; i < N; ++i) {
+        m[i] = kKeymapFull[base + i];
+    }
+    return m;
+}
+
+constexpr auto kKeymap        = keymap_half<keymap_len(0)>(0);
+constexpr auto kKeymapShifted = keymap_half<keymap_len(kShifted)>(kShifted);
+constexpr Combo kNoCombo{kNoKey, kNoKey};
 
 // Назначения HID модификаторов: слева Ctrl, Shift, Alt, Gui, затем те же
 // справа. Разряд i байта модификаторов загрузочного отчёта - назначение
@@ -228,10 +255,12 @@ constexpr KeyboardMap boot_keyboard_map() {
 }
 constexpr KeyboardMap kBootKeyboardMap = boot_keyboard_map();
 
-ModifierRoles s_roles = ModifierRoles{};
+// Роли, тонкость мыши и клавиши джойстика задаёт config_apply до подъёма
+// хоста USB: умолчания нулевые, чтобы лежать в .bss.
+ModifierRoles s_roles{ModRole::None, ModRole::None, ModRole::None, ModRole::None, ModRole::None};
 // Нажатий по кодам без записи в раскладке.
 uint32_t s_unmapped = 0;
-MouseTuning s_mouse;
+MouseTuning s_mouse{0, false, false};
 
 // Предел скорости мыши: программа читает счётчик раз в кадр, и разность
 // больше 127 для неё - ход назад. Запас оси - kPaceCap плюс kPaceRate за
@@ -259,10 +288,11 @@ struct MouseState {
     int32_t abs_x = 0;
     int32_t abs_y = 0;
     bool abs_seen = false;
-    // Запас скорости по осям и время прошлого пополнения.
+    // Запас скорости по осям и время прошлого пополнения. Нулевой запас
+    // первый же отчёт доводит до kPaceFull: с pace_us = 0 прошло больше окна.
     uint32_t pace_us  = 0;
-    uint32_t budget_x = kPaceFull;
-    uint32_t budget_y = kPaceFull;
+    uint32_t budget_x = 0;
+    uint32_t budget_y = 0;
 };
 MouseState s_ms;
 
@@ -398,9 +428,7 @@ KeyMode s_key_mode = KeyMode::Normal;
 
 // Клавиши действий джойстика, по строке на разряд порта. Код ноль - клавиши
 // нет.
-uint8_t s_joy_keys[kJoyKeyActions][kJoyKeySlots] = {
-    {kHidRight, 0}, {kHidLeft, 0}, {kHidDown, 0}, {kHidUp, 0}, {kHidSpace, kHidEnter}, {0, 0}, {0, 0}, {0, 0},
-};
+uint8_t s_joy_keys[kJoyKeyActions][kJoyKeySlots] = {};
 
 // Разряды Kempston для клавиши. Ноль - клавиша не из этих, идёт в матрицу
 // обычным порядком.
@@ -538,11 +566,9 @@ void press_role(uint8_t (&rows)[kKeyboardRows], ModRole role) {
 bool press_code(uint8_t (&rows)[kKeyboardRows], uint8_t code, bool shifted) {
     if (code == 0u) return true;
     if (code == 1u) return false; // ErrorRollOver
-    uint16_t index = code;
-    if (shifted && kKeymap[kShifted | code].first != kNoKey) {
-        index = static_cast<uint16_t>(kShifted | code);
-    }
-    const Combo& c = kKeymap[index];
+    const Combo& c = shifted && code < kKeymapShifted.size() && kKeymapShifted[code].first != kNoKey ? kKeymapShifted[code]
+                     : code < kKeymap.size()                                                         ? kKeymap[code]
+                                                                                                     : kNoCombo;
     // Записи нет: клавиша не нажимается, нажатие считается.
     if (c.first == kNoKey && c.second == kNoKey) {
         ++s_unmapped;

@@ -39,11 +39,12 @@ struct Stp::Cell {
         Cmd type;
         int32_t p1, p2;
     };
-    int32_t note       = -1;
-    int8_t enabled     = -1;
-    int8_t sample      = -1;
-    int8_t attenuation = -1;
-    uint32_t count     = 0;
+    static constexpr int32_t kNoNote = -2;
+    int32_t note                     = kNoNote; // -1 - байт 0 внутри ячейки
+    int8_t enabled                   = -1;
+    int8_t sample                    = -1;
+    int8_t attenuation               = -1;
+    uint32_t count                   = 0;
     Command cmd[3];
     static_assert(std::extent_v<decltype(cmd)> >= static_cast<uint32_t>(Cmd::Gliss) + 1u, "a cell holds one command of each kind");
 
@@ -89,12 +90,11 @@ bool Stp::object(ServiceRanges& ranges, uint32_t table, uint32_t index, uint32_t
     if (!service(ranges, table + 2u * index, 2)) return false;
     const uint32_t at = (le16(data_ + table + 2u * index) - delta_) & 0xffffu;
     if (at + 2u > size_) return false;
-    const int8_t loop = static_cast<int8_t>(data_[at]), size = static_cast<int8_t>(data_[at + 1]);
-    out.size         = size < 0 ? 0u : static_cast<uint32_t>(size);
-    const uint32_t l = loop < 0 ? out.size : static_cast<uint32_t>(loop);
-    out.loop         = l < out.size ? l : out.size;
-    out.lines        = data_ + at + 2;
-    const uint32_t n = out.size * line_bytes < 256u ? out.size * line_bytes : 256u;
+    out.loop            = data_[at];
+    out.size            = data_[at + 1];
+    out.lines           = data_ + at + 2;
+    const uint32_t size = out.size < 0x80u ? out.size : 0u; // длина - байт со знаком
+    const uint32_t n    = size * line_bytes < 256u ? size * line_bytes : 256u;
     if (at + 2u + n > size_) return false;
     extend_end(end_, at + 2u + n);
     return true;
@@ -109,9 +109,10 @@ uint32_t Stp::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
     };
     while (at < size_ && !broken) {
         const uint32_t cmd = data_[at++];
-        if (cmd == 0) continue;
+        // Байт 0 после команд плеер Z80 считает как cmd - 1: нота -1, конец
+        // ячейки (megus16 gift 2: F0 00 00).
         if (cmd <= 0x60) {
-            cell.note    = static_cast<int32_t>(cmd - 1);
+            cell.note    = static_cast<int32_t>(cmd) - 1;
             cell.enabled = 1;
             break;
         }
@@ -123,7 +124,7 @@ uint32_t Stp::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
             period = cmd - 0x80;
         } else if (cmd <= 0xcf) {
             const uint32_t type = cmd - 0xc0;
-            cell.put(Cmd::Envelope, static_cast<int32_t>(type), type != 0 ? static_cast<int32_t>(arg()) : 0);
+            cell.put(Cmd::Envelope, static_cast<int32_t>(type), static_cast<int32_t>(arg()));
         } else if (cmd <= 0xdf) {
             cell.enabled = 0;
             break;
@@ -138,9 +139,9 @@ uint32_t Stp::decode(uint32_t at, Cell& cell, uint32_t& period, bool& broken) co
     return at;
 }
 
-// Проход по паттерну: конец - канал A ждёт ячейку и видит 0x00, длина не
-// меньше 5. -1 - поток вне данных или аргумент за концом.
-int32_t Stp::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
+// Проход по паттерну при открытии: сэмплы, орнаменты, конец данных и число
+// строк. -1 - поток вне данных или аргумент за концом.
+int32_t Stp::scan(uint32_t pattern, ScanUse& use) {
     const uint32_t entry = le16(data_ + kPatternsAt) + 6u * pattern;
     uint32_t at[3], start[3], period[3] = {}, counter[3] = {};
     for (uint32_t c = 0; c < 3; ++c) {
@@ -148,45 +149,36 @@ int32_t Stp::scan(uint32_t pattern, Rows& rows, ScanUse* use) {
         if (off < header_ + delta_) return -1;
         at[c] = start[c] = off - delta_;
     }
-    rows.count    = 0;
-    uint32_t line = 0, last = 0;
-    bool ended = false, broken = false;
-    for (; line < kMaxRows && !broken; ++line) {
+    uint32_t line = 0;
+    bool broken   = false;
+    for (; line < kScanLines && !broken; ++line) {
         uint32_t skip = counter[0] < counter[1] ? counter[0] : counter[1];
         skip          = counter[2] < skip ? counter[2] : skip;
         for (uint32_t c = 0; c < 3; ++c) {
             counter[c] -= skip;
         }
-        line     += skip;
-        bool has  = true;
-        for (uint32_t c = 0; c < 3 && has; ++c) {
-            if (counter[c] == 0 && (at[c] >= size_ || (c == 0 && data_[at[c]] == 0))) has = false;
-        }
-        if (!has) {
-            ended = true;
-            break;
-        }
-        last             = line;
-        const uint32_t r = rows.count++;
-        rows.line[r]     = static_cast<uint16_t>(line);
+        line += skip;
+        // Конец - все три канала стоят на 0x00 (или за данными).
+        bool all = true;
         for (uint32_t c = 0; c < 3; ++c) {
-            rows.cell[r][c] = 0;
+            if (counter[c] != 0 || (at[c] < size_ && data_[at[c]] != 0)) all = false;
+        }
+        if (all) break;
+        for (uint32_t c = 0; c < 3; ++c) {
             if (counter[c] != 0) {
                 --counter[c];
                 continue;
             }
-            rows.cell[r][c] = static_cast<uint16_t>(at[c]);
+            if (at[c] >= size_ || data_[at[c]] == 0) continue;
             Cell cell;
             at[c]      = decode(at[c], cell, period[c], broken);
             counter[c] = period[c];
-            if (use == nullptr) continue;
-            if (cell.sample >= 0) use->samples |= 1u << cell.sample;
+            if (cell.sample >= 0) use.samples |= 1u << cell.sample;
             for (uint32_t i = 0; i < cell.count; ++i) {
-                if (cell.cmd[i].type == Cmd::Ornament) use->orns |= 1u << cell.cmd[i].p1;
+                if (cell.cmd[i].type == Cmd::Ornament) use.orns |= 1u << cell.cmd[i].p1;
             }
         }
     }
-    rows.size = ended ? (line > kMinRows ? line : kMinRows) : last + 1u;
     for (uint32_t c = 0; c < 3; ++c) {
         const uint32_t stop = at[c] + 1u < size_ ? at[c] + 1u : size_;
         if (start[c] < size_ && stop > end_) end_ = stop;
@@ -224,7 +216,7 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
     for (uint32_t p = 0; p < 32; ++p) {
         if ((used & (1u << p)) == 0) continue;
         if (!service(ranges, le16(data + kPatternsAt) + 6u * p, 6)) return false;
-        const int32_t lines = scan(p, rows_, &use);
+        const int32_t lines = scan(p, use);
         if (lines < 0) return false;
         any = any || lines >= static_cast<int32_t>(kMinRows);
     }
@@ -242,16 +234,57 @@ bool Stp::open(const uint8_t* data, uint32_t size) {
     return true;
 }
 
+// Позиция pos: потоки каналов с начала её паттерна. Пропуски строк не
+// сбрасываются - как у плеера Z80.
 void Stp::enter(uint32_t pos) {
-    pos_ = pos;
-    scan(data_[le16(data_ + kPositionsAt) + 2 + 2 * pos] / 6u, rows_, nullptr);
-    line_ = row_ = tick_ = 0;
+    pos_                 = pos;
+    const uint32_t entry = le16(data_ + kPatternsAt) + 6u * (data_[le16(data_ + kPositionsAt) + 2 + 2 * pos] / 6u);
+    for (uint32_t c = 0; c < 3; ++c) {
+        const uint32_t off = le16(data_ + entry + 2 * c);
+        at_[c]             = off >= header_ + delta_ ? off - delta_ : size_;
+    }
+}
+
+void Stp::advance() {
+    const uint32_t pos = le16(data_ + kPositionsAt), len = data_[pos], loop = data_[pos + 1];
+    if (pos_ + 1u < len) {
+        enter(pos_ + 1u);
+        return;
+    }
+    ++loops_;
+    enter(loop < len ? loop : 0u);
+}
+
+// Канал дошёл до 0x00 своего потока (или вышел за данные): ячеек больше нет.
+bool Stp::idle(uint32_t c) const {
+    return at_[c] >= size_ || data_[at_[c]] == 0;
+}
+
+// Первый кадр строки, как у плеера Z80 (C2E4, C1F4, C11A): канал на 0x00
+// стоит. Паттерн кончается в тике A - первом в строке (конец frame): A ждёт
+// ячейку и стоит на 0x00, под указателями B и C тоже 0x00 (C665, их
+// счётчики не смотрятся); все три читают новый паттерн в этой же строке,
+// пропуски строк переносятся. Ячейки - по порядку A, B, C: огибающая
+// последнего канала, как в сверке с плеером Z80.
+void Stp::row() {
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (counter_[i] != 0) {
+            --counter_[i];
+            continue;
+        }
+        if (idle(i)) continue;
+        Cell cell;
+        bool broken = false;
+        at_[i]      = decode(at_[i], cell, period_[i], broken);
+        counter_[i] = period_[i];
+        new_cell(ch_[i], cell);
+    }
 }
 
 // Ячейка на первом кадре строки.
 void Stp::new_cell(Chan& c, const Cell& cell) {
-    if (cell.enabled >= 0) c.enabled = cell.enabled != 0;
-    if (cell.note >= 0) {
+    if (cell.enabled == 0) c.pos_smp = kMuted;
+    if (cell.note != Cell::kNoNote) {
         c.note    = cell.note;
         c.pos_smp = c.pos_orn = 0;
         c.slide               = 0;
@@ -262,11 +295,12 @@ void Stp::new_cell(Chan& c, const Cell& cell) {
         const Cell::Command& k = cell.cmd[i];
         switch (k.type) {
             case Cmd::Envelope:
+                // Форма 0 - период без перезапуска огибающей.
+                regs_.r[kAyRegEnvFine]   = static_cast<uint8_t>(k.p2);
+                regs_.r[kAyRegEnvCoarse] = 0;
                 if (k.p1 != 0) {
-                    regs_.r[kAyRegEnvShape]  = static_cast<uint8_t>(k.p1);
-                    regs_.r[kAyRegEnvFine]   = static_cast<uint8_t>(k.p2);
-                    regs_.r[kAyRegEnvCoarse] = 0;
-                    regs_.env                = true;
+                    regs_.r[kAyRegEnvShape] = static_cast<uint8_t>(k.p1);
+                    regs_.env               = true;
                 }
                 c.envelope = true;
                 c.glissade = 0;
@@ -286,21 +320,26 @@ void Stp::new_cell(Chan& c, const Cell& cell) {
     }
 }
 
-// Кадр канала. Огибающая замораживает позицию орнамента и снимает его смещение.
+// Кадр канала, как у плеера Z80 (C553-C5B8). Позиции - байты, конец
+// орнамента и сэмпла - только равенство длине: команда орнамента посреди
+// ноты позицию не сбрасывает, и за концом короткого читаются байты дальше.
+// Огибающая замораживает позицию орнамента и снимает его смещение.
 void Stp::synth(Chan& c, uint32_t index) {
-    uint8_t* regs = regs_.r;
-    if (!c.enabled) {
+    uint8_t* regs     = regs_.r;
+    const Object& orn = orns_[c.orn];
+    int32_t shift     = 0;
+    if (!c.envelope) {
+        shift = static_cast<int8_t>(line_byte(orn, c.pos_orn));
+        if (++c.pos_orn == orn.size) c.pos_orn = orn.loop;
+    }
+    if (((c.pos_smp + 1u) & 0x80u) != 0) {
         regs[kAyRegVolumeA + index] = 0;
         regs_.mute(index);
         return;
     }
     const Object& smp = samples_[c.sample];
-    const Object& orn = orns_[c.orn];
-    // Строка за концом: громкость 0, тон и шум выключены, огибающая разрешена.
-    const uint8_t* s = c.pos_smp < smp.size ? smp.lines + 4u * (c.pos_smp % 64u) : nullptr;
-    const uint8_t s0 = s != nullptr ? s[0] : 0x90, s1 = s != nullptr ? s[1] : 0x01;
-    const int32_t tone_offset    = s != nullptr ? static_cast<int16_t>(s[2] | s[3] << 8) : 0;
-    const int32_t shift          = !c.envelope && c.pos_orn < orn.size ? static_cast<int8_t>(orn.lines[c.pos_orn & 0xffu]) : 0;
+    const uint8_t s0 = line_byte(smp, c.pos_smp), s1 = line_byte(smp, c.pos_smp + 1u);
+    const int32_t tone_offset    = static_cast<int16_t>(line_byte(smp, c.pos_smp + 2u) | line_byte(smp, c.pos_smp + 3u) << 8);
     c.slide                     += c.glissade;
     const int32_t level          = static_cast<int32_t>(s0 & 0x0fu) - c.attenuation;
     regs[kAyRegVolumeA + index]  = static_cast<uint8_t>(level < 0 ? 0 : level > 15 ? 15 : level);
@@ -314,45 +353,25 @@ void Stp::synth(Chan& c, uint32_t index) {
     } else {
         regs[kAyRegMixer] |= static_cast<uint8_t>(kAyMixerNoiseOffA << index);
     }
-    if (!c.envelope && ++c.pos_orn >= orn.size) c.pos_orn = orn.loop;
-    if (++c.pos_smp >= smp.size) {
-        if (smp.loop < c.pos_smp) {
-            c.pos_smp = smp.loop;
-        } else {
-            c.enabled = false;
-        }
-    }
+    c.pos_smp = static_cast<uint8_t>(c.pos_smp + 4u);
+    if (c.pos_smp == static_cast<uint8_t>(smp.size * 4u)) c.pos_smp = static_cast<uint8_t>(smp.loop * 4u);
 }
 
 void Stp::frame(ChipRegs& out) {
     regs_.env            = false;
     regs_.r[kAyRegMixer] = 0;
-    if (tick_ == 0 && row_ < rows_.count && rows_.line[row_] == line_) {
-        for (uint32_t i = 0; i < 3; ++i) {
-            const uint32_t at = rows_.cell[row_][i];
-            if (at == 0) continue;
-            Cell cell;
-            uint32_t period = 0;
-            bool broken     = false;
-            decode(at, cell, period, broken);
-            new_cell(ch_[i], cell);
-        }
-        ++row_;
-    }
+    if (tick_ == 0) row();
     for (uint32_t i = 0; i < 3; ++i) {
         synth(ch_[i], i);
     }
     out = regs_;
     if (++tick_ < data_[kTempoAt]) return;
     tick_ = 0;
-    if (++line_ < rows_.size) return;
-    const uint32_t pos = le16(data_ + kPositionsAt), len = data_[pos], loop = data_[pos + 1];
-    if (pos_ + 1u < len) {
-        enter(pos_ + 1u);
-        return;
+    // Тик A следующей строки: смена паттерна до чтения ячеек.
+    const uint32_t len = data_[le16(data_ + kPositionsAt)];
+    for (uint32_t n = 0; counter_[0] == 0 && idle(0) && idle(1) && idle(2) && n <= len; ++n) {
+        advance();
     }
-    ++loops_;
-    enter(loop < len ? loop : 0u);
 }
 
 // Название; автора формат не хранит - author даёт пустую строку.

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <iterator>
 
+#include "platform/hot_path.h"
+
 #include "core/model/instrument.h"
 #include "core/model/song.h"
 
@@ -101,8 +103,28 @@ constexpr uint16_t kS3mPeriods[12]      = {1712, 1616, 1524, 1440, 1356, 1280, 1
 constexpr uint32_t kSemitoneUp[12]      = {65536, 69433, 73562, 77936, 82570, 87480, 92682, 98193, 104032, 110218, 116772, 123715}; // 65536 * 2^(k/12)
 constexpr uint16_t kS3mFinetuneC5[16]   = {7895, 7941, 7985, 8046, 8107, 8169, 8232, 8280, 8363, 8413, 8463, 8529, 8581, 8651, 8723, 8757};
 constexpr uint32_t kNoteRateTimesPeriod = 8363u * 1712u; // частота ноты * период S3M/XM/IT
-constexpr int32_t kS3mLimitLow          = 113 * 4;
-constexpr int32_t kS3mLimitHigh         = 856 * 4;
+// Границы 32-битных делений note_period: S3M - числитель, IT - числитель с половиной частоты.
+static_assert(8363ull * (1712u << 5) <= 0xffffffffu);
+static_assert((uint64_t{kNoteRateTimesPeriod} << kPeriodFracBits) + 0x7fffffffu <= 0xffffffffu);
+constexpr int32_t kS3mLimitLow  = 113 * 4;
+constexpr int32_t kS3mLimitHigh = 856 * 4;
+
+// Границы ProTracker по строке finetune, из kTunedPeriods. В SRAM вместе с
+// amiga_limit_bounds: тик зовёт её на каждом играющем канале.
+struct TunedBounds {
+    uint16_t low[16];
+    uint16_t high[16];
+};
+SOUNDSINTH_HOT_PATH_ATTR("amiga_tuned_bounds")
+constexpr TunedBounds kTunedBounds = [] {
+    TunedBounds b{};
+    for (uint32_t f = 0; f < 16; ++f) {
+        const int32_t low = kTunedPeriods[f * 12u + 11u] / 2;
+        b.low[f]          = static_cast<uint16_t>(low < kS3mLimitLow ? kS3mLimitLow : low);
+        b.high[f]         = static_cast<uint16_t>(kTunedPeriods[f * 12u] * 2);
+    }
+    return b;
+}();
 
 // Период в единицах OpenMPT -> с дробными битами, не больше kMaxPeriod.
 uint32_t saturate_period(uint64_t period) {
@@ -129,8 +151,11 @@ uint32_t note_period(PeriodTable table, uint8_t note, int8_t finetune, uint32_t 
             return saturate_period((static_cast<uint32_t>(kTunedPeriods[fine * 12u + semi]) << 5) >> octave);
         }
         case PeriodTable::S3m: {
-            const uint64_t c5 = c5_speed != 0 ? c5_speed : 8363u;
-            return saturate_period(static_cast<uint64_t>(8363u) * (static_cast<uint32_t>(kS3mPeriods[semi]) << 5) / (c5 << octave));
+            // Числитель меньше 2^32 (8363 * 1712 << 5): делитель шире - частное 0,
+            // иначе деление 32-битное (одна UDIV вместо __aeabi_uldivmod).
+            const uint64_t den = static_cast<uint64_t>(c5_speed != 0 ? c5_speed : 8363u) << octave;
+            if (den > 0xffffffffu) return saturate_period(0);
+            return saturate_period((8363u * (static_cast<uint32_t>(kS3mPeriods[semi]) << 5)) / static_cast<uint32_t>(den));
         }
         case PeriodTable::Xm: {
             // FT2 отбрасывает три младших бита finetune (kFT2FinetunePrecision).
@@ -154,9 +179,13 @@ uint32_t note_period(PeriodTable table, uint8_t note, int8_t finetune, uint32_t 
         case PeriodTable::It: {
             const uint64_t freq = static_cast<uint64_t>(c5_speed) * (static_cast<uint64_t>(kSemitoneUp[semi]) << octave) / (65536u << 5);
             if (freq == 0) return kMaxPeriod;
-            // Частота в герцах, как у OpenMPT: период с дробными битами.
-            const uint64_t period = ((static_cast<uint64_t>(kNoteRateTimesPeriod) << kPeriodFracBits) + freq / 2u) / freq;
-            return period > kMaxPeriod ? kMaxPeriod : static_cast<uint32_t>(period);
+            // Частота в герцах, как у OpenMPT: период с дробными битами. Частота
+            // шире 32 бит больше числителя - период 0; иначе сумма меньше 2^32 и
+            // деление 32-битное.
+            if (freq > 0xffffffffu) return 0;
+            const auto f32        = static_cast<uint32_t>(freq);
+            const uint32_t period = ((kNoteRateTimesPeriod << kPeriodFracBits) + f32 / 2u) / f32;
+            return period > kMaxPeriod ? kMaxPeriod : period;
         }
     }
     return kMaxPeriod;
@@ -166,13 +195,13 @@ uint32_t s3m_finetune_c5(uint8_t nibble) {
     return kS3mFinetuneC5[nibble & 0x0fu];
 }
 
+SOUNDSINTH_HOT_PATH_ATTR("amiga_limit_bounds")
 PeriodBounds amiga_limit_bounds(PeriodTable table, int8_t finetune) {
     constexpr int32_t kOne = static_cast<int32_t>(kPeriodOne);
     if (table == PeriodTable::S3m) return {kS3mLimitLow * kOne, kS3mLimitHigh * kOne};
     if (table != PeriodTable::ProTracker) return kNoPeriodBounds;
-    const uint32_t row = (static_cast<uint8_t>(finetune) >> 4) * 12u;
-    const int32_t low  = kTunedPeriods[row + 11u] / 2;
-    return {(low < kS3mLimitLow ? kS3mLimitLow : low) * kOne, kTunedPeriods[row] * 2 * kOne};
+    const uint32_t f = static_cast<uint8_t>(finetune) >> 4;
+    return {kTunedBounds.low[f] * kOne, kTunedBounds.high[f] * kOne};
 }
 
 uint8_t amiga_period_to_note(uint16_t period) {

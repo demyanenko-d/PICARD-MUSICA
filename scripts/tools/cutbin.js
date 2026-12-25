@@ -70,9 +70,11 @@ if (mapFile && fs.existsSync(mapFile)) {
             if (data && data.addr !== loaded) throw new Error(`_DATA starts at 0x${data.addr.toString(16)}, not right after the code 0x${loaded.toString(16)}`);
             // Таблицу векторов, стек и прочее выше 0xB600 заводят после
             // копирования. Хвост файла за 0xC000 ложится в страницу 0 и
-            // переносится через место ниже 0xC000: он не длиннее этого места.
-            const staged = loaded + (bank - kWindow);
-            if (staged - kWindow > kWindow - loaded) throw new Error(`UI page tail above 0xC000 is ${staged - kWindow} bytes, longer than the ${kWindow - loaded} bytes below it`);
+            // переносится через место ниже 0xC000 порциями по kChunk
+            // (UI_CHUNK в uifar.s); файл кончается до 0x10000.
+            const kChunk = 0x1000, staged = loaded + (bank - kWindow);
+            if (kWindow - loaded < kChunk) throw new Error(`only ${kWindow - loaded} bytes below 0xC000, the UI page copy needs ${kChunk}`);
+            if (staged > 0x10000) throw new Error(`the file ends at 0x${staged.toString(16)}, above 0xFFFF`);
             const out = Buffer.concat([full.subarray(start, loaded), full.subarray(kWindow, bank)]);
             fs.writeFileSync(outFile, out);
             console.log(`${outFile}: 0x${start.toString(16)}..0x${loaded.toString(16)} + UI page 0x${kWindow.toString(16)}..0x${bank.toString(16)}, ` +

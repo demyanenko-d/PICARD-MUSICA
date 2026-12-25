@@ -64,8 +64,12 @@ struct TrackClient {
 // трека): плеер держит указатель на него.
 struct TrackRequest {
     soundsinth::io::ByteSource src;
-    uint32_t length         = 0;
-    load::LoadOrder order   = load::LoadOrder::ByFile;
+    uint32_t length       = 0;
+    load::LoadOrder order = load::LoadOrder::ByFile;
+    // Песня из плейлиста хоста (0x07): 0xFFFF - подбор; длина и затухание, с.
+    uint16_t song           = 0xffff;
+    uint16_t song_seconds   = 0;
+    uint8_t song_fade       = 0;
     const bool* src_aborted = nullptr; // источник оборван (сброс у клиента); nullptr - не бывает
     util::ServiceFn wait    = nullptr; // обслуживание, пока загрузка ждёт данных
     void* wait_user         = nullptr;

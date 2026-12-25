@@ -10,6 +10,7 @@
 
 #include <cstdint>
 
+#include "platform/compiler.h"
 #include "core/config.h"
 #include "core/voice/voice_mixer.h"
 #include "core/voice/voice_queue.h"
@@ -26,8 +27,8 @@ public:
         for (uint32_t s = 0; s < SOUNDSINTH_MAX_SLOTS; ++s) {
             restart_[s]       = true; // VoiceRamp нового слота ждёт разгона с тишины
             filter_on_[s]     = false;
-            gain_l_[s]        = 0;
-            gain_r_[s]        = 0;
+            loudness_[s]      = 0;
+            chorus_route_[s]  = kRouteUnknown;
             step_[s]          = 0;
             enc_[s]           = soundsinth::model::ResidentEncoding::Raw8;
             pitch_memo_[s]    = 0;
@@ -83,11 +84,7 @@ public:
 
     // Слышимость голоса на этом тике: |gain_l| + |gain_r| (модуль - из-за
     // surround), в ней все множители и панорама.
-    int64_t loudness(uint8_t slot) const {
-        const int32_t gl = gain_l_[slot];
-        const int32_t gr = gain_r_[slot];
-        return static_cast<int64_t>(gl < 0 ? -gl : gl) + static_cast<int64_t>(gr < 0 ? -gr : gr);
-    }
+    int64_t loudness(uint8_t slot) const { return loudness_[slot]; }
 
     // Цена голоса: кодек, шаг и включённость фильтра.
     uint32_t cost_ns(uint8_t slot) const { return voice_cost_ns(enc_[slot], step_[slot], filter_on(slot)); }
@@ -141,7 +138,7 @@ public:
     // 64-битного деления, а у модели Linear - pow.
     void set_pitch_amiga(uint8_t slot, uint32_t period, uint32_t c5_speed) {
         if (!playing(slot)) return; // нечего двигать
-        if (pitch_memo_[slot] == static_cast<int32_t>(period) && pitch_memo_c5_[slot] == c5_speed) return;
+        if (pitch_cached(slot, static_cast<int32_t>(period), c5_speed)) return;
         pitch_memo_[slot]    = static_cast<int32_t>(period);
         pitch_memo_c5_[slot] = c5_speed;
         step_[slot]          = voice_step_amiga(period, c5_speed);
@@ -149,7 +146,7 @@ public:
     }
     void set_pitch_linear(uint8_t slot, int32_t amount_units, uint32_t c5_speed) {
         if (!playing(slot)) return;
-        if (pitch_memo_[slot] == amount_units && pitch_memo_c5_[slot] == c5_speed) return;
+        if (pitch_cached(slot, amount_units, c5_speed)) return;
         pitch_memo_[slot]    = amount_units;
         pitch_memo_c5_[slot] = c5_speed;
         step_[slot]          = voice_step_linear(amount_units, c5_speed);
@@ -180,8 +177,7 @@ public:
 
     // --- Команды сведения ---
     void set_gains(uint8_t slot, int32_t l, int32_t r) {
-        gain_l_[slot] = l;
-        gain_r_[slot] = r;
+        note_loudness(slot, l, r);
         VoiceCommand cmd{VoiceOp::SetGains, slot, 0, 0, {}};
         cmd.u.gains.l = l;
         cmd.u.gains.r = r;
@@ -189,16 +185,15 @@ public:
     }
     // Усиления этого тика и сглаживание к ним: их всегда ставят вместе, и
     // одна запись в кольце вместо двух.
-    void set_gains_ramp(uint8_t slot, int32_t l, int32_t r) {
-        gain_l_[slot] = l;
-        gain_r_[slot] = r;
+    void set_gains_ramp(uint8_t slot, int32_t l, int32_t r, bool fast = false) {
+        note_loudness(slot, l, r);
         if (restart_[slot]) {
             // Перезапущенный голос стартует с тишины: прежнее значение гаснет
             // параллельно разгону новой ноты, волновой хвост продолжать нечем.
             model_tail(slot);
             restart_[slot] = false;
         }
-        VoiceCommand cmd{VoiceOp::SetGainsRamp, slot, 0, 0, {}};
+        VoiceCommand cmd{VoiceOp::SetGainsRamp, slot, 0, static_cast<uint8_t>(fast ? 1 : 0), {}};
         cmd.u.gains.l = l;
         cmd.u.gains.r = r;
         push(cmd);
@@ -216,8 +211,7 @@ public:
     // трекерных файлов посыла нет вовсе, и после первого тика маршрут молчит.
     void set_route(uint8_t slot, bool to_discard, uint8_t send_level, uint8_t chorus_level = 0) {
         const uint8_t packed = static_cast<uint8_t>(send_level | (to_discard ? kRouteDiscardBit : 0u));
-        if (route_known_[slot] && route_[slot] == packed && chorus_route_[slot] == chorus_level) return;
-        route_known_[slot]  = true;
+        if (route_[slot] == packed && chorus_route_[slot] == chorus_level) return;
         route_[slot]        = packed;
         chorus_route_[slot] = chorus_level;
         VoiceCommand cmd{VoiceOp::SetRoute, slot, send_level, static_cast<uint8_t>(to_discard ? 1 : 0), {}};
@@ -241,6 +235,18 @@ private:
         VoiceCommand cmd{op, slot, 0, 0, {}};
         push(cmd);
     }
+    // Кэш питча переживает запуск ноты: trigger ставит kStepResend в
+    // pitch_memo_c5_ (C5 меньше 2^31), step_ остаётся прежним. Тот же вход -
+    // шаг тот же, микшер на запуске обнулил свой: отправить без пересчёта.
+    static constexpr uint32_t kStepResend = 0x80000000u;
+    bool pitch_cached(uint8_t slot, int32_t key, uint32_t c5_speed) {
+        if (pitch_memo_[slot] != key || (pitch_memo_c5_[slot] & ~kStepResend) != c5_speed) return false;
+        if ((pitch_memo_c5_[slot] & kStepResend) != 0) {
+            pitch_memo_c5_[slot] = c5_speed;
+            send_step(slot);
+        }
+        return true;
+    }
     void send_step(uint8_t slot) {
         VoiceCommand cmd{VoiceOp::SetStep, slot, 0, 0, {}};
         cmd.u.step.value = step_[slot];
@@ -248,13 +254,16 @@ private:
     }
     // Кольцо полно - разобрать прямо здесь и положить снова. На одном ядре это
     // просто более ранний разбор, порядок команд тот же; счётчик показывает,
-    // что ёмкости не хватило.
-    void push(const VoiceCommand& cmd) {
-        flush_pending_list(); // порядок команд - как у вызовов
-        push_raw(cmd);
-    }
+    // что ёмкости не хватило. Вне строки, в SRAM: копия у каждого вызывающего
+    // стоила около 3 КБ SRAM и 3.7 КБ флеша.
+    SOUNDSINTH_NOINLINE void push(const VoiceCommand& cmd);
     void push_raw(const VoiceCommand& cmd) {
         if (queue_.push(cmd)) return;
+        push_full(cmd);
+    }
+    // Редкая ветка - вне строки: иначе в каждого вызывающего, в том числе в
+    // тик в SRAM, встраивается копия flush.
+    SOUNDSINTH_NOINLINE SOUNDSINTH_COLD void push_full(const VoiceCommand& cmd) {
         ++queue_full_;
         flush();
         queue_.push(cmd);
@@ -337,8 +346,9 @@ private:
             sounding_decoded_[s] = pos;
         }
     }
-    int32_t gain_l_[SOUNDSINTH_MAX_SLOTS] = {};
-    int32_t gain_r_[SOUNDSINTH_MAX_SLOTS] = {};
+    // |l| + |r| последних усилений: не больше 2 x 134 млн, влезает в int32.
+    void note_loudness(uint8_t slot, int32_t l, int32_t r) { loudness_[slot] = (l < 0 ? -l : l) + (r < 0 ? -r : r); }
+    int32_t loudness_[SOUNDSINTH_MAX_SLOTS] = {};
     // Цена голоса: шаг и кодек резидентного сэмпла.
     uint32_t step_[SOUNDSINTH_MAX_SLOTS]                           = {};
     soundsinth::model::ResidentEncoding enc_[SOUNDSINTH_MAX_SLOTS] = {};
@@ -348,10 +358,11 @@ private:
 
     // Последний посланный маршрут слота: посыл и признак discard в старшем бите.
     // Маршрут, отправленный голосу: посыл, kRouteDiscardBit - мимо шины.
-    static constexpr uint8_t kRouteDiscardBit   = 0x80u;
-    uint8_t route_[SOUNDSINTH_MAX_SLOTS]        = {};
+    static constexpr uint8_t kRouteDiscardBit = 0x80u;
+    uint8_t route_[SOUNDSINTH_MAX_SLOTS]      = {};
+    // kRouteUnknown (уровни хоруса 0..127) - маршрут ещё не слали.
+    static constexpr uint8_t kRouteUnknown      = 0xffu;
     uint8_t chorus_route_[SOUNDSINTH_MAX_SLOTS] = {};
-    bool route_known_[SOUNDSINTH_MAX_SLOTS]     = {};
 
     uint8_t list_[SOUNDSINTH_MAX_SLOTS] = {};
     uint8_t list_count_                 = 0;

@@ -4,6 +4,7 @@
 // концом петли.
 
 #include "testing.h"
+#include "dpcm8_reference.h"
 
 #include <cstdio>
 #include <cmath>
@@ -50,7 +51,7 @@ std::vector<int16_t> read_stream(memory::PsramStore& psram, uint16_t first_page,
         } else if (e == ResidentEncoding::Raw16) {
             out[i] = static_cast<int16_t>(static_cast<uint16_t>(p[0] | (p[1] << 8)));
         } else {
-            out[i] = soundsinth::codec::dpcm8::decode_delta(p[0], st);
+            out[i] = soundsinth::codec::dpcm8::decode_delta(p[0], st, memory::psram_page_tag(psram, page));
         }
         pos += bps;
     }
@@ -87,12 +88,15 @@ void check_unroll(ResidentEncoding e, LoopUnroll mode, uint32_t n, uint32_t ls, 
     CHECK_EQ(r.total_samples, n + soundsinth::model::loop_unroll_extra(mode, le - ls));
 
     codec::SamplePacker ref(psram, e);
-    CHECK(ref.add_samples(want.data(), static_cast<uint32_t>(want.size())));
+    CHECK(feed_samples(ref, want.data(), static_cast<uint32_t>(want.size())));
     const codec::PackResult rr = ref.finish();
     CHECK(rr.ok);
 
     const std::vector<int16_t> got = read_stream(psram, r.first_page, e, r.total_samples);
-    const std::vector<int16_t> exp = read_stream(psram, rr.first_page, e, rr.total_samples);
+    // Таблицы дельт зависят от того, какими кусками пришла страница: эталон
+    // Dpcm8 кодируется теми же.
+    const std::vector<int16_t> exp = e == ResidentEncoding::Dpcm8 ? dpcm8_reference(psram, r.first_page, want.data(), r.total_samples).decoded
+                                                                  : read_stream(psram, rr.first_page, e, rr.total_samples);
     uint32_t diff                  = 0;
     int32_t worst                  = 0;
     for (uint32_t i = 0; i < got.size(); ++i) {

@@ -90,6 +90,8 @@ Player* make_player(memory::TrackMemory& mem, const Info& info, const char** err
     }
     memory::psram_freeze_track_data(mem.psram);
     for (uint32_t i = 0; i < info.count; i++) {
+        // SID - чип своего журнала: его код ставит в окно загрузчик .sid.
+        if (info.chips[i].kind == Chip::Sid) return fail("SID in a VGM file is not supported");
         if (info.chips[i].kind != Chip::Ym2151) continue;
         if (!memory::track_memory_hot_code(mem, platform::HotCode::Opm)) return fail("no room for the YM2151 code");
         break;

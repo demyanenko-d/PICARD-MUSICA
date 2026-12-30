@@ -24,9 +24,22 @@ using model::SlideRate;
 using model::Song;
 using model::VolumeColumnType;
 
-// Громкость ячейки: velocity, CC7 и CC11 - все три по квадрату (40 lg), как
-// модуляторы SF2 по умолчанию и рекомендация GM. 64 - только при velocity 127
-// и полных контроллерах.
+// Слабый удар: ниже 48 громкость линейна по velocity (20 lg), выше - по
+// квадрату. По квадрату на всей шкале velocity 12 тише полной на 41 дБ, и
+// тихое вступление не слышно; у синтезаторов GM/XG оно звучит. В таблице -
+// velocity с той же громкостью по квадрату: round(sqrt(48 * v)).
+constexpr uint8_t kSoftVelocity = 48;
+// clang-format off
+constexpr uint8_t kHeardVelocity[kSoftVelocity] = {
+    0, 7, 10, 12, 14, 15, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 29, 30, 31, 32, 32, 33, 34, 35, 35, 36, 37, 37, 38, 39,
+    39, 40, 40, 41, 42, 42, 43, 43, 44, 44, 45, 45, 46, 46, 47, 47,
+};
+// clang-format on
+
+// Громкость ячейки: velocity (слабая - по таблице выше), CC7 и CC11 - все три
+// по квадрату (40 lg), как модуляторы SF2 по умолчанию и рекомендация GM. 64 -
+// только при velocity 127 и полных контроллерах.
 // Колонка - round(p^2 * 64 / 127^6), p = velocity * cc7 * cc11, потолок 64.
 // С округлением: внизу шкалы шаг крупный (1 -> 2 - это 6 дБ), отбрасывание
 // опускает тихие места на 1-1.5 дБ.
@@ -49,7 +62,8 @@ constexpr uint32_t kVolumeSteps[64] = {
 // clang-format on
 
 uint8_t cell_volume(uint8_t velocity, uint8_t cc7, uint8_t cc11) {
-    const uint32_t p = static_cast<uint32_t>(velocity) * cc7 * cc11; // 0..127^3
+    const uint32_t heard = velocity < kSoftVelocity ? kHeardVelocity[velocity] : velocity;
+    const uint32_t p     = heard * cc7 * cc11; // 0..127^3
     if (p == 0) return 0;
     uint32_t lo = 0;
     uint32_t hi = 64;
@@ -224,6 +238,7 @@ void sample_from_bank(const bank::Bank& bank, uint16_t bs, SampleDescriptor& d) 
     d.finetune                    = 0;
     d.default_volume              = src_s.default_volume;
     d.global_volume               = src_s.global_volume;
+    d.level_cap                   = src_s.level_cap;
     d.default_panning             = src_s.default_panning;
     // file_offset у .mid - индекс сэмпла банка: по нему догрузка находит, что
     // распаковывать; порядок догрузки по этому полю у .mid безразличен.
@@ -237,16 +252,17 @@ SOUNDSINTH_COLD const char* build_instrument(Song& out, memory::TrackMemory& mem
     instrument_from_bank(bi, ticks_per_second_rounded, ins);
 
     // Огибающая банка - одна копия на все инструменты с тем же индексом
-    // (громкости и фильтра индексы из одной таблицы банка): в GeneralUser GS
+    // (индексы громкости, фильтра и питча из одной таблицы банка): в GeneralUser GS
     // 2.0.3 их 785 на 3807 инструментов, копия каждому (106 байт) переполняет
-    // арену. Копия ищется в построенных: у прежних в обоих полях, у этого -
-    // только в огибающей громкости (его фильтр ещё не заполнен).
+    // арену. Копия ищется в построенных; у этого инструмента заполнены не все
+    // поля, пустые пропускаются.
     auto copy_envelope = [&](uint16_t bank_index) -> const Envelope* {
         for (uint16_t k = 0; k <= i; ++k) {
             const bank::BankInstrument& bk = bank.instruments[used_instruments[k]];
             const Instrument& built        = out.instruments[k];
             if (bk.env_volume == bank_index && built.volume_envelope) return built.volume_envelope;
-            if (k < i && bk.env_filter == bank_index && built.filter_envelope) return built.filter_envelope;
+            if (bk.env_filter == bank_index && built.filter_envelope) return built.filter_envelope;
+            if (bk.env_pitch == bank_index && built.pitch_envelope) return built.pitch_envelope;
         }
         Envelope env;
         envelope_from_bank(bank.envelopes[bank_index], ticks_per_second_rounded, env);
@@ -254,13 +270,12 @@ SOUNDSINTH_COLD const char* build_instrument(Song& out, memory::TrackMemory& mem
         if (stored) ++env_copies;
         return stored;
     };
-    if (bi.env_volume != bank::kNoIndex) {
-        ins.volume_envelope = copy_envelope(bi.env_volume);
-        if (!ins.volume_envelope) return "resident memory overflowed (envelopes)";
-    }
-    if (bi.env_filter != bank::kNoIndex) {
-        ins.filter_envelope = copy_envelope(bi.env_filter);
-        if (!ins.filter_envelope) return "resident memory overflowed (envelopes)";
+    auto attach = [&](uint16_t bank_index, const Envelope*& field) {
+        if (bank_index != bank::kNoIndex) field = copy_envelope(bank_index);
+        return bank_index == bank::kNoIndex || field != nullptr;
+    };
+    if (!attach(bi.env_volume, ins.volume_envelope) || !attach(bi.env_filter, ins.filter_envelope) || !attach(bi.env_pitch, ins.pitch_envelope)) {
+        return "resident memory overflowed (envelopes)";
     }
 
     KeymapRange* km = memory::psram_resident_init<KeymapRange>(mem.psram, bi.keymap_count);
@@ -341,17 +356,24 @@ SOUNDSINTH_COLD void Converter::reset_for_replay(uint8_t start_tempo, uint8_t gl
     }
     if (held != nullptr) std::memset(held, kNoTrackerChannel, kHeldBytes);
     if (pending != nullptr) std::memset(pending, 0, kPendingBytes);
-    age            = 0;
-    mt             = 0;
-    cur_tempo      = start_tempo;
+    age           = 0;
+    mt            = 0;
+    cur_tempo     = start_tempo;
+    vibrato_speed = vibrato_speed_at(start_tempo);
+    mode          = ResetKind::None;
+    gm_drum_default(drum_channel);
     want_global    = global_volume;
     global_default = global_volume;
     for (uint32_t i = 0; i < static_cast<uint32_t>(FxParam::Count); ++i) {
         want_fx[i] = kFxParamDefault;
         cur_fx[i]  = kFxParamDefault;
     }
-    reverb_used = false;
-    chorus_used = false;
+    used = 0;
+    fx_blocks.reset(ResetKind::None);
+    fx_dirty = true;
+    for (model::ChannelSends& s : sends) {
+        s = {};
+    }
 }
 
 void Converter::put_pan(uint32_t c, uint8_t pan) {
@@ -375,6 +397,9 @@ void Converter::refresh_volume(uint32_t c) {
 }
 
 void Converter::put_bend(uint32_t c, int32_t units) {
+    // Чужой фильтр снимается раньше бенда: плавный бенд занимал бы колонку
+    // каждую строку. На строке ноты бенд первый.
+    if (!model::note_is_real(cells[c].note) && stale_filter(c, tch[c].midi)) return;
     // Панорама строки ноты уступает бенду и доезжает колонкой громкости
     // следующей строкой: промах панорамы на строку тише промаха высоты.
     if (cells[c].effect.type == Effect::SetPanning) {
@@ -418,9 +443,37 @@ void Converter::put_bend(uint32_t c, int32_t units) {
     tch[c].bend = static_cast<int16_t>(units);
 }
 
+constexpr bool sets_filter(Effect e) {
+    return e == Effect::SetChannelFilter || e == Effect::SetChannelFilterNoBend;
+}
+
+void Converter::put_filter(uint32_t c, uint16_t filter) {
+    // Свой же фильтр этой строки переписывается: в ячейку идёт последний.
+    // Нулевой бенд идёт с фильтром одной командой, на строке ноты - и малый: его
+    // досылает следующая строка, центы одну строку тише чужого фильтра.
+    const Effect busy  = cells[c].effect.type;
+    const int32_t near = model::note_is_real(cells[c].note) ? kBendSnap : 0;
+    if (busy == Effect::None) {
+        cells[c].effect.type = Effect::SetChannelFilter;
+    } else if (busy == Effect::SetPitchOffset && tch[c].bend <= near && tch[c].bend >= -near) {
+        cells[c].effect.type = Effect::SetChannelFilterNoBend;
+        tch[c].bend          = 0;
+    } else if (!sets_filter(busy)) {
+        return;
+    }
+    if (filter != kChannelFilterOff) used |= model::kMidiFilter;
+    cells[c].effect.param = static_cast<uint8_t>(filter & 0xffu);
+    cells[c].effect.rate  = static_cast<SlideRate>(filter >> 8);
+    tch[c].filter         = filter;
+}
+
 void Converter::put_note_effect(uint32_t c, Effect type, uint8_t param) {
     if (cells[c].effect.type == Effect::SetPitchOffset) {
         tch[c].bend          = kBendUnwritten;
+        cells[c].effect.rate = SlideRate::PerTick;
+    } else if (sets_filter(cells[c].effect.type)) {
+        if (cells[c].effect.type == Effect::SetChannelFilterNoBend) tch[c].bend = kBendUnwritten;
+        tch[c].filter        = kFilterUnwritten;
         cells[c].effect.rate = SlideRate::PerTick;
     } else if (cells[c].effect.type == Effect::SetPanning) {
         defer_effect_pan(c);
@@ -433,10 +486,10 @@ void Converter::release_channel(uint8_t c, uint8_t at_delay, bool hard) {
     if (cells[c].note == kNoteNone) {
         cells[c].note = hard ? model::kNoteCut : kNoteOff;
         // Задержка снятия - тайминг ноты: она вытесняет бенд и панораму
-        // этой строки, у обоих есть догон (невыписанный бенд и pend_pan).
+        // этой строки и фильтр, у всех есть догон.
         // Иначе снятие уходит на тик 0 - раньше файла почти на строку.
-        if (at_delay &&
-            (cells[c].effect.type == Effect::None || cells[c].effect.type == Effect::SetPitchOffset || cells[c].effect.type == Effect::SetPanning)) {
+        const Effect busy = cells[c].effect.type;
+        if (at_delay && (busy == Effect::None || busy == Effect::SetPitchOffset || busy == Effect::SetPanning || sets_filter(busy))) {
             put_note_effect(c, Effect::NoteDelay, at_delay);
         } else if (at_delay) {
             ++stats->off_delay_lost;
@@ -606,32 +659,48 @@ void Converter::handle(const Event& e, uint32_t at_mt, uint8_t delay) {
         // тоже, как у SpessaSynth); звучащим громкость - сразу, бенд - догоном.
         for (uint8_t c = 0; c < kChannels; ++c) {
             release_sustained(c, delay);
+            set_key_shift(c, kTuningCenter, delay);
             mch[c] = MidiChannel{};
             refresh_channel_volumes(c);
         }
+        gm_drum_default(drum_channel);
+        mode        = static_cast<ResetKind>(e.d1);
         want_global = global_default;
         for (uint8_t& fx : want_fx) {
             fx = kFxParamDefault;
         }
+        fx_blocks.reset(mode);
+        fx_dirty = true;
+    } else if (e.status == kEffectBlockStatus) {
+        fx_blocks.set(e.d1, e.d2);
+        fx_dirty = true;
     } else if (e.status == kDrumChannelStatus) {
-        if (e.d1 < kChannels) drum_channel[e.d1] = e.d2 != 0;
+        if (e.d1 < kChannels) {
+            const bool was     = plays_drums(e.d1);
+            drum_channel[e.d1] = e.d2 != 0;
+            drums_changed(e.d1, was, delay);
+        }
+    } else if (e.status == kKeyShiftStatus) {
+        if (e.d1 < kChannels) set_key_shift(e.d1, e.d2, delay);
     } else if (kind == kStatusPitchBend) {
         on_pitch_bend(ch, e.d1, e.d2);
     } else if (kind == kStatusChannelPressure) {
         mch[ch].pressure = e.d1;
     } else if (kind == kStatusProgram) {
-        mch[ch].program = e.d1;
+        const bool was = plays_drums(ch);
+        mch[ch].choice.select(e.d1);
+        drums_changed(ch, was, delay);
     } else if (kind == kStatusControl) {
         on_control(ch, e.d1, e.d2, delay);
     } else if ((kind == kStatusNoteOn && e.d2 == 0) || kind == kStatusNoteOff) {
         // Под педалью нота не гаснет, а ждёт её отпускания.
         if (mch[ch].sustain) {
-            pending_at(ch, e.d1) = 1;
+            pending_at(ch, shifted_key(ch, e.d1)) = 1;
         } else {
-            release_note(ch, e.d1, delay);
+            release_note(ch, shifted_key(ch, e.d1), delay);
         }
     } else if (kind == kStatusNoteOn) {
-        on_note_on(ch, e.d1, e.d2, delay);
+        on_note_on(ch, shifted_key(ch, e.d1), e.d2, delay);
     }
 }
 
@@ -639,7 +708,11 @@ void Converter::on_pitch_bend(uint8_t ch, uint8_t lsb, uint8_t msb) {
     // Питч-бенд: 14 бит со смещением 8192 -> 1/64 полутона; величина
     // абсолютная - SetPitchOffset, а не портаменто.
     const int32_t raw = (static_cast<int32_t>(msb) << 7 | static_cast<int32_t>(lsb)) - kBendCenter;
-    mch[ch].bend      = static_cast<int16_t>(raw * static_cast<int32_t>(mch[ch].bend_range) * kPitchUnitsPerSemitone / kBendCenter);
+    set_bend(ch, raw * static_cast<int32_t>(mch[ch].bend_range) * kPitchUnitsPerSemitone / kBendCenter + mch[ch].tune);
+}
+
+void Converter::set_bend(uint8_t ch, int32_t units) {
+    mch[ch].bend = static_cast<int16_t>(units);
     // И отпущенным, пока звучит релиз: бенд SF2 гнёт все голоса канала,
     // а канал трекера держит смещение до следующей ноты - иначе новая нота с
     // задержкой (колонка эффекта занята) начинается со старого бенда.
@@ -649,11 +722,42 @@ void Converter::on_pitch_bend(uint8_t ch, uint8_t lsb, uint8_t msb) {
     }
 }
 
+// Ударные не сдвигаются: клавиша набора - инструмент.
+uint8_t Converter::shifted_key(uint8_t ch, uint8_t note) const {
+    int32_t key = static_cast<int32_t>(note) + (plays_drums(ch) ? 0 : mch[ch].shift);
+    while (key < 0) {
+        key += 12;
+    }
+    while (key >= static_cast<int32_t>(kNotes)) {
+        key -= 12;
+    }
+    return static_cast<uint8_t>(key);
+}
+
+// Держатся ноты по сдвинутым клавишам: с новым сдвигом снятие их не нашло бы.
+void Converter::release_keys(uint8_t ch, uint8_t delay) {
+    for (uint32_t n = 0; n < kNotes; ++n) {
+        release_note(ch, static_cast<uint8_t>(n), delay);
+    }
+}
+
+void Converter::set_key_shift(uint8_t ch, uint8_t value, uint8_t delay) {
+    const int8_t shift = static_cast<int8_t>(static_cast<int32_t>(value) - kTuningCenter);
+    if (shift == mch[ch].shift) return;
+    if (!plays_drums(ch)) release_keys(ch, delay);
+    mch[ch].shift = shift;
+}
+
+// Канал стал ударным или перестал: сдвиг партии снят или вернулся.
+void Converter::drums_changed(uint8_t ch, bool was, uint8_t delay) {
+    if (mch[ch].shift != 0 && was != plays_drums(ch)) release_keys(ch, delay);
+}
+
 void Converter::on_control(uint8_t ch, uint8_t cc, uint8_t value, uint8_t delay) {
     MidiChannel& m = mch[ch];
     switch (cc) {
         case cc::kBankSelect:
-            m.bank_msb = value;
+            m.choice.next_bank = value;
             break;
         case cc::kPan:
             m.cc10 = value;
@@ -665,11 +769,23 @@ void Converter::on_control(uint8_t ch, uint8_t cc, uint8_t value, uint8_t delay)
         case cc::kModulation:
             m.cc1 = value;
             break;
+        case cc::kBrightness:
+            m.cutoff = value;
+            break;
+        case cc::kResonance:
+            m.resonance = value;
+            break;
         case cc::kReverb:
-            m.cc91 = value;
+            m.cc91   = value;
+            fx_dirty = true;
             break;
         case cc::kChorus:
-            m.cc93 = value;
+            m.cc93   = value;
+            fx_dirty = true;
+            break;
+        case cc::kVariation:
+            m.cc94   = value;
+            fx_dirty = true;
             break;
         case cc::kPortamentoTime:
             m.porta_time = value;
@@ -678,23 +794,37 @@ void Converter::on_control(uint8_t ch, uint8_t cc, uint8_t value, uint8_t delay)
             m.porta_on = value >= 64 ? 1 : 0;
             break;
         case cc::kRpnLsb:
-            m.rpn_lsb = value;
+            m.rpn_lsb  = value;
+            m.nrpn_msb = kRpnNone;
             break;
         case cc::kRpnMsb:
-            m.rpn_msb = value;
+            m.rpn_msb  = value;
+            m.nrpn_msb = kRpnNone;
             break;
-        // Выбор NRPN снимает выбор RPN (как OpenMPT): Data Entry параметра NRPN
-        // (вибрато, срез, настройки ударных GS) иначе переписывал диапазон бенда.
+        // Выбор NRPN снимает выбор RPN (как OpenMPT) и наоборот: Data Entry
+        // параметра NRPN иначе переписывал бы диапазон бенда.
         case cc::kNrpnLsb:
         case cc::kNrpnMsb:
-            m.rpn_msb = kRpnNone;
-            m.rpn_lsb = kRpnNone;
+            m.rpn_msb                                      = kRpnNone;
+            m.rpn_lsb                                      = kRpnNone;
+            (cc == cc::kNrpnMsb ? m.nrpn_msb : m.nrpn_lsb) = value;
             break;
         case cc::kDataEntry:
+            if (m.nrpn_msb == kNrpnMsbSound && m.nrpn_lsb == kNrpnCutoff) m.cutoff = value;
+            if (m.nrpn_msb == kNrpnMsbSound && m.nrpn_lsb == kNrpnResonance) m.resonance = value;
             // RPN 0 - диапазон питч-бенда в полутонах. Умолчание GM 2; без чтения
             // широкий бенд играл бы узким. Ноль означает ноль: канал с ним
             // бенду не поддаётся, как у эталонного SF2-синтезатора.
-            if (m.rpn_msb == kRpnPitchBendRange && m.rpn_lsb == kRpnPitchBendRange) m.bend_range = value;
+            if (m.rpn_msb != kRpnMsbTuning) break;
+            if (m.rpn_lsb == kRpnPitchBendRange) {
+                m.bend_range = value;
+            } else if (m.rpn_lsb == kRpnFineTune && !plays_drums(ch)) {
+                const int32_t wheel = m.bend - m.tune;
+                m.tune              = static_cast<int8_t>(static_cast<int32_t>(value) - kTuningCenter);
+                set_bend(ch, wheel + m.tune);
+            } else if (m.rpn_lsb == kRpnCoarseTune) {
+                set_key_shift(ch, value, delay);
+            }
             break;
         case cc::kVolume:
             m.cc7 = value;
@@ -742,17 +872,18 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
     // Клавиша снова нажата - пометка pending снимается: иначе следующее
     // отпускание педали гасит свежую ноту с нажатой клавишей (педаль
     // перехватывают мгновенно: CC64=0 и через миллисекунду 127).
-    pending_at(ch, note)  = 0;
-    const uint8_t bank_no = drum_channel[ch] ? bank::kDrumBank : mch[ch].bank_msb;
-    uint8_t* slot         = held_slot(ch, note);
+    pending_at(ch, note)   = 0;
+    uint8_t key            = note; // клавиша пресета; держится нота по нажатой
+    const PresetRef preset = pick_preset(bank, mch[ch].choice, drum_channel[ch], mode, key);
+    uint8_t* slot          = held_slot(ch, note);
     // Прежние каналы клавиши: повторное нажатие без снятия (две дорожки
     // удваивают партию) берёт новые каналы, а слот перезаписывается.
     uint8_t prev_slot[kMaxLayers];
     std::memcpy(prev_slot, slot, kMaxLayers);
-    uint32_t used = 0;
-    bool capped   = false;
+    uint32_t taken = 0;
+    bool capped    = false;
     bank::NoteLayer picked[kMaxLayers];
-    const uint32_t picked_count = acquire_layers(bank_no, mch[ch].program, note, velocity, picked, capped);
+    const uint32_t picked_count = acquire_layers(preset.bank, preset.program, key, velocity, picked, capped);
     if (picked_count == 0) {
         if (capped) {
             ++stats->notes_over_cap;
@@ -760,6 +891,7 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
             ++stats->notes_no_zone;
         }
     }
+    if (picked_count != 0) mark_preset(preset, mch[ch].choice.bank);
     for (uint32_t k = 0; k < picked_count; ++k) {
         const bank::BankLayer& layer = bank.layers[picked[k].layer];
         const uint16_t inst          = song_inst_of[layer.instrument];
@@ -774,6 +906,9 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
         uint8_t note_delay  = delay;
         const int32_t stale = tch[pick].bend - mch[ch].bend;
         if (note_delay && !glide && (stale > kBendSnap || stale < -kBendSnap)) note_delay = 0;
+        // Чужой фильтр - так же: первая строка ноты звучала бы другим тембром.
+        const uint16_t filter = filter_of(ch);
+        if (note_delay && !glide && stale_filter(pick, ch)) note_delay = 0;
         // Обрыв по exclusiveClass выписывает конвертер: DCT трекера ищет дубликаты
         // в одном канале, а класс действует на весь канал MIDI, и слои одной ноты
         // лежат на разных каналах.
@@ -781,7 +916,7 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
         if (excl) cut_exclusive_class(ch, excl, pick, delay);
 
         if (tch[pick].midi != ch || tch[pick].note != note) forget_channel(pick);
-        cells[pick].note = note;
+        cells[pick].note = key;
         // При портаменто колонка инструмента пустая: с ней движок перезапустил бы
         // сэмпл и огибающую.
         if (!glide) {
@@ -809,6 +944,7 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
             if (note_delay && !glide) ++stats->notes_bend_late;
             put_bend(pick, mch[ch].bend);
         }
+        if (tch[pick].filter != filter) put_filter(pick, filter);
         // Панорама канала MIDI - поверх панорамы зоны банка: у ударных набор
         // разведён по стерео самим банком.
         // На строке ноты без задержки - колонкой эффекта: она идёт после
@@ -827,12 +963,21 @@ void Converter::on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t d
             }
         }
         tch[pick].age = ++age;
-        slot[used++]  = static_cast<uint8_t>(pick);
+        slot[taken++] = static_cast<uint8_t>(pick);
     }
-    keep_previous_channels(slot, prev_slot, used, ch, note, delay);
+    keep_previous_channels(slot, prev_slot, taken, ch, note, delay);
     // Откуда тянуть следующую ноту при портаменто. Ставится всегда: портаменто
     // могут включить между двумя нотами.
     mch[ch].last_note = note;
+}
+
+void Converter::mark_preset(const PresetRef& preset, uint8_t asked_bank) {
+    if (preset.bank == bank::kDrumBank || bank::preset_is_fallback(bank::bank_preset(bank, preset.bank, preset.program))) return;
+    if (mode != ResetKind::Gs && (asked_bank == kXgSfxBank || asked_bank == kXgSfxKitBank)) {
+        used |= model::kMidiSfx;
+    } else if (preset.bank != 0) {
+        used |= model::kMidiBanks;
+    }
 }
 
 uint32_t Converter::find_glide_channel(uint8_t ch, uint8_t note, uint16_t inst, uint16_t bs_idx) const {
@@ -851,7 +996,7 @@ uint32_t Converter::find_glide_channel(uint8_t ch, uint8_t note, uint16_t inst, 
     return kMaxChannels;
 }
 
-uint32_t Converter::pick_channel(uint8_t ch, uint8_t note, bool prefer_bend) {
+uint32_t Converter::pick_channel(uint8_t ch, uint8_t note, bool delayed) {
     // Первым - канал, где эта нота того же канала MIDI ещё звучит (взята
     // заново без снятия); кандидаты копятся в том же проходе и нужны, только
     // если такого нет - звучащий канал в свободные не попадает.
@@ -863,15 +1008,25 @@ uint32_t Converter::pick_channel(uint8_t ch, uint8_t note, bool prefer_bend) {
     // Порядок: та же клавиша, ещё в релизе; канал, где релиз отзвучал (свой
     // канал MIDI, потом любой, внутри - самый давний); где релиз кончится
     // раньше всех; если свободных нет - самый давний вообще.
-    // prefer_bend (нота с задержкой): внутри своего разряда - канал, где бенд
-    // уже как у канала MIDI, иначе нота звучала бы со старого до строки.
-    uint32_t same     = kMaxChannels;
-    uint32_t any_free = kMaxChannels;
-    uint32_t loud     = kMaxChannels;
-    uint32_t oldest   = 0;
-    uint32_t rel_same = kMaxChannels;
-    uint32_t same_b = kMaxChannels, any_free_b = kMaxChannels, loud_b = kMaxChannels;
-    const auto bend_ok = [&](uint32_t c) { return prefer_bend && tch[c].bend == mch[ch].bend; };
+    // Внутри разряда - канал, где меньше переставлять: колонка эффекта на строке
+    // ноты одна, и нота звучала бы с чужим фильтром или бендом до следующей. Один
+    // бенд без задержки в неё встаёт.
+    uint32_t same         = kMaxChannels;
+    uint32_t any_free     = kMaxChannels;
+    uint32_t loud         = kMaxChannels;
+    uint32_t oldest       = 0;
+    uint32_t rel_same     = kMaxChannels;
+    const uint16_t filter = filter_of(ch);
+    const auto stale      = [&](uint32_t c) {
+        const bool bend = tch[c].bend != mch[ch].bend;
+        return tch[c].filter != filter ? 1u + bend : static_cast<uint32_t>(delayed && bend);
+    };
+    // Лучший в разряде: меньше чужого, при равенстве - меньше key (тик тишины или возраст).
+    const auto better = [&](uint32_t c, uint32_t best, uint32_t key, uint32_t best_key) {
+        if (best == kMaxChannels) return true;
+        const uint32_t a = stale(c), b = stale(best);
+        return a != b ? a < b : key < best_key;
+    };
     for (uint32_t c = 0; c < kMaxChannels; ++c) {
         if (tch[c].midi == ch && tch[c].note == note && cells[c].note == kNoteNone) return c;
         if (tch[c].note == kNoNote && cells[c].note == kNoteNone) {
@@ -882,23 +1037,20 @@ uint32_t Converter::pick_channel(uint8_t ch, uint8_t note, bool prefer_bend) {
                 if (tch[c].midi == ch && tch[c].rel_note == note) {
                     if (rel_same == kMaxChannels || tch[c].age > tch[rel_same].age) rel_same = c;
                 } else {
-                    if (loud == kMaxChannels || tch[c].quiet_at < tch[loud].quiet_at) loud = c;
-                    if (bend_ok(c) && (loud_b == kMaxChannels || tch[c].quiet_at < tch[loud_b].quiet_at)) loud_b = c;
+                    if (better(c, loud, tch[c].quiet_at, tch[loud % kMaxChannels].quiet_at)) loud = c;
                 }
             } else if (tch[c].midi == ch) {
-                if (same == kMaxChannels || tch[c].age < tch[same].age) same = c;
-                if (bend_ok(c) && (same_b == kMaxChannels || tch[c].age < tch[same_b].age)) same_b = c;
+                if (better(c, same, tch[c].age, tch[same % kMaxChannels].age)) same = c;
             } else {
-                if (any_free == kMaxChannels || tch[c].age < tch[any_free].age) any_free = c;
-                if (bend_ok(c) && (any_free_b == kMaxChannels || tch[c].age < tch[any_free_b].age)) any_free_b = c;
+                if (better(c, any_free, tch[c].age, tch[any_free % kMaxChannels].age)) any_free = c;
             }
         }
         if (tch[c].age < tch[oldest].age) oldest = c;
     }
     const uint32_t pick = rel_same != kMaxChannels   ? rel_same
-                          : same != kMaxChannels     ? (same_b != kMaxChannels ? same_b : same)
-                          : any_free != kMaxChannels ? (any_free_b != kMaxChannels ? any_free_b : any_free)
-                          : loud != kMaxChannels     ? (loud_b != kMaxChannels ? loud_b : loud)
+                          : same != kMaxChannels     ? same
+                          : any_free != kMaxChannels ? any_free
+                          : loud != kMaxChannels     ? loud
                                                      : oldest;
     if (pick == rel_same) ++stats->note_restacks;
     if (tch[pick].note != kNoNote) ++stats->steals; // все заняты - самый давний
@@ -930,6 +1082,7 @@ void Converter::cut_exclusive_class(uint8_t ch, uint8_t excl, uint32_t pick, uin
 }
 
 void Converter::start_glide(uint32_t pick, uint8_t ch, uint8_t note) {
+    used |= model::kMidiGlide;
     // Скорость в 1/64 полутона за тик = param*4. CC5 -> 600 / (CC5 + 1)
     // полутонов в секунду, 0 - мгновенно; точной шкалы у CC5 нет ни в GM,
     // ни в GS.
@@ -981,31 +1134,51 @@ void Converter::keep_previous_channels(uint8_t* slot, const uint8_t* prev_slot, 
     }
 }
 
+void Converter::refresh_sends() {
+    fx_dirty = false;
+    for (uint8_t ch = 0; ch < kChannels; ++ch) {
+        fx_sends[ch] = fx_blocks.sends(ch, mch[ch].cc91, mch[ch].cc93, mch[ch].cc94);
+        // Живому входу эхо меняют на ходу; у файла параметры уже в песне.
+        if (live != nullptr && fx_sends[ch].delay != 0) delay_block = fx_sends[ch].delay_block;
+    }
+    if (live != nullptr) delay = fx_blocks.delay(delay_block, beat_time());
+}
+
+// Четверть в 0.1 мс: тик модуля - 2.5 с / темп. У живого входа долей нет,
+// темп хоста неизвестен - 120 BPM.
+uint32_t Converter::beat_time() const {
+    const uint32_t ticks = static_cast<uint32_t>(grid.rows_per_beat) * grid.ticks_per_row;
+    return ticks == 0 || cur_tempo == 0 ? 5000u : ticks * 25000u / cur_tempo;
+}
+
+void Converter::put_sends(uint32_t c, const FxSends& s) {
+    sends[c] = {s.reverb, s.chorus, s.delay};
+    if (s.reverb != 0) used |= model::kMidiReverb;
+    if (s.chorus != 0) used |= model::kMidiChorus;
+    if (s.delay == 0 || (used & model::kMidiDelay) != 0) return;
+    used |= model::kMidiDelay;
+    if (live == nullptr) delay = fx_blocks.delay(s.delay_block, beat_time());
+}
+
 void Converter::finish_row(uint64_t row_mt) {
+    if (fx_dirty) refresh_sends();
     // Параметры общих эффектов - первыми: меняются раз за трек, обычно в
     // начале, и строку промаха у ноты здесь не отнимают. Колонка - первая
     // свободная, иначе на следующей строке.
     for (uint32_t i = 0; i < static_cast<uint32_t>(FxParam::Count); ++i) {
         if (want_fx[i] != cur_fx[i] && write_row_effect(Effect::SetEffectParam, want_fx[i], static_cast<SlideRate>(i))) cur_fx[i] = want_fx[i];
     }
-    // После событий и смены темпа - один проход, для канала по порядку: посыл
-    // реверберации, скольжение, бенд, посыл хоруса, вибрато. Каждый шаг трогает только
+    // После событий и смены темпа - один проход, для канала по порядку: посылы,
+    // скольжение, бенд, вибрато. Каждый шаг трогает только
     // ячейку и состояние своего канала.
     for (uint32_t c = 0; c < kMaxChannels; ++c) {
         const bool sounding = tch[c].midi < kChannels && tch[c].note != kNoNote;
-        // Посыл реверберации держится в канале, пока не переуказан, и меняется в
-        // файлах редко - колонку берёт только при расхождении.
-        if (sounding) {
-            const uint8_t want = mch[tch[c].midi].cc91;
-            if (tch[c].rev != want && cells[c].effect.type == Effect::None) {
-                cells[c].effect.type  = Effect::SetReverbSend;
-                cells[c].effect.param = want;
-                tch[c].rev            = want;
-                if (want != 0) reverb_used = true;
-            }
-        }
+        const bool audible  = tch[c].midi < kChannels && (tch[c].note != kNoNote || tch[c].quiet_at > row_mt);
+        // Посылы - и снятой на этой же строке ноте: релиз звучит. Свободный
+        // канал держит прежние.
+        if (audible) put_sends(c, fx_sends[tch[c].midi]);
 
-        // Ведение скольжения - после посыла реверберации, до бенда и вибрато: это
+        // Ведение скольжения - до бенда и вибрато: это
         // сама высота ноты, бенд её смещает, вибрато качает. Параметр 0 -
         // повторить запомненную скорость, как Gxx без параметра. Счётчик строк
         // убывает только на строке, где TonePorta выписан: на строке с занятой
@@ -1025,20 +1198,12 @@ void Converter::finish_row(uint64_t row_mt) {
         // слышен, промах по высоте на одну строку нет. Занятую колонку закроет
         // следующая строка: бенд абсолютный, пропасть не может. Сверка по
         // последнему выписанному значению.
-        if (tch[c].midi < kChannels && (tch[c].note != kNoNote || tch[c].quiet_at > row_mt) && tch[c].bend != mch[tch[c].midi].bend) {
+        if (audible && tch[c].bend != mch[tch[c].midi].bend) {
             put_bend(c, mch[tch[c].midi].bend);
         }
-
-        // Посыл хоруса - после высоты: меняется редко, и строку промаха
-        // слышно меньше, чем промах скольжения или бенда.
-        if (sounding) {
-            const uint8_t want = mch[tch[c].midi].cc93;
-            if (tch[c].cho != want && cells[c].effect.type == Effect::None) {
-                cells[c].effect.type  = Effect::SetChorusSend;
-                cells[c].effect.param = want;
-                tch[c].cho            = want;
-                if (want != 0) chorus_used = true;
-            }
+        // Фильтр канала - после высоты, действует и на релиз.
+        if (audible) {
+            if (const uint16_t want = filter_of(tch[c].midi); tch[c].filter != want) put_filter(c, want);
         }
 
         // Вибрато по CC1 - последним: пропуск строки - строка без покачивания, а

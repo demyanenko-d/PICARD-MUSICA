@@ -70,6 +70,11 @@ void pads_edit_set(const uint8_t* pads);
 // Геймпады из флеша, nullptr - нет; bytes - длина записи: kPadStoreBytes,
 // kPadSystemBytes или kPadEntriesBytes.
 const uint8_t* pads_stored(uint32_t* bytes_out = nullptr);
+// Сопряжённые устройства Bluetooth (kBtStoreBytes) - так же: правленая
+// копия или запись флеша, nullptr - нет.
+const uint8_t* bt_to_save(uint32_t& bytes_out);
+void bt_edit_set(const uint8_t* bt);
+const uint8_t* bt_stored(uint32_t* bytes_out = nullptr);
 
 // Поднять настройки. Возвращает то, что случилось, - для одной строки в
 // журнал; сама ничего не печатает.

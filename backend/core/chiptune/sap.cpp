@@ -12,7 +12,9 @@ namespace {
 
 constexpr uint16_t kStop = 0xd2ff; // адрес возврата вызовов: в нём процессор стоит
 using namespace vgm::fmt;
-constexpr uint32_t kInitSecs = 2; // INIT дольше - файл не играется
+constexpr uint32_t kInitSecs      = 2;         // INIT дольше - файл не играется
+constexpr uint32_t kServiceCycles = 32768;     // тактов INIT между обслуживаниями шины
+constexpr uint32_t kMaxFastplay   = 4u * 312u; // строк между вызовами PLAYER; больше - испорченный тег
 // POKEY: страница 0xD2xx, регистры по младшим 4 разрядам; разряд 4 - второй
 // POKEY стерео. Звук - AUDF/AUDC 0-7, AUDCTL 8, STIMER 9, SKCTL 15; чтение -
 // RANDOM 10.
@@ -190,16 +192,20 @@ bool Sap::load(const uint8_t* d, uint32_t size, uint32_t at) {
     return any;
 }
 
-bool Sap::call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget) {
+bool Sap::call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget, util::ServiceFn service, void* user) {
     cpu_.a = a;
     cpu_.x = x;
     cpu_.y = y;
     cpu_.call(addr);
-    cpu_.run(cpu_.t + budget);
+    const uint32_t end = cpu_.t + budget;
+    while (cpu_.t < end && cpu_.pc != kStop && !cpu_.jammed) {
+        cpu_.run(end - cpu_.t > kServiceCycles ? cpu_.t + kServiceCycles : end);
+        if (service != nullptr) service(user);
+    }
     return cpu_.pc == kStop && !cpu_.jammed;
 }
 
-bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
+bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song, util::ServiceFn service, void* user) {
     new (this) Sap();
     if (!sniff(d, size)) return false;
     mem_          = mem;
@@ -211,10 +217,10 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
     if (songs_ == 0 || songs_ > kMaxSongs) songs_ = 1;
     song_ = song >= 0 ? static_cast<uint32_t>(song) : defsong_;
     if (song_ >= songs_) song_ = 0;
-    if (fastplay_ == 0 || fastplay_ > 32767) fastplay_ = type_ == 'S' ? kSFastplay : frame_lines();
+    if (fastplay_ == 0 || fastplay_ > kMaxFastplay) fastplay_ = type_ == 'S' ? kSFastplay : frame_lines();
     period_ = fastplay_ * kLineCycles;
 
-    cpu_.mem      = mem;
+    cpu_.set_mem(mem);
     cpu_.io_first = 0xd0;
     cpu_.io_pages = 5;
     cpu_.bus      = {this, &Sap::read, &Sap::write};
@@ -234,10 +240,11 @@ bool Sap::open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song) {
         cpu_.stop_idles = false;
         ok              = true;
     } else if (type_ == 'B') {
-        ok = call(init_, s, s, s, budget);
+        ok = call(init_, s, s, s, budget, service, user);
     } else {
-        ok = call(static_cast<uint16_t>(player_ + kCmcInit), kCmcSetMusic, static_cast<uint8_t>(music_), static_cast<uint8_t>(music_ >> 8), budget) &&
-             call(static_cast<uint16_t>(player_ + kCmcInit), 0x00, s, 0, budget);
+        ok = call(static_cast<uint16_t>(player_ + kCmcInit), kCmcSetMusic, static_cast<uint8_t>(music_), static_cast<uint8_t>(music_ >> 8), budget, service,
+                  user) &&
+             call(static_cast<uint16_t>(player_ + kCmcInit), 0x00, s, 0, budget, service, user);
     }
     if (!ok) return false;
     cpu_.t = 0;

@@ -36,7 +36,8 @@ bool header_of(const uint8_t* page, StoreHeader& out) {
 // Поля за неподвижной частью: номер записи и место в Settings. Номера не
 // переиспользуются: запись, которую прошивка не знает, пропускается.
 // Номера 3, 4, 5, 8, 19, 20, 24, 25 - снятые поля, в сохранённых блоках они
-// ещё лежат. 23 - геймпады (kPadRecord), не в Settings.
+// ещё лежат. 23 - геймпады (kPadRecord), 26 - сопряжённые Bluetooth
+// (kBtRecord), не в Settings.
 // Байтами: номер меньше 32, смещение и длина - в пределах Settings.
 struct Record {
     uint8_t id;
@@ -67,6 +68,7 @@ constexpr Record kRecords[] = {
     {18, offsetof(Settings, dac), sizeof(Settings::dac)},
     {21, offsetof(Settings, psram_clock), sizeof(Settings::psram_clock)},
     {22, offsetof(Settings, psram_rxdelay), sizeof(Settings::psram_rxdelay)},
+    {27, offsetof(Settings, volume), sizeof(Settings::volume)},
 };
 // clang-format on
 
@@ -125,7 +127,7 @@ uint32_t ext_read(const uint8_t* page, Settings& out) {
     return seen;
 }
 
-void ext_build(uint8_t* page, const Settings& s, const uint8_t* pads, uint32_t pad_bytes) {
+void ext_build(uint8_t* page, const Settings& s, const uint8_t* pads, uint32_t pad_bytes, const uint8_t* bt, uint32_t bt_bytes) {
     const auto* const src = reinterpret_cast<const uint8_t*>(&s);
     uint32_t at           = 0;
     for (const Record& k : kRecords) {
@@ -141,6 +143,13 @@ void ext_build(uint8_t* page, const Settings& s, const uint8_t* pads, uint32_t p
         std::memset(page + kExtData + at + sizeof(r) + pad_bytes, 0, kPadStoreBytes - pad_bytes);
         at += sizeof(r) + kPadStoreBytes;
     }
+    if (bt != nullptr) {
+        const RecordHeader r{kBtRecord, static_cast<uint16_t>(kBtStoreBytes)};
+        std::memcpy(page + kExtData + at, &r, sizeof(r));
+        std::memcpy(page + kExtData + at + sizeof(r), bt, bt_bytes);
+        std::memset(page + kExtData + at + sizeof(r) + bt_bytes, 0, kBtStoreBytes - bt_bytes);
+        at += sizeof(r) + kBtStoreBytes;
+    }
     ExtHeader e{};
     e.magic = kExtMagic;
     e.bytes = static_cast<uint16_t>(at);
@@ -155,7 +164,7 @@ constexpr uint32_t records_bytes() {
     }
     return n;
 }
-static_assert(kExtData + records_bytes() + sizeof(RecordHeader) + kPadStoreBytes <= kStoreBlockBytes, "the records fit the block");
+static_assert(kExtData + records_bytes() + 2u * sizeof(RecordHeader) + kPadStoreBytes + kBtStoreBytes <= kStoreBlockBytes, "the records fit the block");
 
 // Счётчик 32-битный и когда-нибудь перевернётся: сравнение по разности со
 // знаком это переживает.
@@ -208,7 +217,21 @@ const uint8_t* block_pads(const uint8_t* page, uint32_t* bytes_out) {
     return found;
 }
 
-void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads, uint32_t pad_bytes) {
+const uint8_t* block_bt(const uint8_t* page, uint32_t* bytes_out) {
+    StoreHeader h{};
+    if (!header_of(page, h) || h.bytes != kLegacyBytes) return nullptr;
+    const uint8_t* found = nullptr;
+    uint32_t len         = 0;
+    ext_walk(page, [&found, &len](uint16_t id, const uint8_t* data, uint16_t n) {
+        if (id != kBtRecord || (n != kBtStoreBytes && n != kBtBondsBytes)) return;
+        found = data;
+        len   = n;
+    });
+    if (bytes_out != nullptr) *bytes_out = len;
+    return found;
+}
+
+void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads, uint32_t pad_bytes, const uint8_t* bt, uint32_t bt_bytes) {
     // Единицы, а не нули: стёртая флеш-память состоит из единиц, и запас
     // блока тогда пишется "как есть", не меняя ни одной ячейки.
     std::memset(page, 0xff, kStoreBlockBytes);
@@ -218,7 +241,7 @@ void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8
     h.bytes   = kLegacyBytes;
     h.counter = counter;
     std::memcpy(page + kPayloadOffset, &s, kLegacyBytes);
-    ext_build(page, s, pads, pad_bytes < kPadStoreBytes ? pad_bytes : kPadStoreBytes);
+    ext_build(page, s, pads, pad_bytes < kPadStoreBytes ? pad_bytes : kPadStoreBytes, bt, bt_bytes < kBtStoreBytes ? bt_bytes : kBtStoreBytes);
     h.crc = block_crc(h, page + kPayloadOffset);
     std::memcpy(page, &h, sizeof(h));
 }
@@ -235,6 +258,11 @@ int store_pick(const uint8_t* page0, const uint8_t* page1) {
 const uint8_t* store_pads(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes_out) {
     const int cur = store_pick(page0, page1);
     return cur < 0 ? nullptr : block_pads(cur == 0 ? page0 : page1, bytes_out);
+}
+
+const uint8_t* store_bt(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes_out) {
+    const int cur = store_pick(page0, page1);
+    return cur < 0 ? nullptr : block_bt(cur == 0 ? page0 : page1, bytes_out);
 }
 
 NextWrite store_next(const uint8_t* page0, const uint8_t* page1) {

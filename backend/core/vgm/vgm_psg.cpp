@@ -86,7 +86,7 @@ void SccUnit::run(int32_t* l, int32_t* r, uint32_t n) {
 }
 
 void BeeperUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t /*b*/, uint8_t /*d*/) {
-    const int32_t y = (a & 0x80u) != 0 ? kLevel : 0;
+    const int32_t y = (a & fmt::kBeeperHigh) != 0 ? kLevel : 0;
     if (y == level) return;
     chips::blep_add(row, at, a & chips::kBlepPhaseMask, y - level);
     level = y;

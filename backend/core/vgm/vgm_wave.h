@@ -4,14 +4,17 @@
 // Обвязка чипов плеера VGM: волновые и прямоугольные чипы приставок - NES
 // APU (с FDS), HuC6280, Game Boy, Virtual Boy, WonderSwan, Atari POKEY.
 
+#include <algorithm>
 #include <cstdint>
 #include <type_traits>
 
 #include "core/chips/gb_apu.h"
 #include "core/chips/huc6280.h"
 #include "core/chips/nes_apu.h"
+#include "core/chips/nes_cart.h"
 #include "core/chips/pokey.h"
 #include "core/chips/pokey_hw.h"
+#include "core/chips/sid_out.h"
 #include "core/chips/vsu.h"
 #include "core/chips/ws_audio.h"
 #include "core/vgm/vgm_unit.h"
@@ -21,8 +24,11 @@ namespace soundsinth::vgm {
 using chips::GbApu;
 using chips::Huc6280;
 using chips::NesApu;
+using chips::NesCart;
 using chips::Pokey;
 using chips::PokeyHw;
+using chips::SidChip;
+using chips::SidOut;
 using chips::Vsu;
 using chips::WsAudio;
 
@@ -35,6 +41,36 @@ struct NesApuUnit : Unit {
 
     NesApuUnit(const Unit& u, const Blocks& b);
     void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) { reg8_write(*this, at, a, b); }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// Звук картриджа NES: свои регистр и данные, чипы - ChipSpec::flags.
+struct NesCartUnit : Unit {
+    NesCart chip;
+
+    NesCartUnit(const Unit& u, const Blocks&) : Unit(u) { chip.init(spec.clock, static_cast<uint8_t>(spec.flags), kRate); }
+    void write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {
+        run_to(*this, at);
+        chip.write(a, b);
+    }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+};
+
+// SID: чипов до трёх - ChipSpec::flags (kHdrSidKind); регистр с номером чипа,
+// значение и такт внутри отсчёта. Пара - по сторонам, третий - в середине.
+// Чипы и кривые 6581 лежат следом за узлом, сколько их есть в файле.
+struct SidUnit : Unit {
+    static constexpr uint32_t kChips = 3;
+    SidChip* chip;
+    SidOut out;
+    chips::SidMixes none{0}; // запасной памяти нет
+
+    SidUnit(const Unit& u, const Blocks&);
+    static size_t bytes(const ChipSpec& s);
+    static uint32_t count(const ChipSpec& s) { return std::min((s.flags & 3u) + 1u, kChips); }
+    static bool old(const ChipSpec& s, uint32_t i) { return (s.flags >> (2u + i) & 1u) != 0; }
+    uint32_t heard() const;
+    void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t d);
     void run(int32_t* l, int32_t* r, uint32_t n);
 };
 

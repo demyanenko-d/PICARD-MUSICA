@@ -126,9 +126,10 @@ inline constexpr uint kPio0IrqRom48        = 7; // ПЗУ 48
 
 // --- Линии DMA_IRQ ---
 //
-// Индексы для dma_irqn_* и DMA_IRQ_NUM. Линии 2 и 3 свободны.
-inline constexpr uint kDmaIrqIndexAudio  = 0; // завершения каналов I2S
-inline constexpr uint kDmaIrqIndexPortRd = 1; // чтение порта состоялось
+// Индексы для dma_irqn_* и DMA_IRQ_NUM. Линия 3 свободна.
+inline constexpr uint kDmaIrqIndexAudio   = 0; // завершения каналов I2S
+inline constexpr uint kDmaIrqIndexPortRd  = 1; // чтение порта состоялось
+inline constexpr uint kDmaIrqIndexFeWatch = 2; // любое чтение порта машиной
 
 // --- Выводы вне шины ---
 //

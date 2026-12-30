@@ -1,0 +1,6 @@
+# Прошивка моста ESP32-C3. Сборка: scripts\build_esp32.bat
+cmake_minimum_required(VERSION 3.22)
+
+set(COMPONENTS main)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(esp32bridge)

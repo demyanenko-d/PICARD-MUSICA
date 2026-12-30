@@ -40,7 +40,7 @@ void host_log_health();
 
 // Карты полей интерфейсов HID - блок на Core0 до host_init (PSRAM, в
 // конфигураторе - арена). Без него хост не поднимается.
-inline constexpr uint32_t kMapsBytes = 2048;
+inline constexpr uint32_t kMapsBytes = 3072;
 void hid_maps_attach(void* mem);
 
 // Память утилиты USB HID TEST (копии дескрипторов и отчётов): даётся только

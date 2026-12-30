@@ -26,6 +26,7 @@ inline constexpr uint16_t kFormatVersion = 1;
 
 // Разведение каналов MOD, проценты от аппаратной разводки Amiga.
 inline constexpr uint8_t kModPanningMax = 100;
+inline constexpr uint8_t kVolumeSteps   = 7;
 
 // Носитель устройства карты; None - устройство выключено. Числа хранятся в
 // блоке настроек: Sd и Usb - прежние, новые носители дописываются в конец.
@@ -228,6 +229,10 @@ struct Settings {
     // по частоте. Подбор - BOARD, PSRAM TEST.
     uint8_t psram_clock   = kPsramClockDefault;
     uint8_t psram_rxdelay = kPsramRxDefault;
+
+    // Громкость всего звука платы: шаг 1..kVolumeSteps, в процентах - имена
+    // kVolumeNames. С него начинает плеер.
+    uint8_t volume = kVolumeSteps;
 };
 // Умолчания одной копией во флеше: запасные значения прижима и строки
 // "default" файла настроек.

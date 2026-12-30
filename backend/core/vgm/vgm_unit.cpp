@@ -4,12 +4,9 @@
 namespace soundsinth::vgm {
 
 SOUNDSINTH_NOINLINE void set_span(Unit& u, uint32_t divider) {
-    constexpr uint64_t kMaxSpan = (kBatch - 2u) << 16;
-    uint64_t span               = (static_cast<uint64_t>(u.spec.clock) << 16) / (static_cast<uint64_t>(divider) * kRate);
-    if (span > kMaxSpan) span = kMaxSpan;
-    if (span == 0) span = 1;
-    u.span  = static_cast<uint32_t>(span);
-    u.recip = (uint64_t{1} << (kRecipShift + kMeanFracBits)) / u.span;
+    const chips::BoxRate rate = chips::box_rate(u.spec.clock, divider);
+    u.span                    = rate.span;
+    u.recip                   = rate.recip;
 }
 
 void ay_end(AyChip& chip, Unit& u, int32_t gain, uint32_t n) {

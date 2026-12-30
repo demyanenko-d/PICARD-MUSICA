@@ -83,10 +83,9 @@ inline void mark_playback_finished() {
 // Сбрасывается при смене трека.
 inline constexpr auto& g_playback_paused = detail::g_playback_status.playback_paused;
 
-// Громкость и AUTO VOLUME трека - байт клиента (set_user_volume): шаг
-// 1..7 и авторегулировка; 0 - не задана,
-// полная громкость и AUTO_VOLUME из настроек. До выключения платы, в
-// настройки не пишется. Ставит Core1, исполняет цепочка звука.
+// Громкость платы и AUTO VOLUME трека (set_user_volume): шаг 1..7 и
+// авторегулировка. Начало - из настроек, клиент меняет до выключения платы,
+// в настройки не пишется. Ставит Core1, исполняет цепочка звука.
 inline constexpr auto& g_user_volume = detail::g_playback_status.user_volume;
 // Авторегулировка сейчас включена - клиенту признаком позиции.
 inline constexpr auto& g_auto_volume_on = detail::g_playback_status.auto_volume_on;
@@ -180,6 +179,8 @@ bool try_mark_engine_alive();
 // трека, и "доиграл" сработал бы сразу. До track_load_begin нельзя: Core0 до
 // сноса движка допишет старое значение.
 void publish_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream = nullptr, uint32_t end_fade = 0);
+// Длина играющего трека стала известна по ходу игры.
+void publish_track_end(uint32_t end_frame, uint32_t end_fade);
 // Модуль GS принят и разобран, но не играет до #31/#65: то же, что
 // publish_loaded_track, без смены поколения - движок не собирается.
 void stage_loaded_track();

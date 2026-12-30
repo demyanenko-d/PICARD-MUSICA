@@ -13,8 +13,6 @@ namespace player {
 inline constexpr uint8_t kModPanningMax = 100;
 
 struct PlayerSettings {
-    // Авторегулировка громкости треков из файла, пока клиент её не задал.
-    uint8_t auto_volume = 0;
     // Разведение каналов MOD: 100 - как железо, 0 - всё по центру.
     uint8_t mod_panning = kModPanningMax;
     // Интерполяция сэмплов MOD: 1 - линейная, 0 - лесенка Paula.

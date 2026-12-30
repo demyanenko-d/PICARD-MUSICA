@@ -12,6 +12,7 @@
 #include "util/service.h"
 
 #include "core/io/byte_source.h"
+#include "machine/events.h"
 #include "machine/protocol/host_protocol.h"
 
 namespace machine::protocol {
@@ -20,11 +21,15 @@ class BusByteSource {
 public:
     // service/service_user - вызывается в цикле ожидания ответа, должен
     // продвинуть протокол хотя бы на шаг и вернуться, не блокируя.
-    BusByteSource(HostProtocol& protocol, uint32_t file_length, util::ServiceFn service, void* service_user)
+    // gone_seen - g_host_gone на START: программа, исчезнувшая с тех пор, окон
+    // не отдаст.
+    BusByteSource(HostProtocol& protocol, uint32_t file_length, util::ServiceFn service, void* service_user,
+                  uint32_t gone_seen = g_host_gone.load(std::memory_order_relaxed))
         : protocol_(protocol)
         , file_length_(file_length)
         , service_(service)
-        , service_user_(service_user) {}
+        , service_user_(service_user)
+        , gone_seen_(gone_seen) {}
 
     soundsinth::io::ByteSource as_byte_source() { return soundsinth::io::ByteSource{this, &read_fn, &seek_fn, &size_fn}; }
 
@@ -63,6 +68,7 @@ private:
     uint32_t file_length_;
     util::ServiceFn service_;
     void* service_user_;
+    uint32_t gone_seen_;
 
     uint32_t pos_           = 0;
     uint32_t window_missed_ = 0;

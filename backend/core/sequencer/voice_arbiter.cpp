@@ -84,19 +84,33 @@ uint8_t VoiceArbiter::to_background(uint8_t channel) {
 // медленным: мерцание полифонии на слух хуже ровно уменьшенной.
 SOUNDSINTH_HOT_PATH_ATTR("va_update_budget")
 void VoiceArbiter::update_budget(uint32_t load_q8) {
+    const uint8_t top = filter_top_;
+    filter_top_       = 0;
     if (!cull_enabled_) return;
     constexpr uint32_t kHighQ8 = pct_to_q8(SOUNDSINTH_VOICE_CULL_HIGH_PCT);
     constexpr uint32_t kLowQ8  = pct_to_q8(SOUNDSINTH_VOICE_CULL_LOW_PCT);
     constexpr uint8_t kMin     = static_cast<uint8_t>(SOUNDSINTH_VOICE_CULL_MIN_VOICES);
     constexpr uint32_t kStepQ8 = pct_to_q8(SOUNDSINTH_VOICE_CULL_STEP_PCT);
 
+    if (load_q8 > kHighQ8 && top > SOUNDSINTH_FILTER_SHED_FLOOR) {
+        // Сначала фильтры каналов; рендер уже не успевает - и голоса тоже.
+        filter_limit_      = static_cast<uint8_t>(top - 1u);
+        budget_rise_ticks_ = 0;
+        if (load_q8 < pct_to_q8(100)) return;
+    }
     if (load_q8 > kHighQ8) {
         budget_            = voice_budget_after_overload(budget_, load_q8, kHighQ8, kMin, kStepQ8, SOUNDSINTH_VOICE_CULL_MAX_STEP);
         budget_rise_ticks_ = 0; // перегрузка обнуляет накопленное разрешение подняться
     } else if (load_q8 < kLowQ8) {
         if (++budget_rise_ticks_ >= SOUNDSINTH_VOICE_CULL_RISE_TICKS) {
             budget_rise_ticks_ = 0;
+            // Фильтры - когда голосам места уже хватает.
+            const bool voices_fit = static_cast<uint32_t>(link_->list_size()) < budget_;
             if (budget_ < SOUNDSINTH_MAX_VOICES) ++budget_;
+            if (voices_fit && filter_limit_ < kFilterCutoffOpen) {
+                const uint32_t up = filter_limit_ + SOUNDSINTH_FILTER_RISE_STEP;
+                filter_limit_     = static_cast<uint8_t>(up < kFilterCutoffOpen ? up : kFilterCutoffOpen);
+            }
         }
     }
 }

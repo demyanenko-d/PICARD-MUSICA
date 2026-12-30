@@ -85,6 +85,7 @@
 #include "hostlink/bus.h"
 #include "hw_config.h"
 #include "hostlink/divmmc.h"
+#include "hostlink/fe_watch.h"
 #include "hostlink/hostlink.h"
 #include "log.h"
 #include "remote.h"
@@ -92,6 +93,7 @@
 #include "psram/psram_pins.h"
 #include "rtos/ticks.h"
 #include "stack_paint.h"
+#include "usb/bt_host.h"
 #include "usb/usb_host.h"
 
 namespace {
@@ -557,10 +559,12 @@ machine::config::BootReport settings_boot() {
 constexpr uint32_t boot_block(uint32_t bytes) {
     return (bytes + soundsinth::memory::kArenaBaseAlign - 1u) & ~(soundsinth::memory::kArenaBaseAlign - 1u);
 }
+// Кольца журнала в конфигураторе вдвое короче: место в арене нужнее меню.
+constexpr uint32_t kSetupRingBytes = platform::debug_ring::kRingBytes / 2u;
 // Вместе с ними - буфер утилит TOOLS: он берётся сверху той же арены.
 static_assert(boot_block(setup::kTermMemBytes) + boot_block(rp2350::usb::kHidDiagBytes) + boot_block(rp2350::wifi::kToolsBlockBytes) +
-                      boot_block(rp2350::usb::kMapsBytes) + boot_block(2u * platform::debug_ring::kRingBytes) + boot_block(rp2350::kRemoteFilesBytes) +
-                      boot_block(setup::tools::kToolMemBytes) + boot_block(devices::storage::kLineCacheBytes) <=
+                      boot_block(rp2350::usb::kMapsBytes) + boot_block(rp2350::usb::kBtBytes) + boot_block(2u * kSetupRingBytes) +
+                      boot_block(rp2350::kRemoteFilesBytes) + boot_block(setup::tools::kToolMemBytes) + boot_block(devices::storage::kLineCacheBytes) <=
                   soundsinth::memory::kResidentMetadataBytes,
               "the configurator blocks fit the arena");
 
@@ -630,9 +634,12 @@ void settings_apply(const machine::config::BootReport& boot, bool jumper) {
         rp2350::hostlink::assert_host_reset();
     }
 
-    // Карты HID - только когда хост будет поднят.
+    // Карты HID и протокол Bluetooth - только когда хост будет поднят.
     if (s_plan.config || machine::config::usb_host_used(machine::config::settings())) {
         rp2350::usb::hid_maps_attach(boot_take(rp2350::usb::kMapsBytes));
+        uint32_t bt_bytes       = 0;
+        const uint8_t* const bt = machine::config::bt_stored(&bt_bytes);
+        rp2350::usb::bt_attach(boot_take(rp2350::usb::kBtBytes), bt, bt_bytes);
     }
 }
 
@@ -689,7 +696,8 @@ void log_rings_start() {
            static_cast<unsigned>((&__StackTop - &__StackBottom) * sizeof(uint32_t)));
 
     // Кольца - в PSRAM: 16 КБ SRAM рабочей прошивке нужнее. В конфигураторе - в арене.
-    platform::log_rings_attach(boot_take(2u * platform::debug_ring::kRingBytes), platform::debug_ring::kRingBytes);
+    const uint32_t ring = s_plan.config ? kSetupRingBytes : platform::debug_ring::kRingBytes;
+    platform::log_rings_attach(boot_take(2u * ring), ring);
     platform::log_use_rings();
     if (s_plan.config) {
         debug_logf("boot: configurator memory %u B at the arena start, PSRAM unused\n", static_cast<unsigned>(player::track_memory().resident.keep));
@@ -763,6 +771,7 @@ void core1_main() {
     core1_config_page();
     rp2350::hostlink::init(machine::host_protocol(), machine::host_session_callbacks());
     core1_devices_init();
+    if (!platform::config_rom_active()) rp2350::hostlink::fe_watch_start();
     core1_usb_and_banks();
     machine::host_run();
 }

@@ -3,6 +3,8 @@
 
 #include "platform/hot_path.h"
 
+#include "core/voice/opl_voices.h"
+
 namespace soundsinth::engine {
 
 // Одно тело на все места вызова; тик зовёт его из SRAM.
@@ -233,7 +235,8 @@ SOUNDSINTH_NOINLINE void VoiceLink::flush() {
                 break;
             }
             case VoiceOp::SetRoute:
-                mixer.set_route(cmd.slot, cmd.flags != 0, cmd.arg, static_cast<uint8_t>(cmd.u.route.chorus));
+                mixer.set_route(cmd.slot, cmd.flags != 0, cmd.arg, static_cast<uint8_t>(cmd.u.route.sends & 0xff),
+                                static_cast<uint8_t>(cmd.u.route.sends >> 8));
                 break;
             case VoiceOp::ListClear:
                 mixer.list_clear();
@@ -245,6 +248,9 @@ SOUNDSINTH_NOINLINE void VoiceLink::flush() {
                 break;
             case VoiceOp::ListRemoveAt:
                 mixer.list_remove_at(cmd.arg);
+                break;
+            case VoiceOp::OplWrite:
+                mixer.opl->write(cmd.slot, cmd.u.slots, cmd.arg);
                 break;
         }
     });

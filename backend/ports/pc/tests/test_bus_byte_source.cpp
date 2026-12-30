@@ -145,8 +145,25 @@ void test_machine_reset_ends_the_wait() {
     CHECK(bus.aborted());
 }
 
+// Машину сбросили после START, но до первого окна: окна не будет.
+void test_reset_before_the_first_window() {
+    HostProtocol protocol;
+    Silent silent;
+    const uint32_t at_start = machine::g_host_gone.load();
+    machine::note_host_gone();
+    machine::protocol::BusByteSource bus(protocol, 6000, &Silent::pump, &silent, at_start);
+    silent.bus        = &bus;
+    silent.calls      = 100;
+    io::ByteSource bs = bus.as_byte_source();
+    uint8_t buf[16];
+    CHECK_EQ(bs.read(bs.self, buf, 16), 0u);
+    CHECK(silent.calls < 200u);
+    CHECK(bus.aborted());
+}
+
 void run_bus_byte_source_tests() {
     test_machine_reset_ends_the_wait();
+    test_reset_before_the_first_window();
     test_sizes_and_uneven_steps();
     test_seek_edges();
 }

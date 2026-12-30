@@ -29,6 +29,7 @@ struct SessionOrchestrator {
     bool reset_by_host           = false; // RESET хоста после начала сессии
     bool background_load         = false; // идёт шаг догрузки плана: позицию хосту шлёт и ожидание данных
     uint32_t pending_file_length = 0;
+    uint32_t pending_gone_seen   = 0; // g_host_gone на START
     // Стратегию обхода файла выбирает хост (параметр команды начала
     // сессии): Wild Commander платит за прыжок назад перечитыванием файла с
     // начала, TR-DOS переходит на любое место без перечитывания.

@@ -26,6 +26,20 @@ uint8_t nes_read(void* ctx, uint32_t addr) {
     return b != nullptr ? n.blocks.data[b->file_offset + (a - b->start)] : uint8_t{0};
 }
 
+// Моно-чип с одной строкой разностей - в обе стороны суммы.
+template <class C>
+void mono_run(C& c, int32_t* l, int32_t* r, uint32_t n) {
+    using ChipType = decltype(c.chip);
+    static_assert(std::is_same_v<typename ChipType::Row, SaaChip::Row> && kBatch <= ChipType::kMaxBatch, "the delta row comes from Scratch");
+    int16_t* const out = c.sc->psg.out[0];
+    if (!c.chip.render(c.sc->psg.rows, out, n)) return;
+    for (uint32_t i = 0; i < n; i++) {
+        const int32_t v  = out[i] * c.gain;
+        l[i]            += v;
+        r[i]            += v;
+    }
+}
+
 } // namespace
 
 NesApuUnit::NesApuUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
@@ -34,14 +48,54 @@ NesApuUnit::NesApuUnit(const Unit& u, const Blocks& b) : Unit(u), blocks(b) {
 }
 
 void NesApuUnit::run(int32_t* l, int32_t* r, uint32_t n) {
-    static_assert(std::is_same_v<NesApu::Row, SaaChip::Row> && kBatch <= NesApu::kMaxBatch, "NES: the delta row comes from Scratch");
-    int16_t* const out = sc->psg.out[0];
-    if (!chip.render(sc->psg.rows, out, n)) return;
-    for (uint32_t i = 0; i < n; i++) {
-        const int32_t v  = out[i] * gain;
-        l[i]            += v;
-        r[i]            += v;
+    mono_run(*this, l, r, n);
+}
+
+void NesCartUnit::run(int32_t* l, int32_t* r, uint32_t n) {
+    mono_run(*this, l, r, n);
+}
+
+size_t SidUnit::bytes(const ChipSpec& s) {
+    size_t n = sizeof(SidUnit) + count(s) * sizeof(SidChip);
+    for (uint32_t i = 0; i < count(s); ++i) {
+        if (old(s, i)) n += sizeof(SidChip::Curves);
     }
+    return n;
+}
+
+SidUnit::SidUnit(const Unit& u, const Blocks& b) : Unit(u), chip(reinterpret_cast<SidChip*>(this + 1)) {
+    static_assert(alignof(SidChip) <= alignof(SidUnit) && alignof(SidChip::Curves) <= alignof(SidChip), "chips and curves follow the unit");
+    const uint32_t chips = count(spec);
+    auto* const mixes    = b.spare != nullptr ? new (b.spare) chips::SidMixes(b.spare_bytes) : &none;
+    out.init(spec.clock, kRate, chips == 1 ? 1 : 2);
+    // Три чипа на шине - вполсилы: на стороне их складывается два.
+    if (chips > 2) gain *= 2;
+    auto* curves = reinterpret_cast<SidChip::Curves*>(chip + chips);
+    for (uint32_t i = 0; i < chips; ++i) {
+        const SidChip::Place place{&out.bus(), static_cast<uint8_t>(i < 2 ? 1u << i : 3u), chips < 3 ? 1.0f : i < 2 ? 0.5f : 0.375f};
+        const auto model = old(spec, i) ? SidChip::Model::Mos6581 : SidChip::Model::Mos8580;
+        chip[i].init(out.clock(), model, place, old(spec, i) ? curves++ : nullptr, mixes);
+    }
+}
+
+uint32_t SidUnit::heard() const {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count(spec); ++i) {
+        n += chip[i].heard();
+    }
+    return n;
+}
+
+void SidUnit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t d) {
+    const uint32_t which = a >> 5;
+    if (which >= count(spec)) return;
+    run_to(*this, at);
+    chip[which].run_to(out.at(d));
+    chip[which].write(a & 0x1fu, b);
+}
+
+void SidUnit::run(int32_t* l, int32_t* r, uint32_t n) {
+    out.render(chip, count(spec), l, r, n, gain);
 }
 
 void Huc6280Unit::write(uint32_t at, uint8_t /*cmd*/, uint8_t a, uint8_t b, uint8_t /*d*/) {

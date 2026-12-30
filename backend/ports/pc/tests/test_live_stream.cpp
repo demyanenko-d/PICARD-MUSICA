@@ -104,6 +104,12 @@ void test_live_stream_lookahead() {
     Session s;
     CHECK(s.begin(bnk));
 
+    // До первого события тишина считается от первого тика: режим включает и
+    // SysEx, который событий не кладёт.
+    CHECK_EQ(s.stream->silent_ms(500), 0u);
+    s.stream->tick(900);
+    CHECK_EQ(s.stream->silent_ms(950), 50u);
+
     // Событие пришло на 1000 мс; играть его тику после 1100.
     CHECK(s.stream->push(1000, 0xc0, 48, 0));   // смена программы
     CHECK(s.stream->push(1000, 0x90, 60, 100)); // нота

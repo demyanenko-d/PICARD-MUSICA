@@ -303,6 +303,9 @@ bool Dump::open_ym(const uint8_t* d, uint32_t size) {
     title_  = cstring(d, size, at);
     author_ = cstring(d, size, at);
     if (title_ == nullptr || author_ == nullptr || cstring(d, size, at) == nullptr || at + 4 > size) return false;
+    // Кадров - не больше, чем есть в файле.
+    const uint32_t have = (size - 4 - at) / kYm5Row;
+    if (frames_ > have) frames_ = have;
     if (!open_matrix(d + at, size - 4 - at, (attr & 1u) != 0, kYm5Row)) return false;
     fx_ = scan_fx();
     return true;

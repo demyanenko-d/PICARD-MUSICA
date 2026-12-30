@@ -31,7 +31,7 @@ namespace machine::protocol {
 inline constexpr uint8_t kMetaFormat   = 0x01; // метка 4, класс 1, версия BCD 2
 inline constexpr uint8_t kMetaParams   = 0x02; // числа формата, BCD u32 каждое
 inline constexpr uint8_t kMetaTagFirst = 0x10; // 0x10-0x16 - теги
-inline constexpr uint8_t kMetaProgram  = 0x17; // чем сделан трекерный файл
+inline constexpr uint8_t kMetaProgram  = 0x17; // чем сделан трекерный файл; у .mid - стандарт и что играет
 inline constexpr uint8_t kMetaFound    = 0x18; // где модуль чипа в файле и чем упакован
 inline constexpr uint8_t kMetaChipLine = 0x19; // чипы с частотами и частота кадров, текстом
 inline constexpr uint8_t kMetaChip     = 0x20; // 0x20-0x2F - чип 0..15
@@ -59,6 +59,7 @@ struct TrackMeta {
     // Числа сжатого звука: средний битрейт, кбит/с, частота, Гц, каналов.
     uint32_t audio[3] = {};
     // Где модуль чипа в файле, ASCII с нулём; пусто - модуль и есть файл.
+    // У .mid - строка 0x13: имя банка и откуда он.
     char found[40] = {};
     // hidden_chips: разряд i - чип i журнала заведён заранее и ещё не звучал.
     // shown_tricks: выставленные приёмы chiptune::kTrick*; tricks - их источник, nullptr - нет.
@@ -68,6 +69,7 @@ struct TrackMeta {
     uint32_t origin_hz                  = 0; // у отметки RECALC - частота источника
     uint32_t frame_centi_hz             = 0; // частота кадров машины, сотые Гц; 0 - из журнала
     // Строка 0x19: чипы, частоты и частота кадров для показа, ASCII с нулём.
+    // У .mid - строка 0x17: "MIDI SSB XG REVERB", SSB - банк с карты.
     char chip_line[64] = {};
 };
 

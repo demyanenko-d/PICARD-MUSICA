@@ -255,15 +255,20 @@ void MixBus::apply_level(uint32_t n_frames) {
     static constexpr uint16_t kExp[17] = {4096, 4277, 4467, 4664, 4871, 5087, 5312, 5547, 5793, 6049, 6317, 6597, 6889, 7194, 7512, 7845, 8192};
     // Тише -50 дБ от шкалы уровень не меряется: на паузе усиление стоит.
     constexpr uint32_t kGateMs = kAutoTargetMs / 1000u;
-    // Сглаживание среднего квадрата - доля 1/2^сдвиг на блок: при блоке 256
-    // кадров первые 3 с около 0.2 с, дальше около 3 с.
+    // Первые 3 с средний квадрат - среднее с начала звука, потом
+    // сглаживание: вверх за 16 блоков (93 мс), вниз за 32. Дальше - около 3 с.
     constexpr uint32_t kFastFrames  = 3u * kSampleRateHz;
-    constexpr uint32_t kFastShift   = 5;
+    constexpr int64_t kFastRise     = 16;
+    constexpr int64_t kFastFall     = 32;
     constexpr uint32_t kSlowShift   = 9;
     constexpr int32_t kMinLog       = -2 * 65536; // -12 дБ
     constexpr int32_t kMaxLog       = 3 * 65536;  // +18 дБ
     constexpr int32_t kUpPerFrame   = 1;          // 4 дБ/с
     constexpr int32_t kDownPerFrame = 6;          // 24 дБ/с
+    // Начало трека: от 0 дБ. Рост медленный - в первых блоках только завязка
+    // атаки, и усиление по ней ударило бы всем, что за ней.
+    constexpr int32_t kFastUpPerFrame   = 3;  // 12 дБ/с
+    constexpr int32_t kFastDownPerFrame = 49; // 200 дБ/с
 
     int64_t gain = kTrackGainUnity;
     if (auto_volume_) {
@@ -285,21 +290,19 @@ void MixBus::apply_level(uint32_t n_frames) {
         level_lp_r_       = lpr;
         const uint64_t ms = sum / (2u * n_frames);
         if (ms >= kGateMs) {
-            const bool fast  = rendered_frames_ < kFastFrames;
-            const int64_t in = static_cast<int64_t>(ms > 0xffffffffu ? 0xffffffffu : ms);
-            // Первый звучащий блок задаёт уровень целиком.
-            const int64_t level = level_ms_ == 0 ? in : static_cast<int64_t>(level_ms_) + ((in - level_ms_) >> (fast ? kFastShift : kSlowShift));
+            const bool fast    = rendered_frames_ < kFastFrames;
+            const int64_t in   = static_cast<int64_t>(ms > 0xffffffffu ? 0xffffffffu : ms);
+            const int64_t diff = in - static_cast<int64_t>(level_ms_);
+            const int64_t span = diff > 0 ? kFastRise : kFastFall;
+            if (level_blocks_ < kFastFall) ++level_blocks_;
+            const int64_t level = level_ms_ + (fast ? diff / (level_blocks_ < span ? level_blocks_ : span) : diff >> kSlowShift);
             level_ms_           = static_cast<uint32_t>(level < 1 ? 1 : level);
             // Усиление - половина разности логарифмов квадратов.
-            int32_t want       = (log2_fixed(kAutoTargetMs, 8) - log2_fixed(level_ms_, 8)) * 128;
-            want               = want < kMinLog ? kMinLog : want > kMaxLog ? kMaxLog : want;
-            const int32_t up   = kUpPerFrame * static_cast<int32_t>(n_frames);
-            const int32_t down = kDownPerFrame * static_cast<int32_t>(n_frames);
-            if (fast) {
-                auto_log_ = want;
-            } else {
-                auto_log_ += want > auto_log_ ? (want - auto_log_ < up ? want - auto_log_ : up) : -(auto_log_ - want < down ? auto_log_ - want : down);
-            }
+            int32_t want        = (log2_fixed(kAutoTargetMs, 8) - log2_fixed(level_ms_, 8)) * 128;
+            want                = want < kMinLog ? kMinLog : want > kMaxLog ? kMaxLog : want;
+            const int32_t up    = (fast ? kFastUpPerFrame : kUpPerFrame) * static_cast<int32_t>(n_frames);
+            const int32_t down  = (fast ? kFastDownPerFrame : kDownPerFrame) * static_cast<int32_t>(n_frames);
+            auto_log_          += want > auto_log_ ? (want - auto_log_ < up ? want - auto_log_ : up) : -(auto_log_ - want < down ? auto_log_ - want : down);
         }
     } else if (auto_log_ != 0) {
         // AUTO выключили на ходу: усиление сходит к 0 дБ с теми же скоростями,
@@ -488,6 +491,23 @@ void MixBus::mix_live(int16_t* dst_interleaved, uint32_t n_frames) {
         live_mute_dir_ = +1;
     }
     live_mute_pos_ = p;
+}
+
+void MixBus::apply_master(int16_t* dst_interleaved, uint32_t n_frames) {
+    const int32_t to   = master_gain_;
+    const int32_t from = master_last_;
+    if (dst_interleaved == nullptr || n_frames == 0 || (to == kTrackGainUnity && from == kTrackGainUnity)) return;
+    master_last_            = static_cast<uint16_t>(to);
+    constexpr int32_t kHalf = 1 << (kTrackGainShift - 1u);
+    // Q24: разность усилений меньше 2^12, шаг в int32.
+    const int32_t step = ((to - from) * 4096) / static_cast<int32_t>(n_frames);
+    int32_t g          = to * 4096 - step * static_cast<int32_t>(n_frames);
+    for (uint32_t i = 0; i < n_frames; ++i) {
+        g                          += step;
+        const int32_t q             = g >> 12;
+        dst_interleaved[i * 2 + 0]  = static_cast<int16_t>((dst_interleaved[i * 2 + 0] * q + kHalf) >> kTrackGainShift);
+        dst_interleaved[i * 2 + 1]  = static_cast<int16_t>((dst_interleaved[i * 2 + 1] * q + kHalf) >> kTrackGainShift);
+    }
 }
 
 // Кривая x*x*(3-2x) от единицы к нулю за kFadeFrames кадров: без изломов

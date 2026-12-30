@@ -13,6 +13,10 @@ REM
 REM  5000 kHz is measured working on this board. Drop it if the probe wires
 REM  are long or the link turns flaky.
 REM
+REM  mww: DMA and PIO go into reset (RESETS, SET alias) before the restart.
+REM  A SWD reset restarts the cores only, and DMA channels of the old image
+REM  keep writing into memory the new image has already cleared.
+REM
 REM  Exit codes are compared against 0: OpenOCD can return negatives.
 REM ==========================================================================
 setlocal
@@ -35,6 +39,7 @@ echo Flashing over SWD: %ELF%
     -f target/rp2350.cfg ^
     -c "adapter speed 5000" ^
     -c "program \"%ELF:\=/%\" verify" ^
+    -c "mww 0x40022000 0x3804" ^
     -c "reset run" ^
     -c "shutdown"
 if "%ERRORLEVEL%"=="0" goto :done
@@ -54,6 +59,7 @@ echo.
     -f target/rp2350.cfg ^
     -c "adapter speed 5000" ^
     -c "program \"%ELF:\=/%\" verify" ^
+    -c "mww 0x40022000 0x3804" ^
     -c "reset run" ^
     -c "shutdown"
 

@@ -32,7 +32,9 @@ enum QuirkBit : QuirkFlags {
     kQuirkModHardwarePanning = 1ull << 24,
 
     // --- S3M ---
-    // Портаменто, вибрато, тремор и прочие делят один слот памяти; движок не читает.
+    // Нулевой параметр Dxy, Exx, Fxx, Ixy, Jxy, Kxy, Lxy, Qxy, Rxy и Sxy берёт
+    // последний ненулевой параметр любого эффекта канала. Не у файлов ModPlug,
+    // Schism, IT, Imago Orpheus и PlayerPRO.
     kQuirkS3mSharedEffectMemory   = 1ull << 4,
     kQuirkS3mVolSlideDownPriority = 1ull << 5, // конфликт ниблов Dxy: побеждает слайд вниз (у MOD/XM вверх)
     // Qxy с ниблом счётчика 0 всё равно ретриггерит на тике 0; движок не читает.
@@ -46,7 +48,7 @@ enum QuirkBit : QuirkFlags {
     // --- XM (FT2) ---
     // Испорченная 32-элементная таблица арпеджио (мусор в 16..31); движок не читает.
     kQuirkXmFt2ArpeggioTable = 1ull << 9,
-    // Раздельная память портаменто вверх и вниз; не реализовано, память общая.
+    // Раздельная память портаменто вверх и вниз: у XM так всегда, движок флаг не читает.
     kQuirkXmFt2SeparatePortaMemory = 1ull << 10,
     // Память 9xx обновляется только при срабатывании команды; не реализовано.
     kQuirkXmFt2OffsetMemoryOnActivate = 1ull << 11,
@@ -210,6 +212,10 @@ enum QuirkBit : QuirkFlags {
     // из ST3 с SoundBlaster и из Impulse Tracker (kST3SampleSwap); у S3M
     // позиция за концом нового сэмпла его глушит, у IT - заворачивает в петлю.
     kQuirkLoneInstrumentSwap = 1ull << 52, // S3M, IT
+    // Нота с портаменто к ноте на инструменте AdLib не скользит: высота
+    // встаёт на неё со следующей строки, если там нет своей ноты (ST3 после
+    // 3.01, OpenMPT kST3TonePortaWithAdlibNote).
+    kQuirkS3mOplPortaJumps = 1ull << 53, // S3M
 };
 // Правила формата по квирку, который их выдаёт: один бит решает десяток
 // правил движка, и здесь видно, какой. Тело - тот же бит, что ставит
@@ -228,8 +234,8 @@ inline constexpr bool is_midi_rules(QuirkFlags q) {
 }
 
 // Следующий свободный бит: новый квирк - этим номером, затем число +1.
-inline constexpr uint32_t kQuirkNextFreeBit = 53;
-static_assert(kQuirkLoneInstrumentSwap == 1ull << (kQuirkNextFreeBit - 1), "kQuirkNextFreeBit follows the last quirk");
+inline constexpr uint32_t kQuirkNextFreeBit = 54;
+static_assert(kQuirkS3mOplPortaJumps == 1ull << (kQuirkNextFreeBit - 1), "kQuirkNextFreeBit follows the last quirk");
 
 // Отдельный набор под Pattern Loop/Break/Jump: не бит на трекер, а
 // комбинация примитивов, которая менялась между версиями одного трекера

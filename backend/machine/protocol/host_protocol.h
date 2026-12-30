@@ -185,6 +185,9 @@ public:
     // подтверждение и счётчик NAK не трогаются - команда на шине остаётся
     // делом хоста.
     void end_session();
+    // Машина сброшена: начатый кадр команды хост не докончит, а его байты
+    // сдвинули бы все следующие. Зовётся, пока хост не пишет.
+    void drop_partial_command() { cmd_pos_ = 0; }
 
     // Запрос куска файла от логики платы. Очередь из одного элемента,
     // выставляется, когда освободится статус. Запрос в полёте один: окно
@@ -287,6 +290,9 @@ public:
         uint8_t fade     = 0;
     };
     SongPick session_song() const { return session_song_; }
+    // Громкость платы сейчас, байт kVolumeOp...: хосту - последним байтом
+    // имени платы.
+    void set_volume(uint8_t v) { volume_ = v; }
     // Запрос громкости (байт kVolumeOp...); 0 - не было. Своя ячейка: пауза
     // и громкость подряд не затирают друг друга.
     uint8_t take_volume_request() {
@@ -428,6 +434,7 @@ private:
     SongPick song_request_; // 0x07 до 0x02
     SongPick session_song_; // забранная 0x02
     uint8_t volume_request_         = 0;
+    uint8_t volume_                 = ' '; // не задана - имя добито пробелом
     ConfigExit config_exit_request_ = ConfigExit::None;
     uint8_t vu_[2]                  = {};
     uint8_t spectrum_[16]           = {};

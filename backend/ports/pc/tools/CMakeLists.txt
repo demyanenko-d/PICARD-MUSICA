@@ -62,3 +62,21 @@ if(EXISTS ${ZPLAYER_TOOLS}/zp_gs_run.cpp AND EXISTS ${ZPLAYER_TOOLS}/z80core/z80
 else()
     message(STATUS "zp_gs_run: каталога ZPlayer/tools нет, стенд не собирается")
 endif()
+
+# Мост ESP32-C3 (esp32bridge) через COM: замер порта, канал AT.
+if(WIN32)
+    add_executable(bridge_tool bridge_tool.cpp)
+    target_link_libraries(bridge_tool PRIVATE soundsinth_net platform_pc ws2_32 winmm)
+    target_compile_features(bridge_tool PRIVATE cxx_std_17)
+    # Окно Bluetooth - C#, компилятор есть в каждой Windows; с модулем говорит
+    # помощник рядом.
+    add_executable(bridge_bt_link bridge_bt_link.cpp)
+    target_link_libraries(bridge_bt_link PRIVATE soundsinth_net soundsinth_devices platform_pc winmm)
+    target_compile_features(bridge_bt_link PRIVATE cxx_std_17)
+    file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/bridge_bt.cs" BRIDGE_BT_SOURCE)
+    add_custom_command(TARGET bridge_bt_link POST_BUILD
+        COMMAND $ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /codepage:65001 /target:winexe
+                /out:$<SHELL_PATH:$<TARGET_FILE_DIR:bridge_bt_link>/bridge_bt.exe> ${BRIDGE_BT_SOURCE}
+        VERBATIM)
+    set_property(TARGET bridge_bt_link APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/bridge_bt.cs)
+endif()

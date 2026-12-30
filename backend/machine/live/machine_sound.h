@@ -24,4 +24,8 @@ void live_chips_configure(bool on);
 // ProgramStart, для строки журнала.
 void sound_after_program_change(MusicStop why);
 
+// Весь звук платы - в исходное, при любой настройке: живые чипы, карта GS,
+// музыка.
+void sound_reset();
+
 } // namespace machine::live

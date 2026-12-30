@@ -41,6 +41,15 @@ bool same_cell(const PatternCell& a, const PatternCell& b) {
            a.effect.type == b.effect.type && a.effect.rate == b.effect.rate && a.effect.param == b.effect.param;
 }
 
+// Ячейки прохода загрузки: с ними обязано совпасть и первое проигрывание.
+struct LoadPass {
+    std::vector<PatternCell> cells;
+    static void row(void* user, const PatternCell* c) {
+        auto* self = static_cast<LoadPass*>(user);
+        self->cells.insert(self->cells.end(), c, c + SOUNDSINTH_MAX_CHANNELS);
+    }
+};
+
 void check_replay_is_repeatable(const midi::bank::Bank& bank, const char* path) {
     const std::vector<uint8_t> bytes = read_whole_file(path);
     if (bytes.empty()) {
@@ -53,7 +62,14 @@ void check_replay_is_repeatable(const midi::bank::Bank& bank, const char* path) 
     soundsinth::model::Song song;
     io::MemoryByteSource src(bytes.data(), static_cast<uint32_t>(bytes.size()));
     const char* err = nullptr;
-    if (!midi::load(src.as_byte_source(), static_cast<uint32_t>(bytes.size()), mem, bank, song, &err)) {
+    LoadPass pass;
+    midi::ConvertTrace trace;
+    trace.row_done = &LoadPass::row;
+    trace.user     = &pass;
+    midi::set_convert_trace(&trace);
+    const bool loaded = midi::load(src.as_byte_source(), static_cast<uint32_t>(bytes.size()), mem, bank, song, &err);
+    midi::set_convert_trace(nullptr);
+    if (!loaded) {
         std::printf("  SKIP (did not load: %s): %s\n", err ? err : "no reason", path);
         memory::track_memory_destroy(mem);
         return;
@@ -87,6 +103,18 @@ void check_replay_is_repeatable(const midi::bank::Bank& bank, const char* path) 
     }
     CHECK(midi::replay_next_row() == nullptr);
 
+    uint32_t load_bad = 0;
+    CHECK_EQ(pass.cells.size(), first.size());
+    for (size_t i = 0; i < first.size() && i < pass.cells.size(); ++i) {
+        if (!same_cell(first[i], pass.cells[i])) ++load_bad;
+    }
+    CHECK_EQ(load_bad, 0u);
+
+    // Перемотка - с середины трека, на его темпе и состоянии каналов.
+    midi::replay_rewind();
+    for (uint32_t r = 0; r < rows_in_patterns / 2; ++r) {
+        (void)midi::replay_next_row();
+    }
     uint32_t bad_cells = 0, bad_rows = 0, first_bad_row = 0;
     midi::replay_rewind();
     for (uint32_t r = 0; r < rows_in_patterns; ++r) {
@@ -134,7 +162,7 @@ void test_replay_is_repeatable() {
     check_replay_is_repeatable(bank, "SD/test_music/midi/Bond.mid");
     check_replay_is_repeatable(bank, "SD/test_music/midi/Dance.mid");
     // Плотный файл: 64 канала, кражи каналов, слои по силе удара.
-    check_replay_is_repeatable(bank, "music/src/midi/test/RHAPBLUE.MID");
+    check_replay_is_repeatable(bank, "music/src/$TESTS/test/RHAPBLUE.MID");
 }
 
 } // namespace

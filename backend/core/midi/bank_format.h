@@ -131,7 +131,7 @@ struct BankInstrument {
     uint16_t keymap_count;
     uint16_t env_volume; // индексы в envelopes[] или kNoIndex
     uint16_t env_panning;
-    uint16_t env_pitch;
+    uint16_t env_pitch; // точка 0..255, 128 - без сдвига, шаг 25 центов (engine::kMidiPitchEnvelopeStep)
     uint16_t env_filter;
 
     uint8_t filter_cutoff;     // 0..127, 127 - открыт (16 делений на октаву, у IT 24)
@@ -223,7 +223,9 @@ struct BankSample {
     // GeneralUser GS - 98 зон из 21650, до +7 дБ, почти все - тарелки).
     uint8_t global_volume;
     int8_t default_panning; // -1 - своей нет, иначе 0..64
-    int8_t reserved;
+    // Предел global_volume вместе с громкостью ноты и канала, та же шкала; 0 -
+    // без предела. Есть у зон с усилением: в SF2 общее ослабление не ниже нуля.
+    uint8_t level_cap;
 };
 static_assert(sizeof(BankSample) == 36, "BankSample");
 

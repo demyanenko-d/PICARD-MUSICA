@@ -18,6 +18,8 @@
 
 #include <cstdint>
 
+#include "util/service.h"
+
 #include "core/chiptune/cmd_sink.h"
 #include "core/cpu/m6502.h"
 
@@ -34,7 +36,7 @@ public:
     static bool sniff(const uint8_t* d, uint32_t size);
     // mem - kMemBytes байт; song < 0 - DEFSONG. false - не SAP, тип не
     // поддержан или INIT не вернулся.
-    bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1);
+    bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1, util::ServiceFn service = nullptr, void* user = nullptr);
     // Период PLAYER: записи POKEY в sink; начальное состояние регистров -
     // в первом периоде.
     void frame(const CmdSink& sink);
@@ -62,7 +64,7 @@ private:
     static void write(void* self, uint16_t addr, uint8_t v);
     bool header(const uint8_t* d, uint32_t size, uint32_t& body);
     bool load(const uint8_t* d, uint32_t size, uint32_t at);
-    bool call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget);
+    bool call(uint16_t addr, uint8_t a, uint8_t x, uint8_t y, uint32_t budget, util::ServiceFn service, void* user);
     void run_to(uint32_t until);
     void enter_player();
     void leave_player();

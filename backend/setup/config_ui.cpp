@@ -413,17 +413,17 @@ void render_help(Pen& p, const char* h) {
 
 } // namespace
 
-// Главный экран - пустая строка; подменю - имя по центру, под ним черта и
-// пустая строка.
+// Главный экран - пустая строка; подменю и инструмент - имя по центру, под
+// ним черта и пустая строка.
 void ConfigUi::render_title(Pen& p) const {
     RowBuf rb;
     rb.clear();
-    if (depth_ == 0) {
+    const bool full = dlg_ != nullptr && dlg_->full_screen();
+    if (depth_ == 0 && !full) {
         rb.print(p, kRowList, kAttrNormal);
         return;
     }
     char own[kInner + 1];
-    const bool full     = dlg_ != nullptr && dlg_->full_screen();
     const char* title   = full && dlg_->title(own, sizeof(own)) ? own : full ? item_of(menu_, cursor_).label : kMenus[menu_].title;
     const uint32_t len  = len_of(title) < kInner ? len_of(title) : kInner;
     const uint32_t left = (kInner - len) / 2u;

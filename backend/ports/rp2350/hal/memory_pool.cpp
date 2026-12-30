@@ -27,7 +27,7 @@
 // окно, во флеше: символы компоновщика.
 extern "C" uint8_t __arena_pool_start__[], __hot_window_start__[], __hot_window_end__[];
 extern "C" const uint8_t __load_start_hot_z80[], __load_stop_hot_z80[], __load_start_hot_opm[], __load_stop_hot_opm[], __load_start_hot_m68k[],
-    __load_stop_hot_m68k[];
+    __load_stop_hot_m68k[], __load_start_hot_sid[], __load_stop_hot_sid[];
 
 namespace platform {
 
@@ -71,6 +71,10 @@ void hot_code_load(HotCode which) {
         case HotCode::M68k:
             from = __load_start_hot_m68k;
             to   = __load_stop_hot_m68k;
+            break;
+        case HotCode::Sid:
+            from = __load_start_hot_sid;
+            to   = __load_stop_hot_sid;
             break;
     }
     std::memcpy(__hot_window_start__, from, static_cast<size_t>(to - from));

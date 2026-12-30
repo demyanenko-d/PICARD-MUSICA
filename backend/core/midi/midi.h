@@ -53,7 +53,6 @@ struct ConvertTrace {
     void (*row_done)(void* user, const model::PatternCell* cells)                    = nullptr;
     void* user                                                                       = nullptr;
     uint32_t row_effects                                                             = 0;
-    uint16_t drum_mask = 0; // ударные каналы файла (бит на канал), GS/XG SysEx учтён
 };
 void set_convert_trace(ConvertTrace* trace);
 

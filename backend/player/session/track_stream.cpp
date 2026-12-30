@@ -14,6 +14,7 @@
 
 #include "player/session/track_session.h"
 #include "player/settings.h"
+#include "player/state/playback.h"
 #include "player/state/track.h"
 
 #if SOUNDSINTH_WITH_CHIPTUNE
@@ -30,8 +31,9 @@ namespace player::session {
 
 // Байт подписи VGM и MP3 в начале файла.
 constexpr uint32_t kSniffBytes = 4;
+// Короче модуль чипа не бывает.
+constexpr uint32_t kChiptuneMin = 16;
 
-// Модулю нужны начало файла и хвост файла с меткой 02TS.
 FileKind file_kind() {
     const soundsinth::io::ByteSource src = g_session.req->src;
 #if SOUNDSINTH_WITH_CHIPTUNE
@@ -50,23 +52,41 @@ FileKind file_kind() {
     return FileKind::Song;
 #else
     const uint32_t size = src.size(src.self);
-    if (size > soundsinth::chiptune::kMaxFile || size < soundsinth::chiptune::kTailBytes) return FileKind::Song;
-    const uint32_t n                               = size < soundsinth::chiptune::kHeadBytes ? size : soundsinth::chiptune::kHeadBytes;
-    uint8_t tail[soundsinth::chiptune::kTailBytes] = {};
+    if (size > soundsinth::chiptune::kMaxFile || size < kChiptuneMin) return FileKind::Song;
+    const uint32_t n = size < soundsinth::chiptune::kHeadBytes ? size : soundsinth::chiptune::kHeadBytes;
     if (!src.seek(src.self, 0) || src.read(src.self, head, n) != n) return FileKind::Song;
-    // Хвост нужен только подвалу 02TS: у файла длиннее kTsFileMax его нет,
-    // чтение хвоста стоило бы источнику лишнего окна и перемотки.
-    if (size <= soundsinth::chiptune::kTsFileMax && (!src.seek(src.self, size - soundsinth::chiptune::kTailBytes) ||
-                                                     src.read(src.self, tail, soundsinth::chiptune::kTailBytes) != soundsinth::chiptune::kTailBytes)) {
-        return FileKind::Song;
-    }
-    return soundsinth::chiptune::sniff(head, n, tail, size) ? FileKind::Chiptune : FileKind::Song;
+    return soundsinth::chiptune::sniff(head, n, size) ? FileKind::Chiptune : FileKind::Song;
 #endif
 }
 
 namespace {
 
 #if SOUNDSINTH_WITH_CHIPTUNE
+// Длина и сведения о треке - клиенту. Журнал ещё пишется - длина неизвестна.
+void publish_chiptune(const soundsinth::chiptune::Track& t) {
+    Track& tr                   = g_session.track;
+    tr.load_result.total_frames = soundsinth::vgm::track_frames(*t.player);
+    tr.end_fade                 = soundsinth::vgm::track_fade_frames(*t.player);
+    TrackMeta m;
+    m.format       = load::TrackFormat::Chiptune;
+    m.total_frames = tr.load_result.total_frames;
+    m.file_song    = &state::g_song;
+    m.vgm          = t.player;
+    m.chiptune     = &t;
+    publish_meta(m);
+}
+
+// Журнал модуля дописан: длина и затухание - звуку и клиенту.
+SOUNDSINTH_NOINLINE void chiptune_converted() {
+    Track& tr                            = g_session.track;
+    const soundsinth::chiptune::Track& t = tr.conversion->track;
+    tr.conversion                        = nullptr;
+    publish_chiptune(t);
+    state::publish_track_end(tr.load_result.total_frames, tr.end_fade);
+    debug_logf("chiptune: converted by %" PRIu32 " ms of play, %" PRIu32 " frames, log %" PRIu32 " B, starved batches %" PRIu32 "\n",
+               state::g_playback_frames.load(std::memory_order_relaxed) / (soundsinth::kSampleRateHz / 1000u), t.frames, t.log_bytes, t.player->starved());
+}
+
 // Модуль трекера чипа: переводится в журнал VGM в PSRAM трека и играется плеером VGM.
 // AY: раскладка каналов - AY_STEREO, уровни YM2149 - у эмуляции AY с YM.
 // search - модуль ищется внутри файла после отказа загрузчиков песен; не
@@ -80,8 +100,8 @@ SOUNDSINTH_NOINLINE soundsinth::audio::StreamTrack* load_chiptune(bool search) {
     soundsinth::vgm::set_rhythm_rom(s.rhythm_rom); // YM2608 записей S98
     soundsinth::chiptune::Track t;
     const soundsinth::chiptune::SongPick pick{g_session.req->song, g_session.req->song_seconds, g_session.req->song_fade};
-    if (!soundsinth::chiptune::load_track(g_session.req->src, state::g_track_memory, s.ay_stereo, ym, t, &tr.load_result.error, &serve_long_work, nullptr,
-                                          search, pick)) {
+    if (!soundsinth::chiptune::load_track_start(g_session.req->src, state::g_track_memory, s.ay_stereo, ym, t, &tr.load_result.error, &serve_long_work, nullptr,
+                                                search, pick)) {
         return nullptr;
     }
     soundsinth::audio::StreamTrack* const stream = soundsinth::vgm::stream_track(*t.player, state::g_track_memory);
@@ -89,18 +109,11 @@ SOUNDSINTH_NOINLINE soundsinth::audio::StreamTrack* load_chiptune(bool search) {
         tr.load_result.error = "no arena for the module stream";
         return nullptr;
     }
-    tr.load_result              = load::SessionLoadResult{};
-    tr.load_result.format       = load::TrackFormat::Chiptune;
-    tr.load_result.total_frames = soundsinth::vgm::track_frames(*t.player);
-    tr.end_fade                 = soundsinth::vgm::track_fade_frames(*t.player);
+    tr.load_result        = load::SessionLoadResult{};
+    tr.load_result.format = load::TrackFormat::Chiptune;
+    tr.conversion         = t.conversion;
     new (&state::g_song) soundsinth::model::Song();
-    TrackMeta m;
-    m.format       = load::TrackFormat::Chiptune;
-    m.total_frames = tr.load_result.total_frames;
-    m.file_song    = &state::g_song;
-    m.vgm          = t.player;
-    m.chiptune     = &t;
-    publish_meta(m);
+    publish_chiptune(t);
     publish_progress(0, 0, 0);
     char tag[2][48];
     t.player->tag(soundsinth::vgm::fmt::kGd3Title, tag[0], sizeof(tag[0]));
@@ -272,6 +285,21 @@ bool stream_feed() {
         return false;
     }
 #endif
+#if SOUNDSINTH_WITH_CHIPTUNE
+    if (g_session.track.conversion != nullptr) {
+        // Отдых длиной в шаг: без него запись журнала занимает общую память, и
+        // рендер плотного места опаздывает.
+        Track& tr          = g_session.track;
+        const uint32_t now = platform::mono_us();
+        if (now - tr.convert_ended_us < tr.convert_rest_us) return false;
+        const bool more     = soundsinth::chiptune::convert_step(*tr.conversion);
+        tr.convert_ended_us = platform::mono_us();
+        tr.convert_rest_us  = tr.convert_ended_us - now;
+        if (more) return true;
+        chiptune_converted();
+        return false;
+    }
+#endif
 #if SOUNDSINTH_WITH_MP3
     return soundsinth::mp3::feed_paced(*g_session.track.mp3, g_session.req->src, platform::mono_us());
 #else
@@ -286,7 +314,7 @@ namespace player {
 // Не встраивается: зовётся из позиции клиента, а та - из его ожиданий в SRAM.
 SOUNDSINTH_NOINLINE bool track_stream_progress([[maybe_unused]] uint16_t& all, [[maybe_unused]] uint16_t& left, [[maybe_unused]] uint16_t& done) {
     const session::Track& tr = session::g_session.track;
-    if (!tr.needs_feed()) return false;
+    if (!tr.needs_feed() || tr.conversion != nullptr) return false;
 #if SOUNDSINTH_WITH_VGM
     // VGM: полоса - прочитанное из файла в КБ.
     if (tr.vgm_loading != nullptr) {

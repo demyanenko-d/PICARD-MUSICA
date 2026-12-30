@@ -59,7 +59,20 @@ struct UsbModule {
 extern const UsbModule kHidModule;
 extern const UsbModule kPadModule;
 extern const UsbModule kXboxModule;
+extern const UsbModule kBtModule;
 extern const UsbModule kMscModule;
+
+// --- Устройства ввода Bluetooth: тот же путь, что у HID по USB ---
+
+inline constexpr uint8_t kHidRemotes = 4; // соединений
+// proto - вид как у интерфейса HID (HID_ITF_PROTOCOL_*). Дескриптор живёт до возврата. false - устройство не взято.
+// Устройство подключается заново, со сбросом порта. Только из витка стека.
+void usb_reattach(uint8_t addr);
+
+bool hid_remote_open(uint8_t link, uint8_t proto, uint16_t vid, uint16_t pid, const uint8_t* desc, uint16_t len);
+void hid_remote_report(uint8_t link, const uint8_t* report, uint16_t len);
+void hid_remote_close(uint8_t link);
+const devices::hid::ReportMap& hid_remote_map(uint8_t link);
 
 // --- Пульт: общее у геймпада HID и Xbox ---
 
@@ -67,13 +80,13 @@ extern const UsbModule kMscModule;
 // геймпад, он не работает, но роль держит. xbox - геймпад драйвера Xbox, его
 // вид не по VID:PID. Обе ведут счёт роли Gamepad; pad_drop снимает порт
 // джойстика с последним геймпадом.
-uint8_t pad_take(uint8_t dev_addr, bool xbox = false);
+uint8_t pad_take(uint8_t dev_addr, uint16_t vid, uint16_t pid, bool xbox = false);
 void pad_drop(uint8_t slot);
 // Отчёт геймпада в слоте - на порт джойстика и редактору профилей; считается
 // в g_hid.pad_reports.
 void pad_report(uint8_t slot, const devices::hid::ReportMap& map, const uint8_t* report, uint16_t len);
 // Органы карты геймпада - редактору профилей.
-void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap& map);
+void pad_diag_open(uint8_t slot, uint16_t vid, uint16_t pid, const devices::hid::ReportMap& map);
 // Блок редактора в начале блока копий HID.
 inline constexpr uint32_t kPadDiagBytes = 64; // sizeof проверяется в usb_pad.cpp
 void pad_diag_attach(void* mem);

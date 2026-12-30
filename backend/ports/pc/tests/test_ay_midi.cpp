@@ -185,6 +185,25 @@ void test_data_before_status_skipped() {
     CHECK_EQ(ev[0].status, uint8_t{0x80});
 }
 
+// Сброс разбора (конец режима по тишине) регистр AY не трогает: программа
+// выбирает его один раз.
+void test_reset_keeps_register() {
+    Rom rom;
+    rom.select(kAyRegPortA);
+    rom.byte(0x90);
+    rom.bit(false); // кадр оборван
+    AyMidiInput in;
+    run(rom, in);
+    in.reset();
+    Rom next;
+    next.byte(0x90);
+    next.byte(60);
+    next.byte(100);
+    const auto ev = run(next, in);
+    CHECK_EQ(ev.size(), size_t{1});
+    CHECK_EQ(ev[0].d1, uint8_t{60});
+}
+
 } // namespace
 
 void run_ay_midi_tests() {
@@ -198,4 +217,5 @@ void run_ay_midi_tests() {
     test_sysex_long_and_broken();
     test_framing_error_resyncs();
     test_data_before_status_skipped();
+    test_reset_keeps_register();
 }

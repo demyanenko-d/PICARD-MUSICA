@@ -20,20 +20,20 @@ namespace setup::ui {
 
 // Номер инструмента. Числа уходят в страницу как есть.
 enum class ToolId : uint8_t {
-    None       = 0,
-    CardInfo   = 1,
-    BoardInfo  = 2,
-    UsbInfo    = 3,
-    CardCheck  = 4,
-    UsbCheck   = 5,
-    AtTerminal = 6,
-    CardSpeed  = 7,
-    UsbHid     = 8,
-    PsramTest  = 9,
-    AudioTest  = 10,
-    PadMap     = 11,
-    SaveLog    = 12,
-    // 13 не занят
+    None        = 0,
+    CardInfo    = 1,
+    BoardInfo   = 2,
+    UsbInfo     = 3,
+    CardCheck   = 4,
+    UsbCheck    = 5,
+    AtTerminal  = 6,
+    CardSpeed   = 7,
+    UsbHid      = 8,
+    PsramTest   = 9,
+    AudioTest   = 10,
+    PadMap      = 11,
+    SaveLog     = 12,
+    Bluetooth   = 13,
     SaveLogCard = 14,
 };
 inline constexpr uint8_t kToolCount = 15;

@@ -12,6 +12,7 @@
 #include "setup/ui/tool_screen.h"
 #include "setup/tools/tool.h"
 #include "setup/tools/tool_audio.h"
+#include "setup/tools/tool_bt.h"
 #include "setup/tools/tool_check.h"
 #include "setup/tools/tool_hid.h"
 #include "setup/tools/tool_info.h"
@@ -43,13 +44,14 @@ struct ToolMem {
     PsramTool psram;
     AudioTool audio;
     PadsTool pads;
+    BtTool bt;
     LogSaveTool log_usb{bufs, storage::kVolumeUsb};
     LogSaveTool log_card{bufs, storage::kVolumeCard};
 
     // Утилита экрана t; nullptr - экрана здесь нет (терминал Wi-Fi - Core0).
     Tool* of(ToolId t) {
         Tool* const by_id[] = {nullptr, &card_info, &board_info, &usb_info, &card_check, &usb_check, nullptr,  &speed,
-                               &hid,    &psram,     &audio,      &pads,     &log_usb,    nullptr,    &log_card};
+                               &hid,    &psram,     &audio,      &pads,     &log_usb,    &bt,        &log_card};
         static_assert(std::size(by_id) == kToolCount, "one tool per ToolId");
         const auto i = static_cast<uint8_t>(t);
         return i < kToolCount ? by_id[i] : nullptr;

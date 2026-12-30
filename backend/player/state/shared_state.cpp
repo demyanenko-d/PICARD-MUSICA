@@ -136,6 +136,11 @@ void stage_loaded_track() {
     put_loaded_track(0, nullptr, 0);
 }
 
+void publish_track_end(uint32_t end_frame, uint32_t end_fade) {
+    g_track_end_fade.store(end_fade, std::memory_order_relaxed);
+    g_track_end_frame.store(end_frame, std::memory_order_release);
+}
+
 void publish_loaded_track(uint32_t end_frame, soundsinth::audio::StreamTrack* stream, uint32_t end_fade) {
     put_loaded_track(end_frame, stream, end_fade);
     g_song_generation.fetch_add(1, std::memory_order_release);

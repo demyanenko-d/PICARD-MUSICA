@@ -18,6 +18,8 @@
 
 namespace soundsinth::engine {
 
+struct OplSound;
+
 // Дробных бит у усиления голоса: Q0.16 громкостей, сдвинутое в масштаб
 // шины Q24.8 (audio::kMixFracBits). SMLAWB отсчёта на такое усиление
 // кладёт в накопитель шины 8 бит дроби.
@@ -105,6 +107,7 @@ public:
     // solo - нулевой указатель.
     uint8_t reverb_send[SOUNDSINTH_MAX_SLOTS] = {};
     uint8_t chorus_send[SOUNDSINTH_MAX_SLOTS] = {}; // посыл в хорус, так же
+    uint8_t delay_send[SOUNDSINTH_MAX_SLOTS]  = {}; // посыл в эхо
     bool discard[SOUNDSINTH_MAX_SLOTS]        = {};
     // Голоса, которые сводятся на этом тике.
     uint8_t active[SOUNDSINTH_MAX_SLOTS];
@@ -131,12 +134,15 @@ public:
     uint32_t smooth_ramp_samples = 0;
     int32_t* reverb_bus          = nullptr; // nullptr - посылов нет
     int32_t* chorus_bus          = nullptr; // то же для хоруса
+    int32_t* delay_bus           = nullptr; // и для эха
     int32_t* discard_l           = nullptr;
     int32_t* discard_r           = nullptr;
     // Буферы каналов эмуляторов чипов: канал n - stream_base + n *
     // stream_stride, отсчёты текущего батча с нуля; заполняются до mix().
     const int16_t* stream_base = nullptr;
     uint32_t stream_stride     = 0;
+    // Чип инструментов AdLib (S3M), nullptr - их в песне нет.
+    OplSound* opl = nullptr;
 
     // --- Команды тика на голос слота ---
 
@@ -228,10 +234,11 @@ public:
         if (filter_fir121 && !ramp_restart[slot] && !filter_coeffs[slot].active() && c.active()) filter_seed(filter_state[slot], ramp[slot].last_output);
         filter_coeffs[slot] = c;
     }
-    void set_route(uint8_t slot, bool to_discard, uint8_t send, uint8_t chorus = 0) {
+    void set_route(uint8_t slot, bool to_discard, uint8_t send, uint8_t chorus = 0, uint8_t delay = 0) {
         discard[slot]     = to_discard;
         reverb_send[slot] = send;
         chorus_send[slot] = chorus;
+        delay_send[slot]  = delay;
     }
 
     // Цена звучащих голосов списка: оценка загрузки там, где часов нет.

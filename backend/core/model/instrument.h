@@ -31,6 +31,7 @@ enum class SampleEncoding : uint8_t {
     ItCompressed16, // IT-компрессия, блоки по 0x4000 сэмплов
     ModPlugAdpcm4, // 8-битное моно по 4 бита: таблица из 16 приращений, за ней отсчёты, младшая тетрада первой
     Unsupported, // не распаковывается, сэмпл нерезидентен
+    Opl,         // S3M: инструмент AdLib, отсчётов нет, тембр - Song::opl_patches
 };
 
 // Резидентное хранение сэмпла в PSRAM (SampleEncoding - исходный файл).
@@ -103,9 +104,11 @@ struct SampleDescriptor {
     // растёт, и bz_ult9.it не влезает в арену.
     uint8_t global_volume = kVolumeMax; // 0..64
     // IT: сжатый сэмпл в варианте 2.15 (бит 2 байта cvt заголовка сэмпла), на
-    // сэмпл, как у OpenMPT и libxmp. Занимает последний байт дырки перед
-    // loop_start, размер структуры не растёт.
-    bool it_is215           = false;
+    // сэмпл, как у OpenMPT и libxmp. Тоже в дырке перед loop_start.
+    bool it_is215 = false;
+    // .mid: предел global_volume вместе с громкостью ноты и канала, 64 -
+    // единица, 0 - без предела (bank::BankSample::level_cap).
+    uint8_t level_cap       = 0;
     uint32_t loop_start     = 0;
     uint32_t loop_end       = 0; // равен length_samples, если петли нет
     bool loop_enabled       = false;
@@ -168,6 +171,17 @@ inline constexpr bool sample_is_16bit(SampleEncoding e) {
 inline constexpr bool sample_is_resident(const SampleDescriptor& sd) {
     return sd.length_samples > 0 && sd.channels == 1 && sd.encoding != SampleEncoding::Unsupported;
 }
+
+// Нота этим сэмплом звучит: есть отсчёты или тембр AdLib.
+inline constexpr bool sample_is_playable(const SampleDescriptor& sd) {
+    return sd.length_samples > 0 || sd.encoding == SampleEncoding::Opl;
+}
+
+// Тембр инструмента AdLib: D00..D0A заголовка S3M - регистры OPL 20, 40, 60,
+// 80, E0 парами модулятор-несущая и C0; последний байт не используется.
+struct OplPatch {
+    uint8_t reg[12];
+};
 
 // Длина петли в отсчётах (развёрнутой - вместе с разворотом).
 inline constexpr uint32_t loop_length(const SampleDescriptor& sd) {
@@ -253,7 +267,7 @@ struct Instrument {
 
     // Огибающие - указатели, nullptr, когда огибающая выключена: у MOD/S3M
     // всегда, у XM у 77.9% инструментов, у IT у 72.6%. Данные выделяются в
-    // арене вместе с keymap, только когда нужны. pitch_envelope - только IT, у
+    // арене вместе с keymap, только когда нужны. pitch_envelope - IT и .mid, у
     // XM отдельной огибающей питча нет.
     const Envelope* volume_envelope  = nullptr;
     const Envelope* panning_envelope = nullptr;

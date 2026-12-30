@@ -17,10 +17,25 @@
 
 #include "core/config.h"
 #include "core/model/effect.h"
+#include "core/model/delay_config.h"
 #include "core/model/instrument.h"
 #include "core/model/quirks.h"
 
 namespace soundsinth::model {
+
+// Стандарт .mid: какой сброс в файле; Plain - сброса нет.
+enum class MidiStandard : uint8_t { Plain, Gm, Gm2, Gs, Xg, Count };
+// Что из расширений .mid ушло в звук, а не просто встретилось в файле.
+enum MidiUse : uint8_t {
+    kMidiReverb = 1 << 0, // посыл реверберации
+    kMidiChorus = 1 << 1, // посыл хоруса
+    kMidiFilter = 1 << 2, // фильтр канала: CC74, CC71, NRPN
+    kMidiBanks  = 1 << 3, // вариации: звук не из банка 0, и в банке он есть
+    kMidiSfx    = 1 << 4, // звуковые эффекты XG, банк 64
+    kMidiGlide  = 1 << 5, // портаменто
+    kMidiDelay  = 1 << 6, // посыл эха
+};
+inline constexpr uint32_t kMidiUses = 7;
 
 // Специальные значения PatternCell::note (вместо номера ноты 0..119).
 inline constexpr uint8_t kNoteNone = 0xffu;
@@ -89,6 +104,13 @@ enum class FrequencyModel : uint8_t { Amiga, Linear };
 inline constexpr uint16_t kOrderEnd  = 0xffffu; // конец списка воспроизведения
 inline constexpr uint16_t kOrderSkip = 0xfffeu; // пропустить позицию (не паттерн, не воспроизводится)
 
+// Посылы канала паттерна в общие ревербератор, хорус и эхо, 0..127.
+struct ChannelSends {
+    uint8_t reverb = 0;
+    uint8_t chorus = 0;
+    uint8_t delay  = 0;
+};
+
 struct Song {
     // Времена огибающих и затухания заданы в реальном времени (.mid): загрузчик
     // перевёл миллисекунды банка в тики по default_tempo, и при смене темпа
@@ -103,6 +125,11 @@ struct Song {
     bool reverb_enabled = false;
     // То же для общего хоруса (посыл CC93).
     bool chorus_enabled = false;
+    // И для эха. Линия - kDelayLineLen отсчётов в PSRAM; у живого входа
+    // появляется по ходу игры, до неё эхо молчит.
+    bool delay_enabled  = false;
+    int16_t* delay_line = nullptr;
+    DelayConfig delay;
 
     // Лимитер на выходе шины. Сейчас не ставит никто: у .mid перегруз мягко
     // насыщается (soft_clip_enabled), уровень трекеров задан файлом.
@@ -161,9 +188,16 @@ struct Song {
     char program[20] = {};
     // Заголовок .mid для хоста: дорожек, PPQN (0 у SMPTE), начальный темп BPM.
     uint16_t midi_header[3] = {};
-    uint8_t channel_count   = 4;
-    uint16_t default_speed  = kDefaultSpeed; // тиков на строку
-    uint16_t default_tempo  = kDefaultTempo; // BPM
+    // Для хоста: стандарт .mid по сбросу в файле, разряды MidiUse и банк -
+    // имя из заголовка (kMidiBankName, до нуля) и не с карты ли он.
+    static constexpr uint32_t kMidiBankName = 28;
+    const char* midi_bank                   = nullptr;
+    bool midi_bank_external                 = false;
+    MidiStandard midi_standard              = MidiStandard::Plain;
+    uint8_t midi_used                       = 0;
+    uint8_t channel_count                   = 4;
+    uint16_t default_speed                  = kDefaultSpeed; // тиков на строку
+    uint16_t default_tempo                  = kDefaultTempo; // BPM
     // 0..128 (шкала IT). MOD - всегда 128; S3M - GlobalVolume заголовка (0..64)
     // * 2; XM/IT - свои поля, приведённые загрузчиком.
     uint8_t default_global_volume = kGlobalVolumeMax;
@@ -180,6 +214,9 @@ struct Song {
     // только перемоткой.
     using RowFetch     = void (*)(uint16_t pattern_idx, uint16_t row, PatternCell* out, uint8_t channels);
     RowFetch row_fetch = nullptr;
+    // Посылы каналов паттерна на текущую строку: ведёт источник строк (.mid),
+    // колонку эффекта они не занимают. nullptr - посылов нет.
+    const ChannelSends* channel_sends = nullptr;
 
     // Закон панорамирования. Linear - сумма усилений 1 (IT, MOD, S3M).
     // Ft2Sqrt - сумма квадратов 1, вправо до конца не доводит, слева 1/16,
@@ -240,6 +277,11 @@ struct Song {
     // default_sample_index у Instrument[i] равен i. ---
     SampleDescriptor* samples = nullptr; // в арене, ровно sample_count элементов
     uint16_t sample_count     = 0;
+    // Уровень чипа AdLib, 48 - как сэмплы при предусилении 48.
+    uint8_t opl_volume = 0;
+    // Тембры инструментов AdLib по номеру сэмпла (SampleEncoding::Opl);
+    // nullptr - таких в песне нет.
+    const OplPatch* opl_patches = nullptr;
 
     // Обычные петли сэмплов с петлёй удержания (IT, SampleDescriptor::sus_loop):
     // в loop_* дескриптора лежит петля удержания, сюда загрузчик кладёт то,
@@ -280,7 +322,7 @@ struct Song {
 };
 // Размеры считаны под 32-битный указатель платы; 32-битная сборка для ПК
 // обязана давать те же числа, иначе её замеры арены врут.
-static_assert(sizeof(void*) != 4 || sizeof(Song) == 304, "Song: 304 bytes with a 32-bit pointer");
+static_assert(sizeof(void*) != 4 || sizeof(Song) == 352, "Song: 352 bytes with a 32-bit pointer");
 
 // Версия нибблами через точку, с пробелом впереди (0x214 -> " 2.14"), в out
 // не короче 6 байт; число записанных символов.

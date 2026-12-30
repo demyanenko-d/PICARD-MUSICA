@@ -43,7 +43,7 @@ node "%~dp0tools\mkui.js" res obj\ui_res.s
 if errorlevel 1 ( echo FAIL mkui && exit /b 1 )
 sdasz80 %ASFLAGS% obj\ui_res.rel obj\ui_res.s >nul
 if errorlevel 1 ( echo FAIL ui_res.s && exit /b 1 )
-for %%F in (crt0 fw_glue m3u_glue img ui6 dots dirsort uifar) do (
+for %%F in (crt0 fw_glue m3u_glue img ui6 dots mouse dirsort uifar) do (
     sdasz80 %ASFLAGS% obj\%%F.rel %%F.s >nul
     if errorlevel 1 ( echo FAIL %%F.s && exit /b 1 )
 )
@@ -61,6 +61,8 @@ if errorlevel 1 ( echo FAIL songs.c && exit /b 1 )
 REM ui.c runs from page 1: code and constants go to area _UIBANK.
 sdcc %CFLAGS% --codeseg UIBANK --constseg UIBANK -c ui.c -o obj\ui.rel
 if errorlevel 1 ( echo FAIL ui.c && exit /b 1 )
+sdcc %CFLAGS% --codeseg UIBANK --constseg UIBANK --dataseg UIBANK -c mouse.c -o obj\mousec.rel
+if errorlevel 1 ( echo FAIL mouse.c && exit /b 1 )
 sdcc %CFLAGS% -c %BUS%\bus_client.c -o obj\bus_client.rel
 if errorlevel 1 ( echo FAIL bus_client.c && exit /b 1 )
 
@@ -79,7 +81,7 @@ sdcc -mz80 --no-std-crt0 --out-fmt-ihx --code-loc 0x6000 --data-loc 0 -Wl-b_FONT
     obj\bus_client.rel ^
     obj\fw_glue.rel obj\m3u_glue.rel obj\img.rel ^
     obj\file.rel obj\dir.rel obj\fat.rel obj\page.rel obj\sd.rel ^
-    obj\kbd.rel obj\irq.rel obj\ui6.rel obj\dots.rel obj\dirsort.rel obj\ui_res.rel obj\uifar.rel ^
+    obj\kbd.rel obj\irq.rel obj\ui6.rel obj\dots.rel obj\mouse.rel obj\mousec.rel obj\dirsort.rel obj\ui_res.rel obj\uifar.rel ^
     -o obj\player.ihx
 if errorlevel 1 ( echo FAIL link && exit /b 1 )
 

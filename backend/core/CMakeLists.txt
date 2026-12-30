@@ -63,11 +63,14 @@ soundsinth_core_module(soundsinth_voice
     voice/resonant_filter.cpp
     voice/reverb.cpp
     voice/chorus.cpp
+    voice/delay.cpp
     voice/voice.cpp
     voice/voice_mixer.cpp
     voice/voice_link.cpp
+    voice/opl_voices.cpp
 )
-target_link_libraries(soundsinth_voice PUBLIC soundsinth_core_common)
+# Чип OPL3 - инструментам AdLib модулей S3M.
+target_link_libraries(soundsinth_voice PUBLIC soundsinth_chips)
 
 soundsinth_core_module(soundsinth_sequencer
     sequencer/sequencer.cpp
@@ -97,10 +100,12 @@ target_link_libraries(soundsinth_tracker PUBLIC soundsinth_core_common)
 
 soundsinth_core_module(soundsinth_midi
     midi/bank_reader.cpp
+    midi/preset_pick.cpp
     midi/midi.cpp
     midi/midi_convert.cpp
     midi/midi_live.cpp
     midi/midi_sysex.cpp
+    midi/midi_fx.cpp
     midi/ay_midi.cpp
 )
 target_link_libraries(soundsinth_midi PUBLIC soundsinth_core_common)
@@ -113,6 +118,10 @@ soundsinth_core_module(soundsinth_chips
     chips/saa_chip.cpp
     chips/scc_chip.cpp
     chips/nes_apu.cpp
+    chips/nes_cart.cpp
+    chips/sid_chip.cpp
+    chips/sid_out.cpp
+    chips/sid_voice.cpp
     chips/huc6280.cpp
     chips/gb_apu.cpp
     chips/oki_adpcm.cpp
@@ -133,6 +142,7 @@ soundsinth_core_module(soundsinth_chips
     chips/pokey.cpp
     chips/pokey_hw.cpp
     chips/fm_tables.cpp
+    chips/opl3_chip.cpp
 )
 # FM-ядра: таблицы FM и обвязка VGM.
 target_link_libraries(soundsinth_chips PUBLIC soundsinth_core_common ymfm)
@@ -176,6 +186,15 @@ soundsinth_core_module(soundsinth_chiptune
     cpu/m6502.cpp
     chiptune/sap.cpp
     chiptune/nsf.cpp
+    chiptune/sid.cpp
+    chiptune/opl_track.cpp
+    chiptune/rad.cpp
+    chiptune/opl_grid.cpp
+    chiptune/opl_grid_files.cpp
+    chiptune/cff_unpack.cpp
+    chiptune/a2m.cpp
+    chiptune/a2m_file.cpp
+    chiptune/a2m_unpack.cpp
     chiptune/s98.cpp
     cpu/m68k.cpp
     chiptune/sndh.cpp
@@ -214,6 +233,14 @@ set_source_files_properties(
     chiptune/lh5.cpp
     chiptune/sap.cpp
     chiptune/nsf.cpp
+    chiptune/opl_track.cpp
+    chiptune/rad.cpp
+    chiptune/opl_grid.cpp
+    chiptune/opl_grid_files.cpp
+    chiptune/cff_unpack.cpp
+    chiptune/a2m.cpp
+    chiptune/a2m_file.cpp
+    chiptune/a2m_unpack.cpp
     chiptune/s98.cpp
     PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
 

@@ -8,7 +8,8 @@
 // (PPI 0xF4xx, 0xF6xx), SAA1099 SAM Coupe (0x01FF - регистр, 0x00FF -
 // значение), бипер - бит 4 порта 0xFE: переключения с фазой в 1/32
 // отсчёта, отдельный чип 2.
-// Играется песня по умолчанию из заголовка.
+// Играется песня по умолчанию из заголовка; пару Dual Core сводит
+// вызывающий, по AyEmul на половину.
 
 #include <cstdint>
 
@@ -37,6 +38,9 @@ public:
     static constexpr uint32_t kSampleDiv = 35000;
 
     static bool sniff(const uint8_t* d, uint32_t size);
+    // Dual Core (PlayerVersion 16): песни парами 0+1, 2+3 - две машины
+    // разом; нечётная последняя - одна. song - любая из пары.
+    static bool dual(const uint8_t* d, uint32_t song);
     // mem - kMemBytes байт памяти Z80.
     // song < 0 или за последней - песня по умолчанию (FirstSong).
     bool open(const uint8_t* d, uint32_t size, uint8_t* mem, int32_t song = -1);

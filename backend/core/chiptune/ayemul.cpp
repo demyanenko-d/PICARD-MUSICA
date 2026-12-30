@@ -18,6 +18,7 @@ constexpr uint32_t kHeader   = 0x14;
 constexpr uint32_t kIntTicks = 24;
 // Заголовок ZXAYEMUL: смещения от самих полей (ptr) на автора и таблицу
 // песен; число песен - 1 и первая песня.
+constexpr uint32_t kHdrPlayer    = 0x09;
 constexpr uint32_t kHdrAuthor    = 0x0c;
 constexpr uint32_t kHdrLastSong  = 0x10;
 constexpr uint32_t kHdrFirstSong = 0x11;
@@ -50,12 +51,18 @@ constexpr uint8_t kPpiSelectReg = 0xc0;
 constexpr uint8_t kPpiWriteReg  = 0x80;
 constexpr uint8_t kBeeperBit    = 0x10;
 
+constexpr uint8_t kPlayerDual = 16;
+
 using util::be16;
 
 } // namespace
 
 bool AyEmul::sniff(const uint8_t* d, uint32_t size) {
     return size >= kHeader && std::memcmp(d, "ZXAY", 4) == 0 && std::memcmp(d + 4, "EMUL", 4) == 0;
+}
+
+bool AyEmul::dual(const uint8_t* d, uint32_t song) {
+    return d[kHdrPlayer] == kPlayerDual && (song | 1u) <= d[kHdrLastSong];
 }
 
 const uint8_t* AyEmul::ptr(uint32_t at, uint32_t need) const {

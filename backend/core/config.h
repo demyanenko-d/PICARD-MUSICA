@@ -101,6 +101,16 @@
 #define SOUNDSINTH_VOICE_CULL_MAX_STEP 8u
 #endif
 
+// Фильтры каналов MIDI (CC74) под перегрузкой: ниже этого среза (2.1 кГц,
+// деления .mid) не снимаются; возврат - на столько делений (четверть октавы)
+// за SOUNDSINTH_VOICE_CULL_RISE_TICKS тиков низкой нагрузки.
+#ifndef SOUNDSINTH_FILTER_SHED_FLOOR
+#define SOUNDSINTH_FILTER_SHED_FLOOR 64u
+#endif
+#ifndef SOUNDSINTH_FILTER_RISE_STEP
+#define SOUNDSINTH_FILTER_RISE_STEP 4u
+#endif
+
 // Цена голоса в наносекундах, замерено на RP2350 при 300 МГц. BASE - всё,
 // кроме распаковки; DECODE - один вызов декодера Dpcm8 (84 такта); FILTER -
 // резонансный фильтр.

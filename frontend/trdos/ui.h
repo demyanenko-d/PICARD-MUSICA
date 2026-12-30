@@ -40,9 +40,9 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark);
 /** Только цвет строки i, текст не трогается. */
 void ui_entry_attr(u8 i, u8 mark);
 
-/** Сдвинуть список на строку: down - строки 1..12 на место 0..11, иначе
-    0..11 на 1..12. Освободившуюся строку рисует вызывающий. */
-void ui_scroll_list(bool_t down);
+/** Сдвинуть список на n строк: больше нуля - строки едут вверх, меньше -
+    вниз. Освободившиеся рисует вызывающий. */
+void ui_scroll_list(i8 n);
 
 /** Полоса прокрутки справа от списка: окно с записи top из total (счёт от
     первой видимой записи каталога). Каталог влез в экран - полосы нет.
@@ -95,11 +95,29 @@ extern u8 ui_vol;
 extern bool_t ui_vol_auto;
 void ui_volume(u8 show);
 
+/* Мышь (mouse.c). ui_click - нажатие левой кнопки, 0 - нет: код клавиши
+   (кнопки деки) или место; ui_wheel - на сколько строк прокрутить список, вверх - больше нуля.
+   Пишет прерывание, забирает main. */
+#define UI_CLICK_VOL   0x80     /* + шаг громкости 1..UI_VOL_MAX */
+#define UI_CLICK_AUTO  0x90
+#define UI_CLICK_PLAY  0x91
+#define UI_CLICK_BAR   0x92     /* полоса прокрутки: место - ui_scroll_at */
+#define UI_CLICK_ROW   0xA0     /* + строка списка */
+extern volatile u8 ui_click;
+extern volatile i8 ui_wheel;
+/** Первая строка окна списка (счёт от первой видимой записи) для ползунка
+    под стрелкой мыши. */
+u16 ui_scroll_at(void);
+
+/** SS + буква: свежее нажатие буквы при удержанном SYMBOL SHIFT; 0 - нет.
+    Библиотека отдаёт такое нажатие знаком, а у SS+Q, W, E, I знака нет. */
+char ui_letter(void);
+
 /* Сколько чипов первой модели у играющего трека, по метаданным 0x1B. */
 extern u8 ui_chips;
 
-/* Номер платы в её имени ("PI-MUSICA V0.60"): знак после V, 0 - номера
-   нет. Ставит main после bus_ping. */
-extern const char *board_ver;
+/** После bus_ping: номер платы и её громкость - на экран из имени платы;
+    TRUE - плата умеет громкость (0.60 и новее). */
+bool_t ui_board(void);
 
 #endif /* UI_H */

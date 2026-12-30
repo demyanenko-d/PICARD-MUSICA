@@ -163,6 +163,7 @@ void SOUNDSINTH_HOT_PATH(serve_bus_and_card_while_usb_waits)(void* user) {
 void SOUNDSINTH_HOT_PATH(on_session_start)(void* user, uint32_t, uint32_t file_length, uint8_t telemetry, uint8_t load_order) {
     auto* self                = static_cast<SessionOrchestrator*>(user);
     self->pending_file_length = file_length;
+    self->pending_gone_seen   = g_host_gone.load(std::memory_order_relaxed);
     self->telemetry           = telemetry;
     // Всё, кроме ByPlayback, - ByFile: хост без выбора стратегии шлёт ноль.
     self->pending_load_order =
@@ -253,11 +254,18 @@ SOUNDSINTH_ALWAYS_INLINE void update_engine_load(SessionOrchestrator& orch, Engi
     if (now - w.last_us >= kEngineLoadIntervalUs) report_engine_load(orch, w, now);
 }
 
+// Громкость платы - в кадр сброса: с неё хост начинает.
+void publish_volume(SessionOrchestrator& orch) {
+    const uint8_t v = player::playback().user_volume.load(std::memory_order_relaxed);
+    orch.protocol.set_volume(static_cast<uint8_t>(protocol::kVolumeOp | (v & (protocol::kVolumeStepMask | protocol::kVolumeAutoBit))));
+}
+
 // Управление от хоста по нажатию: громкость v (0 - не трогали) и op. Во
 // флеше - зовётся только на нажатиях.
-SOUNDSINTH_NOINLINE void apply_transport(uint8_t v, protocol::TransportOp op) {
+SOUNDSINTH_NOINLINE void apply_transport(SessionOrchestrator& orch, uint8_t v, protocol::TransportOp op) {
     if (v != 0) {
         player::set_user_volume(v);
+        publish_volume(orch);
         debug_logf("transport: volume step %u, auto %s\n", v & protocol::kVolumeStepMask, (v & protocol::kVolumeAutoBit) != 0 ? "on" : "off");
     }
     switch (op) {
@@ -285,7 +293,7 @@ SOUNDSINTH_NOINLINE void apply_transport(uint8_t v, protocol::TransportOp op) {
 SOUNDSINTH_ALWAYS_INLINE void serve_transport(SessionOrchestrator& orch) {
     const uint8_t v                = orch.protocol.take_volume_request();
     const protocol::TransportOp op = orch.protocol.take_transport_request();
-    if (v != 0 || op != protocol::TransportOp::None) apply_transport(v, op);
+    if (v != 0 || op != protocol::TransportOp::None) apply_transport(orch, v, op);
 }
 
 ConfigModeServe s_config_mode = nullptr;
@@ -428,7 +436,8 @@ SOUNDSINTH_NOINLINE void prepare_session(SessionOrchestrator& orch) {
     g_core1_phase.store(Core1Phase::Load, std::memory_order_relaxed);
     // Трек через протокол платы - плееру GS мегабайт больше не нужен.
     gs::bridge_release_buffer();
-    orch.current_bus_source = new (orch.bus_source_storage) protocol::BusByteSource(orch.protocol, orch.pending_file_length, &serve_and_wait, &orch);
+    orch.current_bus_source =
+        new (orch.bus_source_storage) protocol::BusByteSource(orch.protocol, orch.pending_file_length, &serve_and_wait, &orch, orch.pending_gone_seen);
     // Сброс, пришедший, пока плеер ждал сноса, источника ещё не застал: без
     // этого фаза A ждала бы окна от ушедшего хоста до следующего сброса.
     if (orch.reset_by_host) orch.current_bus_source->on_reset();
@@ -476,7 +485,8 @@ SOUNDSINTH_NOINLINE bool finish_session(SessionOrchestrator& orch, player::LoadO
 namespace {
 
 // Службы ожидания и выпуск машины из сброса - раз за работу платы, во флеше.
-SOUNDSINTH_NOINLINE void session_prologue() {
+SOUNDSINTH_NOINLINE void session_prologue(SessionOrchestrator& orch) {
+    publish_volume(orch);
     // Флеш-банк читает живой MIDI: сэмпл - до 16.8 мс одним чтением, без
     // обслуживания заказы карты и шина всё это время ждут.
     player::set_bank_service(&serve_without_wait);
@@ -503,14 +513,19 @@ SOUNDSINTH_NOINLINE void session_prologue() {
 } // namespace
 
 void SOUNDSINTH_HOT_PATH(session_orchestrator_run)(SessionOrchestrator& orch) {
-    session_prologue();
+    session_prologue(orch);
     orch.last_position_us = platform::mono_us();
     // Прошлые значения монотонных счётчиков нагрузки: период усреднения
     // задаёт этот цикл.
     EngineLoadWatch load_watch = engine_load_watch_now(orch.last_position_us);
     uint32_t stops_seen        = g_music_stop_req.load(std::memory_order_relaxed);
     uint32_t gs_resets_seen    = g_gs_reset_req.load(std::memory_order_relaxed);
+    uint32_t host_gone_seen    = g_host_gone.load(std::memory_order_relaxed);
     for (;;) {
+        if (const uint32_t r = g_host_gone.load(std::memory_order_relaxed); r != host_gone_seen) {
+            host_gone_seen = r;
+            orch.protocol.drop_partial_command();
+        }
         if (const uint32_t r = g_music_stop_req.load(std::memory_order_acquire); r != stops_seen) {
             stops_seen       = r;
             const uint32_t g = g_gs_reset_req.load(std::memory_order_relaxed);

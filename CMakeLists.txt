@@ -148,6 +148,7 @@ add_library(platform_rp2350 STATIC
     backend/ports/rp2350/hostlink/bus.cpp
     backend/ports/rp2350/hostlink/bus_setup.cpp
     backend/ports/rp2350/hostlink/divmmc.cpp
+    backend/ports/rp2350/hostlink/fe_watch.cpp
     backend/ports/rp2350/hostlink/hostlink.cpp
     backend/ports/rp2350/hal/z80_ports.cpp
     backend/ports/rp2350/hal/host_link.cpp
@@ -324,6 +325,7 @@ target_link_libraries(soundsinth_firmware
     # PIO.
     hardware_pio
     hardware_spi   # hal/spi.cpp: реализация devices/hal/spi.h
+    pico_rand      # usb/bt_host.cpp: коды и ключи сопряжения
     hardware_flash # hal/config_flash.cpp: два блока настроек
     # Архив zxart.ee: транспорт - wifi/esp_link.cpp.
     soundsinth_net
@@ -337,6 +339,7 @@ target_link_libraries(soundsinth_firmware
 # раздаёт свои .c через INTERFACE-цель, и собираться они должны там же, где
 # лежит tusb_config.h.
 target_sources(soundsinth_firmware PRIVATE
+    backend/ports/rp2350/usb/bt_host.cpp
     backend/ports/rp2350/usb/usb_hid.cpp
     backend/ports/rp2350/usb/usb_host.cpp
     backend/ports/rp2350/usb/usb_msc.cpp
@@ -361,6 +364,7 @@ set_source_files_properties(
     backend/ports/rp2350/hal/boot_mode.cpp
     backend/ports/rp2350/hal/board_info.cpp
     backend/ports/rp2350/hal/cxx_runtime.cpp
+    backend/ports/rp2350/usb/bt_host.cpp
     backend/ports/rp2350/usb/usb_hid.cpp
     backend/ports/rp2350/usb/usb_host.cpp
     backend/ports/rp2350/usb/usb_msc.cpp

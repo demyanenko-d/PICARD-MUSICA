@@ -17,12 +17,8 @@
 
 namespace soundsinth::chiptune {
 
-// Сколько байт начала и конца файла нужно sniff().
+// Сколько байт начала файла нужно sniff().
 inline constexpr uint32_t kHeadBytes = 512;
-inline constexpr uint32_t kTailBytes = 16;
-// Подвал пары 02TS (ts_footer) бывает только у файла не длиннее: пара
-// PT3 - до 65534 байт перед подвалом. Хвост длиннее файла не нужен sniff().
-inline constexpr uint32_t kTsFileMax = kTailBytes + 65534u;
 // Файл длиннее не берётся. Трекерные модули - до 96 КБ (пара PT3 по
 // 0xC000 и подвал), длиннее бывают записи регистров: TFD до 332 КБ в
 // коллекции, SNDH с отсчётами DMA - до 1.67 МБ.
@@ -44,18 +40,22 @@ inline constexpr uint32_t kTrickRecalc = 8;
 // Звук помимо чипов журнала: динамик GTIA у SAP (запись CONSOL в журнале).
 inline constexpr uint32_t kTrickSpeaker = 16;
 
-// head - начало файла (до kHeadBytes), tail - последние kTailBytes байт,
-// size - длина файла.
-bool sniff(const uint8_t* head, uint32_t head_bytes, const uint8_t* tail, uint32_t size);
+// head - начало файла (до kHeadBytes), size - длина файла.
+bool sniff(const uint8_t* head, uint32_t head_bytes, uint32_t size);
+
+struct Conversion;
 
 struct Track {
     vgm::Player* player = nullptr;
-    char format[4]      = {}; // метка формата для хоста: PT3, COP
-    uint16_t version    = 0;  // версия трекера цифрами BCD: 0x370 - 3.7, у COP 1.0
-    uint32_t frames     = 0;  // кадров трека по его частоте кадров (не всегда 50 Гц)
-    uint32_t log_bytes  = 0;
-    uint32_t at         = 0;       // начало модуля в файле или упакованного блока
-    const char* packer  = nullptr; // чем упакован, nullptr - ничем
+    // Журнал ещё пишется: шаги convert_step, пока вернут true. До конца frames
+    // и log_bytes - нули, длина плеера неизвестна.
+    Conversion* conversion = nullptr;
+    char format[4]         = {}; // метка формата для хоста: PT3, COP
+    uint16_t version       = 0;  // версия трекера цифрами BCD: 0x370 - 3.7, у COP 1.0
+    uint32_t frames        = 0;  // кадров трека по его частоте кадров (не всегда 50 Гц)
+    uint32_t log_bytes     = 0;
+    uint32_t at            = 0;       // начало модуля в файле или упакованного блока
+    const char* packer     = nullptr; // чем упакован, nullptr - ничем
     // Отметки kTrick*: у эмулируемой машины растут по ходу игры (пишет поток
     // рендера), у MYM - kTrickRecalc; nullptr - отметок нет.
     const std::atomic<uint32_t>* tricks = nullptr;
@@ -81,5 +81,19 @@ struct SongPick {
 
 bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error, util::ServiceFn service = nullptr,
                 void* user = nullptr, bool search = false, const SongPick& pick = {});
+// То же, но модуль OPL готов с первыми секундами журнала: дальше его пишет
+// convert_step, пока out.conversion не nullptr.
+bool load_track_start(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error, util::ServiceFn service = nullptr,
+                      void* user = nullptr, bool search = false, const SongPick& pick = {});
+
+// Перевод модуля по ходу игры, в арене трека: пишет Core1, играет Core0.
+struct Conversion {
+    Track track; // к концу перевода - с длиной
+    bool (*step)(Conversion& c) = nullptr;
+};
+// Ещё кусок журнала; false - он весь, дальше не звать.
+inline bool convert_step(Conversion& c) {
+    return c.step(c);
+}
 
 } // namespace soundsinth::chiptune

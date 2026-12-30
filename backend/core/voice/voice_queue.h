@@ -35,6 +35,7 @@ enum class VoiceOp : uint8_t {
     ListClear,
     ListPush,     // arg - сколько номеров слотов в записи, сами номера - в slots
     ListRemoveAt, // arg - номер в списке
+    OplWrite,     // slot - банк чипа AdLib, arg - пар "регистр, значение" в slots
 };
 
 // Сколько номеров слотов влезает в одну запись списка.
@@ -57,7 +58,7 @@ struct VoiceCommand {
             int32_t r;
         } gains; // SetGains, SetGainsRamp
         struct {
-            int32_t chorus; // посыл в хорус
+            int32_t sends; // хорус в битах 6:0, эхо в битах 14:8
         } route;
         // Обычная петля после петли удержания и цепочка точек Dpcm8.
         struct {

@@ -79,7 +79,7 @@ void play_stream_formats(const AppArgs* args, soundsinth::memory::TrackMemory& m
     if (ends_with_ci(p, ".pt3") || ends_with_ci(p, ".cop") || ends_with_ci(p, ".saa") || ends_with_ci(p, ".tfd") || ends_with_ci(p, ".tfc") ||
         ends_with_ci(p, ".psg") || ends_with_ci(p, ".ym") || ends_with_ci(p, ".vtx") || ends_with_ci(p, ".ayc") || ends_with_ci(p, ".ay") ||
         ends_with_ci(p, ".kss") || ends_with_ci(p, ".sap") || ends_with_ci(p, ".sndh") || ends_with_ci(p, ".nsf") || ends_with_ci(p, ".nsfe") ||
-        ends_with_ci(p, ".s98")) {
+        ends_with_ci(p, ".s98") || ends_with_ci(p, ".sid")) {
         play_chiptune(args, mem, bus, pool, false);
     }
     // Файл из образа TR-DOS и прочие без своего расширения.

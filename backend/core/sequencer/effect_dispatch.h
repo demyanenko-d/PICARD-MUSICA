@@ -15,6 +15,16 @@
 
 namespace soundsinth::engine {
 
+// Нижний срез фильтра для ноты MIDI (Song::filter_follows_note): основной тон
+// с запасом SOUNDSINTH_MIDI_FILTER_NOTE_MARGIN (24 деления шкалы IT - октава).
+// Срез в герцах 110 * 2^(0.25 + c/U), U - делений на октаву
+// (Song::filter_units_per_octave, у .mid 16), нота n звучит на
+// 440 * 2^((n-69)/12), отсюда c = U*(n-48)/12.
+constexpr int32_t note_cutoff_floor(uint8_t note, int32_t units_per_octave) {
+    return units_per_octave * (static_cast<int32_t>(note) - 48) / 12 +
+           SOUNDSINTH_MIDI_FILTER_NOTE_MARGIN * units_per_octave / soundsinth::model::kFilterUnitsIt;
+}
+
 // NNA: зовётся перед тем, как Note-Trigger перезапишет канал
 // новой нотой, пока в нём старый голос.
 using NnaTriggerCallback = void (*)(void* user, uint8_t channel, uint16_t new_instrument_1based, uint16_t new_sample_index, uint8_t new_resolved_note);
@@ -34,10 +44,6 @@ struct DispatchContext {
     const soundsinth::model::Song* song = nullptr;
     // SetGlobalVolume/GlobalVolumeSlide и speed в SetPitchOffset. Не nullptr.
     PlayState* ps = nullptr;
-    // Посыл в хорус по каналу паттерна (SetChorusSend, только .mid): массив
-    // на kMaxPatternChannels, а не поле ChannelState - тот на 96 слотах SRAM.
-    // nullptr - команда без действия.
-    uint8_t* chorus_send = nullptr;
     // Параметры общих эффектов (SetEffectParam), по model::FxParam. nullptr -
     // команда без действия.
     uint8_t* fx_params = nullptr;

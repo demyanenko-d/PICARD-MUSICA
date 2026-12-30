@@ -13,7 +13,7 @@ struct Arena;
 namespace soundsinth::model {
 
 // Точка огибающей: XM (громкость, панорама), IT (громкость, панорама,
-// питч или фильтр), .mid (громкость). У MOD/S3M огибающих нет,
+// питч или фильтр), .mid (громкость, питч, фильтр). У MOD/S3M огибающих нет,
 // Envelope::enabled остаётся false.
 struct EnvelopePoint {
     uint16_t tick = 0; // X, в тиках

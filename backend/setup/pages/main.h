@@ -16,6 +16,7 @@ inline constexpr MenuItemDesc kMainItems[] = {
     {T::Submenu, "USB_MOUSE", kMenuMouse, "MOUSE", "USB MOUSE AS KEMPSTON MOUSE."},
     {T::Submenu, "USB_GAMEPAD", kMenuGamepad, "GAMEPAD", "USB GAMEPAD AS KEMPSTON JOYSTICK: PROFILES AND PROFILE FILES."},
     {T::Submenu, "WIFI", kMenuWifi, "WI-FI", "WI-FI MODULE: NETWORK, PASSWORD, AT TERMINAL."},
+    {T::Tool, nullptr, tool(ui::ToolId::Bluetooth), "BLUETOOTH", "USB BLUETOOTH ADAPTER: SEARCH FOR KEYBOARDS, MICE, GAMEPADS."},
     {T::Submenu, nullptr, kMenuBoard, "BOARD", "BOARD AND USB INFO, PSRAM CLOCK AND TEST, BOARD LOG."},
     kBlankItem,
     {T::Submenu, nullptr, kMenuPresets, "PRESETS", "READY SETS: MUSICA ONLY, DIVMMC, TR-DOS. SAVE KEEPS THE CHOICE."},

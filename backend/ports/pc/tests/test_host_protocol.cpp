@@ -139,10 +139,21 @@ void test_reset_gives_board_name() {
     CHECK(h.read_args(name, 17)); // 16 байт имени + контрольный байт
     CHECK_EQ(name[0], static_cast<uint8_t>('P'));
     CHECK_EQ(name[9], static_cast<uint8_t>(' '));
+    CHECK_EQ(name[15], static_cast<uint8_t>(' '));
 
     // Подтверждение освобождает плату: команды больше нет.
     h.command(HostProtocol::kHcDone);
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStNone));
+
+    // Громкость платы - последним байтом имени, сброс её не трогает.
+    p.set_volume(0x4c);
+    for (int i = 0; i < 2; ++i) {
+        h.command(HostProtocol::kHcReset);
+        CHECK(h.read_args(name, 17));
+        CHECK_EQ(name[15], uint8_t{0x4c});
+        CHECK(name[14] != 0x4c);
+        h.command(HostProtocol::kHcDone);
+    }
 }
 
 // Плата закрывает сессию, пока имя платы ещё на шине: NAK хоста по битой
@@ -169,6 +180,19 @@ void test_end_session_mid_command_keeps_frame() {
     for (uint8_t i = 3; i < 8; ++i)
         p.on_command_byte(0);
     p.poll();
+    h.command(HostProtocol::kHcReset);
+    CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStResetDone));
+    CHECK_EQ(p.unknown_commands(), 0u);
+}
+
+// Машину сбросили посреди кадра команды: следующий плеер понят целиком.
+void test_machine_reset_mid_command() {
+    std::printf("test_machine_reset_mid_command\n");
+    HostProtocol p;
+    Host h(p);
+    h.command_bytes(HostProtocol::kHcTrace, 0, 3);
+    p.poll();
+    p.drop_partial_command();
     h.command(HostProtocol::kHcReset);
     CHECK_EQ(h.poll_status(), static_cast<uint8_t>(HostProtocol::kStResetDone));
     CHECK_EQ(p.unknown_commands(), 0u);
@@ -1567,6 +1591,7 @@ void run_host_protocol_tests() {
     test_reset_gives_board_name();
     test_end_session_keeps_board_name_nak();
     test_end_session_mid_command_keeps_frame();
+    test_machine_reset_mid_command();
     test_lost_data_byte_rerequests_window();
     test_command_ring_keeps_two_frames();
     test_file_request_round_trip();

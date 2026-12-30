@@ -110,6 +110,7 @@ struct Wire {
     uint32_t done_ms;
     uint32_t row;
     std::vector<uint16_t> writes;
+    TraceEvent service{}; // событие SysEx: на линию не идёт, кладётся в очередь прямо
 };
 
 // Ноты одной строки файла и время прихода её сообщений.
@@ -133,8 +134,12 @@ uint32_t build_wires(const Trace& trace, uint32_t rows, double row_ms, double ti
     uint32_t backlog = 0;
     for (uint32_t r = 0; r < rows; ++r) {
         for (const TraceEvent& e : trace.events[r]) {
-            const double at     = static_cast<double>(r) * row_ms + static_cast<double>(e.delay) * tick_ms;
-            nominal             = at > nominal ? at : nominal; // порядок событий - как у конвертера
+            const double at = static_cast<double>(r) * row_ms + static_cast<double>(e.delay) * tick_ms;
+            nominal         = at > nominal ? at : nominal; // порядок событий - как у конвертера
+            if (e.status >= 0xf0) {
+                out.push_back(Wire{static_cast<uint32_t>((nominal > line_free ? nominal : line_free) + 0.5), r, {}, e});
+                continue;
+            }
             const uint8_t count = static_cast<uint8_t>(midi::channel_data_bytes(e.status) + 1u);
             const double start  = nominal > line_free ? nominal : line_free;
             const double done   = start + kSerialMsPerByte * static_cast<double>(count);
@@ -150,7 +155,7 @@ uint32_t build_wires(const Trace& trace, uint32_t rows, double row_ms, double ti
             if (done_ms - at_ms > backlog) backlog = done_ms - at_ms;
             if (row_first != nullptr && done_ms < (*row_first)[r]) (*row_first)[r] = done_ms;
             if (row_last != nullptr && done_ms > (*row_last)[r]) (*row_last)[r] = done_ms;
-            out.push_back(Wire{done_ms, r, std::move(rom.w)});
+            out.push_back(Wire{done_ms, r, std::move(rom.w), {}});
         }
     }
     return backlog;
@@ -182,14 +187,14 @@ void test_live_chain_matches_direct_events() {
         return;
     }
     std::vector<std::string> files;
-    for (const char* dir : {"SD/test_music/midi", "music/src/midi"}) {
+    for (const char* dir : {"SD/test_music/midi", "music/src"}) {
         std::error_code ec;
         uint32_t n = 0;
         for (const auto& de : std::filesystem::recursive_directory_iterator(dir, ec)) {
             const std::string ext = de.path().extension().string();
             if (ext != ".mid" && ext != ".MID") continue;
             // Путь идёт по тикам живой сетки - берём выборку, не весь набор.
-            if (std::string(dir) == "music/src/midi" && (n++ % 25) != 0) continue;
+            if (std::string(dir) == "music/src" && (n++ % 25) != 0) continue;
             files.push_back(de.path().string());
         }
     }
@@ -252,8 +257,6 @@ void test_live_chain_matches_direct_events() {
                                      &Requests::on_retire, &ref_req);
         CHECK(why == nullptr);
         if (why) return;
-        for (uint8_t ch = 0; ch < 16; ++ch)
-            ref->set_drum_channel(ch, ((trace.hook.drum_mask >> ch) & 1u) != 0);
         std::vector<Group> want;
         for (uint32_t r = 0; r < rows; ++r) {
             ref->begin_row();
@@ -275,8 +278,6 @@ void test_live_chain_matches_direct_events() {
         why = live->begin(*live_song, *live_mem, bnk, /*ticks_per_row=*/1, SOUNDSINTH_LIVE_MIDI_TEMPO, &Requests::on_request, &Requests::on_retire, &live_req);
         CHECK(why == nullptr);
         if (why) return;
-        for (uint8_t ch = 0; ch < 16; ++ch)
-            live->set_drum_channel(ch, ((trace.hook.drum_mask >> ch) & 1u) != 0);
         midi::LiveStream stream;
         stream.begin(live.get(), kLookaheadMs);
         midi::AyMidiInput input;
@@ -427,7 +428,6 @@ void test_live_chain_sysex_drum_channel() {
             stream.push(0, ev.status, ev.d1, ev.d2);
         }
         CHECK_EQ(sysex.drum_changes(), pass == 0 ? 1u : 0u);
-        CHECK(sysex.drum_channel(kChannel) == (pass == 0));
 
         for (uint32_t t = 0; t <= kLookaheadMs + 4u * kLiveTickMs; t += kLiveTickMs) {
             stream.tick(t);
@@ -743,6 +743,7 @@ void test_live_chain_board_model() {
         // Шаг задачи подгрузки: читает готовое и возвращает записи, которые
         // отпустили голоса, - тем же порядком, что live_session.
         void step(uint64_t now) {
+            if (live->wants_delay_line()) live->take_delay_line(*mem);
             for (size_t i = 0; i < retire_pending.size();) {
                 const uint16_t r = retire_pending[i];
                 if (busy(r)) {

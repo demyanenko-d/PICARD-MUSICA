@@ -29,6 +29,7 @@
 #include "core/midi/bank_format.h"
 #include "core/midi/bank_reader.h"
 #include "core/model/instrument.h"
+#include "core/voice/engine_defs.h"
 
 #include "bank_runs.h"
 
@@ -44,11 +45,15 @@ enum Gen {
     GEN_LOOP_START_OFFSET    = 2,
     GEN_LOOP_END_OFFSET      = 3,
     GEN_START_COARSE         = 4,
+    GEN_MOD_LFO_TO_PITCH     = 5,
+    GEN_MOD_ENV_TO_PITCH     = 7,
     GEN_INITIAL_FILTER_FC    = 8,
     GEN_INITIAL_FILTER_Q     = 9,
     GEN_MOD_ENV_TO_FILTER_FC = 11,
     GEN_END_COARSE           = 12,
     GEN_PAN                  = 17,
+    GEN_DELAY_MOD_LFO        = 21,
+    GEN_FREQ_MOD_LFO         = 22,
     GEN_DELAY_MOD_ENV        = 25,
     GEN_ATTACK_MOD_ENV       = 26,
     GEN_HOLD_MOD_ENV         = 27,
@@ -151,6 +156,7 @@ struct Sf2Zone { // зона инструмента, уже со слитыми 
     // от силы удара. У GeneralUser их 123 (36 пресетов: медь, басы,
     // электропиано), у валторны +6400 центов поверх генератора 400.
     std::vector<VelMod> vel_to_menv;
+    std::vector<VelMod> vel_to_pitch; // то же для modEnvToPitch
 };
 
 struct Sf2Inst {
@@ -162,6 +168,7 @@ struct Sf2PresetZone {
     GenSet gen;                  // генераторы уровня пресета (складываются к зонам инструмента)
     int32_t vel_to_fc_cents = 0; // модулятор уровня пресета - тоже слагаемое
     std::vector<VelMod> vel_to_menv;
+    std::vector<VelMod> vel_to_pitch; // то же для modEnvToPitch
     int instrument = -1;
 };
 
@@ -313,7 +320,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             const uint16_t am = rd16(base + i * 4 + 2);
             if (op < 64) g.g[op] = static_cast<int16_t>(am); // знаковая трактовка; диапазоны разбираются отдельно
             if (op == GEN_KEY_RANGE || op == GEN_VEL_RANGE || op == GEN_SAMPLE_ID || op == GEN_INSTRUMENT || op == GEN_OVERRIDING_ROOT ||
-                op == GEN_SAMPLE_MODES || op == GEN_EXCLUSIVE_CLASS || op == GEN_SCALE_TUNING) {
+                op == GEN_SAMPLE_MODES || op == GEN_EXCLUSIVE_CLASS) {
                 g.g[op] = am; // эти беззнаковые
             }
         }
@@ -351,10 +358,10 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
         }
         return total;
     };
-    // Модуляторы `modEnvToFilterFc <- velocity` - списком: их вклад зависит от
+    // Модуляторы `modEnvToFilterFc <- velocity` и `modEnvToPitch <- velocity` - списком: их вклад зависит от
     // силы удара нелинейно (кривая, полярность), и считается он при выпечке
     // слоя (vel_mod_cents).
-    auto read_vel_to_menv = [&](const char* modChunk, size_t from, size_t to) {
+    auto read_vel_to_menv = [&](const char* modChunk, size_t from, size_t to, uint16_t wanted) {
         std::vector<VelMod> mods;
         if (!sub.count(modChunk)) return mods;
         const uint8_t* base = buf.data() + sub[modChunk].off;
@@ -363,7 +370,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             const uint16_t dest    = rd16(base + i * 10 + 2);
             const int16_t amt      = static_cast<int16_t>(rd16(base + i * 10 + 4));
             const uint16_t amt_src = rd16(base + i * 10 + 6);
-            if (dest != GEN_MOD_ENV_TO_FILTER_FC || amt == 0) continue;
+            if (dest != wanted || amt == 0) continue;
             if (src & 0x80) continue;        // источник - контроллер, не velocity
             if ((src & 0x7f) != 2) continue; // 2 = сила удара
             if (amt_src != 0) continue;      // множитель от второго источника не переносится
@@ -393,7 +400,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             GenSet global;
             bool have_global      = false;
             int32_t global_vel_fc = 0; // модуляторы глобальной зоны - ко всем последующим
-            std::vector<VelMod> global_vel_menv;
+            std::vector<VelMod> global_vel_menv, global_vel_pitch;
             for (uint16_t b = bag0; b < bag1; ++b) {
                 const uint16_t g0         = rd16(ibag + b * 4);
                 const uint16_t g1         = rd16(ibag + (b + 1) * 4);
@@ -401,14 +408,16 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
                 const uint16_t m1         = rd16(ibag + (b + 1) * 4 + 2);
                 GenSet g                  = read_gens("igen", g0, g1);
                 const int32_t vfc         = read_vel_to_fc("imod", m0, m1);
-                std::vector<VelMod> vmenv = read_vel_to_menv("imod", m0, m1);
+                std::vector<VelMod> vmenv = read_vel_to_menv("imod", m0, m1, GEN_MOD_ENV_TO_FILTER_FC);
+                std::vector<VelMod> vpit  = read_vel_to_menv("imod", m0, m1, GEN_MOD_ENV_TO_PITCH);
                 if (!g.has(GEN_SAMPLE_ID)) {
                     // Зона без sampleID - глобальная, но только первая.
                     if (!have_global && b == bag0) {
-                        global          = g;
-                        global_vel_fc   = vfc;
-                        global_vel_menv = vmenv;
-                        have_global     = true;
+                        global           = g;
+                        global_vel_fc    = vfc;
+                        global_vel_menv  = vmenv;
+                        global_vel_pitch = vpit;
+                        have_global      = true;
                     }
                     continue;
                 }
@@ -418,6 +427,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
                 // не складывается с ним.
                 z.vel_to_fc_cents = vfc != 0 ? vfc : global_vel_fc;
                 z.vel_to_menv     = !vmenv.empty() ? vmenv : global_vel_menv;
+                z.vel_to_pitch    = !vpit.empty() ? vpit : global_vel_pitch;
                 inst.zones.push_back(std::move(z));
             }
             out.insts.push_back(std::move(inst));
@@ -440,7 +450,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
             GenSet global;
             bool have_global      = false;
             int32_t global_vel_fc = 0;
-            std::vector<VelMod> global_vel_menv;
+            std::vector<VelMod> global_vel_menv, global_vel_pitch;
             for (uint16_t b = bag0; b < bag1; ++b) {
                 const uint16_t g0         = rd16(pbag + b * 4);
                 const uint16_t g1         = rd16(pbag + (b + 1) * 4);
@@ -448,13 +458,15 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
                 const uint16_t m1         = rd16(pbag + (b + 1) * 4 + 2);
                 GenSet g                  = read_gens("pgen", g0, g1);
                 const int32_t vfc         = read_vel_to_fc("pmod", m0, m1);
-                std::vector<VelMod> vmenv = read_vel_to_menv("pmod", m0, m1);
+                std::vector<VelMod> vmenv = read_vel_to_menv("pmod", m0, m1, GEN_MOD_ENV_TO_FILTER_FC);
+                std::vector<VelMod> vpit  = read_vel_to_menv("pmod", m0, m1, GEN_MOD_ENV_TO_PITCH);
                 if (!g.has(GEN_INSTRUMENT)) {
                     if (!have_global && b == bag0) {
-                        global          = g;
-                        global_vel_fc   = vfc;
-                        global_vel_menv = vmenv;
-                        have_global     = true;
+                        global           = g;
+                        global_vel_fc    = vfc;
+                        global_vel_menv  = vmenv;
+                        global_vel_pitch = vpit;
+                        have_global      = true;
                     }
                     continue;
                 }
@@ -462,6 +474,7 @@ bool parse_sf2(const std::string& path, Sf2& out, std::string& err) {
                 z.gen             = have_global ? merge(global, g) : g;
                 z.vel_to_fc_cents = vfc != 0 ? vfc : global_vel_fc;
                 z.vel_to_menv     = !vmenv.empty() ? vmenv : global_vel_menv;
+                z.vel_to_pitch    = !vpit.empty() ? vpit : global_vel_pitch;
                 z.instrument      = g.g[GEN_INSTRUMENT];
                 p.zones.push_back(std::move(z));
             }
@@ -933,8 +946,12 @@ struct Profile {
     // Огибающая модуляции на срез (build_filter_envelope): её глубина
     // modEnvToFilterFc, статический initialFilterFc и шесть параметров. У
     // инструментов без неё всё нулевое - иначе дробились бы инструменты.
+    // Те же шесть параметров - у огибающей питча (pitch_motion).
     int32_t menv_to_fc, menv_fc0;
     int32_t menv_delay, menv_attack, menv_hold, menv_decay, menv_sustain, menv_release;
+    // Ход питча в центах: огибающая модуляции и медленный LFO, 0 - нет.
+    int32_t menv_to_pitch;
+    int32_t mlfo_to_pitch, mlfo_delay, mlfo_freq;
     bool operator<(const Profile& o) const { return std::memcmp(this, &o, sizeof(Profile)) < 0; }
 };
 
@@ -997,6 +1014,61 @@ int layer_typical_velocity(int vel_lo, int vel_hi) {
     return n ? (sum + n / 2) / n : (vel_lo + vel_hi + 1) / 2;
 }
 
+// Доля огибающей модуляции на сустейне, 0..1.
+double mod_env_sustain(int32_t gen) {
+    return 1.0 - std::max(0, std::min(1000, gen)) / 1000.0;
+}
+
+// Сдвиг питча, который огибающая модуляции держит на сустейне, в центах. Он
+// складывается в c5_speed, как coarseTune: у окарины GeneralUser это +700
+// центов против coarseTune -7.
+double steady_pitch_cents(const GenSet& g) {
+    return g.get(GEN_MOD_ENV_TO_PITCH, 0) * mod_env_sustain(g.get(GEN_SUSTAIN_MOD_ENV, 0));
+}
+
+// Время, за которое громкость зоны сама дойдёт до тишины, мс; 0 - не дойдёт.
+uint32_t silent_after_ms(const GenSet& g) {
+    if (g.get(GEN_SUSTAIN_VOL_ENV, 0) < 900) return 0;
+    uint32_t ms = 0;
+    for (int id : {GEN_DELAY_VOL_ENV, GEN_ATTACK_VOL_ENV, GEN_HOLD_VOL_ENV, GEN_DECAY_VOL_ENV})
+        ms += timecents_to_ms(g.get(id, -12000));
+    return ms;
+}
+
+// Ход питча зоны сверх steady_pitch_cents - в профиль. Не переносится то, чего
+// на тике движка не слышно: глубина до 20 центов, ход короче 10 мс, спад после
+// снятия у ноты с релизом короче 50 мс.
+//
+// LFO модуляции - только медленный и глубокий у затухающей зоны: у томов 808
+// GeneralUser он за четверть периода (0.3 с) опускает тон на октаву, и это
+// падение, а не вибрато.
+void pitch_motion(const GenSet& g, Profile& p) {
+    constexpr int32_t kMinCents       = 20;
+    constexpr uint32_t kMinMoveMs     = 10;
+    constexpr uint32_t kMinReleaseMs  = 50;
+    constexpr int32_t kMinLfoCents    = 100;
+    constexpr double kMaxLfoHz        = 2.5;
+    constexpr uint32_t kMaxLfoVoiceMs = 2000;
+
+    const int32_t depth  = g.get(GEN_MOD_ENV_TO_PITCH, 0);
+    const double sustain = mod_env_sustain(g.get(GEN_SUSTAIN_MOD_ENV, 0));
+    const double fall_ms = timecents_to_ms(g.get(GEN_HOLD_MOD_ENV, -12000)) + timecents_to_ms(g.get(GEN_DECAY_MOD_ENV, -12000)) * (1.0 - sustain);
+    const double rise_ms = timecents_to_ms(g.get(GEN_DELAY_MOD_ENV, -12000)) + timecents_to_ms(g.get(GEN_ATTACK_MOD_ENV, -12000));
+    const bool rises     = rise_ms >= kMinMoveMs;
+    const bool falls     = std::abs(depth) * (1.0 - sustain) >= kMinCents && fall_ms >= kMinMoveMs;
+    const bool releases  = std::abs(depth) * sustain >= kMinCents && timecents_to_ms(g.get(GEN_RELEASE_VOL_ENV, -12000)) >= kMinReleaseMs;
+    if (std::abs(depth) >= kMinCents && (rises || falls || releases)) p.menv_to_pitch = depth;
+
+    const int32_t lfo      = g.get(GEN_MOD_LFO_TO_PITCH, 0);
+    const double lfo_hz    = 8.176 * std::pow(2.0, g.get(GEN_FREQ_MOD_LFO, 0) / 1200.0);
+    const uint32_t life_ms = silent_after_ms(g);
+    if (std::abs(lfo) >= kMinLfoCents && lfo_hz <= kMaxLfoHz && life_ms != 0 && life_ms <= kMaxLfoVoiceMs) {
+        p.mlfo_to_pitch = lfo;
+        p.mlfo_delay    = g.get(GEN_DELAY_MOD_LFO, -12000);
+        p.mlfo_freq     = g.get(GEN_FREQ_MOD_LFO, 0);
+    }
+}
+
 Profile profile_of(const GenSet& g, int32_t vel_to_fc_cents = 0, int32_t vel_to_menv_cents = 0) {
     Profile p{};
     p.env_delay   = g.get(GEN_DELAY_VOL_ENV, -12000);
@@ -1045,8 +1117,11 @@ Profile profile_of(const GenSet& g, int32_t vel_to_fc_cents = 0, int32_t vel_to_
     const int32_t mod_env_fc = g.get(GEN_MOD_ENV_TO_FILTER_FC, 0) + vel_to_menv_cents;
     p.filter_fc              = g.get(GEN_INITIAL_FILTER_FC, 13500) + (mod_env_fc > 0 ? mod_env_fc : 0);
     if (mod_env_fc != 0) {
-        p.menv_to_fc   = mod_env_fc;
-        p.menv_fc0     = g.get(GEN_INITIAL_FILTER_FC, 13500);
+        p.menv_to_fc = mod_env_fc;
+        p.menv_fc0   = g.get(GEN_INITIAL_FILTER_FC, 13500);
+    }
+    pitch_motion(g, p);
+    if (mod_env_fc != 0 || p.menv_to_pitch != 0) {
         p.menv_delay   = g.get(GEN_DELAY_MOD_ENV, -12000);
         p.menv_attack  = g.get(GEN_ATTACK_MOD_ENV, -12000);
         p.menv_hold    = g.get(GEN_HOLD_MOD_ENV, -12000);
@@ -1176,6 +1251,123 @@ EnvOut build_filter_envelope(const Profile& p) {
     return out;
 }
 
+// --- Ход питча -> огибающая питча ---
+//
+// Значения - относительно steady_pitch_cents. До снятия ноты - сумма
+// огибающей модуляции и LFO, она кусочно-линейна: точки в изломах. После
+// снятия огибающая модуляции уходит в 0, то есть сдвиг - в минус steady.
+EnvOut build_pitch_envelope(const Profile& p) {
+    EnvOut out{};
+    if (p.menv_to_pitch == 0 && p.mlfo_to_pitch == 0) return out;
+    const double sustain    = mod_env_sustain(p.menv_sustain);
+    const double steady     = p.menv_to_pitch * sustain;
+    const bool has_env      = p.menv_to_pitch != 0;
+    const double t_delay    = has_env ? timecents_to_ms(p.menv_delay) : 0.0;
+    const double t_peak     = t_delay + (has_env ? timecents_to_ms(p.menv_attack) : 0.0);
+    const double t_fall     = t_peak + (has_env ? timecents_to_ms(p.menv_hold) : 0.0);
+    const double t_sustain  = t_fall + (has_env ? timecents_to_ms(p.menv_decay) * (1.0 - sustain) : 0.0);
+    const double release_ms = has_env ? timecents_to_ms(p.menv_release) * sustain : 0.0;
+
+    auto env_at = [&](double t) {
+        if (t < t_delay) return 0.0;
+        if (t < t_peak) return (t - t_delay) / (t_peak - t_delay);
+        if (t <= t_fall || t_sustain <= t_fall) return t <= t_fall ? 1.0 : sustain;
+        return t < t_sustain ? 1.0 + (sustain - 1.0) * (t - t_fall) / (t_sustain - t_fall) : sustain;
+    };
+    std::vector<double> times{0.0, t_delay, t_peak, t_fall, t_sustain};
+    double lfo_start = 0.0, lfo_period = 1.0;
+    if (p.mlfo_to_pitch != 0) {
+        lfo_start         = timecents_to_ms(p.mlfo_delay);
+        lfo_period        = 1000.0 / (8.176 * std::pow(2.0, p.mlfo_freq / 1200.0));
+        const double life = timecents_to_ms(p.env_delay) + timecents_to_ms(p.env_attack) + timecents_to_ms(p.env_hold) + timecents_to_ms(p.env_decay);
+        for (double t = lfo_start; t < life; t += (t == lfo_start ? 0.25 : 0.5) * lfo_period)
+            times.push_back(t);
+        times.push_back(life);
+    }
+    // Треугольник от 0 вверх, как у spessasynth.
+    auto lfo_at = [&](double t) {
+        if (p.mlfo_to_pitch == 0 || t <= lfo_start) return 0.0;
+        const double x = std::fmod((t - lfo_start) / lfo_period + 0.25, 1.0);
+        return 1.0 - std::fabs(4.0 * x - 2.0);
+    };
+    auto raw_of = [](double cents) {
+        constexpr double kCentsPerStep = soundsinth::engine::kMidiPitchEnvelopeStep * 100.0 / 64.0;
+        const long v                   = std::lround(soundsinth::engine::kMidiPitchEnvelopeCenter + cents / kCentsPerStep);
+        return static_cast<int16_t>(std::max(0L, std::min(255L, v)));
+    };
+    std::sort(times.begin(), times.end());
+    std::vector<BankEnvelopePoint> pts;
+    auto push = [&](double ms, double cents) {
+        const uint16_t m    = static_cast<uint16_t>(std::min(65535.0, std::floor(ms + 0.5)));
+        const int16_t value = raw_of(cents);
+        if (!pts.empty() && pts.back().ms == m) {
+            pts.back().value = value;
+        } else {
+            pts.push_back({m, value});
+        }
+    };
+    for (double t : times)
+        push(t, p.menv_to_pitch * env_at(t) - steady + p.mlfo_to_pitch * lfo_at(t));
+    const uint8_t sustain_idx = static_cast<uint8_t>(pts.size() - 1);
+    if (raw_of(-steady) != pts.back().value) push(std::min(65535.0, pts.back().ms + std::max(1.0, release_ms)), -steady);
+    if (pts.size() > kMaxEnvelopePoints) return out;
+
+    bool moves = false;
+    for (const auto& q : pts)
+        if (q.value != soundsinth::engine::kMidiPitchEnvelopeCenter) moves = true;
+    if (!moves) return out;
+
+    out.env.point_count = static_cast<uint8_t>(pts.size());
+    std::copy(pts.begin(), pts.end(), out.env.points);
+    out.env.flags         = kEnvEnabledBit | kEnvSustainBit;
+    out.env.sustain_point = sustain_idx;
+    out.env.sustain_end   = sustain_idx;
+    out.used              = true;
+    return out;
+}
+
+// Bird 2 XG - щебет, а запись Birds (программа 123) у GeneralUser и SGM
+// начинается с долгого свиста: короткая нота играет только его. Пресет 64:50 -
+// та же запись со щебета, петля с него же. Высота за клавиатурой почти не
+// идёт: у Timbres of Heaven, где этот звук свой, она постоянна.
+// louder_cb - насколько поднять громкость: щебет в записи тише свиста.
+void add_xg_bird(Sf2& sf2, int start_ms, int32_t louder_cb) {
+    constexpr uint16_t kXgSfxBank = 64, kXgBird2 = 50, kBirds = 123;
+    const Sf2Preset* birds = nullptr;
+    for (const Sf2Preset& p : sf2.presets) {
+        if (p.bank == kXgSfxBank && p.program == kXgBird2) return;
+        if (p.bank == 0 && p.program == kBirds) birds = &p;
+    }
+    if (!birds) return;
+    Sf2Preset chirp = *birds;
+    chirp.name      = "XG Bird 2";
+    chirp.bank      = kXgSfxBank;
+    chirp.program   = kXgBird2;
+    for (Sf2PresetZone& pz : chirp.zones) {
+        if (pz.instrument < 0 || pz.instrument >= static_cast<int>(sf2.insts.size())) continue;
+        Sf2Inst inst = sf2.insts[pz.instrument];
+        for (Sf2Zone& z : inst.zones) {
+            const int32_t sid = z.gen.get(GEN_SAMPLE_ID, -1);
+            if (sid < 0 || sid >= static_cast<int32_t>(sf2.samples.size())) continue;
+            z.gen.g[GEN_INITIAL_ATTENUATION] = z.gen.get(GEN_INITIAL_ATTENUATION, 0) - louder_cb;
+            const Sf2Sample& smp             = sf2.samples[sid];
+            const int32_t start              = static_cast<int32_t>(static_cast<int64_t>(smp.rate) * start_ms / 1000);
+            GenSet& g                        = z.gen;
+            g.g[GEN_START_COARSE]            = start / 32768;
+            g.g[GEN_START_OFFSET]            = start % 32768;
+            const int32_t loop =
+                std::max(static_cast<int32_t>(smp.loop_start - smp.start) + g.get(GEN_LOOP_START_OFFSET, 0) + g.get(GEN_LOOP_START_COARSE, 0) * 32768, start);
+            const int32_t shift        = loop - static_cast<int32_t>(smp.loop_start - smp.start);
+            g.g[GEN_LOOP_START_COARSE] = shift / 32768;
+            g.g[GEN_LOOP_START_OFFSET] = shift % 32768;
+            g.g[GEN_SCALE_TUNING]      = 0;
+        }
+        pz.instrument = static_cast<int>(sf2.insts.size());
+        sf2.insts.push_back(std::move(inst));
+    }
+    sf2.presets.push_back(std::move(chirp));
+}
+
 } // namespace
 
 // --- Точка входа ---
@@ -1206,6 +1398,10 @@ int main(int argc, char** argv) {
     // влезает во флеш и чьи треки влезают в память, оно только вредит.
     // Нужно большим банкам под карту, где память кончается раньше звука.
     int merge_zones = 1; // оставлять каждую N-ю зону, 1 = не трогать
+    // Птицы XG (банк 64, программа 50) для банка без них: Birds с этой
+    // миллисекунды записи (add_xg_bird). Отрицательное - не добавлять.
+    int xg_bird_ms    = -1;
+    double xg_bird_db = 0.0;
     // Насколько далеко нота может уехать от своей записи вниз. Октава -
     // предел, за которым тембр уже не тот же инструмент.
     int merge_max_stretch = 12;
@@ -1263,6 +1459,8 @@ int main(int argc, char** argv) {
     // тише, чем у GeneralUser (-12.3 против -7.8 дБ относительно самого
     // громкого канала), то есть уровень ни при чём.
     std::map<int, double> decay_override;
+    // Поправка уровня программ банка 0, дБ, поверх --bank-gain-db: "73=4.4,28=-2".
+    std::map<int, double> program_gain;
     // Множитель длины релиза по программам: "30=2,48=1.5".
     //
     // Длину хвоста задаёт банк (releaseVolEnv зоны), и банки расходятся
@@ -1332,6 +1530,10 @@ int main(int argc, char** argv) {
             rate_auto = true;
         else if (std::strcmp(argv[i], "--rate-auto-min") == 0 && i + 1 < argc)
             rate_auto_min = std::strtoul(argv[++i], nullptr, 10);
+        else if (std::strcmp(argv[i], "--xg-bird-ms") == 0 && i + 1 < argc)
+            xg_bird_ms = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--xg-bird-db") == 0 && i + 1 < argc)
+            xg_bird_db = std::strtod(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--rate-auto-margin") == 0 && i + 1 < argc)
             rate_auto_margin = std::strtod(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--rate-tilt-db") == 0 && i + 1 < argc)
@@ -1386,6 +1588,18 @@ int main(int argc, char** argv) {
                 if (end == p2 || *end != '=') break;
                 const double sec = std::strtod(end + 1, &end);
                 if (prog >= 0 && prog < 128 && sec > 0.0) decay_override[static_cast<int>(prog)] = sec;
+                if (*end != ',') break;
+                p2 = end + 1;
+            }
+        } else if (std::strcmp(argv[i], "--program-gain-db") == 0 && i + 1 < argc) {
+            // "73=4.4,28=-2" - программа и поправка уровня в дБ.
+            const char* p2 = argv[++i];
+            while (*p2) {
+                char* end       = nullptr;
+                const long prog = std::strtol(p2, &end, 10);
+                if (end == p2 || *end != '=') break;
+                const double db = std::strtod(end + 1, &end);
+                if (prog >= 0 && prog < 128) program_gain[static_cast<int>(prog)] = db;
                 if (*end != ',') break;
                 p2 = end + 1;
             }
@@ -1575,38 +1789,54 @@ int main(int argc, char** argv) {
             return (va > 0 && vb > 0) ? cov / std::sqrt(va * vb) : 0.0;
         };
         struct ZoneRef {
+            Sf2Zone* zone;
             int sid;
             int pan, lo, hi;
+            int32_t vel;
         };
-        std::set<std::pair<int, int>> seen;
+        // Пара -> её собственные записи сэмплов. Карты сведения - по номеру
+        // записи, а один сэмпл бывает в парах с разными соседями и сам по себе:
+        // на общей записи вторая пара теряла бы половину.
+        std::map<std::pair<int, int>, std::pair<int, int>> own;
+        std::set<const Sf2Zone*> paired;
         for (const Sf2Preset& pre : sf2.presets) {
             std::vector<ZoneRef> zs;
             for (const Sf2PresetZone& pz : pre.zones) {
                 if (pz.instrument < 0 || pz.instrument >= static_cast<int>(sf2.insts.size())) continue;
-                for (const Sf2Zone& z : sf2.insts[pz.instrument].zones) {
+                for (Sf2Zone& z : sf2.insts[pz.instrument].zones) {
                     const int sid = z.gen.get(GEN_SAMPLE_ID, -1);
-                    if (sid < 0 || sid >= static_cast<int>(sf2.samples.size())) continue;
+                    if (sid < 0 || sid >= static_cast<int>(sf2.samples.size()) || paired.count(&z)) continue;
                     const int32_t kr = z.gen.get(GEN_KEY_RANGE, -1);
                     const int lo = kr >= 0 ? (kr & 255) : 0, hi = kr >= 0 ? ((kr >> 8) & 255) : 127;
-                    zs.push_back({sid, z.gen.get(GEN_PAN, 0) + pz.gen.get(GEN_PAN, 0), lo, hi});
+                    zs.push_back({&z, sid, z.gen.get(GEN_PAN, 0) + pz.gen.get(GEN_PAN, 0), lo, hi, z.gen.get(GEN_VEL_RANGE, 0x7f00)});
                 }
             }
             for (size_t a = 0; a < zs.size(); ++a) {
                 for (size_t b = a + 1; b < zs.size(); ++b) {
                     const ZoneRef& x = zs[a];
                     const ZoneRef& y = zs[b];
-                    if (x.lo != y.lo || x.hi != y.hi) continue;
+                    if (x.lo != y.lo || x.hi != y.hi || x.vel != y.vel || paired.count(x.zone) || paired.count(y.zone)) continue;
                     if (!((x.pan <= -300 && y.pan >= 300) || (y.pan <= -300 && x.pan >= 300))) continue;
-                    const Sf2Sample& sx = sf2.samples[x.sid];
-                    const Sf2Sample& sy = sf2.samples[y.sid];
+                    const Sf2Sample sx = sf2.samples[x.sid];
+                    const Sf2Sample sy = sf2.samples[y.sid];
                     if ((sx.end - sx.start) != (sy.end - sy.start) || sx.root != sy.root) continue;
-                    const int L = (x.pan < 0) ? x.sid : y.sid, R = (x.pan < 0) ? y.sid : x.sid;
-                    if (L == R) continue;
-                    const auto key = std::make_pair(std::min(L, R), std::max(L, R));
-                    if (seen.count(key)) continue;
-                    seen.insert(key);
+                    if (x.sid == y.sid) continue;
+                    const ZoneRef& left    = (x.pan < 0) ? x : y;
+                    const ZoneRef& right   = (x.pan < 0) ? y : x;
+                    const auto [it, fresh] = own.try_emplace({left.sid, right.sid});
+                    if (fresh) {
+                        const int at = static_cast<int>(sf2.samples.size());
+                        it->second   = {at, at + 1};
+                        sf2.samples.push_back(x.pan < 0 ? sx : sy);
+                        sf2.samples.push_back(x.pan < 0 ? sy : sx);
+                    }
+                    const auto [L, R]                = it->second;
+                    left.zone->gen.g[GEN_SAMPLE_ID]  = L;
+                    right.zone->gen.g[GEN_SAMPLE_ID] = R;
+                    paired.insert(left.zone);
+                    paired.insert(right.zone);
+                    if (!fresh) continue;
                     ++stat_pairs;
-                    if (fuse_into.count(R) || fuse_into.count(L)) continue; // уже в другой паре
                     const double c = corr_of(sf2.samples[L], sf2.samples[R]);
                     if (c < -0.1) {
                         ++stat_pairs_phase;
@@ -1661,6 +1891,7 @@ int main(int argc, char** argv) {
     uint32_t stat_vel_fc       = 0;
     uint32_t stat_menv_vel     = 0;
     uint32_t stat_filter_env   = 0;
+    uint32_t stat_pitch_env    = 0;
     uint32_t stat_rate_low     = 0;
     uint32_t stat_zones_merged = 0, stat_zones_total = 0, stat_inst_unmergeable = 0;
     double stat_stretch_sum = 0.0;
@@ -1979,7 +2210,7 @@ int main(int argc, char** argv) {
                 const int32_t hi = std::min((pre.g[i] >> 8) & 0xff, (ins.g[i] >> 8) & 0xff);
                 r.g[i]           = (hi << 8) | lo;
             } else if (i == GEN_SAMPLE_ID || i == GEN_INSTRUMENT || i == GEN_SAMPLE_MODES || i == GEN_EXCLUSIVE_CLASS || i == GEN_OVERRIDING_ROOT ||
-                       i == GEN_SCALE_TUNING || i == GEN_START_OFFSET || i == GEN_END_OFFSET || i == GEN_LOOP_START_OFFSET || i == GEN_LOOP_END_OFFSET) {
+                       i == GEN_START_OFFSET || i == GEN_END_OFFSET || i == GEN_LOOP_START_OFFSET || i == GEN_LOOP_END_OFFSET) {
                 // Уровня инструмента; на уровне пресета игнорируются.
             } else {
                 // Генератор пресета - всегда смещение, и складывается он с уровнем
@@ -1988,6 +2219,7 @@ int main(int argc, char** argv) {
                 r.g[i] = (ins.has(i) ? ins.g[i] : sf2_gen_default(i)) + pre.g[i];
             }
         }
+        if (r.has(GEN_SCALE_TUNING)) r.g[GEN_SCALE_TUNING] = std::max(0, std::min(1200, r.g[GEN_SCALE_TUNING]));
         return r;
     };
 
@@ -1997,7 +2229,7 @@ int main(int argc, char** argv) {
         int8_t note_offset;
     };
     // mergeable - можно ли прореживать зоны этого инструмента. Нельзя у
-    // всего, что не следует за клавиатурой: ударные (scaleTuning 0) и
+    // всего, что не следует за клавиатурой: наборы (sounds_by_key) и
     // растянутые строи. Там сосед по клавише - другой звук, а не тот же
     // на другой высоте, и слияние подменило бы малый барабан хай-хэтом.
     struct InstBuild {
@@ -2006,7 +2238,18 @@ int main(int argc, char** argv) {
         bool mergeable = true;
     };
 
+    // Наборы: у каждой клавиши свой звук - ударные, эффекты XG и GM2.
+    auto sounds_by_key = [](uint16_t bank) { return bank == 128 || bank == 120 || bank == 126 || bank == 127; };
+
+    if (xg_bird_ms >= 0) add_xg_bird(sf2, xg_bird_ms, static_cast<int32_t>(std::lround(xg_bird_db / atten_db_per_cb)));
     for (const Sf2Preset& pre : sf2.presets) {
+        // Убавление - в уровне инструмента: в записи (64 - единица) тихие зоны
+        // округлялись бы на децибелы. Прибавка - в записи, выше 128 уровню некуда.
+        double preset_gain_db = (drum_gain_set && pre.bank == 128) ? drum_gain_db : bank_gain_db;
+        if (pre.bank == 0) {
+            const auto pg = program_gain.find(static_cast<int>(pre.program));
+            if (pg != program_gain.end()) preset_gain_db += pg->second;
+        }
         if (pre.bank > 128 || pre.program > 127) continue;
         if (gm_only && pre.bank != 0 && pre.bank != 128) continue;
         std::map<Profile, std::vector<InstBuild>> groups;
@@ -2041,19 +2284,26 @@ int main(int argc, char** argv) {
 
                 // Полка только там, где зоны сливаются: у ударных и растянутых строёв
                 // слияние выключено.
-                const bool stretched = merge_zones > 1 && pre.bank != 128 && g.get(GEN_SCALE_TUNING, 100) == 100;
+                const bool stretched = merge_zones > 1 && !sounds_by_key(pre.bank) && g.get(GEN_SCALE_TUNING, 100) == 100;
                 // Правая половина сведённой пары не печётся: её зона поглощена левой.
                 if (fuse_into.count(sid)) continue;
                 const auto fs_it    = fuse_sum_with.find(sid);
                 const int fuse_with = fs_it != fuse_sum_with.end() ? fs_it->second : -1;
-                PcmRun* run         = bake_pcm(sid, g, stretched ? merge_bright_db : 0.0, fuse_with);
+                // Глубина огибающей питча от силы удара - сразу в генератор, при
+                // типичной velocity слоя.
+                const int32_t vr_all  = g.get(GEN_VEL_RANGE, 0x7f00);
+                const int typical_vel = g.has(GEN_VEL_RANGE) ? layer_typical_velocity(vr_all & 0xff, (vr_all >> 8) & 0xff) : layer_typical_velocity(0, 127);
+                const int32_t vel_pit = vel_mod_cents(iz.vel_to_pitch, typical_vel) + vel_mod_cents(pz.vel_to_pitch, typical_vel);
+                if (vel_pit != 0) g.g[GEN_MOD_ENV_TO_PITCH] = g.get(GEN_MOD_ENV_TO_PITCH, 0) + vel_pit;
+
+                PcmRun* run = bake_pcm(sid, g, stretched ? merge_bright_db : 0.0, fuse_with);
                 if (!run) continue;
 
                 const Sf2Sample& s         = sf2.samples[sid];
                 const uint32_t target_rate = run->rate; // та, на которой прогон испечён
                 const int32_t root_gen     = g.get(GEN_OVERRIDING_ROOT, -1);
                 const int32_t root         = (root_gen >= 0 && root_gen <= 127) ? root_gen : s.root;
-                const double cents         = g.get(GEN_COARSE_TUNE, 0) * 100.0 + g.get(GEN_FINE_TUNE, 0) + s.correction;
+                const double cents         = g.get(GEN_COARSE_TUNE, 0) * 100.0 + g.get(GEN_FINE_TUNE, 0) + s.correction + steady_pitch_cents(g);
                 // Вся подстройка и root складываются в c5_speed: у движка
                 // finetune всего плюс-минус полутон, а coarseTune бывает 120.
                 const uint32_t c5 = static_cast<uint32_t>(target_rate * std::pow(2.0, (60.0 - root) / 12.0 + cents / 1200.0) + 0.5);
@@ -2130,7 +2380,7 @@ int main(int argc, char** argv) {
                 if (gain > 1.0) ++stat_gain_clipped;
                 const long gv         = std::lround(64.0 * gain);
                 const uint8_t smp_gv0 = static_cast<uint8_t>(gv < 0 ? 0 : (gv > 255 ? 255 : gv));
-                // Общий уровень банка (и отдельный уровень ударных) применяется здесь,
+                // Прибавка уровня банка (и отдельный уровень ударных) применяется здесь,
                 // до построения ключа записи.
                 //
                 // Иначе он теряется на переиспользовании: ключ совпал бы с уже созданной
@@ -2138,17 +2388,23 @@ int main(int argc, char** argv) {
                 // ударными: часть их сэмплов делит прогон с мелодическими пресетами, те
                 // обрабатываются раньше, и --drum-gain-db на этих нотах не срабатывал
                 // (на пробе -20 против +9 разница выходила 0.4 дБ вместо 29).
-                const double gain_db = (drum_gain_set && pre.bank == 128) ? drum_gain_db : bank_gain_db;
+                const double gain_db = std::max(0.0, preset_gain_db);
                 uint8_t smp_gv       = smp_gv0;
-                if (gain_db != 0.0) {
-                    double g2 = std::lround(double(smp_gv0) * std::pow(10.0, gain_db / 20.0));
-                    if (g2 < 1.0) g2 = 1.0;
-                    if (g2 > 255.0) g2 = 255.0;
-                    smp_gv = static_cast<uint8_t>(g2);
+                // Из неокруглённого уровня: у тихих зон двойное округление - децибелы.
+                // Слышная зона не глохнет, немая не начинает звучать.
+                if (gain_db != 0.0 && smp_gv0 != 0) {
+                    const long g2 = std::lround(64.0 * gain * std::pow(10.0, gain_db / 20.0));
+                    smp_gv        = static_cast<uint8_t>(std::max(1L, std::min(255L, g2)));
                 }
                 if (drum_gain_set && pre.bank == 128) ++stat_drum_gain_hits;
                 ++stat_gain_records;
-                const SmpKey sk{run->raw_index, c5, loop ? (rls * 65536u + rle) | 0x80000000u : 0u, (pan << 8) | smp_gv};
+                // Предел - уровень зоны без её усиления, с поправками пекаря.
+                uint8_t level_cap = 0;
+                if (atten_cb < 0) {
+                    const double cap = 64.0 * gain / attenuation_to_linear(atten_cb) * std::pow(10.0, gain_db / 20.0);
+                    level_cap        = static_cast<uint8_t>(std::max(1L, std::min(255L, std::lround(cap))));
+                }
+                const SmpKey sk{run->raw_index, c5, loop ? (rls * 65536u + rle) | 0x80000000u : 0u, pan * 65536 + smp_gv * 256 + level_cap};
                 auto sit = sample_index.find(sk);
                 uint16_t smp_idx;
                 if (sit == sample_index.end()) {
@@ -2169,6 +2425,7 @@ int main(int argc, char** argv) {
                     // initialAttenuation зоны: одно поле, одна цена.
                     bs.global_volume   = smp_gv; // уровень уже учтён в ключе выше
                     bs.default_panning = pan;
+                    bs.level_cap       = level_cap;
                     smp_idx            = static_cast<uint16_t>(samples.size());
                     samples.push_back(bs);
                     sample_level.push_back(run->rms * (smp_gv / 64.0));
@@ -2213,8 +2470,6 @@ int main(int argc, char** argv) {
                 // Модулятор velocity->срез: зона инструмента и зона
                 // пресета складываются, как и генераторы-смещения. Так же и
                 // модуляторы velocity->глубина огибающей фильтра.
-                const int32_t vr_all   = g.get(GEN_VEL_RANGE, 0x7f00);
-                const int typical_vel  = g.has(GEN_VEL_RANGE) ? layer_typical_velocity(vr_all & 0xff, (vr_all >> 8) & 0xff) : layer_typical_velocity(0, 127);
                 const int32_t menv_mod = vel_mod_cents(iz.vel_to_menv, typical_vel) + vel_mod_cents(pz.vel_to_menv, typical_vel);
                 if (menv_mod != 0) ++stat_menv_vel;
                 const Profile prof = profile_of(g, iz.vel_to_fc_cents + pz.vel_to_fc_cents, menv_mod);
@@ -2241,7 +2496,7 @@ int main(int argc, char** argv) {
                     target = &bucket.back();
                 }
 
-                if (scale != 100) target->mergeable = false;
+                if (scale != 100 || sounds_by_key(pre.bank)) target->mergeable = false;
                 if (scale != 100) {
                     // Соседние ноты с одинаковым смещением сводятся в один диапазон: при
                     // scale 50 смещение меняется через ноту, и диапазон на каждую ноту зря
@@ -2400,6 +2655,13 @@ int main(int argc, char** argv) {
                     // дисторшн-гитара проваливалась в нижнем регистре на 1.2 дБ, чего у
                     // эталонного синтезатора на том же .sf2 нет (+0.02). Слышно это было в
                     // DreamOn.mid на 1:12.
+                    //
+                    // Сосед с другой панорамой не поглощается: половина стереопары
+                    // увела бы сведённую в центр ноту к своему краю.
+                    static constexpr int kMergePanSpread = 8; // из 64
+                    const auto same_side                 = [&](const ZoneOut& a, const ZoneOut& b) {
+                        return std::abs(samples[a.sample].default_panning - samples[b.sample].default_panning) <= kMergePanSpread;
+                    };
                     std::vector<ZoneOut> kept;
                     int i = static_cast<int>(ib.zones.size()) - 1;
                     while (i >= 0) {
@@ -2407,7 +2669,7 @@ int main(int argc, char** argv) {
                         const int host_lo = host.key_lo;
                         int taken         = 0;
                         int j             = i - 1;
-                        while (j >= 0 && taken + 1 < merge_zones && host_lo - ib.zones[j].key_lo <= merge_max_stretch) {
+                        while (j >= 0 && taken + 1 < merge_zones && host_lo - ib.zones[j].key_lo <= merge_max_stretch && same_side(host, ib.zones[j])) {
                             const int stretch  = host_lo - ib.zones[j].key_lo;
                             stat_stretch_sum  += stretch;
                             if (stretch > stat_stretch_max) stat_stretch_max = stretch;
@@ -2429,8 +2691,9 @@ int main(int argc, char** argv) {
 
                 BankInstrument bi{};
                 bi.default_volume = 64;
-                bi.global_volume  = 128; // нейтрально: затухание в записи сэмпла
-                bi.filter_cutoff  = filter_cents_to_it(ib.prof.filter_fc);
+                // Затухание зоны - в записи сэмпла, здесь - только тише весь банк.
+                bi.global_volume = static_cast<uint8_t>(std::max(1L, std::lround(128.0 * std::pow(10.0, std::min(0.0, preset_gain_db) / 20.0))));
+                bi.filter_cutoff = filter_cents_to_it(ib.prof.filter_fc);
                 if (bi.filter_cutoff == 127 && ib.prof.filter_fc < 13500) ++stat_filter_lost;
                 // Резонанс: initialFilterQ в сантибелах - высота пика на срезе. Шкала
                 // резонанса движка 0..127 - это 0..24 дБ (resonant_filter.cpp:
@@ -2468,38 +2731,21 @@ int main(int argc, char** argv) {
                 eg.g[GEN_SUSTAIN_VOL_ENV] = ib.prof.env_sustain;
                 eg.g[GEN_RELEASE_VOL_ENV] = ib.prof.env_release;
                 const EnvOut e            = build_volume_envelope(eg);
-                bi.env_volume             = kNoIndex;
-                if (e.used) {
-                    // Одинаковые огибающие у разных инструментов - обычное дело; каждая
-                    // весит 108 байт, и в резидентной арене платы это заметно.
-                    const std::string esig(reinterpret_cast<const char*>(&e.env), sizeof(BankEnvelope));
-                    auto ed = env_by_sig.find(esig);
-                    if (ed != env_by_sig.end()) {
-                        bi.env_volume = ed->second;
-                    } else {
-                        bi.env_volume    = static_cast<uint16_t>(envelopes.size());
-                        env_by_sig[esig] = bi.env_volume;
-                        envelopes.push_back(e.env);
-                    }
-                }
+                // Одинаковые огибающие у разных инструментов - обычное дело; каждая
+                // весит 108 байт, и в резидентной арене платы это заметно.
+                auto store_envelope = [&](const EnvOut& env) {
+                    if (!env.used) return kNoIndex;
+                    const std::string sig(reinterpret_cast<const char*>(&env.env), sizeof(BankEnvelope));
+                    const auto [it, is_new] = env_by_sig.try_emplace(sig, static_cast<uint16_t>(envelopes.size()));
+                    if (is_new) envelopes.push_back(env.env);
+                    return it->second;
+                };
+                bi.env_volume  = store_envelope(e);
                 bi.env_panning = kNoIndex;
-                bi.env_pitch   = kNoIndex;
-                bi.env_filter  = kNoIndex;
-                {
-                    const EnvOut fe = build_filter_envelope(ib.prof);
-                    if (fe.used) {
-                        const std::string fsig(reinterpret_cast<const char*>(&fe.env), sizeof(BankEnvelope));
-                        auto fd = env_by_sig.find(fsig);
-                        if (fd != env_by_sig.end()) {
-                            bi.env_filter = fd->second;
-                        } else {
-                            bi.env_filter    = static_cast<uint16_t>(envelopes.size());
-                            env_by_sig[fsig] = bi.env_filter;
-                            envelopes.push_back(fe.env);
-                        }
-                        ++stat_filter_env;
-                    }
-                }
+                bi.env_filter  = store_envelope(build_filter_envelope(ib.prof));
+                bi.env_pitch   = store_envelope(build_pitch_envelope(ib.prof));
+                if (bi.env_filter != kNoIndex) ++stat_filter_env;
+                if (bi.env_pitch != kNoIndex) ++stat_pitch_env;
                 bi.fadeout_ms = e.fadeout_ms;
 
                 // keymap: сплошное покрытие 0..127, дырки - kNoSample.
@@ -2925,6 +3171,7 @@ int main(int argc, char** argv) {
     if (stat_menv_vel) {
         std::printf("  filter envelope depth from velocity in %u zones (modulator modEnvToFilterFc <- velocity)\n", stat_menv_vel);
     }
+    if (stat_pitch_env) std::printf("  pitch envelope (modEnvToPitch, slow modLfoToPitch) in %u instruments\n", stat_pitch_env);
     if (stat_filter_env) {
         std::printf("  filter envelope (modEnvToFilterFc) in %u instruments\n", stat_filter_env);
     }

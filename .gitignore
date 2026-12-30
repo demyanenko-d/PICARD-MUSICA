@@ -1,0 +1,9 @@
+# Build output
+build/
+obj/
+bin/
+
+# Fonts and banks stay out (size)
+*.sf2
+*.7z
+*.ssb

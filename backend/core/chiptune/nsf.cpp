@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/chiptune/nsf.h"
 
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -22,11 +23,11 @@ constexpr uint32_t kFdsSlot = 2; // первое окно 8000 после дву
 // INIT, не вернувшийся за столько периодов, прерывается вызовами PLAY.
 constexpr uint32_t kInitPeriods = 60;
 constexpr uint64_t kForever     = ~uint64_t{0};
+constexpr uint8_t kMixN163      = 6; // устройство в куске mixe
 // Регистры APU, где повтор значения ничего не меняет: громкости, младшие
-// разряды периодов, шум, период, адрес и длина DMC.
-constexpr uint32_t kPureRegs = 0x000d5555u;
-// Счётчик длины: полукадров по 1/120 с по старшим 5 разрядам регистра.
-constexpr uint8_t kLength[32] = {10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14, 12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30};
+// разряды периода треугольника, шум, период, адрес и длина DMC. Периода
+// прямоугольников (4002, 4006) нет: свип сдвигает его в самом чипе.
+constexpr uint32_t kPureRegs    = 0x000d5511u;
 constexpr uint16_t kDmcNtsc[16] = {428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54};
 
 void text(char (&out)[Nsf::kTextBytes], const uint8_t* s, uint32_t n) {
@@ -113,6 +114,12 @@ bool Nsf::chunks(const uint8_t* d, uint32_t size) {
         } else if (is("time") && n / 4u > song_) {
             const uint32_t ms = util::le32(body + 4u * song_);
             time_ms_          = ms < 0x80000000u ? ms : 0u; // отрицательное - длина по умолчанию
+        } else if (is("mixe")) {
+            for (uint32_t i = 0; i + 3u <= n; i += 3) {
+                if (body[i] != kMixN163) continue;
+                const float level = 16.0f * std::pow(10.0f, static_cast<float>(static_cast<int16_t>(util::le16(body + i + 1u))) / 2000.0f);
+                n163_level_       = static_cast<uint8_t>(level < 255.0f ? level : 255.0f);
+            }
         }
         d    += 8u + n;
         size -= 8u + n;
@@ -138,34 +145,64 @@ bool Nsf::open(const uint8_t* d, uint32_t size, int32_t song) {
     for (const uint8_t b : banks_) {
         banked_ |= b != 0;
     }
-    const uint32_t us  = pal_ ? pal_us_ : ntsc_us_;
-    const uint32_t use = us >= 1000 ? us : pal_ ? kPalUs : kNtscUs;
-    period_            = static_cast<uint32_t>(static_cast<uint64_t>(use) * clock() / 1000000u);
-    const uint64_t ms  = time_ms_ != 0 ? time_ms_ : kDefaultSecs * 1000u;
-    periods_           = static_cast<uint32_t>(ms * clock() / (1000u * static_cast<uint64_t>(period_)));
+    // 1/60 и 1/50 с в заголовке - кадр приставки, округлённый составителем.
+    const uint32_t us    = pal_ ? pal_us_ : ntsc_us_;
+    const bool own_frame = us < 1000 || us == (pal_ ? 20000u : 16666u);
+    const uint32_t use   = !own_frame ? us : pal_ ? kPalUs : kNtscUs;
+    period_              = static_cast<uint32_t>(static_cast<uint64_t>(use) * clock() / 1000000u);
+    const uint64_t ms    = time_ms_ != 0 ? time_ms_ : kDefaultSecs * 1000u;
+    periods_             = static_cast<uint32_t>(ms * clock() / (1000u * static_cast<uint64_t>(period_)));
     if (periods_ == 0) periods_ = 1;
     return true;
 }
 
-// Банк программы в окно 6000 + 4 КБ * slot; за концом программы - нули.
+// Банк программы в окно 6000 + 4 КБ * slot. Целый банк процессор читает из
+// файла; первый с отступом, последний неполный и окна FDS (ОЗУ: их содержимое
+// программа меняет) - из копии в памяти машины.
 void Nsf::map(uint32_t slot, uint32_t bank) {
-    // Окна FDS - ОЗУ: их содержимое программа меняет, поэтому копия - всегда.
-    if (mapped_[slot] == bank + 1u && (ext_ & kFds) == 0) return;
+    static_assert(kBank == cpu::M6502::kWindow);
     mapped_[slot]      = static_cast<uint16_t>(bank + 1u);
-    uint8_t* const to  = mem_ + 0x6000 + slot * kBank;
     const uint32_t pad = load_ & (kBank - 1u);
-    uint32_t skip      = bank == 0 ? pad : 0u;
-    const uint32_t at  = bank * kBank + skip - pad;
-    uint32_t n         = at < prog_bytes_ ? prog_bytes_ - at : 0u;
+    const bool fds     = (ext_ & kFds) != 0;
+    if (!fds && bank * kBank >= pad && (bank + 1u) * kBank - pad <= prog_bytes_) {
+        cpu_.window[6 + slot] = prog_ + bank * kBank - pad;
+        return;
+    }
+    if (fds) copied_[slot] = 0;
+    copy_bank(slot);
+    cpu_.window[6 + slot] = mem_ + 0x6000 + slot * kBank;
+}
+
+// Банк окна - в память машины; за концом программы - нули.
+void Nsf::copy_bank(uint32_t slot) {
+    if (copied_[slot] == mapped_[slot]) return;
+    copied_[slot]       = mapped_[slot];
+    const uint32_t bank = mapped_[slot] - 1u;
+    uint8_t* const to   = mem_ + 0x6000 + slot * kBank;
+    const uint32_t pad  = load_ & (kBank - 1u);
+    uint32_t skip       = bank == 0 ? pad : 0u;
+    const uint32_t at   = bank * kBank + skip - pad;
+    uint32_t n          = at < prog_bytes_ ? prog_bytes_ - at : 0u;
     if (n > kBank - skip) n = kBank - skip;
     std::memset(to, 0, skip);
     if (n != 0) std::memcpy(to + skip, prog_ + at, n);
     std::memset(to + skip + n, 0, kBank - skip - n);
 }
 
+// Банки образца DMC - в память машины. Адрес после FFFF - 8000.
+void Nsf::copy_dmc() {
+    if (!banked_ || (ext_ & kFds) != 0) return;
+    const uint32_t from = 0xc000u + regs_[0x12] * 64u;
+    const uint32_t last = from + regs_[0x13] * 16u;
+    for (uint32_t at = from & ~(kBank - 1u); at <= last; at += kBank) {
+        copy_bank(kFdsSlot + (at & 0x7fffu) / kBank);
+    }
+}
+
 void Nsf::start(uint8_t* mem) {
     mem_ = mem;
     std::memset(mem, 0, kMemBytes);
+    cpu_.set_mem(mem);
     if (banked_) {
         for (uint32_t i = 0; i < 8; ++i) {
             map(kFdsSlot + i, banks_[i]);
@@ -178,7 +215,6 @@ void Nsf::start(uint8_t* mem) {
         const uint32_t room = kMemBytes - load_;
         std::memcpy(mem + load_, prog_, prog_bytes_ < room ? prog_bytes_ : room);
     }
-    cpu_.mem        = mem;
     cpu_.io_first   = 0x40;
     cpu_.io_pages   = 0x20;
     cpu_.rom_first  = 0x80;
@@ -244,6 +280,8 @@ void Nsf::frame(const CmdSink& sink) {
         late_ = false;
         cpu_.call(play_);
     }
+    // Банк под играющим образцом сменился: дальше канал читает новый.
+    if (now() < dmc_) copy_dmc();
     base_  += period_;
     cpu_.t -= period_;
 }
@@ -262,7 +300,7 @@ void Nsf::apu(uint32_t reg, uint8_t v) {
         const uint32_t ch = reg >> 2;
         // Останов счётчика: разряд 5 громкости, у треугольника - 7.
         const bool halt = (regs_[reg & 0x0cu] & (ch == 2 ? 0x80u : 0x20u)) != 0;
-        if ((regs_[0x15] >> ch & 1u) != 0) length_[ch] = halt ? kForever : now() + kLength[v >> 3] * (clock() / 120u);
+        if ((regs_[0x15] >> ch & 1u) != 0) length_[ch] = halt ? kForever : now() + chips::kNesLength[v >> 3] * (clock() / 120u);
     } else if (reg == 0x15) {
         for (uint32_t ch = 0; ch < 4; ++ch) {
             if ((v >> ch & 1u) == 0) length_[ch] = 0;
@@ -274,8 +312,46 @@ void Nsf::apu(uint32_t reg, uint8_t v) {
             dmc_                = (regs_[0x10] & 0x40u) != 0 ? kForever : now() + bits * kDmcNtsc[regs_[0x10] & 15u];
         }
     }
+    // Образец начат или его адрес сменился на ходу (петля берёт новый).
+    if ((reg == 0x12 || reg == 0x13 || reg == 0x15) && (regs_[0x15] & 0x10u) != 0) copy_dmc();
     if (same && (kPureRegs >> reg & 1u) != 0) return;
     put(kCmdNes, static_cast<uint8_t>(reg), v);
+}
+
+// Регистр чипа картриджа. Повтор значения - только там, где запись действует
+// сама: фаза канала N163 (её меняет чип) и перезапуск ноты MMC5.
+void Nsf::cart(uint8_t reg, uint8_t v) {
+    using chips::NesCart;
+    const bool phase   = reg >= 0x40 && reg < 0x80 && ((reg & 7u) == 1 || (reg & 7u) == 3 || (reg & 7u) == 5);
+    const bool restart = reg == NesCart::kRegMmc5 + 3u || reg == NesCart::kRegMmc5 + 7u;
+    if (cart_[reg] == v && !phase && !restart) return;
+    cart_[reg] = v;
+    put(kCmdNesCart, reg, v);
+}
+
+// Регистр 5000-5015 MMC5; счётчики длины идут вдвое чаще, чем у 2A03.
+void Nsf::mmc5(uint16_t addr, uint8_t v) {
+    const uint8_t* const r = cart_ + chips::NesCart::kRegMmc5;
+    const uint32_t reg     = addr & 0x1fu;
+    if (reg == 3 || reg == 7) {
+        const uint32_t ch = reg >> 2;
+        const bool halt   = (r[reg & 4u] & 0x20u) != 0;
+        if ((r[0x15] >> ch & 1u) != 0) mmc5_length_[ch] = halt ? kForever : now() + chips::kNesLength[v >> 3] * (clock() / 240u);
+    } else if (reg == 0x15) {
+        for (uint32_t ch = 0; ch < 2; ++ch) {
+            if ((v >> ch & 1u) == 0) mmc5_length_[ch] = 0;
+        }
+    }
+    cart(static_cast<uint8_t>(chips::NesCart::kRegMmc5 + reg), v);
+}
+
+// Чтение MMC5: счётчики длины и умножитель 5205-5206.
+uint8_t Nsf::mmc5_read(uint16_t addr) const {
+    if (addr == 0x5015) return static_cast<uint8_t>((now() < mmc5_length_[0] ? 1u : 0u) | (now() < mmc5_length_[1] ? 2u : 0u));
+    const uint32_t product = static_cast<uint32_t>(mem_[0x5205]) * mem_[0x5206];
+    if (addr == 0x5205) return static_cast<uint8_t>(product);
+    if (addr == 0x5206) return static_cast<uint8_t>(product >> 8);
+    return mem_[addr];
 }
 
 uint8_t Nsf::status() const {
@@ -287,9 +363,14 @@ uint8_t Nsf::status() const {
 }
 
 uint8_t Nsf::read(void* self, uint16_t addr) {
-    const auto* me = static_cast<Nsf*>(self);
+    auto* const me = static_cast<Nsf*>(self);
     if (addr == 0x4015) return me->status();
-    if (addr >= 0x5000) return me->mem_[addr];
+    if (addr >= 0x5000) return (me->ext_ & kMmc5) != 0 ? me->mmc5_read(addr) : me->mem_[addr];
+    if (addr >= 0x4800 && (me->ext_ & kN163) != 0) {
+        const uint8_t v = me->cart_[me->n163_port_ & 0x7fu];
+        me->n163_next();
+        return v;
+    }
     // Волна FDS: 6 разрядов, старшие - шина.
     if ((addr & 0xffc0u) == 0x4040) return static_cast<uint8_t>(me->mem_[addr] | 0x40u);
     return 0x40;
@@ -301,6 +382,10 @@ void Nsf::write(void* self, uint16_t addr, uint8_t v) {
     if (addr < 0x4018) {
         me->apu(addr & 0x1fu, v);
     } else if (addr < 0x5000) {
+        if (addr >= 0x4800 && (me->ext_ & kN163) != 0) {
+            me->cart(me->n163_port_ & 0x7fu, v);
+            me->n163_next();
+        }
         if (!fds) return;
         me->mem_[addr] = v & 0x3fu;
         if ((addr & 0xffc0u) == 0x4040) me->put(kCmdNes, static_cast<uint8_t>(0x40u | (addr & 0x3fu)), v);
@@ -308,12 +393,18 @@ void Nsf::write(void* self, uint16_t addr, uint8_t v) {
         if (addr == 0x4023) me->put(kCmdNes, 0x3f, v);
     } else if (addr < 0x6000) {
         me->mem_[addr] = v;
+        if (addr <= 0x5015 && (me->ext_ & kMmc5) != 0) me->mmc5(addr, v);
         if (addr >= 0x5ff8 || (fds && addr >= 0x5ff6)) me->map(addr - 0x5ff6u, v);
     } else {
         if (fds && addr < 0xe000) me->mem_[addr] = v;
         if ((me->ext_ & kVrc7) != 0) {
             if (addr == 0x9010) me->latch_ = v;
             if (addr == 0x9030) me->put(kCmdOpll, me->latch_, v);
+        }
+        if ((me->ext_ & kVrc6) != 0 && addr >= 0x9000 && addr < 0xc000 && (addr & 0x0ffcu) == 0) me->cart(chips::NesCart::vrc6_reg(addr), v);
+        if ((me->ext_ & kN163) != 0) {
+            if (addr >= 0xf800) me->n163_port_ = v;
+            if (addr >= 0xe000 && addr < 0xe800) me->cart(chips::NesCart::kRegN163Off, v & 0x40u);
         }
         if ((me->ext_ & k5b) != 0 && addr >= 0xc000) {
             if (addr < 0xe000) {

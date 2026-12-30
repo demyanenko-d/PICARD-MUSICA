@@ -16,10 +16,12 @@
 #include "core/sequencer/effect_dispatch.h"
 #include "core/voice/resonant_filter.h"
 #include "core/voice/chorus.h"
+#include "core/voice/delay.h"
 #include "core/voice/reverb.h"
 #include "core/sequencer/sequencer.h"
 #include "core/voice/voice.h"
 #include "core/sequencer/voice_arbiter.h"
+#include "core/voice/opl_voices.h"
 #include "core/voice/voice_link.h"
 #include "core/voice/voice_mixer.h"
 #include "core/model/song.h"
@@ -137,6 +139,9 @@ public:
 
     // Потолок полифонии и число сброшенных голосов за трек.
     uint8_t voice_budget() const { return arbiter_.budget(); }
+    // Фильтры каналов MIDI со срезом выше этого сняты по перегрузке; 127 - все
+    // на месте.
+    uint8_t filter_limit() const { return arbiter_.filter_limit(); }
     uint32_t voices_culled() const { return arbiter_.culled(); }
 
     // Сброс лишних голосов при перегрузке. По умолчанию выключен; звуковая
@@ -249,6 +254,18 @@ private:
     // открытым срезом снимается только на ноте.
     void trigger_voice(uint8_t ch, uint32_t start_offset, bool note);
     void swap_voice(uint8_t ch);
+    // Голос канала ch снят: сэмпл остановлен, у чипа AdLib снята клавиша.
+    void stop_channel(uint8_t ch);
+    // Нота, ретриггер или смена инструмента канала ch у песни с AdLib. true -
+    // инструмент AdLib, голоса сэмпла нет.
+    enum class OplCue : uint8_t { Note, Retrigger, Swap };
+    bool opl_cue(uint8_t ch, OplCue cue);
+    // Высота, громкость и панорама каналов на чипе AdLib, раз в тик.
+    void sync_opl_voices();
+    // Чип AdLib (Song::opl_patches): буфер сценариев трека, размещение и связь.
+    void start_opl();
+    // Период канала для голоса: glissando, эффект и автовибрато, в границах формата.
+    uint32_t amiga_voice_period(ChannelState& cs, const soundsinth::model::SampleDescriptor& sd, soundsinth::model::PeriodTable table) const;
     // Реализация DispatchContext::on_note_trigger_nna: поиск DCT/DCA (только
     // среди хвостов этого же канала) и решение, уводить ли старый голос канала
     // в фон, по NewNoteAction его инструмента. Вызывается из
@@ -363,6 +380,7 @@ private:
     // Усиления голоса idx на этот тик; у заглушённого канала - нули.
     void voice_gains(uint8_t idx, uint32_t global_vol_q24, int32_t& gain_l, int32_t& gain_r) const;
     // Усиления, сглаживание громкости и коэффициенты фильтра голоса idx на этот тик.
+    SOUNDSINTH_NOINLINE void mix_channel_filtered(uint8_t idx, int32_t gain_l, int32_t gain_r);
     void update_voice_mix(uint8_t idx, uint32_t global_vol_q24);
     // Коэффициенты фильтра голоса idx - раз в тик, по запомненным входам.
     void update_voice_filter(uint8_t idx);
@@ -378,8 +396,10 @@ private:
     int32_t* reverb_bus_ = nullptr;
     Chorus* chorus_      = nullptr;
     int32_t* chorus_bus_ = nullptr;
-    // Посыл канала паттерна в хорус, пишет SetChorusSend.
-    uint8_t chorus_send_[soundsinth::model::kMaxPatternChannels] = {};
+    Delay* delay_        = nullptr;
+    int32_t* delay_bus_  = nullptr;
+    // Каналы инструментов AdLib - в том же буфере; звуковая сторона - VoiceMixer::opl.
+    OplVoices* opl_ = nullptr;
     // Параметры общих эффектов: пишет SetEffectParam, в ревербератор и хорус
     // переносит рендер блока при расхождении с применёнными.
     static constexpr uint8_t kFxDef = model::kFxParamDefault;

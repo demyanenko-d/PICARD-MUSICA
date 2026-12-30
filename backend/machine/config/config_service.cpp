@@ -46,6 +46,7 @@ static_assert(platform::kRomSectorBytes <= kStoreBlockBytes, "a ROM granule fits
 Settings s_settings;
 // Правленые конфигуратором геймпады, в памяти setup; nullptr - не правили.
 const uint8_t* s_pads_edit = nullptr;
+const uint8_t* s_bt_edit   = nullptr;
 
 // Переименовать, снеся прежний результат: второй запуск с той же картой
 // иначе упёрся бы в существующее имя.
@@ -115,10 +116,12 @@ SOUNDSINTH_ALWAYS_INLINE bool apply_set_file(char* text, BootReport& rep, bool d
 SOUNDSINTH_ALWAYS_INLINE void save_to_flash(const uint8_t* page0, const uint8_t* page1, uint8_t* page, BootReport& rep) {
     const StopwatchMs t;
     const NextWrite next = store_next(page0, page1);
-    // Геймпады в Settings не входят: переносятся из нынешнего блока.
-    uint32_t pad_bytes  = 0;
-    const uint8_t* pads = store_pads(page0, page1, &pad_bytes);
-    block_build(page, s_settings, next.counter, pads, pad_bytes);
+    // Геймпады и Bluetooth в Settings не входят: переносятся из нынешнего блока.
+    uint32_t pad_bytes      = 0;
+    const uint8_t* pads     = store_pads(page0, page1, &pad_bytes);
+    uint32_t bt_bytes       = 0;
+    const uint8_t* const bt = store_bt(page0, page1, &bt_bytes);
+    block_build(page, s_settings, next.counter, pads, pad_bytes, bt, bt_bytes);
     rep.slot          = static_cast<uint8_t>(next.slot);
     rep.flash_written = platform::config_flash_write(next.slot, page, kStoreBlockBytes);
     rep.flash_ms      = t.ms();
@@ -159,6 +162,19 @@ const uint8_t* pads_to_save(uint32_t& bytes_out) {
 
 void pads_edit_set(const uint8_t* pads) {
     s_pads_edit = pads;
+}
+
+const uint8_t* bt_stored(uint32_t* bytes_out) {
+    return store_bt(platform::config_flash_view(0), platform::config_flash_view(1), bytes_out);
+}
+
+const uint8_t* bt_to_save(uint32_t& bytes_out) {
+    bytes_out = kBtStoreBytes;
+    return s_bt_edit != nullptr ? s_bt_edit : bt_stored(&bytes_out);
+}
+
+void bt_edit_set(const uint8_t* bt) {
+    s_bt_edit = bt;
 }
 
 BootReport config_boot(soundsinth::memory::TrackScratch& scratch) {

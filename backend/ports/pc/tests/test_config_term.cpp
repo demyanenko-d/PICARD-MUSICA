@@ -105,10 +105,12 @@ void menu_edits_and_saves() {
     ui.render(g);
     CHECK(term_publish(g_page, g));
     rom_show();
-    // Подменю SOUND (третий пункт), флаг GS - первым после BACK.
+    // Подменю SOUND (третий пункт), флаг GS - третьим после BACK, за VOLUME и AUTO VOLUME.
     for (int i = 0; i < 2; ++i)
         step(10);
     step(13);
+    step(10);
+    step(10);
     const uint8_t gs = s.gs;
     step(13);
     CHECK(ui.draft().gs != gs);
@@ -244,7 +246,7 @@ struct Screen {
 };
 // clang-format off
 const Screen kScreens[] = {
-    {"01_main",                  "", 0x580514c9u},
+    {"01_main",                  "", 0x39c7c9e3u},
     {"02_machine",               "E", 0xcf6db7fcu},
     {"03_disk_system",           "EE", 0x323a79a9u},
     {"04_machine_rom",           "EDDE", 0x085e6142u},
@@ -252,11 +254,11 @@ const Screen kScreens[] = {
     {"05f_rom_file_dialog_keys", "EDDDEEDDDDD", 0xe6af7285u},
     {"06_storage",               "DE", 0x8e8a5be8u},
     {"07_storage_sd_speed",      "DEDDDDDDDE", 0x30b45393u},
-    {"11_sound",                 "DDE", 0x47493516u},
-    {"12_sound_ay_emulation",    "DDEDE", 0xc0752fefu},
-    {"12b_sound_ay_stereo",      "DDEDDE", 0xe840ebacu},
-    {"13_player",                "DDEDDDDDE", 0x08c36d7du},
-    {"13b_player_mod_panning",   "DDEDDDDDEDDE", 0x8e0d8160u},
+    {"11_sound",                 "DDE", 0xcc67bc86u},
+    {"12_sound_ay_emulation",    "DDEDDDE", 0x8f27f3dfu},
+    {"12b_sound_ay_stereo",      "DDEDDDDE", 0xe108ac75u},
+    {"13_player",                "DDEDDDDDDDE", 0x697407e9u},
+    {"13b_player_mod_panning",   "DDEDDDDDDDEDE", 0x80536ceau},
     {"15_keyboard",              "DDDE", 0x2e67c99fu},
     {"15b_keyboard_mod",         "DDDEDE", 0x7963f0f1u},
     {"16_keyboard_joystick",     "DDDEDDDDDDE", 0x8c3a9a22u},
@@ -265,8 +267,8 @@ const Screen kScreens[] = {
     {"18_gamepad",               "DDDDDE", 0x22269c95u},
     {"19_wifi",                  "DDDDDDE", 0xf3f01e63u},
     {"19b_wifi_network",         "DDDDDDEDE", 0x061c7eb4u},
-    {"20_board",                 "DDDDDDDE", 0xa47a8a28u},
-    {"21_psram_clock",           "DDDDDDDEDDDE", 0x9c902389u},
+    {"20_board",                 "DDDDDDDDE", 0xa47a8a28u},
+    {"21_psram_clock",           "DDDDDDDDEDDDE", 0x9c902389u},
 };
 // clang-format on
 

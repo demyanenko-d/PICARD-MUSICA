@@ -15,6 +15,9 @@
 namespace soundsinth::vgm {
 struct Loading;
 }
+namespace soundsinth::chiptune {
+struct Conversion;
+}
 
 namespace player::session {
 
@@ -47,9 +50,13 @@ struct Track {
     // или трек не VGM.
     soundsinth::vgm::Loading* vgm_loading = nullptr;
     soundsinth::vgm::Player* vgm          = nullptr;
+    // Модуль чипа, чей журнал дописывает фоновый шаг; nullptr - журнал весь.
+    soundsinth::chiptune::Conversion* conversion = nullptr;
+    // Конец его прошлого шага и отдых после него, мкс.
+    uint32_t convert_ended_us = 0, convert_rest_us = 0;
 
-    // Поток трека (MP3, журнал VGM) дочитывается фоновым шагом.
-    bool needs_feed() const { return mp3 != nullptr || vgm_loading != nullptr; }
+    // Поток трека (MP3, журнал) пополняется фоновым шагом.
+    bool needs_feed() const { return mp3 != nullptr || vgm_loading != nullptr || conversion != nullptr; }
 };
 
 struct State {
@@ -99,7 +106,8 @@ soundsinth::audio::StreamTrack* load_stream(FileKind kind);
 // проигрывателем Z80). nullptr - не нашёлся, файл велик или чиптюна в
 // сборке нет; причины отказа песен остаются.
 soundsinth::audio::StreamTrack* load_embedded_chiptune();
-// Шаг потока: дочитать журнал VGM или подкачать кольцо MP3. true - что-то сделано.
+// Шаг потока: дочитать журнал VGM, дописать журнал модуля или подкачать кольцо
+// MP3. true - что-то сделано.
 bool stream_feed();
 
 // --- Журнал ---

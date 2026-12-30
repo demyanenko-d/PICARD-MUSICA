@@ -14,6 +14,7 @@
 #include "core/io/memory_byte_source.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_reader.h"
+#include "core/sequencer/tracker_engine.h"
 
 using namespace soundsinth;
 using soundsinth::model::Effect;
@@ -685,9 +686,81 @@ void test_sample_packing() {
     CHECK(reason != nullptr && std::strcmp(reason, "file codec cannot be decoded") == 0);
 }
 
+// S3M с инструментом AdLib (тип 2): тембр - байты заголовка 16..27.
+std::vector<uint8_t> build_adlib_s3m(const std::vector<uint8_t>& rows) {
+    std::vector<uint8_t> f = build_synthetic_s3m(&rows);
+    uint8_t* header        = f.data() + (f[0x61] | (f[0x62] << 8)) * 16u;
+    header[0]              = 2;
+    // Модулятор и несущая парами: 20, 40, 60, 80, E0; затем C0.
+    const uint8_t patch[12] = {0x21, 0x21, 0x3f, 0x00, 0xf0, 0xf0, 0x0f, 0x0f, 0x00, 0x00, 0x00, 0x00};
+    std::copy(std::begin(patch), std::end(patch), header + 16);
+    return f;
+}
+
+void test_adlib_instrument() {
+    std::printf("test_s3m_adlib_instrument\n");
+    std::vector<uint8_t> rows;
+    const auto row = [&rows](std::initializer_list<uint8_t> cell) {
+        rows.insert(rows.end(), cell);
+        rows.push_back(0);
+    };
+    row({0x20, 0x40, 1});          // 0: нота
+    row({});                       // 1: звучит
+    row({0x20, 0xfe, 0});          // 2: клавиша снята
+    row({});                       // 3: спад кончился
+    row({0x60, 0x40, 1, 0});       // 4: нота с громкостью 0
+    row({0x40, 64});               // 5: громкость вернулась
+    row({0x80, 19, 0xc1});         // 6: SC1 - обрыв
+    row({});                       // 7: тихо
+    row({0x20, 0x40, 1});          // 8: снова нота
+    row({0xa0, 0x50, 1, 7, 0x10}); // 9: G10 к ноте октавой выше
+    row({});                       // 10: высота - сразу цель
+    for (int r = 11; r < 64; ++r)
+        rows.push_back(0);
+
+    S3mLoaded m(build_adlib_s3m(rows));
+    CHECK(m.ok);
+    if (!m.ok) return;
+    CHECK(m.song.samples[0].encoding == soundsinth::model::SampleEncoding::Opl);
+    CHECK(m.song.opl_patches != nullptr);
+    CHECK_EQ(m.song.opl_volume, static_cast<uint8_t>(26)); // 36 * 8 / 11: файл моно
+    CHECK_EQ(m.song.opl_patches[0].reg[2], static_cast<uint8_t>(0x3f));
+    CHECK_EQ(m.song.opl_patches[0].reg[6], static_cast<uint8_t>(0x0f));
+
+    // Строка - 6 тиков по 882 отсчёта; громкость и частота - по её концу.
+    constexpr uint32_t kRow  = 6 * 882;
+    constexpr uint32_t kTail = 882 * 3;
+    uint32_t peak[11]        = {};
+    uint32_t crossings[11]   = {};
+    engine::TrackerEngine eng(m.song, m.mem);
+    soundsinth::audio::SoundSource* s = eng.as_sound_source();
+    std::vector<int32_t> l(882), r(882);
+    for (uint32_t at = 0; at < 11 * kRow; at += 882) {
+        std::fill(l.begin(), l.end(), 0);
+        std::fill(r.begin(), r.end(), 0);
+        s->render_add(s->self, l.data(), r.data(), 882);
+        if (at % kRow < kRow - kTail) continue;
+        for (uint32_t i = 0; i < 882; ++i) {
+            peak[at / kRow] = std::max(peak[at / kRow], static_cast<uint32_t>(std::abs(l[i])));
+            if (i != 0 && (l[i] < 0) != (l[i - 1] < 0)) ++crossings[at / kRow];
+        }
+    }
+    CHECK(peak[0] > 0);
+    CHECK(peak[1] > peak[0] / 2);
+    CHECK(peak[3] < peak[0] / 64);
+    CHECK(peak[4] < peak[0] / 32);
+    CHECK(peak[5] > peak[0] / 2);
+    CHECK(peak[7] < peak[0] / 64);
+    CHECK(peak[8] > peak[0] / 2);
+    CHECK(crossings[8] > 0);
+    CHECK(crossings[9] <= crossings[8] + 1); // на строке G слайда нет
+    CHECK(crossings[10] >= 2 * crossings[8] - 2 && crossings[10] <= 2 * crossings[8] + 2);
+}
+
 } // namespace
 
 void run_s3m_loader_tests() {
+    test_adlib_instrument();
     test_sample_packing();
     test_c5_limits_and_reserved_notes();
     test_st3_combined_fine_slides_quirk();

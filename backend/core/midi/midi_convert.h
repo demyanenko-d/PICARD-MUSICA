@@ -19,6 +19,9 @@
 #include "core/model/song.h"
 #include "core/midi/midi.h"
 #include "core/midi/midi_codes.h"
+#include "core/midi/midi_fx.h"
+#include "core/midi/midi_sysex.h"
+#include "core/midi/preset_pick.h"
 #include "core/memory/track_memory.h"
 #include "core/codec/pattern_cell_codec.h"
 
@@ -35,22 +38,29 @@ inline constexpr uint8_t kMaxLayers = bank::kMaxNoteLayers;
 inline constexpr int16_t kBendUnwritten = -32768;
 // Выбор RPN пуст (RPN Null, 127/127): Data Entry ничего не меняет.
 inline constexpr uint8_t kRpnNone = 127;
-// RPN 0/0 - диапазон питч-бенда.
+// RPN 0/0 - диапазон питч-бенда, 0/1 - точная подстройка, 0/2 - сдвиг по
+// полутонам; у подстройки и сдвига центр 64.
+inline constexpr uint8_t kRpnMsbTuning      = 0;
 inline constexpr uint8_t kRpnPitchBendRange = 0;
-// Общая громкость из SysEx едет в таймлайн своим событием: у неё своё время,
-// а канала нет. Значения 0xf1..0xf6 в дорожке SMF не встречаются.
-inline constexpr uint8_t kMasterVolumeStatus = 0xf1;
-// Объявление канала ударным из SysEx - тоже своим событием: у живого потока
-// оно приходит по ходу игры, а не известно заранее, как у файла. d1 - канал,
-// d2 - ударный он теперь или нет.
-inline constexpr uint8_t kDrumChannelStatus = 0xf2;
-// Параметр общего эффекта из SysEx (sysex_effect_param): d1 - номер
-// FxParam, d2 - значение 0..127.
-inline constexpr uint8_t kEffectParamStatus = 0xf3;
-// Сброс GM/GS/XG из SysEx живого потока: каналы MIDI, общая громкость и
-// эффекты - к умолчанию (SpessaSynth reset). Без данных.
-inline constexpr uint8_t kResetStatus = 0xf4;
-
+inline constexpr uint8_t kRpnFineTune       = 1;
+inline constexpr uint8_t kRpnCoarseTune     = 2;
+inline constexpr uint8_t kTuningCenter      = 64;
+// NRPN 1/32 и 1/33 - срез и резонанс канала, то же, что CC74 и CC71.
+inline constexpr uint8_t kNrpnMsbSound  = 1;
+inline constexpr uint8_t kNrpnCutoff    = 32;
+inline constexpr uint8_t kNrpnResonance = 33;
+// Фильтр канала одним словом, как в Effect::SetChannelFilter: срез в битах
+// 6:0, подъём резонанса в битах 9:7.
+inline constexpr uint8_t kSoundCenter         = 64;
+inline constexpr uint16_t kChannelFilterOff   = kSoundCenter;
+inline constexpr uint16_t kFilterUnwritten    = 0xffff;
+inline constexpr uint32_t kFilterResonanceLsb = 7;
+// Чужой срез, при котором нота с задержкой теряет задержку: октава.
+inline constexpr int32_t kFilterSnap = 8;
+constexpr uint16_t channel_filter(uint8_t cutoff, uint8_t resonance) {
+    const uint32_t up = resonance > kSoundCenter ? (resonance - kSoundCenter + 4u) / 9u : 0u; // 0..7
+    return static_cast<uint16_t>(cutoff | (up << kFilterResonanceLsb));
+}
 // Чужой бенд, при котором нота с задержкой теряет задержку: 32 единицы
 // 1/64 полутона - 50 центов.
 inline constexpr int32_t kBendSnap = 32;
@@ -59,7 +69,6 @@ inline constexpr int32_t kBendSnap = 32;
 inline constexpr uint8_t kNoNote           = 0xff;   // нота канала трекера, прошлая нота канала MIDI
 inline constexpr uint8_t kNoMidiChannel    = 0xff;   // канал трекера ещё ничей
 inline constexpr uint8_t kNoPan            = 0xff;   // отложенной панорамы нет
-inline constexpr uint8_t kSendUnwritten    = 0xff;   // посыл реверберации ещё не выписан
 inline constexpr uint8_t kNoTrackerChannel = 0xff;   // в слое клавиши (held) канала нет
 inline constexpr uint16_t kNoSongIndex     = 0xffff; // инструмента или записи сэмпла песни нет
 // Буферы заполняются memset 0xff: значение "нет" обязано из него получаться.
@@ -93,7 +102,7 @@ struct Grid {
     uint8_t ticks_per_row;
 };
 
-// Событие канала или служебное (0xf1..0xf3) на тике MIDI.
+// Событие канала или служебное (0xf1..0xf6) на тике MIDI.
 struct Event {
     uint32_t tick;
     uint8_t status;
@@ -105,14 +114,20 @@ struct Event {
 // Состояние канала MIDI с умолчаниями GM. Доли файлов в комментариях ("архив") - по
 // набору из 126 тысяч .mid, числа файлов ("библиотека") - по набору из 726 .mid.
 struct MidiChannel {
-    uint8_t program  = 0;
-    uint8_t bank_msb = 0;
-    uint8_t cc7      = 100;
-    uint8_t cc11     = 127;
-    uint8_t cc10     = 64;
-    uint8_t sustain  = 0;
-    // Питч-бенд в 1/64 полутона (шкала движка).
+    ProgramChoice choice;
+    uint8_t cc7     = 100;
+    uint8_t cc11    = 127;
+    uint8_t cc10    = 64;
+    uint8_t sustain = 0;
+    // Питч-бенд вместе с точной подстройкой, в 1/64 полутона (шкала движка).
     int16_t bend = 0;
+    // Точная подстройка RPN 1: шаг старшего байта - ровно 1/64 полутона.
+    int8_t tune = 0;
+    // Сдвиг клавиш: RPN 2 или параметр партии SysEx.
+    int8_t shift = 0;
+    // Фильтр канала: CC74 и CC71, центр 64.
+    uint8_t cutoff    = kSoundCenter;
+    uint8_t resonance = kSoundCenter;
     // Диапазон бенда по RPN0 в полутонах, умолчание GM 2.
     uint8_t bend_range = 2;
     // CC1, колесо модуляции. Явных модуляторов от CC1 в банке нет, работает
@@ -127,6 +142,8 @@ struct MidiChannel {
     uint8_t cc91 = 0;
     // CC93 - посыл в общий хорус, умолчание 0, как у CC91.
     uint8_t cc93 = 0;
+    // CC94 - посыл в Variation XG или в задержку GS (midi_fx.h).
+    uint8_t cc94 = 0;
     // Портаменто: CC65 включает, CC5 задаёт время; задевает 2.25% архива.
     // Трекерный TonePorta делает то же: тянет высоту к ноте ячейки, не
     // перезапуская сэмпл.
@@ -138,19 +155,23 @@ struct MidiChannel {
     // переписывает диапазон бенда - так у 50 файлов библиотеки.
     uint8_t rpn_lsb = kRpnNone;
     uint8_t rpn_msb = kRpnNone;
+    // Выбор NRPN: выбор RPN его снимает, и наоборот.
+    uint8_t nrpn_msb = kRpnNone;
+    uint8_t nrpn_lsb = kRpnNone;
 
     // Reset All Controllers (CC121, 19% архива), как у OpenMPT, и сверх него
     // CC1 и давление канала 0 по RP-015: CC11 127, бенд в центр, диапазон 2, выбор RPN пустой.
-    // CC7, CC10, CC91, портаменто, программа и банк не сбрасываются; педаль
+    // CC7, CC10, CC91, портаменто, программа, банк, подстройка и фильтр не сбрасываются; педаль
     // снимает вызывающий - удержанные ноты уходят, как при её отпускании.
     void reset_controllers() {
         cc11       = 127;
         cc1        = 0;
         pressure   = 0;
-        bend       = 0;
+        bend       = tune;
         bend_range = 2;
         rpn_msb    = kRpnNone;
         rpn_lsb    = kRpnNone;
+        nrpn_msb   = kRpnNone;
     }
 };
 
@@ -175,11 +196,9 @@ struct TrackerChannel {
     // Скорость вибрато зависит только от частоты тиков - выписывается один раз
     // на канал, дальше только глубина; после смены темпа - заново.
     bool vib_speed_set = false;
-    uint8_t rev        = kSendUnwritten;
-    // Последний выписанный посыл хоруса. Начало 0, как у канала движка:
-    // файл без CC93 не получает ни одной команды хоруса.
-    uint8_t cho   = 0;
-    uint16_t inst = kNoSongIndex; // инструмент канала: скользить можно только к тому же тембру
+    // Последний выписанный фильтр (channel_filter); начало - как у канала движка.
+    uint16_t filter = kChannelFilterOff;
+    uint16_t inst   = kNoSongIndex; // инструмент канала: скользить можно только к тому же тембру
     // Сколько строк ещё дописывать TonePorta. Команда действует одну строку
     // (tone_porta_active сбрасывается построчно), поэтому скольжение
     // ведётся явно до конца - как Gxx на каждой строке перехода в модуле.
@@ -209,8 +228,11 @@ constexpr bool controller_handled(uint8_t c) {
         case cc::kExpression:
         case cc::kSustain:
         case cc::kPortamento:
+        case cc::kResonance:
+        case cc::kBrightness:
         case cc::kReverb:
         case cc::kChorus:
+        case cc::kVariation:
         case cc::kNrpnLsb:
         case cc::kNrpnMsb:
         case cc::kRpnLsb:
@@ -283,8 +305,9 @@ struct Converter {
     LoadStats* stats = nullptr;
     Grid grid;
     bool drum_channel[kChannels];
-    uint8_t* held                  = nullptr; // kHeldBytes: [канал MIDI][нота][слой] -> канал трекера
-    uint8_t* pending               = nullptr; // kPendingBytes: клавиша отпущена, держит педаль
+    ResetKind mode                 = ResetKind::None; // последний сброс
+    uint8_t* held                  = nullptr;         // kHeldBytes: [канал MIDI][нота][слой] -> канал трекера
+    uint8_t* pending               = nullptr;         // kPendingBytes: клавиша отпущена, держит педаль
     LayerCacheEntry* layer_cache   = nullptr;
     uint16_t* song_inst_of         = nullptr;
     uint16_t* bank_to_song_sample  = nullptr;
@@ -301,8 +324,17 @@ struct Converter {
     // ячейки. Выписывает finish_row при расхождении.
     uint8_t want_fx[static_cast<uint32_t>(model::FxParam::Count)] = {model::kFxParamDefault, model::kFxParamDefault, model::kFxParamDefault};
     uint8_t cur_fx[static_cast<uint32_t>(model::FxParam::Count)]  = {model::kFxParamDefault, model::kFxParamDefault, model::kFxParamDefault};
-    bool reverb_used                                              = false;
-    bool chorus_used                                              = false;
+    uint8_t used                                                  = 0; // что выписано в ячейки, model::MidiUse
+    // Блоки эффектов XG и GS и посылы каналов с их учётом: пересчёт - на
+    // строке, где что-то сменилось.
+    EffectBlocks fx_blocks;
+    FxSends fx_sends[kChannels];
+    bool fx_dirty = true;
+    model::ChannelSends sends[kMaxChannels]; // Song::channel_sends
+    // Параметры эха: у файла - по первой строке с посылом, у живого входа -
+    // нынешние.
+    model::DelayConfig delay;
+    uint8_t delay_block = 0;
     // Живой вход: номера инструментов и записи сэмплов выдаёт он, о
     // взятом сэмпле узнаёт (подгрузить PCM, отметить звучание). nullptr -
     // загрузчик файла: потолок инструментов - номер в ячейке, сэмплов нет.
@@ -340,6 +372,17 @@ struct Converter {
     // некуда - колонка эффекта одна. Кладём, если свободна; иначе значение
     // доедет следующим изменением или строкой через сверку tch[c].bend.
     SOUNDSINTH_NOINLINE void put_bend(uint32_t c, int32_t units);
+    // Фильтр канала MIDI - в свободную колонку эффекта или вместе с нулевым
+    // бендом; занята - следующей строкой, сверкой tch[c].filter.
+    SOUNDSINTH_NOINLINE void put_filter(uint32_t c, uint16_t filter);
+    uint16_t filter_of(uint8_t ch) const { return channel_filter(mch[ch].cutoff, mch[ch].resonance); }
+    // Фильтр канала трекера чужой для канала MIDI ch: другой резонанс или срез
+    // дальше kFilterSnap. Ход CC74 своего канала меньше.
+    bool stale_filter(uint32_t c, uint8_t ch) const {
+        const uint16_t want = filter_of(ch);
+        const int32_t cut   = static_cast<int32_t>(tch[c].filter & kDataMask) - static_cast<int32_t>(want & kDataMask);
+        return tch[c].filter >> kFilterResonanceLsb != want >> kFilterResonanceLsb || cut > kFilterSnap || cut < -kFilterSnap;
+    }
     // Очередь колонки эффекта: тайминг ноты (TonePorta и NoteDelay на note-on)
     // вытесняет всё, прочие писатели кладут только в пустую. Вытесненный бенд
     // помечается невыписанным - догон повторит его следующей строкой, иначе
@@ -380,18 +423,28 @@ struct Converter {
 
     // Событие на тике модуля at_mt; delay - его тики от начала строки.
     void handle(const Event& e, uint32_t at_mt, uint8_t delay);
+    // Канал играет ударные: объявлен ударным или сам выбрал их банком.
+    bool plays_drums(uint8_t ch) const { return drum_channel[ch] || bank_is_drums(mch[ch].choice, mode); }
+    // Клавиша со сдвигом канала; за краем клавиатуры - ближайшая октава.
+    uint8_t shifted_key(uint8_t ch, uint8_t note) const;
+    void release_keys(uint8_t ch, uint8_t delay);
+    void drums_changed(uint8_t ch, bool was, uint8_t delay);
+    SOUNDSINTH_NOINLINE void set_bend(uint8_t ch, int32_t units);
+    SOUNDSINTH_NOINLINE void set_key_shift(uint8_t ch, uint8_t value, uint8_t delay);
     SOUNDSINTH_NOINLINE void on_pitch_bend(uint8_t ch, uint8_t lsb, uint8_t msb);
     SOUNDSINTH_NOINLINE void on_control(uint8_t ch, uint8_t cc, uint8_t value, uint8_t delay);
     SOUNDSINTH_NOINLINE void on_note_on(uint8_t ch, uint8_t note, uint8_t velocity, uint8_t delay);
 
     // --- Части note-on ---
 
+    // Вариация или эффект XG, который в банке есть, - в used.
+    SOUNDSINTH_NOINLINE void mark_preset(const PresetRef& preset, uint8_t asked_bank);
     // Портаменто: канал, где прежняя нота канала MIDI ещё звучит тем же
     // инструментом и сэмплом, - новая нота тянет высоту на нём. kMaxChannels -
     // такого нет.
     SOUNDSINTH_NOINLINE uint32_t find_glide_channel(uint8_t ch, uint8_t note, uint16_t inst, uint16_t bs_idx) const;
     // Канал под новую ноту; счётчики note_restacks и steals.
-    SOUNDSINTH_NOINLINE uint32_t pick_channel(uint8_t ch, uint8_t note, bool prefer_bend);
+    SOUNDSINTH_NOINLINE uint32_t pick_channel(uint8_t ch, uint8_t note, bool delayed);
     // Оборвать ноты канала MIDI с тем же exclusiveClass, кроме pick.
     SOUNDSINTH_NOINLINE void cut_exclusive_class(uint8_t ch, uint8_t excl, uint32_t pick, uint8_t delay);
     // TonePorta на канале pick и сколько строк его повторять.
@@ -426,6 +479,9 @@ struct Converter {
     // Конец строки: параметры общих эффектов, затем по каналам посыл
     // реверберации, скольжение, бенд, посыл хоруса, вибрато.
     void finish_row(uint64_t row_mt);
+    SOUNDSINTH_NOINLINE void refresh_sends();
+    uint32_t beat_time() const;
+    void put_sends(uint32_t c, const FxSends& s);
 
     // Первая свободная колонка эффекта строки - темпу, общей громкости и
     // параметрам общих эффектов (номер параметра в rate). false - все

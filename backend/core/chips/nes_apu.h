@@ -15,6 +15,7 @@
 #include <cstdint>
 
 #include "core/chips/blep.h"
+#include "core/chips/nes_parts.h"
 #include "core/chips/pcm_util.h"
 
 namespace soundsinth::chips {
@@ -35,38 +36,11 @@ public:
     uint32_t heard() const;
 
 private:
-    // Огибающая громкости прямоугольника и шума: param (val & 15) - и период
-    // делителя, и постоянная громкость; loop - ещё и останов счётчика длины.
-    struct Envelope {
-        bool constant = false, loop = false, restart = false;
-        int32_t param = 0, div = 0, level = 0;
-        void load(uint8_t data) {
-            param    = data & 15;
-            constant = ((data >> 4) & 1) != 0;
-            loop     = ((data >> 5) & 1) != 0;
-        }
-        // Такт четверти кадра: перезапуск после записи длины, иначе делитель.
-        void clock() {
-            if (restart) {
-                restart = false;
-                level   = 15;
-                div     = 0;
-            } else if (++div > param) {
-                div = 0;
-                if (loop && level == 0) {
-                    level = 15;
-                } else if (level > 0) {
-                    --level;
-                }
-            }
-        }
-        int32_t volume() const { return constant ? param : level; }
-    };
     struct Pulse {
         int32_t counter = 0, phase = 0, duty = 0, freq = 0, sfreq = 0;
         bool sweep_on = false, sweep_neg = false, sweep_write = false;
         int32_t sweep_period = 0, sweep_div = 1, sweep_shift = 0;
-        Envelope env;
+        NesEnvelope env;
         int32_t length = 0;
         bool enable    = false;
     };
@@ -138,7 +112,7 @@ private:
     uint32_t noise_         = 1 | 41;
     uint32_t noise_tap_     = 2;
     int32_t noise_length_   = 0;
-    Envelope noise_env_;
+    NesEnvelope noise_env_;
     bool enable_[2]       = {}; // треугольник, шум; у DMC - dmc_active_
     uint32_t dmc_counter_ = 0;
     uint32_t dmc_freq_    = 428;

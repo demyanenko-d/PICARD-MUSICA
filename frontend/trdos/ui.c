@@ -21,16 +21,20 @@
 #define ui_alarm ui_alarm_b
 #define ui_help ui_help_b
 #define ui_volume ui_volume_b
+#define ui_board ui_board_b
 #define ui_scrollbar ui_scrollbar_b
 #define ui_plate_counts ui_plate_counts_b
 #define ui_plate_pos ui_plate_pos_b
 #define ui_plate_read ui_plate_read_b
+#define ui_scroll_at ui_scroll_at_b
+#define ui_letter ui_letter_b
 #define plat_track_meta plat_track_meta_b
 
 #include <stddef.h>
 #include <string.h>
 #include "ui.h"
 #include "m3u.h"
+#include "mouse.h"
 #include "../common/bus_client.h"
 #include "obj/track_meta.h"
 
@@ -51,6 +55,9 @@ u8 *scr(u8 col, u8 y);
 extern char ui6_buf[UI_PATH_CHARS];
 extern u8 ui6_ext;              /* ui_line6 рисует и колонку 36..39 */
 void ui_line6(u8 row, u8 n);
+void ui_chips_shift(char c, u8 mask);
+/* Строка списка: точки и цвет знакомест 1..30 со строки src в dst. */
+void row_copy(u8 dst, u8 src);
 /* ui_frame из прерывания, со страницей интерфейса. */
 void ui_frame_isr(void);
 void ui_frame(void);
@@ -85,6 +92,7 @@ void vu_tick(void);
 
 /* Кнопки деки, строка 7: два знакоместа с col; горящая - цветные чернила. */
 #define BTN_ROW     7
+#define BTN_PREV    6
 #define BTN_STOP    8
 #define BTN_PLAY    10
 #define BTN_FWD     12
@@ -110,17 +118,17 @@ void vu_tick(void);
 #define BAR_W       83
 /* VU (рамка x = 79..128, L от 102 влево, R от 105 вправо) и спектр (полосы
    x = 2 + 4i, y = 9..31) рисуются из прерывания кадра. */
-#define CHIP_ROW    3           /* строка чипов: x = 72..223 */
-#define CHIP_X      72
-#define CHIP_W      152
-#define CHIP_CLEAR_COL  (CHIP_X / 8 - 1)    /* с хвостом глифа левее x = 72 */
-#define CHIP_CLEAR_COLS ((CHIP_X + CHIP_W) / 8 - CHIP_CLEAR_COL)
-#define CHIP_TEXT_MAX   (CHIP_W / 6 + 1)    /* символов до x = 224 при сдвиге 4..5 */
-#define CHIP_STEP_FRAMES 50     /* сдвиг строки чипов на пиксель */
+#define CHIP_ROW    3           /* строка чипов: x = 72..221; место и ширина - и в ui6.s */
+#define CHIP_COL    9
+#define CHIP_COLS   19
+#define CHIP_TEXT_MAX 25        /* символов на экране */
+#define CHIP_STEP_FRAMES 5      /* сдвиг строки чипов на пиксель */
+#define CHIP_HOLD_FRAMES 100    /* стоит, когда начало у левого края */
+#define CHIP_GAP    5           /* пробелов между концом и началом */
 #define TYPE_ROW    6
 
 /* Номер плеера: пункт PLAYER строки сведений и надпись на деке. */
-#define UI_VERSION  "0.6"
+#define UI_VERSION  "0.7"
 
 /* Маска точки x в байте. */
 static const u8 s_dot[8] = {0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01};
@@ -171,6 +179,7 @@ _Static_assert(sizeof(HiRam) <= 0xBAE0 - 0xB7C0, "HiRam runs into the tail used 
 static void clear6(u8 row, u8 col, u8 n, u8 keep)
 {
     u8 line, k;
+    arrow_off((u8)(row * 8u), 8);
     for (line = 1; line < 8; ++line) {
         u8 *p = scr(col, (u8)(row * 8u + line));
         *p &= keep;
@@ -270,6 +279,7 @@ static void seg7(u8 col, u8 glyph)
     const u8 *g = ui_seg7 + (u16)glyph * 15u;
     u8 *p = scr(col, 1);
     u8 y;
+    arrow_off(1, 15);
     for (y = 1; y < 16; ++y) {
         *p = *g++;
         p = y == 7 ? scr(col, 8) : p + 256;
@@ -295,6 +305,7 @@ static void pair4(u8 col, u8 v)
     const u8 *hi, *lo;
     u8 r, d[2];
     u8 *p;
+    arrow_off(10, 5);
     if (v > 99) v = 99;
     digits2(d, v);
     hi = ui_font35 + (u16)d[0] * 5u;
@@ -336,6 +347,7 @@ void ui_plate_counts(u16 dirs, u16 files)
     if (dirs && files) { *d++ = F35_SPACE; *d++ = F35_SPACE; }
     if (files) d = plate_word(d, files, s_files, sizeof(s_files));
     memset(d, F35_SPACE, (u8)(plate_want + PLATE_L_CHARS - d));
+    arrow_off(66, 5);
     plate_put_left();
 }
 
@@ -344,6 +356,7 @@ static void plate_right(const u8 *n, u8 k)
 {
     memset(plate_want + PLATE_L_CHARS, F35_SPACE, (u8)(PLATE_R_CHARS - k));
     memcpy(plate_want + PLATE_L_CHARS + PLATE_R_CHARS - k, n, k);
+    arrow_off(66, 5);
     plate_put_right();
 }
 
@@ -397,6 +410,7 @@ static void draw_bar(u8 solid, u8 dotted)
 {
     u8 *p = scr(BAR_X / 8, 19);
     u8 sb = (u8)(solid + (BAR_X & 7)), db = (u8)(dotted + (BAR_X & 7)), lo = 0, c;
+    arrow_off(19, 2);
     for (c = 0; c < BAR_BYTES; ++c, lo += 8, ++p) {
         u8 s = sb > lo ? (u8)(sb - lo) : 0, d = db > lo ? (u8)(db - lo) : 0, keep, b;
         if (s > 8) s = 8;
@@ -527,6 +541,7 @@ static const char *const s_keys[] = {
     "JUMP TO NAME [SS+LETTER]",
     "UP/DOWN [CS+7/CS+6] [Q/A] [UP/DOWN]",
     "PAGE UP/DOWN [CS+5/CS+8] [O/P] [LEFT/RIGHT]",
+    "MOUSE: CLICK A ROW, CLICK AGAIN TO OPEN, WHEEL",
 };
 #define KEYS_N (sizeof(s_keys) / sizeof(s_keys[0]))
 
@@ -722,8 +737,13 @@ static void start_item(u8 it)
     s_need_next = FALSE;
     s_paused = FALSE;
     /* У MP3 (класс 4) на месте игры - альбом; у чипа (класс 3) на месте
-       программы - где модуль нашёлся в файле (тип 0x18). */
-    type_line(it == IT_GAME && HI->klass == TRACK_CLASS_AUDIO ? "ALBUM" : it == IT_PROGRAM && HI->klass == TRACK_CLASS_CHIP ? "FOUND" : s_labels[it]);
+       программы - где модуль нашёлся в файле (тип 0x18), у .mid - стандарт,
+       на месте системы - банк. */
+    type_line(it == IT_GAME && HI->klass == TRACK_CLASS_AUDIO    ? "ALBUM"
+              : it == IT_PROGRAM && HI->klass == TRACK_CLASS_CHIP ? "FOUND"
+              : it == IT_PROGRAM && HI->klass == TRACK_CLASS_MIDI ? "STANDARD"
+              : it == IT_SYSTEM && HI->klass == TRACK_CLASS_MIDI  ? "BANK"
+                                                                  : s_labels[it]);
 }
 
 /* Следующий непустой пункт круга. */
@@ -876,26 +896,18 @@ void plat_track_meta(const u8 *frame)
     }
 }
 
-/* -- Строка чипов: чипы VGM, программа трекера. Не влезла - сдвиг на
-   пиксель за 50 кадров до упора, потом назад. -- */
+/* -- Строка чипов: чипы VGM, программа трекера, стандарт .mid. Не влезла -
+   идёт влево по кольцу: текст, CHIP_GAP пробелов, снова текст. -- */
 
-/* Сдвиг s_chip_off = 6 * s_chip_ch + s_chip_px: символ и пиксель в нём. */
-static u8 s_chip_len, s_chip_off, s_chip_ch, s_chip_px, s_chip_max, s_chip_timer;
-static bool_t s_chip_back;
-
-static void chips_draw(void)
-{
-    u8 x = (u8)(CHIP_X - s_chip_px);
-    clear6(CHIP_ROW, CHIP_CLEAR_COL, CHIP_CLEAR_COLS, 0);
-    /* Символов до x = 224: (224 - x) / 6. */
-    if (s_chip_len) text6(x, CHIP_ROW, HI->chips + s_chip_ch, (u8)(s_chip_px < 4 ? CHIP_TEXT_MAX - 1 : CHIP_TEXT_MAX));
-    clear6(CHIP_ROW, CHIP_CLEAR_COL, 1, 0); /* левый край: часть глифа левее x = 72 */
-}
+/* Сдвинуто символов и пикселей в символе. */
+static u8 s_chip_ch, s_chip_px, s_chip_timer;
+static volatile u8 s_chip_len;  /* 0 - строка собирается, прерывание её не трогает */
 
 static void chips_build(void)
 {
     char *d = HI->chips;
     u8 i;
+    s_chip_len = 0;
     s_chips_dirty = FALSE;
     if (HI->klass == TRACK_CLASS_CHIP) {
         for (i = 0; i < CHIPS; ++i) {
@@ -904,52 +916,58 @@ static void chips_build(void)
             if (HI->chip_cnt[i] > 1) { *d++ = (char)('0' + HI->chip_cnt[i]); *d++ = 'x'; }
             d = put_str(d, CHIP(i));
         }
-    } else if (HI->klass == TRACK_CLASS_TRACKER) {
+    } else if (HI->klass == TRACK_CLASS_TRACKER || HI->klass == TRACK_CLASS_MIDI) {
         {
             const char *t = TAG(TAG_SLOT_PROGRAM);
-            for (i = 0; i < HI->tag_len[TAG_SLOT_PROGRAM] && i < 40; ++i) *d++ = *t++;
+            for (i = 0; i < HI->tag_len[TAG_SLOT_PROGRAM] && i < 52; ++i) *d++ = *t++;
         }
     }
     *d = 0;
-    s_chip_len = (u8)(d - HI->chips);
-    s_chip_max = (u16)s_chip_len * 6u > CHIP_W ? (u8)((u16)s_chip_len * 6u - CHIP_W) : 0;
-    s_chip_off = 0;
     s_chip_ch = 0;
     s_chip_px = 0;
-    s_chip_back = FALSE;
     s_chip_timer = 0;
-    chips_draw();
+    clear6(CHIP_ROW, CHIP_COL, CHIP_COLS, 0);
+    text6(CHIP_COL * 8, CHIP_ROW, HI->chips, CHIP_TEXT_MAX);
+    s_chip_len = (u8)(d - HI->chips);
 }
 
-static void chips_tick(u8 frames)
+/* Из прерывания: сдвиг кончается до прихода луча. */
+static void chips_frame(void)
 {
-    if (s_chips_dirty) chips_build();
-    if (!s_chip_max) return;
-    s_chip_timer = (u8)(s_chip_timer + frames);
-    if (s_chip_timer < CHIP_STEP_FRAMES) return;
+    u8 ring, next;
+    if (s_chip_len <= CHIP_TEXT_MAX) return;
+    if (++s_chip_timer < (s_chip_ch | s_chip_px ? CHIP_STEP_FRAMES : CHIP_HOLD_FRAMES)) return;
     s_chip_timer = 0;
-    if (s_chip_back) {
-        if (s_chip_px-- == 0) { s_chip_px = 5; --s_chip_ch; }
-        if (--s_chip_off == 0) s_chip_back = FALSE;
-    } else {
-        if (++s_chip_px == 6) { s_chip_px = 0; ++s_chip_ch; }
-        if (++s_chip_off >= s_chip_max) s_chip_back = TRUE;
-    }
-    chips_draw();
+    ring = (u8)(s_chip_len + CHIP_GAP);
+    next = (u8)(s_chip_ch + CHIP_TEXT_MAX);
+    if (next >= ring) next = (u8)(next - ring);
+    ui_chips_shift(next < s_chip_len ? HI->chips[next] : (char)0x20, (u8)(0x80u >> s_chip_px));
+    if (++s_chip_px < 6) return;
+    s_chip_px = 0;
+    if (++s_chip_ch == ring) s_chip_ch = 0;
 }
 
 /* -- VU и спектр рисуют vu_tick и spec_tick -- */
 
-/* Раз в кадр из прерывания (fw_irq_hook): строка инфо первой - она ниже
-   спектра и VU и должна успеть раньше луча; потом VU и спектр. Главный
-   цикл в эти места экрана не пишет. */
+static void scope_frame(void)
+{
+    if (!bus_session_started) return;
+    vu_tick();
+    spec_tick();
+}
+
+/* Раз в кадр из прерывания (fw_irq_hook): строка чипов и строка инфо -
+   до прихода луча, потом VU и спектр. Главный цикл в эти места экрана не
+   пишет, кроме chips_build. Стрелка мыши под их рисование стёрта и обязана
+   вернуться до луча: VU и спектр под ней - первыми, строка инфо стоит. */
 void ui_frame(void)
 {
-    info_frame();
-    if (bus_session_started) {
-        vu_tick();
-        spec_tick();
-    }
+    const u8 under = mouse_frame();
+    if (under & ARROW_SCOPE) scope_frame();
+    chips_frame();
+    arrow_put();
+    if (!(under & ARROW_INFO)) info_frame();
+    if (!(under & ARROW_SCOPE)) scope_frame();
 }
 
 /* -- Состояние на экране: рисуем только изменившееся -- */
@@ -961,7 +979,7 @@ static u8 s_cpu = 0xFF, s_ch = 0xFF;
 static u8 s_solid = 0xFF, s_dotted = 0xFF;
 static bool_t s_lamp;
 
-/* Версии плеера и платы "0.6|0.60" знаками 3x5 под третьей кнопкой,
+/* Версии плеера и платы "0.7|0.69" знаками 3x5 под третьей кнопкой,
    x = 224..255, y = 50..54; номер платы - из её имени, нет платы - только
    плеер. Черта - три точки через одну: сплошная читается единицей. */
 
@@ -970,6 +988,9 @@ static void put_dot(u8 row[][VERSION_BYTES], u8 x, u8 y)
     row[y][x >> 3] |= s_dot[x & 7u];
 }
 
+/* Номер платы в её имени ("PI-MUSICA V0.60"): знак после V, 0 - нет. */
+static const char *s_board_ver;
+
 static void draw_version(void)
 {
     char t[12], *d = t;
@@ -977,9 +998,9 @@ static void draw_version(void)
     u8 row[5][VERSION_BYTES], y, x, k, g, w = 0;
     const char *c;
     d = put_str(d, UI_VERSION);
-    if (bus_board_found && board_ver) {
+    if (bus_board_found && s_board_ver) {
         *d++ = '|';
-        for (p = board_ver; d < t + sizeof(t) - 1 && ((*p >= '0' && *p <= '9') || *p == '.'); ++p) *d++ = *p;
+        for (p = s_board_ver; d < t + sizeof(t) - 1 && ((*p >= '0' && *p <= '9') || *p == '.'); ++p) *d++ = *p;
     }
     *d = 0;
     for (c = t; *c; ++c) w = (u8)(w + (*c == '.' ? 2u : 4u));
@@ -1007,6 +1028,7 @@ static void draw_version(void)
         }
         x += 4;
     }
+    arrow_off(VERSION_Y, 5);
     for (y = 0; y < 5; ++y) memcpy(scr(VERSION_COL, (u8)(VERSION_Y + y)), row[y], VERSION_BYTES);
     memset(&ATTR(VERSION_Y / 8, VERSION_COL), A_VERSION, VERSION_BYTES);
 }
@@ -1015,6 +1037,7 @@ void ui_init(void)
 {
     u8 y;
     dots_init();
+    mouse_init();
     unpack_deck();
     draw_version();
     draw_volume();
@@ -1050,6 +1073,7 @@ void ui_draw_path(const char *path, u8 len)
         n = buf_put(0, path + len - UI_PATH_CHARS, UI_PATH_CHARS);
         ui6_buf[0] = ui6_buf[1] = ui6_buf[2] = '.';
     }
+    arrow_off(PATH_ROW * 8u, 8);
     ui_line6(PATH_ROW, n);
 }
 
@@ -1109,6 +1133,7 @@ void ui_draw_entry(u8 i, const char *name, u8 is_dir, u8 mark)
             ui6_ext = 1;
         }
     }
+    arrow_off((u8)((LIST_ROW + i) * 8u), 8);
     ui_line6((u8)(LIST_ROW + i), n);
     ui_entry_attr(i, mark);
 }
@@ -1142,6 +1167,8 @@ void sb_rows(u8 from, u8 to);
 /* Строки from..to-1 полосы - биты bits. */
 static void sb_fill(u8 from, u8 to, u8 bits)
 {
+    if (from >= to) return;
+    arrow_off((u8)(SB_Y + from), (u8)(to - from));
     sb_bits = bits;
     sb_rows(from, to);
 }
@@ -1208,21 +1235,103 @@ void ui_scrollbar(u16 top, u16 total)
     }
 }
 
-void ui_scroll_list(bool_t down)
+/* Середина ползунка - под стрелку; место в строки - обратным делением. */
+u16 ui_scroll_at(void)
 {
-    u8 i, line, dst, src;
-    u8 *d, *s;
-    for (i = 0; i < UI_LIST_ROWS - 1; ++i) {
-        /* Вниз - строки едут вверх, копировать сверху; вверх - снизу. */
-        dst = (u8)(LIST_ROW + (down ? i : UI_LIST_ROWS - 1 - i));
-        src = down ? (u8)(dst + 1) : (u8)(dst - 1);
-        /* Строки точек 1..7 знакоместа: следующая - на 256 дальше. */
-        d = scr(LIST_COL, (u8)(dst * 8u + 1));
-        s = scr(LIST_COL, (u8)(src * 8u + 1));
-        for (line = 1; line < 8; ++line, d += 256, s += 256) memcpy(d, s, LIST_COLS);
-        memcpy(&ATTR(dst, LIST_COL), &ATTR(src, LIST_COL), LIST_COLS);
-        s_row_blue[dst - LIST_ROW] = s_row_blue[src - LIST_ROW];
+    const u8 y = arr_y, half = (u8)(SB_Y + 1 + s_sb_len / 2u);
+    u8 p;
+    if (!s_sb_len || y <= half) return 0;
+    p = (u8)(y - half);
+    if (p >= s_sb_span) return s_sb_range;
+    return (u16)(s_sb_range / s_sb_span * p + s_sb_range % s_sb_span * p / s_sb_span);
+}
+
+/* Кнопки деки со столбца BTN_PREV. */
+static const u8 s_btn_click[] = {
+    'b', 'b', FW_KEY_ESC, FW_KEY_ESC, UI_CLICK_PLAY, UI_CLICK_PLAY, FW_KEY_SPACE, FW_KEY_SPACE, 0, 'm', 'm',
+};
+_Static_assert(BTN_STOP == BTN_PREV + 2 && BTN_PLAY == BTN_PREV + 4 && BTN_FWD == BTN_PREV + 6 && BTN_REPEAT == BTN_PREV + 9,
+               "s_btn_click follows the deck buttons");
+
+/* Громкость: столбики x = 77 + 2i, слева от них динамик; AUTO - x = 92..106. */
+#define VOL_X      (VOL_COL * 8 + 5)
+#define VOL_AUTO_X (VOL_COL * 8 + 19)
+#define VOL_END_X  (VOL_COL * 8 + 36)
+
+u8 ui_hit(u8 x, u8 y)
+{
+    const u8 row = y >> 3, col = x >> 3;
+    if (row >= LIST_ROW) {
+        if (row >= LIST_ROW + UI_LIST_ROWS || !col) return 0;
+        return col < LIST_COL + LIST_COLS ? (u8)(UI_CLICK_ROW + row - LIST_ROW) : UI_CLICK_BAR;
     }
+    if (row == BTN_ROW) {
+        return col >= BTN_PREV && col < BTN_PREV + sizeof(s_btn_click) ? s_btn_click[col - BTN_PREV] : 0;
+    }
+    if (row == 0) {
+        if (col == REPEAT_COL || col == REPEAT_COL + 1) return 'm';
+        if (x < VOL_COL * 8 || x >= VOL_END_X) return 0;
+        if (x >= VOL_AUTO_X) return UI_CLICK_AUTO;
+        return (u8)(UI_CLICK_VOL + (x < VOL_X ? 1 : (x - VOL_X) / 2 + 1));
+    }
+    /* Прогресс правее играющего места - шаг вперёд. */
+    if (row == 2 && x < BAR_X + BAR_W && x > BAR_X + s_solid) return 'f';
+    return 0;
+}
+
+/* Буква по месту в матрице (полуряд * 5 + разряд), 0 - не буква. */
+static const char s_letter_at[40] = {
+    0,   'z', 'x', 'c', 'v', 'a', 's', 'd', 'f', 'g', 'q', 'w', 'e', 'r', 't', 0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   'p', 'o', 'i', 'u', 'y', 0,   'l', 'k', 'j', 'h', 0,   0,   'm', 'n', 'b',
+};
+static u8 s_ss_prev[8];
+static u8 s_ss_gen;             /* fw_kbd_gen последнего разбора */
+
+char ui_letter(void)
+{
+    bool_t ss;
+    u8 r, b, now, fresh;
+    char c = 0;
+    /* Опроса не было - матрица та же, свежих букв нет. */
+    if (fw_kbd_gen == s_ss_gen) return 0;
+    s_ss_gen = fw_kbd_gen;
+    ss = (bool_t)FW_KBD_DOWN(FW_KBD_SS);
+    for (r = 0; r < 8; ++r) {
+        now = (u8)(~fw_kbd_matrix[r] & 0x1F);
+        fresh = (u8)(now & ~s_ss_prev[r]);
+        s_ss_prev[r] = now;
+        if (!ss) continue;
+        for (b = 0; b < 5; ++b, fresh >>= 1) {
+            if ((fresh & 1) && s_letter_at[r * 5u + b]) c = s_letter_at[r * 5u + b];
+        }
+    }
+    return c;
+}
+
+/* Стрелка мыши не задевает строку точек y..y+7. */
+static bool_t arrow_clear(u8 y)
+{
+    return (bool_t)(arr_y >= (u8)(y + 8) || (u8)(arr_y + ARROW_H) <= y);
+}
+
+void ui_scroll_list(i8 n)
+{
+    const i8 dir = n < 0 ? -1 : 1;
+    u8 dst = n < 0 ? LIST_ROW + UI_LIST_ROWS - 1 : LIST_ROW, src = (u8)(dst + n);
+    u8 i = (u8)(UI_LIST_ROWS - (n < 0 ? -n : n)), yd, ys;
+    /* Строки едут вверх - копировать сверху, вниз - снизу. Стрелки мыши нет
+       только пока копируется то, что под ней. */
+    do {
+        yd = (u8)(dst * 8u);
+        ys = (u8)(src * 8u);
+        if (arrow_clear(yd) && arrow_clear(ys)) arrow_on();
+        arrow_off(yd, 8);
+        arrow_off(ys, 8);
+        row_copy(dst, src);
+        s_row_blue[dst - LIST_ROW] = s_row_blue[src - LIST_ROW];
+        dst = (u8)(dst + dir);
+        src = (u8)(src + dir);
+    } while (--i);
 }
 
 /* Четыре знака числа v < 10000 вправо, ведущие - пробелы; точка - перед
@@ -1283,6 +1392,7 @@ void ui_set_repeat(u8 mode)
 {
     const u8 *p = ui_repeat + (u16)mode * 16u + 2;
     u8 y;
+    arrow_off(1, 7);
     /* Строка 0 значка пустая, на y = 0 рамка. */
     for (y = 1; y < 8; ++y) {
         *scr(REPEAT_COL, y) = *p++;
@@ -1337,6 +1447,7 @@ static void draw_volume(void)
 {
     u8 y, i, x, row[5];
     u8 *p;
+    arrow_off(2, 5);
     for (y = 0; y < 5; ++y) {
         row[0] = s_speaker[y];
         row[1] = row[2] = row[3] = row[4] = 0;
@@ -1361,6 +1472,28 @@ void ui_volume(u8 show)
     s_vol_none = (bool_t)(show == UI_SHOW_NONE);
     draw_volume();
     if (show) start_item(show == UI_SHOW_AUTO ? IT_AUTO : IT_VOLUME);
+}
+
+bool_t ui_board(void)
+{
+    const char *p = bus_board_name;
+    u8 major = 0, minor = 0, vol;
+    if (!bus_board_found) return FALSE;
+    /* Последний байт имени - громкость платы; у старой платы там пробел. */
+    vol = (u8)bus_board_name[15];
+    if ((vol & BUS_TRANS_VOLUME) && (vol & UI_VOL_MAX)) {
+        ui_vol = (u8)(vol & UI_VOL_MAX);
+        ui_vol_auto = (bool_t)((vol & BUS_VOLUME_AUTO) != 0);
+        bus_board_name[15] = 0;
+        draw_volume();
+    }
+    while (*p && *p != 'V') ++p;
+    if (!*p) return FALSE;
+    s_board_ver = ++p;
+    for (; *p >= '0' && *p <= '9'; ++p) major = (u8)(major * 10u + (u8)(*p - '0'));
+    if (*p++ != '.') return FALSE;
+    for (; *p >= '0' && *p <= '9'; ++p) minor = (u8)(minor * 10u + (u8)(*p - '0'));
+    return (bool_t)(major || minor >= 60);
 }
 
 /* Лампа платы и номер версии - при смене "плата найдена". */
@@ -1428,21 +1561,18 @@ static void draw_load(void)
 
 void ui_update(void)
 {
-    /* Не больше раза в кадр; пропущенные кадры анимация догоняет. */
+    /* Не больше раза в кадр. */
     static u8 drawn_frame;
     u8 now = (u8)fw_ticks;
-    u8 frames = (u8)(now - drawn_frame);
     u8 st;
 
-    if (!frames) return;
+    if (now == drawn_frame) return;
     drawn_frame = now;
-    if (frames > 50) frames = 50;
 
     draw_lamp();
     if (s_need_next) next_item();
-    chips_tick(frames);
+    if (s_chips_dirty) chips_build();
 
-    /* По кадру гашения, не по frames: тот считает и кадры до вспышки. */
     if (s_flash_col && TICKS_REACHED8(now, s_flash_end)) {
         btn(s_flash_col, A_DECK);
         s_flash_col = 0;

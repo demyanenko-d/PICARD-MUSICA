@@ -487,6 +487,46 @@ void test_cull_prefers_expensive_voice_at_equal_loudness() {
     CHECK(sum_rest < sum_all * 0.35f);
 }
 
+// --- 11. Фильтры каналов MIDI уходят раньше голосов и возвращаются ---
+void test_channel_filters_are_shed_before_voices() {
+    std::printf("test_channel_filters_are_shed_before_voices\n");
+    constexpr uint8_t kChannels = 8;
+    Fixture fx;
+    const uint16_t ins = fx.add_instrument(fx.add_constant_sample(1000, 8192));
+    // Срезы каналов 100, 96 .. 72 делений: CC74 56, 54 .. 42.
+    std::vector<std::vector<PatternCell>> rows(512, std::vector<PatternCell>(kChannels));
+    for (uint8_t ch = 0; ch < kChannels; ++ch) {
+        rows[0][ch]              = note_cell(48, ins, 64);
+        rows[0][ch].effect.type  = Effect::SetChannelFilter;
+        rows[0][ch].effect.param = static_cast<uint8_t>(56 - 2 * ch);
+    }
+    fx.add_pattern(rows, kChannels);
+    fx.song.filter_sf2_response     = true;
+    fx.song.filter_units_per_octave = 16;
+    engine::TrackerEngine& engine   = fx.finalize(kChannels);
+    engine.set_voice_cull_enabled(true);
+
+    render_sum(engine, kSamplesPerRow * 2);
+    CHECK_EQ(engine.filter_limit(), 127);
+    // Немного сверх порога: снимается по фильтру за тик, с высоких срезов.
+    engine.set_overload_hint_pct(SOUNDSINTH_VOICE_CULL_HIGH_PCT + 3);
+    for (int row = 0; row < 3; ++row)
+        render_sum(engine, kSamplesPerRow);
+    const uint8_t partly = engine.filter_limit();
+    CHECK(partly < 100 && partly >= 72);
+    CHECK_EQ(engine.voice_budget(), SOUNDSINTH_MAX_VOICES);
+    // Фильтры кончились - очередь голосов.
+    for (int row = 0; row < 12; ++row)
+        render_sum(engine, kSamplesPerRow);
+    CHECK(engine.filter_limit() < 72);
+    CHECK(engine.voice_budget() < SOUNDSINTH_MAX_VOICES);
+    CHECK_EQ(engine.voices_culled(), 0u);
+    engine.set_overload_hint_pct(50);
+    for (uint32_t row = 0; row < 16 * SOUNDSINTH_VOICE_CULL_RISE_TICKS; ++row)
+        render_sum(engine, kSamplesPerRow);
+    CHECK_EQ(engine.filter_limit(), 127);
+}
+
 } // namespace
 
 void run_voice_cull_tests() {
@@ -500,4 +540,5 @@ void run_voice_cull_tests() {
     test_cull_fades_out_without_click();
     test_cull_takes_nna_tail_before_live_voice();
     test_cull_prefers_expensive_voice_at_equal_loudness();
+    test_channel_filters_are_shed_before_voices();
 }

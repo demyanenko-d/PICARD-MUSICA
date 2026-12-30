@@ -1,13 +1,14 @@
 /*
- * songs.c - файл с несколькими песнями (.ay, SAP, SNDH, NSF) каталогом.
+ * songs.c - файл с несколькими песнями (.ay, SAP, SNDH, NSF, SID) каталогом.
  *
  * Число песен - в начале файла: у .ay байт 16, у SAP строка SONGS, у SNDH
- * тег ##NN, у NSF байт 6, у NSFe байт 20 (кусок INFO). Сектор читается около 9 мс, поэтому заголовок смотрят только
- * у показанных строк и у файлов очереди, итог помнят разряды атрибутов
- * записи. Строки каталога песен ложатся в таблицу, как у m3u: номер песни
- * - в поле кластера, длину и затухание плата берёт из файла. Названия -
- * только у .ay, у остальных "Song N". Файл - в m3u_kss_*: его же играют
- * строки.
+ * тег ##NN, у NSF байт 6, у NSFe байт 20 (кусок INFO), у SID байт 15.
+ * Сектор читается около 9 мс, поэтому заголовок смотрят только у показанных
+ * строк и у файлов очереди, итог помнят разряды атрибутов записи. У .ay
+ * Dual Core (байт 9 - 16) строка на пару песен: плата играет обе разом.
+ * Строки каталога песен ложатся в таблицу, как у m3u: номер песни - в поле
+ * кластера, длину и затухание плата берёт из файла. Названия - только у .ay,
+ * у остальных "Song N". Файл - в m3u_kss_*: его же играют строки.
  */
 
 #include <string.h>
@@ -24,11 +25,14 @@ void fw_tab_or(u8 bits, u16 i);
 #define KIND_SNDH 3
 #define KIND_NSF  4
 #define KIND_NSFE 5
+#define KIND_SID  6
 #define HEAD_MAX  2048u /* докуда искать в заголовке SAP и SNDH */
 #define TITLE_MAX 60
 #define AY_SONGS  18    /* .ay: смещение таблицы песен */
+#define AY_PLAYER 9
+#define AY_DUAL   16
 
-static const char *const s_ext[KIND_NSFE] = {"ay", "sap", "sndh", "nsf", "nsfe"};
+static const char *const s_ext[KIND_SID] = {"ay", "sap", "sndh", "nsf", "nsfe", "sid"};
 static u16 s_end;       /* конец файла, не дальше 64 КБ */
 static u8 s_kind, s_sec;
 
@@ -39,7 +43,7 @@ void songs_open(void)
     m3u_kss_size = fat_ent_size;
     s_end = fat_ent_size >> 16 ? 0xFFFFu : (u16)fat_ent_size;
     s_sec = 0xFF;
-    for (s_kind = KIND_NSFE; s_kind && !m3u_ext(fat_ent_name, s_ext[s_kind - 1u]); --s_kind) {}
+    for (s_kind = KIND_SID; s_kind && !m3u_ext(fat_ent_name, s_ext[s_kind - 1u]); --s_kind) {}
 }
 
 /* Байт off файла из его первого кластера; дальше и за концом файла - 0. */
@@ -77,13 +81,20 @@ static u16 dec_at(u16 off)
     return v;
 }
 
-/* Песен в открытом файле; 0 и 1 - одна. */
+/* Песен на строку: у .ay Dual Core - пара. */
+static u8 step(void)
+{
+    return (u8)(s_kind == KIND_AY && at(AY_PLAYER) == AY_DUAL ? 2 : 1);
+}
+
+/* Строк в открытом файле; 0 и 1 - одна. */
 static u16 count(void)
 {
     u16 i;
-    if (s_kind == KIND_AY) return is_at(0, "ZXAYEMUL") ? (u16)(at(16) + 1u) : 0;
+    if (s_kind == KIND_AY) return is_at(0, "ZXAYEMUL") ? (u16)(at(16) + step()) / step() : 0;
     if (s_kind == KIND_NSF) return is_at(0, "NESM") ? at(6) : 0;
     if (s_kind == KIND_NSFE) return is_at(8, "INFO") ? at(20) : 0;
+    if (s_kind == KIND_SID) return is_at(1, "SID") ? at(15) : 0;
     if (s_kind == KIND_SNDH && !is_at(12, "SNDH")) return 0;
     for (i = 0; i < HEAD_MAX; ++i) {
         if (s_kind == KIND_SNDH) {
@@ -124,10 +135,11 @@ u8 songs_load(void)
 {
     u16 n, table, k, p;
     char *d;
-    u8 c;
+    u8 c, by;
     bool_t dot;
     s_sec = 0xFF; /* в буфере сектора с открытия мог побывать чужой */
     n = count();
+    by = step();
     table = rel(AY_SONGS);
     m3u_tab_start();
     for (k = 0; k < n; ++k) {
@@ -135,7 +147,7 @@ u8 songs_load(void)
         dot = FALSE;
         fat_ent_size = 0;
         if (s_kind == KIND_AY) {
-            for (p = rel(table + k * 4u); (c = at(p)) >= ' ' && d < fat_ent_name + TITLE_MAX; ++p) {
+            for (p = rel(table + k * by * 4u); (c = at(p)) >= ' ' && d < fat_ent_name + TITLE_MAX; ++p) {
                 if (c == '.') dot = TRUE;
                 *d++ = (char)c;
             }
@@ -151,7 +163,7 @@ u8 songs_load(void)
         *d = 0;
         fat_ent_end = d;
         fat_ent_attr = 0;
-        fat_ent_clus = k;
+        fat_ent_clus = k * by;
         if (fw_tab_add()) break;
     }
     return 0;

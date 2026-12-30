@@ -59,6 +59,12 @@ public:
     // dst == nullptr - буфер ушёл без ступени, источникам только шаг.
     void mix_live(int16_t* dst_interleaved, uint32_t n_frames);
 
+    // Громкость всего звука, Q12 (4096 - как есть): последний шаг вывода,
+    // после mix_live(). Новая приходит за буфер линейно. Измеритель и
+    // авторегулировка её не видят.
+    void set_master_gain(uint16_t q12) { master_gain_ = q12; }
+    void apply_master(int16_t* dst_interleaved, uint32_t n_frames);
+
     // Рендерит ровно n_frames (<= SOUNDSINTH_AUDIO_BUFFER_FRAMES) в dst
     // (стерео int16, чередование).
     void render(int16_t* dst_interleaved, uint32_t n_frames);
@@ -74,6 +80,7 @@ public:
         track_gain_      = kTrackGainUnity;
         level_gain_      = kTrackGainUnity;
         level_ms_        = 0;
+        level_blocks_    = 0;
         auto_log_        = 0;
         level_lp_l_      = 0;
         level_lp_r_      = 0;
@@ -115,8 +122,8 @@ public:
 
     // Авторегулировка: усиление шины ведёт средний квадрат (верх выше 1.5 кГц
     // +4 дБ, грубо кривая K BS.1770) к kAutoTargetMs, от -12 до +18 дБ.
-    // Первые 3 с усиление сразу идёт за уровнем, дальше рост до 4 дБ/с, спад
-    // до 24 дБ/с; на тишине стоит. Пики выше шкалы - лимитеру: включать вместе
+    // Начало - с 0 дБ; первые 3 с рост до 12 дБ/с, спад до 200 дБ/с, дальше
+    // 4 и 24 дБ/с; на тишине стоит. Пики выше шкалы - лимитеру: включать вместе
     // с set_limiter(true). Ставится на границе трека.
     void set_auto_volume(bool on) { auto_volume_ = on; }
     // Усиление авторегулировки сейчас, 1/65536 октавы.
@@ -276,6 +283,7 @@ private:
     bool auto_volume_                         = false;
     uint32_t level_ms_                        = 0; // сглаженный средний квадрат входа; 0 - звука ещё не было
     int32_t auto_log_                         = 0; // усиление, 1/65536 октавы
+    uint8_t level_blocks_                     = 0; // звучащих блоков с начала трека, до 32
     int32_t level_lp_l_                       = 0; // ФНЧ 1.5 кГц меры уровня, единицы int16
     int32_t level_lp_r_                       = 0;
     Meter* meter_                             = nullptr;
@@ -306,6 +314,8 @@ private:
     int32_t comp_amount_                           = SOUNDSINTH_MIDI_COMPRESSOR_AMOUNT;
     int32_t gain_                                  = kUnityGain;
     uint16_t track_gain_                           = kTrackGainUnity;
+    uint16_t master_gain_                          = kTrackGainUnity;
+    uint16_t master_last_                          = kTrackGainUnity; // в конце прошлого буфера
     int32_t level_gain_                            = kTrackGainUnity; // усиление apply_level в конце прошлого блока
     uint32_t limited_frames_                       = 0;
     uint32_t min_gain_                             = kUnityGain;

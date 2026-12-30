@@ -76,15 +76,23 @@ public:
 
     // Поток прислал ненулевой посыл на ревербератор (CC91). Линии заведены
     // всегда, но шина молчит, пока этого не случилось.
-    bool reverb_used() const { return cv_->reverb_used; }
+    bool reverb_used() const { return (cv_->used & model::kMidiReverb) != 0; }
+
+    // Линия эха, 128 КБ PSRAM: берётся со свободных страниц, когда поток
+    // прислал посыл эха, и уходит со сменой трека. Место - у подгрузки
+    // сэмплов: страницы раздаёт она. Не нашлось - повтор через секунду.
+    bool wants_delay_line() const {
+        return (cv_->used & model::kMidiDelay) != 0 && song_->delay_line == nullptr && static_cast<int32_t>(row_ - delay_retry_row_) >= 0;
+    }
+    SOUNDSINTH_NOINLINE void take_delay_line(memory::TrackMemory& mem);
 
     // Упреждение: нота ещё не звучит, но её инструмент уже построен, записи
     // сэмплов выданы и PCM заказан - к своему тику сэмпл успеет доехать.
     // Идемпотентно: та же нота на своём тике пройдёт этот путь ещё раз.
-    // bank_no и program - какими они будут к моменту ноты, их ведёт
+    // choice, drum и mode - какими они будут к моменту ноты, их ведёт
     // вызывающий: программа могла смениться событием, которое ещё ждёт
     // своего тика.
-    void prefetch_note(uint8_t bank_no, uint8_t program, uint8_t note, uint8_t velocity);
+    void prefetch_note(const ProgramChoice& choice, bool drum, ResetKind mode, uint8_t ch, uint8_t note, uint8_t velocity);
 
     // Строка: begin_row, события строки, finish_row; ячейки - row() до
     // следующего begin_row.
@@ -134,6 +142,8 @@ private:
     const char* alloc_maps(memory::TrackMemory& mem, const bank::Bank& bank);
     void setup_converter(const bank::Bank& bank, uint8_t ticks_per_row, uint8_t tempo, uint8_t global_volume);
 
+    uint32_t delay_retry_row_ = 0;
+
     // Конвертер зовёт их по Converter::live.
     friend struct Converter;
     uint16_t alloc_instrument();
@@ -157,6 +167,7 @@ private:
     bool better_free_place(uint16_t i, uint16_t pick) const;
     const model::Envelope* envelope_acquire(uint16_t bank_envelope);
     void envelope_release(const model::Envelope* env);
+    void release_envelopes(const model::Instrument& ins);
     model::KeymapRange* keymap_alloc(uint16_t count, uint16_t building);
     void keymap_compact(uint16_t building);
     model::Envelope* envelope_at(uint32_t i) const { return reinterpret_cast<model::Envelope*>(envelope_pool_ + i * envelope_stride_); }

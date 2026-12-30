@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/voice/chorus.h"
+#include "core/voice/delay.h"
 #include "core/voice/engine_defs.h"
 #include "core/voice/resonant_filter.h"
 #include "core/voice/reverb.h"
@@ -155,6 +156,60 @@ void test_chorus_delay_and_range() {
     CHECK(peak <= 32768 * 256);
 }
 
+// Эхо: отводы на своих отсчётах, повторы убывают по обратной связи и
+// кончаются нулём, пустая линия не считается, выход не зависит от блоков.
+void test_delay_line() {
+    std::printf("test_delay_line\n");
+    constexpr uint32_t n = 200000;
+    std::vector<int16_t> line(model::kDelayLineLen, 0);
+    engine::Delay d;
+    d.line             = line.data();
+    d.cfg.left         = 100;
+    d.cfg.right        = 65535;
+    d.cfg.loop         = 1000;
+    d.cfg.left_q14     = 16384;
+    d.cfg.right_q14    = 8192;
+    d.cfg.feedback_q15 = -16384;
+    d.cfg.reverb_q14   = 16384;
+    std::vector<int32_t> in(n, 0), l(n, 0), r(n, 0), rev(n, 0);
+    engine::delay_process(d, in.data(), l.data(), r.data(), rev.data(), 256);
+    CHECK_EQ(d.pos, 0u);
+    in[0]                  = 20000;
+    const engine::Delay d0 = d;
+    engine::delay_process(d, in.data(), l.data(), r.data(), rev.data(), n);
+    CHECK_EQ(l[100], 20000 * 256);
+    CHECK_EQ(l[1100], -10000 * 256);
+    CHECK_EQ(l[2100], 5000 * 256);
+    CHECK_EQ(r[65535], 10000 * 256);
+    CHECK(rev[100] > 9900 && rev[100] <= 10000);
+    CHECK(l[99] == 0 && l[101] == 0);
+    CHECK_EQ(l[n - 1], 0);
+
+    engine::Delay parts = d0;
+    std::vector<int32_t> l2(n, 0), r2(n, 0), rev2(n, 0);
+    line.assign(line.size(), 0);
+    for (uint32_t i = 0; i < n;) {
+        const uint32_t take = std::min(n - i, 1 + i % 256);
+        engine::delay_process(parts, in.data() + i, l2.data() + i, r2.data() + i, rev2.data() + i, take);
+        i += take;
+    }
+    CHECK(l == l2 && r == r2 && rev == rev2);
+
+    // Наибольшая обратная связь и полная шкала: выход в границах, хвост гаснет.
+    d.cfg.feedback_q15 = 32256;
+    d.cfg.damp_q12     = 2048;
+    d.cfg.left_q14 = d.cfg.right_q14 = d.cfg.center_q14 = 32512;
+    std::fill(in.begin(), in.begin() + 50000, 32767 * 8);
+    std::fill(l.begin(), l.end(), 0);
+    engine::delay_process(d, in.data(), l.data(), r.data(), nullptr, n);
+    CHECK(*std::max_element(l.begin(), l.end()) <= 32768 * 8 * 256);
+    CHECK(*std::min_element(l.begin(), l.end()) >= 0);
+    std::fill(in.begin(), in.end(), 0);
+    for (uint32_t i = 0; i < 20 && d.silent < model::kDelayLineLen; ++i)
+        engine::delay_process(d, in.data(), l.data(), r.data(), nullptr, n);
+    CHECK(d.silent >= model::kDelayLineLen);
+}
+
 // Параметры эффектов из SysEx GS и XG и их перевод в уровни и обратную связь.
 void test_sysex_effect_params() {
     std::printf("test_sysex_effect_params\n");
@@ -200,4 +255,5 @@ void run_reverb_filter_tests() {
     test_reverb_independent_of_even_blocks();
     test_filter_tail_after_impulse();
     test_chorus_delay_and_range();
+    test_delay_line();
 }

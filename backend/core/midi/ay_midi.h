@@ -73,8 +73,6 @@ using chips::kAyRegPortA;
 
 class AyPortA {
 public:
-    void reset() { reg_ = 0xff; }
-
     // Запись в порт AY. true - бит линии MIDI (в line).
     bool feed(uint16_t write, bool& line) {
         const auto value = static_cast<uint8_t>(write & 0xffu);
@@ -104,7 +102,7 @@ struct MidiEvent {
 
 // Сколько байт тела SysEx держим: не меньше kSysexPrefix, остальное
 // сообщение проходит мимо.
-inline constexpr uint32_t kSysexKeep = 8;
+inline constexpr uint32_t kSysexKeep = 34;
 
 // Разбор байтов в сообщения каналов. Running status, реального времени
 // (0xf8..0xff) внутри сообщения не мешает, системные общие пропускаются.
@@ -161,9 +159,9 @@ public:
     }
 
     // Разбор с нуля: прошлый поток посреди кадра или сообщения не доберёт
-    // новое. Счётчики байт и ошибок остаются.
+    // новое. Счётчики байт и ошибок остаются, выбранный регистр AY - тоже: он
+    // состояние машины, а программа вправе выбрать его один раз.
     void reset() {
-        port_.reset();
         bits_.reset();
         parser_.reset();
         sysex_ready_ = false;

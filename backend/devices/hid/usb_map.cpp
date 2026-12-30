@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "devices/hid/usb_map.h"
 
+#include <algorithm>
 #include <array>
 #include <cinttypes>
 #include <cstring>
@@ -272,6 +273,23 @@ constexpr uint32_t kPaceRate     = 36;
 constexpr uint32_t kPaceCap      = 16;
 constexpr uint32_t kPaceFull     = kPaceCap * kPaceWindowUs;
 
+// Колесо идёт в порт через очередь: по щелчку раз в kWheelPaceMs, встречные
+// гасят друг друга, больше kWheelQueue не копится. Программа делает шаг за
+// опрос, а 8 щелчков между опросами для неё - ход назад (счётчик 4 разряда):
+// Z-Player 5.1, #B5B3.
+constexpr uint16_t kWheelPaceMs = 45;
+constexpr int32_t kWheelQueue   = 4;
+// Изношенный датчик посреди вращения шлёт до 40% щелчков в обратную сторону
+// через 8-60 мс. Разворот быстрее kWheelTurnMs прибавляет kWheelNoiseStep,
+// прочий щелчок убавляет единицу; с kWheelNoisy для разворота нужно
+// kWheelNoisyTurn щелчков, после паузы kWheelPauseMs - один.
+constexpr uint16_t kWheelTurnMs   = 60;
+constexpr uint16_t kWheelPauseMs  = 600;
+constexpr uint8_t kWheelNoiseStep = 8;
+constexpr uint8_t kWheelNoisy     = 16;
+constexpr uint8_t kWheelNoiseMax  = 64;
+constexpr int32_t kWheelNoisyTurn = 3;
+
 // Состояние мыши между отчётами; usb_map_set_mouse его сбрасывает.
 struct MouseState {
     // Остаток деления по каждой оси. Без него медленное движение
@@ -293,6 +311,14 @@ struct MouseState {
     uint32_t pace_us  = 0;
     uint32_t budget_x = 0;
     uint32_t budget_y = 0;
+    // Колесо: время прошлого щелчка мыши и прошлого в порт, знак прошлого,
+    // очередь, направление в порту (0 - любое), мера дребезга.
+    uint16_t wheel_ms     = 0;
+    uint16_t wheel_out_ms = 0;
+    int8_t wheel_sign     = 0;
+    int8_t wheel_queue    = 0;
+    int8_t wheel_dir      = 0;
+    uint8_t wheel_noise   = 0;
 };
 MouseState s_ms;
 
@@ -536,13 +562,6 @@ void pad_action(uint8_t slot, PadAction a) {
 
 namespace {
 
-// Щелчки колеса - байтом: поле в отчёте бывает шире.
-int8_t clamp_i8(int32_t v) {
-    if (v > 127) return 127;
-    if (v < -128) return -128;
-    return static_cast<int8_t>(v);
-}
-
 void press(uint8_t (&rows)[kKeyboardRows], uint8_t key) {
     if (key == kNoKey) return;
     const uint8_t row = zx_row(key);
@@ -766,8 +785,26 @@ void usb_map_keyboard_release_all() {
     keyboard_reset();
 }
 
+namespace {
+
+// Щелчок из очереди в порт, если пора.
+void wheel_out(uint16_t now_ms) {
+    const int32_t queue = s_ms.wheel_queue;
+    if (queue == 0 || static_cast<uint16_t>(now_ms - s_ms.wheel_out_ms) < kWheelPaceMs) return;
+    const int8_t sign = queue > 0 ? 1 : -1;
+    if (s_ms.wheel_dir == -sign && s_ms.wheel_noise >= kWheelNoisy && queue * sign < kWheelNoisyTurn) return;
+    s_ms.wheel_dir    = sign;
+    s_ms.wheel_queue  = static_cast<int8_t>(queue - sign);
+    s_ms.wheel_out_ms = now_ms;
+    mouse_wheel(sign);
+}
+
+} // namespace
+
 void usb_map_mouse_tick() {
-    autoswap_check(platform::mono_us());
+    const uint32_t now_us = platform::mono_us();
+    autoswap_check(now_us);
+    wheel_out(static_cast<uint16_t>(now_us / 1000u));
 }
 
 namespace {
@@ -820,6 +857,23 @@ void refill_budget() {
     s_ms.budget_y      = pace_add(s_ms.budget_y, add);
 }
 
+void wheel_add(int32_t wheel, uint16_t now_ms) {
+    const auto gap    = static_cast<uint16_t>(now_ms - s_ms.wheel_ms);
+    const int8_t sign = wheel > 0 ? 1 : -1;
+    if (s_ms.wheel_sign == -sign && gap < kWheelTurnMs) {
+        s_ms.wheel_noise = std::min<uint8_t>(s_ms.wheel_noise + kWheelNoiseStep, kWheelNoiseMax);
+    } else if (s_ms.wheel_noise != 0) {
+        --s_ms.wheel_noise;
+    }
+    if (gap > kWheelPauseMs) {
+        s_ms.wheel_queue = 0;
+        s_ms.wheel_dir   = 0;
+    }
+    s_ms.wheel_ms    = now_ms;
+    s_ms.wheel_sign  = sign;
+    s_ms.wheel_queue = static_cast<int8_t>(std::clamp(s_ms.wheel_queue + std::clamp(wheel, -kWheelQueue, kWheelQueue), -kWheelQueue, kWheelQueue));
+}
+
 } // namespace
 
 void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len, uint8_t source) {
@@ -862,8 +916,10 @@ void usb_map_mouse(const ReportMap& map, const uint8_t* report, uint16_t len, ui
 
     // Колесо - в старшую половину порта кнопок.
     int32_t wheel = 0;
-    if (report_field_read(map.field(Axis::Wheel), report, len, wheel)) {
-        mouse_wheel(clamp_i8(wheel));
+    if (report_field_read(map.field(Axis::Wheel), report, len, wheel) && wheel != 0) {
+        const auto now_ms = static_cast<uint16_t>(platform::mono_us() / 1000u);
+        wheel_add(wheel, now_ms);
+        wheel_out(now_ms);
     }
 }
 

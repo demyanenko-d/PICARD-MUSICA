@@ -18,7 +18,7 @@
 
 namespace machine::config {
 
-enum class Kind : uint8_t { Flag, Number, Media, Layout, Mod, DiskSys, Key, Rom, SdSpeed, AyStereo, AyEmulation, PsramClock, PsramRx, Dac, Count };
+enum class Kind : uint8_t { Flag, Number, Media, Layout, Mod, DiskSys, Key, Rom, SdSpeed, AyStereo, AyEmulation, PsramClock, PsramRx, Dac, Volume, Count };
 inline constexpr uint32_t kKindCount = static_cast<uint32_t>(Kind::Count);
 
 // Именованные значения: одна таблица на разбор и на запись, поэтому
@@ -77,6 +77,12 @@ inline constexpr Named kPsramRxNames[] = {
     {"AUTO", kPsramRxAuto}, {"1", 1}, {"2", 2}, {"3", 3}, {"4", 4}, {"5", 5}, {"6", 6}, {"7", 7},
 };
 static_assert(std::size(kPsramRxNames) == kPsramRxMax + 1u, "a name per PSRAM sample delay");
+
+// Громкость в процентах, как у плеера.
+inline constexpr Named kVolumeNames[] = {
+    {"5", 1}, {"10", 2}, {"20", 3}, {"35", 4}, {"50", 5}, {"70", 6}, {"100", kVolumeSteps},
+};
+static_assert(std::size(kVolumeNames) == kVolumeSteps, "a name per volume step");
 
 inline constexpr Named kAyStereoNames[] = {
     {"ACB", static_cast<uint8_t>(AyStereo::Acb)},
@@ -165,6 +171,8 @@ inline NameTable names_of(Kind k) {
             return {kPsramRxNames, std::size(kPsramRxNames)};
         case Kind::Dac:
             return {kDacNames, std::size(kDacNames)};
+        case Kind::Volume:
+            return {kVolumeNames, std::size(kVolumeNames)};
         default:
             return {nullptr, 0};
     }
@@ -220,6 +228,10 @@ inline constexpr KeyDesc kKeys[] = {
      nullptr},
     {"AUTO_VOLUME", &Settings::auto_volume, Kind::Flag, 0, 1,
      "automatic volume control: tracks from files are levelled to one loudness, within -12..+18 dB; allowed: 0/1", nullptr},
+    {"VOLUME", &Settings::volume, Kind::Volume, 0, 0,
+     "volume of everything the board plays, per cent; the player starts with it and may change it until the board is switched off; "
+     "allowed: 5, 10, 20, 35, 50, 70 or 100",
+     nullptr},
     {"MOD_PANNING", &Settings::mod_panning, Kind::Number, 0, kModPanningMax,
      "how wide MOD channels are spread, per cent of the Amiga hardware layout: 100 is hard left/right as on the real thing, 0 is all centred; allowed: "
      "0..100",

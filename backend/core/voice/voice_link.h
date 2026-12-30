@@ -28,7 +28,7 @@ public:
             restart_[s]       = true; // VoiceRamp нового слота ждёт разгона с тишины
             filter_on_[s]     = false;
             loudness_[s]      = 0;
-            chorus_route_[s]  = kRouteUnknown;
+            more_sends_[s]    = kRouteUnknown;
             step_[s]          = 0;
             enc_[s]           = soundsinth::model::ResidentEncoding::Raw8;
             pitch_memo_[s]    = 0;
@@ -209,13 +209,23 @@ public:
     void set_filter(uint8_t slot, const FilterCoeffs& c);
     // Маршрут держится в голосе между тиками: та же пара - команды нет. У
     // трекерных файлов посыла нет вовсе, и после первого тика маршрут молчит.
-    void set_route(uint8_t slot, bool to_discard, uint8_t send_level, uint8_t chorus_level = 0) {
+    void set_route(uint8_t slot, bool to_discard, uint8_t send_level, uint8_t chorus_level = 0, uint8_t delay_level = 0) {
+        const uint16_t sends = static_cast<uint16_t>(chorus_level | delay_level << 8);
         const uint8_t packed = static_cast<uint8_t>(send_level | (to_discard ? kRouteDiscardBit : 0u));
-        if (route_[slot] == packed && chorus_route_[slot] == chorus_level) return;
-        route_[slot]        = packed;
-        chorus_route_[slot] = chorus_level;
+        if (route_[slot] == packed && more_sends_[slot] == sends) return;
+        route_[slot]      = packed;
+        more_sends_[slot] = sends;
         VoiceCommand cmd{VoiceOp::SetRoute, slot, send_level, static_cast<uint8_t>(to_discard ? 1 : 0), {}};
-        cmd.u.route.chorus = chorus_level;
+        cmd.u.route.sends = sends;
+        push(cmd);
+    }
+
+    // Записи в регистры чипа AdLib (OplVoices): count пар банка bank.
+    void opl_write(uint8_t bank, const uint8_t* pairs, uint8_t count) {
+        VoiceCommand cmd{VoiceOp::OplWrite, bank, count, 0, {}};
+        for (uint32_t i = 0; i < 2u * count; ++i) {
+            cmd.u.slots[i] = pairs[i];
+        }
         push(cmd);
     }
 
@@ -361,8 +371,8 @@ private:
     static constexpr uint8_t kRouteDiscardBit = 0x80u;
     uint8_t route_[SOUNDSINTH_MAX_SLOTS]      = {};
     // kRouteUnknown (уровни хоруса 0..127) - маршрут ещё не слали.
-    static constexpr uint8_t kRouteUnknown      = 0xffu;
-    uint8_t chorus_route_[SOUNDSINTH_MAX_SLOTS] = {};
+    static constexpr uint8_t kRouteUnknown     = 0xffu;
+    uint16_t more_sends_[SOUNDSINTH_MAX_SLOTS] = {};
 
     uint8_t list_[SOUNDSINTH_MAX_SLOTS] = {};
     uint8_t list_count_                 = 0;

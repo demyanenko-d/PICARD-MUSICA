@@ -16,7 +16,7 @@
 
 namespace machine::config {
 
-// Размер блока - гранула стирания флеша, 4 КБ. Занято около 2.5 КБ, из
+// Размер блока - гранула стирания флеша, 4 КБ. Занято около 3 КБ, из
 // них 2.2 КБ - запись геймпадов.
 inline constexpr uint32_t kStoreBlockBytes = 4096;
 inline constexpr uint32_t kStoreBlockCount = 2;
@@ -81,12 +81,22 @@ const uint8_t* block_pads(const uint8_t* page, uint32_t* bytes_out = nullptr);
 // То же из годного блока с большим счётчиком.
 const uint8_t* store_pads(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes_out = nullptr);
 
+// Сопряжённые устройства Bluetooth - запись 26 как есть, раскладка -
+// net::bt::BondStore (сверка в ports/rp2350/usb/bt_host.cpp). Длина
+// kBtBondsBytes - у прошивок без верхнего ряда клавиатур.
+inline constexpr uint16_t kBtRecord     = 26;
+inline constexpr uint32_t kBtBondsBytes = 8u * 56u;
+inline constexpr uint32_t kBtStoreBytes = kBtBondsBytes + 8u * 12u * 2u;
+const uint8_t* block_bt(const uint8_t* page, uint32_t* bytes_out = nullptr);
+const uint8_t* store_bt(const uint8_t* page0, const uint8_t* page1, uint32_t* bytes_out = nullptr);
+
 // Собрать блок целиком: заголовок, настройки, запас единицами - как у
 // стёртой флеш-памяти, чтобы запись не меняла лишних ячеек. pads -
 // pad_bytes байт или nullptr: записи геймпадов в блоке не будет; запись
 // короче kPadStoreBytes добивается нулями. Чтобы геймпады пережили запись,
-// сюда передают их из нынешнего блока.
-void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads = nullptr, uint32_t pad_bytes = kPadStoreBytes);
+// сюда передают их из нынешнего блока; bt (bt_bytes байт) - так же.
+void block_build(uint8_t* page, const Settings& s, uint32_t counter, const uint8_t* pads = nullptr, uint32_t pad_bytes = kPadStoreBytes,
+                 const uint8_t* bt = nullptr, uint32_t bt_bytes = kBtStoreBytes);
 
 // Какой из блоков брать: 0, 1 или -1, если годных нет. При равных
 // счётчиках берётся первый - такого быть не должно, но выбор определён.

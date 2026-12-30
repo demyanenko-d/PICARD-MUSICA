@@ -27,6 +27,7 @@
 #include "core/memory/psram_store.h"
 #include "util/crc32.h"
 #include "core/memory/track_memory.h"
+#include "setup/tools/tool_bt.h"
 #include "setup/tools/tools_service.h"
 
 using namespace machine::config;
@@ -59,6 +60,7 @@ Settings other_than_default() {
     s.mouse_swap_buttons  = 1;
     s.divmmc_card1        = static_cast<uint8_t>(Media::Usb);
     s.auto_volume         = 1;
+    s.volume              = 4;
     s.joy_8bit            = 1;
     s.joy_keys[3][1]      = 0x1a; // W вторым к стрелке вверх
     s.joy_keys[5][0]      = 0x1d; // Z на второй огонь
@@ -552,6 +554,24 @@ void test_store_pads() {
     // Следующая запись берёт пульты из нынешнего блока.
     block_build(p0, Settings{}, 3u, store_pads(p0, p1));
     CHECK(std::memcmp(block_pads(p0), pads, kPadStoreBytes) == 0);
+    // Сопряжённые Bluetooth - запись 26: рядом с пультами и без них.
+    static uint8_t bt[kBtStoreBytes];
+    for (uint32_t i = 0; i < kBtStoreBytes; ++i) {
+        bt[i] = static_cast<uint8_t>(i * 11u);
+    }
+    CHECK(store_bt(p0, p1) == nullptr);
+    block_build(p1, other_than_default(), 4u, pads, kPadStoreBytes, bt);
+    CHECK(store_bt(p0, p1) != nullptr && std::memcmp(store_bt(p0, p1), bt, kBtStoreBytes) == 0);
+    CHECK(std::memcmp(store_pads(p0, p1), pads, kPadStoreBytes) == 0);
+    CHECK(block_read(p1, s));
+    CHECK(same(s, other_than_default()));
+    block_build(p1, Settings{}, 4u, nullptr, 0, bt);
+    CHECK(block_pads(p1) == nullptr && std::memcmp(block_bt(p1), bt, kBtStoreBytes) == 0);
+    // Запись без верхнего ряда клавиатур: хвост - нули.
+    block_build(p1, Settings{}, 4u, nullptr, 0, bt, kBtBondsBytes);
+    CHECK(std::memcmp(block_bt(p1), bt, kBtBondsBytes) == 0);
+    CHECK_EQ(block_bt(p1)[kBtBondsBytes], 0u);
+    CHECK_EQ(block_bt(p1)[kBtStoreBytes - 1u], 0u);
     // Запись прежней прошивки без системных кнопок: при записи блока хвост
     // добивается нулями.
     block_build(p1, Settings{}, 4u, pads, kPadEntriesBytes);
@@ -656,7 +676,7 @@ void test_joy_key_fields() {
     Settings s;
     s.keyboard_layout = static_cast<uint8_t>(Layout::Picard);
     s.joy_keys[3][1]  = 0x1a; // W вторым к вверх
-    CHECK_EQ(kPageFieldCount, 50u);
+    CHECK_EQ(kPageFieldCount, 51u);
     const uint32_t first   = kKeyCount;
     const PageFieldInfo fi = config_field_info(first + 7u);
     CHECK(fi.page_kind == PageKind::Key);
@@ -828,9 +848,9 @@ void test_menu_tree() {
     for (uint32_t i = 0; i < kPageFieldCount; ++i) {
         CHECK_EQ(shown[i], 1u);
     }
-    // Каждый инструмент - ровно одним пунктом; 13 - снятый CARD TEST.
+    // Каждый инструмент - ровно одним пунктом.
     for (uint32_t t = 1; t < kToolCount; ++t) {
-        CHECK_EQ(tools[t], t == 13u ? 0u : 1u);
+        CHECK_EQ(tools[t], 1u);
     }
 }
 
@@ -1481,6 +1501,73 @@ void test_tools_serve() {
     CHECK_EQ(serve(), 0u);
     press(kToolKeyClose);
     CHECK_EQ(serve(), 0u);
+
+    // Строка списка Bluetooth: адрес, длинное имя, имя не ASCII - по ширине экрана.
+    platform::BtDevice bd{{0x4d, 0xab, 0x4f, 0xe5, 0x2a, 0xb9}, true, platform::BtKind::Keyboard, -100, ""};
+    char text[64];
+    bt_device_line(text, sizeof(text), bd);
+    CHECK_EQ(std::string(text), std::string("KBD 4D:AB:4F:E5:2A:B9 LE-100"));
+    // Окно устройства: сведения, пустая строка, пункты; окно кода.
+    ToolScreen window(page);
+    window.clear();
+    bt_dialog(window, bd, false, false, 1);
+    CHECK_EQ(line(0).substr(0, 20), std::string("CONNECT THIS DEVICE?"));
+    CHECK_EQ(line(3).substr(0, 23), std::string("ADDR  4D:AB:4F:E5:2A:B9"));
+    CHECK_EQ(line(7).substr(0, 12), std::string("YES, CONNECT"));
+    CHECK_EQ(line(8).substr(0, 2), std::string("NO"));
+    CHECK_EQ(window.area().box_rows, 8);
+    CHECK_EQ(window.area().box_sel, 7);
+    window.clear();
+    bt_dialog(window, bd, true, true, 0);
+    CHECK_EQ(line(7).substr(0, 10), std::string("DISCONNECT"));
+    CHECK_EQ(line(8).substr(0, 12), std::string("SETUP F1-F12"));
+    CHECK_EQ(window.area().box_rows, 10);
+    window.clear();
+    platform::BtFKeys fkeys{true, 3, platform::BtFKeyNote::None, {}};
+    fkeys.key[0] = platform::BtFKey::Set;
+    fkeys.key[1] = platform::BtFKey::Skipped;
+    fkeys.key[2] = platform::BtFKey::Own;
+    bt_fkeys_window(window, bd, fkeys);
+    CHECK_EQ(line(4).substr(0, 16), std::string("PRESS THE KEY F4"));
+    CHECK_EQ(line(7).substr(0, 23), std::string("F1  --  F3  ..  ..  .. "));
+    fkeys.at = platform::kBtFKeys;
+    for (platform::BtFKey& k : fkeys.key) {
+        k = platform::BtFKey::Set;
+    }
+    window.clear();
+    bt_fkeys_window(window, bd, fkeys);
+    CHECK_EQ(line(4).substr(0, 24), std::string("DONE. SAVE THE SETTINGS,"));
+    CHECK_EQ(line(8).substr(0, 23), std::string("F7  F8  F9  F10 F11 F12"));
+    window.clear();
+    bt_progress(window, bd, {platform::BtPhase::Passkey, 6, 1234, nullptr, true, false});
+    CHECK_EQ(line(5).substr(0, 6), std::string("001234"));
+    CHECK_EQ(window.area().box_sel, 3);
+    window.clear();
+    bt_progress(window, bd, {platform::BtPhase::Failed, 0, 0, "no answer", true, false});
+    CHECK_EQ(line(4).substr(0, 9), std::string("NO ANSWER"));
+    window.clear();
+
+    CHECK(std::strlen(text) <= kToolTextCols);
+    bd.le   = false;
+    bd.kind = platform::BtKind::Gamepad;
+    bd.rssi = 0;
+    std::strcpy(bd.name, "Wireless Controller \xd0\x96");
+    bt_device_line(text, sizeof(text), bd);
+    CHECK_EQ(std::string(text), std::string("PAD Wireless Control  BT"));
+    std::strcpy(bd.name, "\xd0\x96K");
+    bt_device_line(text, sizeof(text), bd);
+    CHECK_EQ(std::string(text), std::string("PAD ?K                BT"));
+
+    // Bluetooth без адаптера: кадр на открытие, дальше тишина.
+    open(ToolId::Bluetooth);
+    CHECK_EQ(serve(), 1u);
+    CHECK_EQ(line(0).substr(0, 20), std::string("NO BLUETOOTH ADAPTER"));
+    CHECK_EQ(serve(), 0u);
+    press(kToolKeyEnter);
+    CHECK_EQ(serve(), 1u);
+    press(kToolKeyDel);
+    CHECK_EQ(serve(), 1u);
+    CHECK(scr.state() == ToolState::Closed);
 
     // Экран терминала ведёт Core0: здесь он не обслуживается.
     open(ToolId::AtTerminal);

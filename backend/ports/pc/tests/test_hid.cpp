@@ -6,13 +6,18 @@
 
 #include "testing.h"
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 
 #include "devices/hal/host_signals.h"
 #include "devices/hid/joystick.h"
 #include "devices/hid/keyboard.h"
+#include "devices/hid/fkey_map.h"
+#include "devices/hid/host_keys.h"
+#include "devices/hid/logitech_fn.h"
 #include "devices/hid/mouse.h"
 #include "devices/hid/pad_profile.h"
 #include "devices/hid/report_map.h"
@@ -425,15 +430,52 @@ void mouse_wheel_report_tests() {
     const uint8_t down[6] = {0x01, 0x00, 0x00, 0x00, 0xff, 0x00};
     const uint8_t five[6] = {0x01, 0x01, 0x00, 0x00, 0x05, 0x00};
     const uint8_t vol[3]  = {0x02, 0xe9, 0x00};
+    const auto clock_from = g_test_time_us;
     usb_map_mouse(map, up, sizeof(up));
     CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0x00); // 0xF0 + 0x10
+    g_test_time_us += 100u * 1000u;
     usb_map_mouse(map, down, sizeof(down));
     CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, 0xf0);
+    g_test_time_us += 100u * 1000u;
+    // Пять разом: в очереди четыре, в порт - по одному раз в 45 мс.
     usb_map_mouse(map, five, sizeof(five));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4e);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x0e);
+    for (uint32_t i = 0; i < 100; ++i) {
+        g_test_time_us += 2000u;
+        usb_map_mouse_tick();
+        if (i == 20) CHECK_EQ(mouse_page()[kMouseHiButtons], 0x0e);
+        if (i == 24) CHECK_EQ(mouse_page()[kMouseHiButtons], 0x1e);
+    }
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x3e);
     usb_map_mouse(map, vol, sizeof(vol));
-    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x4e);
+    CHECK_EQ(mouse_page()[kMouseHiButtons], 0x3e);
     CHECK_EQ(mouse_page()[kMouseHiX], 0);
+
+    // Дребезг: каждый третий щелчок - обратный, через 9 мс. Порт идёт только
+    // в сторону вращения, а разворот без паузы виден за десяток щелчков.
+    usb_map_set_mouse(MouseTuning{4, false});
+    uint8_t was = 0;
+    uint32_t n[2][2]{}; // вниз, вверх: щелчков порта в ту же сторону, в другую
+    for (uint32_t i = 0; i < 180; ++i) {
+        g_test_time_us  += 9000u;
+        const bool turn  = i >= 90u;
+        usb_map_mouse(map, (i % 3u == 2u) != turn ? up : down, sizeof(up));
+        const uint8_t now = mouse_page()[kMouseHiButtons] & kMouseWheelMask;
+        if (i % 90u >= 12u && now != was) ++n[turn ? 1 : 0][(static_cast<uint8_t>(now - was) == 0x10) != turn ? 1 : 0];
+        was = now;
+    }
+    CHECK(n[0][0] >= 12u && n[1][0] >= 12u);
+    CHECK_EQ(n[0][1], 0u);
+    CHECK_EQ(n[1][1], 0u);
+    // Исправное колесо: разворот идёт в порт со следующим шагом.
+    usb_map_set_mouse(MouseTuning{4, false});
+    was = mouse_page()[kMouseHiButtons] & kMouseWheelMask;
+    for (const uint8_t* r : {up, up, down}) {
+        g_test_time_us += 50000u;
+        usb_map_mouse(map, r, sizeof(up));
+    }
+    CHECK_EQ(mouse_page()[kMouseHiButtons] & kMouseWheelMask, (was + 0x10) & kMouseWheelMask);
+    g_test_time_us = clock_from;
 }
 
 // Вторая мышь не сбрасывает порт первой: координаты без скачка.
@@ -1801,7 +1843,309 @@ void keymap_sweep_tests() {
     usb_map_keyboard_release_all();
 }
 
+// Клавиатура HID++: таблица функций и состояние Fn у каждой.
+struct FnKeyboard {
+    std::map<uint16_t, uint8_t> table;
+    uint8_t state  = 1; // без Fn - мультимедиа
+    uint8_t reply  = 0x11;
+    bool silent    = false;
+    bool refuse    = false;
+    uint32_t asked = 0;
+    uint32_t now   = 0;
+    LogitechFn fn{};
+
+    void run(uint16_t vid) {
+        fn.start(vid, now);
+        for (uint32_t i = 0; i < 100; ++i, now += 100000) {
+            uint8_t q[LogitechFn::kReportBytes];
+            if (!fn.next(now, q)) continue;
+            ++asked;
+            if (silent) continue;
+            uint8_t a[20]   = {reply, 0xff, q[2], q[3]};
+            const bool host = table.count(0x40a3) != 0;
+            if (q[2] == 0) {
+                const auto it = table.find(static_cast<uint16_t>(q[4] << 8 | q[5]));
+                a[4]          = it != table.end() ? it->second : uint8_t{0};
+            } else if (refuse) {
+                a[2] = 0xff;
+                a[3] = q[2];
+                a[4] = q[3];
+                a[5] = 5;
+            } else {
+                if (q[3] >> 4 == 1) state = q[host ? 5 : 4];
+                a[4] = host ? uint8_t{0} : state;
+                a[5] = state;
+            }
+            const uint8_t key[9] = {1, 0, 0, 4};
+            fn.report(key, sizeof(key));
+            fn.report(a, 3);
+            fn.report(a, reply == 0x11 ? 20 : 7);
+        }
+    }
+};
+
+void logitech_fn_tests() {
+    FnKeyboard k380;
+    k380.table = {{0x40a2, 0x0b}};
+    k380.run(0x046d);
+    CHECK_EQ(k380.state, 0u);
+    CHECK_EQ(k380.asked, 4u); // две функции, переключение, проверка
+
+    FnKeyboard hosts;
+    hosts.table = {{0x40a3, 7}, {0x40a0, 9}};
+    hosts.reply = 0x10;
+    hosts.run(0x046d);
+    CHECK_EQ(hosts.state, 0u);
+
+    FnKeyboard other;
+    other.table = {{0x40a2, 0x0b}};
+    other.run(0x04e8);
+    CHECK_EQ(other.asked, 0u);
+
+    FnKeyboard none;
+    none.run(0x046d);
+    CHECK_EQ(none.asked, 3u);
+
+    FnKeyboard refuses;
+    refuses.table  = {{0x40a3, 7}};
+    refuses.refuse = true;
+    refuses.run(0x046d);
+    CHECK_EQ(refuses.state, 1u);
+    CHECK_EQ(refuses.asked, 4u);
+
+    FnKeyboard mute;
+    mute.silent = true;
+    mute.run(0x046d);
+    CHECK_EQ(mute.asked, 3u);
+}
+
+// Клавиатура с номерами отчётов: 1 - клавиши, 2 - мультимедиа разрядами.
+void fkey_map_tests() {
+    static constexpr uint8_t kDesc[] = {0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x75, 0x01, 0x95, 0x08, 0x05, 0x07, 0x19, 0xe0,
+                                        0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x03, 0x95, 0x06,
+                                        0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0};
+    ReportMap map;
+    CHECK(report_map_build(kDesc, sizeof(kDesc), map));
+    const auto media = [](uint8_t bit) { return std::array<uint8_t, 4>{2, static_cast<uint8_t>(1u << bit), 0, 0}; };
+    const std::array<uint8_t, 4> none{2, 0, 0, 0};
+    const auto key = [](uint8_t mod, uint8_t code) { return std::array<uint8_t, 9>{1, mod, 0, code, 0, 0, 0, 0, 0}; };
+    CHECK_EQ(fkey_code(none.data(), 4), 0u);
+    CHECK(fkey_code(media(0).data(), 4) != fkey_code(media(1).data(), 4));
+
+    FKeySetup s;
+    const auto feed = [&](const auto& r) { return s.report(map, r.data(), static_cast<uint16_t>(r.size())); };
+    CHECK(!feed(media(0)));
+    s.start();
+    feed(key(0, 0x28)); // Enter - не ответ
+    CHECK_EQ(s.at(), 0);
+    feed(media(0));
+    feed(media(0)); // держат
+    CHECK_EQ(s.at(), 1);
+    feed(none);
+    feed(media(0));
+    CHECK(s.at() == 1 && s.note() == FKeySetup::Note::Used);
+    feed(none);
+    CHECK(feed(key(8, 0x2b))); // Win+Tab
+    CHECK(s.at() == 1 && s.note() == FKeySetup::Note::Ordinary);
+    CHECK(!feed(key(0, 0)));
+    CHECK(feed(key(0, 0x3b))); // F2 шлёт сама
+    CHECK(!feed(key(0, 0)));
+    CHECK(s.at() == 2 && s.key(1) == FKeySetup::Key::Own && s.note() == FKeySetup::Note::None);
+    feed(media(1));
+    feed(none);
+    while (!s.done()) {
+        s.skip();
+    }
+    CHECK(s.key(2) == FKeySetup::Key::Set && s.key(11) == FKeySetup::Key::Skipped);
+    CHECK(!feed(media(5)));
+
+    FKeyRemap r;
+    uint16_t len     = 0;
+    const auto remap = [&](const auto& p) {
+        len = static_cast<uint16_t>(p.size());
+        return r.report(map, s.codes(), p.data(), len);
+    };
+    // Первой нажата F: отчёт клавиш собран с нуля.
+    const uint8_t* out = remap(media(0));
+    CHECK(len == 9 && out[0] == 1 && out[1] == 0 && out[3] == 0x3a);
+    out = remap(none);
+    CHECK(len == 9 && out[3] == 0);
+    // Вместе с Win; отпускание Win при зажатой F.
+    remap(key(8, 0));
+    out = remap(media(1));
+    CHECK(len == 9 && out[1] == 8 && out[3] == 0x3c);
+    out = remap(key(0, 4));
+    CHECK(out[1] == 0 && out[3] == 4 && out[4] == 0x3c);
+    out = remap(none);
+    CHECK(out[3] == 4 && out[4] == 0);
+    // Чужая мультимедиа - как есть.
+    const auto other = media(6);
+    CHECK(remap(other) == other.data());
+    CHECK(remap(none) == none.data());
+}
+
 } // namespace
+
+// Клавиатура машины: сочетание действует после 0.3 с и по отпусканию.
+struct HostKeysBench {
+    using Action = HostKeys::Action;
+    HostKeys keys;
+    uint32_t now = 5000;
+
+    Action step(uint8_t zxc, uint8_t digits, uint8_t other = 0, uint8_t fresh = 0xff) {
+        HostKeys::Rows r{};
+        r.pressed[0]  = zxc;
+        r.pressed[4]  = digits;
+        r.pressed[6]  = other;
+        r.fresh       = fresh;
+        now          += 10000;
+        return keys.poll(r, now);
+    }
+    // Держать ms, по дороге ничего не должно сработать.
+    void hold(uint32_t ms, uint8_t zxc, uint8_t digits, uint8_t other = 0) {
+        for (uint32_t i = 0; i < ms / 10u; ++i) {
+            CHECK(step(zxc, digits, other) == Action::None);
+        }
+    }
+    // Нажать с отпущенных, подержать, отпустить.
+    Action press(uint32_t ms, uint8_t zxc, uint8_t digits, uint8_t other = 0) {
+        step(0, 0);
+        hold(50, zxc, 0);
+        hold(ms, zxc, digits, other);
+        hold(20, 0x02, 0);
+        return step(0, 0);
+    }
+};
+
+void host_keys_tests() {
+    using Action = HostKeys::Action;
+    HostKeysBench b;
+    CHECK(b.press(400, 0x0e, 0x01) == Action::Reset);
+    CHECK(b.step(0, 0) == Action::None); // один раз
+    CHECK(b.press(400, 0x0e, 0x02) == Action::Nmi);
+    CHECK(b.press(400, 0x0e, 0x04) == Action::SoundReset);
+    CHECK(b.press(400, 0x0e, 0x03) == Action::Setup);
+    // Матрица без диодов.
+    CHECK(b.press(400, 0x0e, 0x0e) == Action::Nmi);
+    CHECK(b.press(400, 0x0f, 0x0f) == Action::Setup);
+    // Коротко, без одной из ZXC, с лишней клавишей - ничего.
+    CHECK(b.press(250, 0x0e, 0x01) == Action::None);
+    CHECK(b.press(400, 0x06, 0x01) == Action::None);
+    CHECK(b.press(400, 0x0e, 0x01, 0x01) == Action::None);
+    CHECK(b.press(400, 0x0e, 0x00) == Action::None);
+
+    // 0 и 9 нажимают и отпускают не разом.
+    b.hold(500, 0x0e, 0x01);
+    b.hold(400, 0x0e, 0x03);
+    b.hold(500, 0x0e, 0x02);
+    CHECK(b.step(0, 0) == Action::Setup);
+
+    // Машина перестала читать клавиатуру: отменено до нового нажатия.
+    b.hold(400, 0x0e, 0x01);
+    CHECK(b.step(0x0e, 0x01, 0, 0) == Action::None);
+    b.hold(400, 0x0e, 0x01);
+    CHECK(b.step(0, 0) == Action::None);
+    CHECK(b.press(400, 0x0e, 0x01) == Action::Reset);
+
+    // Зажато с включения.
+    HostKeysBench boot;
+    boot.hold(1000, 0x0e, 0x01);
+    CHECK(boot.step(0, 0) == Action::None);
+    CHECK(boot.press(400, 0x0e, 0x01) == Action::Reset);
+}
+
+// Машина с KEY-SCAN из ПЗУ: ряды по очереди раз в кадр до третьей клавиши.
+struct RomScanBench {
+    using Action = HostKeys::Action;
+    devices::hid::MatrixWatch watch;
+    HostKeys keys;
+    uint32_t now   = 5000;
+    bool asked     = false;
+    uint32_t typed = 0; // кадров, где ПЗУ приняло бы клавишу
+    uint32_t lose  = 0; // ответов платы подряд, которые перебила ULA
+    uint32_t lost  = 0;
+    bool brk       = false; // между кадрами - проверка BREAK
+
+    Action frame(uint8_t zxc, uint8_t digits) {
+        uint32_t down = 0;
+        bool shift    = false;
+        for (uint32_t r = 0; r < 8 && down < 3; ++r) {
+            const uint8_t row = r == 0 ? zxc : r == 4 ? digits : uint8_t{0};
+            uint8_t seen      = static_cast<uint8_t>(~row);
+            if (asked) {
+                asked = false;
+                if (lost < lose) {
+                    ++lost;
+                } else {
+                    seen = devices::hid::MatrixWatch::kTwoKeys;
+                    lost = 0;
+                }
+            } else {
+                asked = watch.read(static_cast<uint8_t>(~(1u << r)), seen, now);
+            }
+            for (uint32_t b = 0; b < 5; ++b) {
+                if ((seen >> b & 1u) == 0) ++down;
+            }
+            if (r == 0 && (seen & 1u) == 0) shift = true;
+            now += 17;
+        }
+        if (down == 1 || (down == 2 && shift)) ++typed;
+        if (brk && !asked) CHECK(!watch.read(0x7f, 0xff, now));
+        const Action first   = keys.poll(watch.rows(now), now);
+        now                 += 10000;
+        const Action second  = keys.poll(watch.rows(now), now);
+        now                 += 10000;
+        return first != Action::None ? first : second;
+    }
+    Action press(uint8_t zxc, uint8_t digits) {
+        Action a = Action::None;
+        for (uint32_t i = 0; i < 10; ++i) {
+            frame(0, 0);
+        }
+        typed = 0;
+        for (uint32_t i = 0; i < 5; ++i) {
+            frame(kZxcRow, 0);
+        }
+        for (uint32_t i = 0; i < 25; ++i) {
+            CHECK(frame(zxc, digits) == Action::None);
+        }
+        for (uint32_t i = 0; i < 5; ++i) {
+            frame(kZxcRow, 0);
+        }
+        CHECK(typed == 0);
+        for (uint32_t i = 0; i < 5 && a == Action::None; ++i) {
+            a = frame(0, 0);
+        }
+        return a;
+    }
+    static constexpr uint8_t kZxcRow = devices::hid::MatrixWatch::kZxc;
+};
+
+void rom_scan_tests() {
+    using Action = HostKeys::Action;
+    RomScanBench b;
+    CHECK(b.press(0x0e, 0x01) == Action::Reset);
+    CHECK(b.press(0x0e, 0x02) == Action::Nmi);
+    CHECK(b.press(0x0e, 0x04) == Action::SoundReset);
+    CHECK(b.press(0x0e, 0x03) == Action::Setup);
+    CHECK(b.press(0x0e, 0x0e) == Action::Nmi);
+    CHECK(b.press(0x0f, 0x0f) == Action::Setup);
+    CHECK(b.press(0x0e, 0x00) == Action::None);
+
+    // Проходит один ответ из трёх; работает программа на BASIC.
+    b.lose = 2;
+    b.brk  = true;
+    CHECK(b.press(0x0e, 0x01) == Action::Reset);
+    CHECK(b.press(0x0e, 0x0e) == Action::Nmi);
+    CHECK(b.press(0x0f, 0x0f) == Action::Setup);
+
+    // Программа читает и другой ряд: плата не вмешивается.
+    devices::hid::MatrixWatch game;
+    for (uint32_t t = 1000000; t < 1200000; t += 20000) {
+        CHECK(!game.read(0xf7, 0xff, t));
+        CHECK(!game.read(0xfe, 0xf1, t + 20));
+    }
+}
 
 void run_hid_tests() {
     std::printf("hid: response pages, joystick and the USB layout\n");
@@ -1839,4 +2183,8 @@ void run_hid_tests() {
     keyboard_map_matches_boot_tests();
     signal_edge_tests();
     report_map_error_tests();
+    logitech_fn_tests();
+    fkey_map_tests();
+    host_keys_tests();
+    rom_scan_tests();
 }

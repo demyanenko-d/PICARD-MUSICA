@@ -17,8 +17,9 @@
         .globl  s__DATA
         .globl  _ui_init_b, _ui_update_b, _ui_draw_path_b, _ui_draw_entry_b
         .globl  _ui_entry_attr_b, _ui_scroll_list_b, _ui_set_file_b
-        .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _ui_plate_read_b, _plat_track_meta_b
+        .globl  _ui_set_repeat_b, _ui_flash_b, _ui_alarm_b, _ui_help_b, _ui_volume_b, _ui_board_b, _ui_scrollbar_b, _ui_plate_counts_b, _ui_plate_pos_b, _ui_plate_read_b, _ui_scroll_at_b, _ui_letter_b, _plat_track_meta_b
         .globl  _ui_frame
+        .globl  _arr_held, _arrow_on
 
         .include "../z80_fw/fw_ports.inc"
 
@@ -28,6 +29,8 @@ UI_PAGE .equ    1
 far_a:          .ds 1           ; A вызова и возврата
 far_old:        .ds 1           ; теневая копия 0x7FFD до вызова
 far_ret:        .ds 2           ; адрес возврата вызывающего
+_ui_click::     .ds 1           ; мышь: нажатие и колесо, см. ui.h
+_ui_wheel::     .ds 1
 
         .area   _CODE
 
@@ -55,6 +58,8 @@ _ui_help::          ld bc, #_ui_help_b
                     jr ui_far
 _ui_volume::        ld bc, #_ui_volume_b
                     jr ui_far
+_ui_board::         ld bc, #_ui_board_b
+                    jr ui_far
 _ui_scrollbar::     ld bc, #_ui_scrollbar_b
                     jr ui_far
 _ui_plate_counts::  ld bc, #_ui_plate_counts_b
@@ -62,6 +67,10 @@ _ui_plate_counts::  ld bc, #_ui_plate_counts_b
 _ui_plate_pos::     ld bc, #_ui_plate_pos_b
                     jr ui_far
 _ui_plate_read::    ld bc, #_ui_plate_read_b
+                    jr ui_far
+_ui_scroll_at::     ld bc, #_ui_scroll_at_b
+                    jr ui_far
+_ui_letter::        ld bc, #_ui_letter_b
                     jr ui_far
 _plat_track_meta::  ld bc, #_plat_track_meta_b
 
@@ -86,9 +95,19 @@ ui_far:
         ld      a, (far_a)
         ret                             ; в функцию; вернется она в far_back
 
-;; Результат - в A, DE, HL: их не трогаем.
+;; Результат - в A, DE, HL: их не трогаем. Функция рисовала - стрелка мыши
+;; возвращается на экран.
 far_back:
         ld      (far_a), a
+        ld      a, (_arr_held)
+        or      a
+        jr      z, far_page
+        push    hl
+        push    de
+        call    _arrow_on
+        pop     de
+        pop     hl
+far_page:
         ld      a, (far_old)
         ld      bc, #PORT_7FFD
         ld      (_fat_port_shadow), a

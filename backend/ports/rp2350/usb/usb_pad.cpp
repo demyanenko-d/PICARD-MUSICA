@@ -49,11 +49,8 @@ void log_joystick() {
 
 // Профили геймпада из флеша (pad_slot_bind_stored): по VID, PID и CRC32
 // серийного номера; номер не прочитан или его нет - ноль.
-SOUNDSINTH_NOINLINE void pad_bind(uint8_t slot, uint8_t dev_addr, uint32_t serial_crc) {
+SOUNDSINTH_NOINLINE void pad_bind(uint8_t slot, uint8_t dev_addr, uint16_t vid, uint16_t pid, uint32_t serial_crc) {
     if (slot == devices::hid::kPadNoSlot) return;
-    uint16_t vid = 0;
-    uint16_t pid = 0;
-    tuh_vid_pid_get(dev_addr, &vid, &pid);
     const bool stored = devices::hid::pad_slot_bind_stored(slot, vid, pid, serial_crc, s_slot_kind[slot]);
     debug_logf("usb: gamepad on device %u: slot %u, %s profiles, profile %u\n", dev_addr, slot + 1u, stored ? "stored" : "default",
                devices::hid::pad_slot_selected(slot) + 1u);
@@ -75,7 +72,10 @@ void serial_done(tuh_xfer_t* x) {
     const uint32_t crc = util::crc32_update(util::kCrc32Init, s_serial + 2, got - 2u);
     for (uint8_t slot = 0; slot < devices::hid::kPadSlots; ++slot) {
         if (devices::hid::pad_slot_dev(slot) != x->daddr) continue;
-        pad_bind(slot, x->daddr, crc);
+        uint16_t vid = 0;
+        uint16_t pid = 0;
+        tuh_vid_pid_get(x->daddr, &vid, &pid);
+        pad_bind(slot, x->daddr, vid, pid, crc);
         if (s_pad_diag != nullptr) s_pad_diag[slot].serial_crc = crc;
     }
     // Строка UTF-16LE после двух байт заголовка; не ASCII - знаком '?'.
@@ -112,7 +112,7 @@ void pad_tick(uint32_t now) {
 
 const UsbModule kPadModule = {"pad", nullptr, pad_tick, nullptr, nullptr, nullptr, nullptr};
 
-uint8_t pad_take(uint8_t dev_addr, bool xbox) {
+uint8_t pad_take(uint8_t dev_addr, uint16_t vid, uint16_t pid, bool xbox) {
     ++role_count(devices::hid::HidRole::Gamepad);
     devices::hid::joystick_attach();
     const uint8_t slot = devices::hid::pad_slot_take(dev_addr);
@@ -120,12 +120,9 @@ uint8_t pad_take(uint8_t dev_addr, bool xbox) {
         debug_logf("usb: gamepad on device %u: two pads already, this one is ignored\n", dev_addr);
         return slot;
     }
-    uint16_t vid = 0;
-    uint16_t pid = 0;
-    tuh_vid_pid_get(dev_addr, &vid, &pid);
     s_slot_kind[slot] = xbox ? devices::hid::PadKind::Xbox : devices::hid::pad_kind(vid, pid);
-    pad_bind(slot, dev_addr, 0);
-    serial_ask(dev_addr);
+    pad_bind(slot, dev_addr, vid, pid, 0);
+    if (tuh_mounted(dev_addr)) serial_ask(dev_addr); // у Bluetooth строк нет
     return slot;
 }
 
@@ -144,13 +141,14 @@ void pad_report(uint8_t slot, const devices::hid::ReportMap& map, const uint8_t*
     log_joystick();
 }
 
-void pad_diag_open(uint8_t slot, uint8_t dev_addr, const devices::hid::ReportMap& map) {
+void pad_diag_open(uint8_t slot, uint16_t vid, uint16_t pid, const devices::hid::ReportMap& map) {
     if (s_pad_diag == nullptr || slot >= devices::hid::kPadSlots) return;
     PadDiag& d = s_pad_diag[slot];
     d          = PadDiag{};
-    tuh_vid_pid_get(dev_addr, &d.vid, &d.pid);
-    d.kind    = s_slot_kind[slot]; // вид поставил pad_take
-    d.present = devices::hid::pad_present(map);
+    d.vid      = vid;
+    d.pid      = pid;
+    d.kind     = s_slot_kind[slot]; // вид поставил pad_take
+    d.present  = devices::hid::pad_present(map);
 }
 
 static_assert(sizeof(PadDiag) * devices::hid::kPadSlots <= kPadDiagBytes, "the gamepad copies fit their block");
@@ -166,8 +164,11 @@ bool xbox_pad_take(uint8_t dev_addr, uint8_t& slot) {
         debug_logf("usb: gamepad disabled by settings, Xbox pad on device %u not taken\n", dev_addr);
         return false;
     }
-    slot = pad_take(dev_addr, true);
-    pad_diag_open(slot, dev_addr, devices::hid::kPadMap);
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    tuh_vid_pid_get(dev_addr, &vid, &pid);
+    slot = pad_take(dev_addr, vid, pid, true);
+    pad_diag_open(slot, vid, pid, devices::hid::kPadMap);
     return true;
 }
 

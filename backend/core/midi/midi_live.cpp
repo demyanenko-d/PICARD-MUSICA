@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/midi/midi_live.h"
 
+#include <atomic>
 #include <cstring>
 
 #include "core/memory/psram_store.h"
@@ -50,6 +51,8 @@ const char* LiveMidi::begin(model::Song& song, memory::TrackMemory& mem, const b
     // ли поток слать CC91, заранее неизвестно. При нулевых посылах шина молчит.
     song.reverb_enabled = true;
     song.chorus_enabled = true; // так же для CC93
+    song.delay_enabled  = true; // линия эха - с первым посылом, take_delay_line
+    delay_retry_row_    = 0;
     if (const char* why = alloc_resident(song, mem, bank)) return why;
     if (const char* why = alloc_maps(mem, bank)) return why;
     setup_converter(bank, ticks_per_row, tempo, song.default_global_volume);
@@ -128,10 +131,25 @@ void LiveMidi::setup_converter(const bank::Bank& bank, uint8_t ticks_per_row, ui
     cv.stats      = &stats_;
     cv.grid       = live_grid(ticks_per_row);
     gm_drum_default(cv.drum_channel);
-    cv.cur_tempo     = tempo;
-    cv.vibrato_speed = vibrato_speed_at(tempo);
-    cv.want_global   = global_volume;
-    cv.live          = this;
+    cv.cur_tempo         = tempo;
+    cv.vibrato_speed     = vibrato_speed_at(tempo);
+    cv.want_global       = global_volume;
+    cv.live              = this;
+    song_->channel_sends = cv.sends;
+}
+
+void LiveMidi::take_delay_line(memory::TrackMemory& mem) {
+    constexpr uint32_t kBytes      = model::kDelayLineLen * sizeof(int16_t);
+    const memory::PsramBlock block = memory::psram_alloc(mem.psram.alloc, static_cast<uint16_t>(memory::psram_pages_for(kBytes)));
+    if (!block.valid()) {
+        delay_retry_row_ = row_ + ticks_per_second_rounded_ / cv_->grid.ticks_per_row;
+        return;
+    }
+    auto* line = reinterpret_cast<int16_t*>(memory::psram_block_ptr(mem.psram, block));
+    std::memset(line, 0, kBytes);
+    // Рендер на другом ядре: указатель - после обнулённой линии.
+    std::atomic_thread_fence(std::memory_order_release);
+    song_->delay_line = line;
 }
 
 void LiveMidi::begin_row() {
@@ -146,18 +164,21 @@ void LiveMidi::event(uint8_t status, uint8_t d1, uint8_t d2, uint8_t delay) {
     cv_->handle(e, row_ * cv_->grid.ticks_per_row + delay, delay);
 }
 
-void LiveMidi::prefetch_note(uint8_t bank_no, uint8_t program, uint8_t note, uint8_t velocity) {
+void LiveMidi::prefetch_note(const ProgramChoice& choice, bool drum, ResetKind mode, uint8_t ch, uint8_t note, uint8_t velocity) {
     bank::NoteLayer picked[bank::kMaxNoteLayers];
     bool capped = false;
     // Всё, что заведено отсюда, заведено заранее; заведённое мимо этого флага
     // родилось на тике самой ноты, и PCM за неё заказать уже поздно.
-    in_prefetch_ = true;
-    cv_->acquire_layers(bank_no, program, note, velocity, picked, capped);
+    in_prefetch_           = true;
+    uint8_t key            = cv_->shifted_key(ch, note);
+    const PresetRef preset = pick_preset(cv_->bank, choice, drum, mode, key);
+    cv_->acquire_layers(preset.bank, preset.program, key, velocity, picked, capped);
     in_prefetch_ = false;
 }
 
 void LiveMidi::finish_row() {
     cv_->finish_row(static_cast<uint64_t>(row_) * cv_->grid.ticks_per_row);
+    song_->delay = cv_->delay;
     ++row_;
 }
 
@@ -194,8 +215,7 @@ uint16_t LiveMidi::pick_victim(uint16_t except) const {
 // сэмплов остаются: вернётся программа - PCM, может быть, ещё в памяти.
 void LiveMidi::evict(uint16_t slot) {
     Instrument& ins = song_->instruments[slot];
-    envelope_release(ins.volume_envelope);
-    envelope_release(ins.filter_envelope);
+    release_envelopes(ins);
     ins                                            = Instrument{};
     cv_->song_inst_of[cv_->used_instruments[slot]] = kNoSongIndex;
     ++counters_.instruments_evicted;
@@ -346,21 +366,16 @@ bool LiveMidi::build(uint16_t slot) {
     const bank::BankInstrument& bi = cv.bank.instruments[cv.used_instruments[slot]];
     Instrument ins{};
     instrument_from_bank(bi, ticks_per_second_rounded_, ins);
-    if (bi.env_volume != bank::kNoIndex) {
-        ins.volume_envelope = envelope_acquire(bi.env_volume);
-        if (!ins.volume_envelope) return false;
+    auto acquire = [&](uint16_t bank_index, const Envelope*& field) {
+        if (bank_index != bank::kNoIndex) field = envelope_acquire(bank_index);
+        return bank_index == bank::kNoIndex || field != nullptr;
+    };
+    KeymapRange* km = nullptr;
+    if (acquire(bi.env_volume, ins.volume_envelope) && acquire(bi.env_filter, ins.filter_envelope) && acquire(bi.env_pitch, ins.pitch_envelope)) {
+        km = keymap_alloc(bi.keymap_count, slot);
     }
-    if (bi.env_filter != bank::kNoIndex) {
-        ins.filter_envelope = envelope_acquire(bi.env_filter);
-        if (!ins.filter_envelope) {
-            envelope_release(ins.volume_envelope);
-            return false;
-        }
-    }
-    KeymapRange* km = keymap_alloc(bi.keymap_count, slot);
     if (!km) {
-        envelope_release(ins.volume_envelope);
-        envelope_release(ins.filter_envelope);
+        release_envelopes(ins);
         return false;
     }
     attach_keymap(cv.bank, bi, cv.bank_to_song_sample, km, ins);
@@ -401,6 +416,12 @@ void LiveMidi::envelope_release(const model::Envelope* env) {
     const uint32_t i = static_cast<uint32_t>((reinterpret_cast<const uint8_t*>(env) - envelope_pool_) / envelope_stride_);
     if (i >= kLiveEnvelopes || envelope_refs_[i] == 0) return;
     if (--envelope_refs_[i] == 0) envelope_freed_[i] = ++envelope_clock_;
+}
+
+void LiveMidi::release_envelopes(const model::Instrument& ins) {
+    envelope_release(ins.volume_envelope);
+    envelope_release(ins.filter_envelope);
+    envelope_release(ins.pitch_envelope);
 }
 
 model::KeymapRange* LiveMidi::keymap_alloc(uint16_t count, uint16_t building) {

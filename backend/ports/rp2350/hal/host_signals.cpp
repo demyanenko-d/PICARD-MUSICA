@@ -10,6 +10,7 @@
 #include "hardware/gpio.h"
 #include "hardware/watchdog.h"
 
+#include "platform/bluetooth.h"
 #include "platform/boot_mode.h"
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
@@ -18,6 +19,7 @@
 
 #include "devices/hal/host_signals.h"
 #include "devices/bdi/bdi.h"
+#include "devices/hid/host_keys.h"
 #include "devices/hid/usb_map.h"
 #include "devices/storage/storage_host.h"
 
@@ -29,6 +31,7 @@
 #include "machine/live/machine_sound.h"
 
 #include "hostlink/bus.h"
+#include "hostlink/fe_watch.h"
 
 namespace {
 
@@ -43,6 +46,8 @@ constexpr uint32_t kNmiHoldUs = 5000;
 // Отсрочка перед перезапуском: строка журнала уходит задачей логгера и
 // без паузы наружу не выходит.
 constexpr uint32_t kHardResetDelayUs = 200000;
+// Сверх неё - пока адаптер Bluetooth закрывает соединения.
+constexpr uint32_t kBluetoothWaitUs = 3000000;
 
 uint32_t s_reset_until = 0;
 uint32_t s_nmi_until   = 0;
@@ -66,6 +71,8 @@ enum class Button : uint8_t { Off, Wait, Up, Low };
 Button s_button          = Button::Off;
 uint32_t s_button_low_at = 0;
 
+devices::hid::HostKeys s_keys;
+
 bool expired(uint32_t deadline) {
     return platform::due(platform::mono_us(), deadline);
 }
@@ -87,10 +94,23 @@ void arm_board_restart(bool config, bool hold_machine) {
     s_hard_armed       = true;
     s_hard_at          = now + kHardResetDelayUs;
     s_hard_config      = config;
+    platform::bt_shut_down(); // ждёт его host_signals_tick
     if (!hold_machine) return;
     s_reset_held  = true;
-    s_reset_until = now + kHardResetDelayUs + kResetHoldUs;
+    s_reset_until = now + kHardResetDelayUs + kBluetoothWaitUs + kResetHoldUs;
     rp2350::hostlink::assert_host_reset();
+}
+
+// Перезапуск с нуля: загрузка приведёт эмуляторы в исходное; машину держит в
+// сбросе, только если сброс разрешён. Вне SRAM: нужна только здесь.
+SOUNDSINTH_NOINLINE void restart_board() {
+    if (!platform::bt_shut_down() && !expired(s_hard_at + kBluetoothWaitUs)) return;
+    if (s_hard_config) {
+        platform::BootRequest req;
+        req.configurator = true;
+        platform::boot_reboot(req); // не возвращается
+    }
+    watchdog_reboot(0, 0, 0);
 }
 
 } // namespace
@@ -188,16 +208,38 @@ void host_button_tick() {
     }
 }
 
+namespace {
+
+// Сочетания на клавиатуре машины, раз в kKeysPeriodUs. Во флеше.
+SOUNDSINTH_NOINLINE void machine_keys_tick(uint32_t now) {
+    using Action    = devices::hid::HostKeys::Action;
+    const auto rows = rp2350::hostlink::fe_watch_rows(now);
+    const Action a  = s_keys.poll(rows, now);
+    // Чтения двух рядов при ZXC: по ним видно, есть ли в матрице диоды.
+    static uint8_t s_shown = 0;
+    const uint8_t digits   = (rows.pressed[0] & 0x0eu) == 0x0eu ? rows.pressed[4] : uint8_t{0};
+    if (digits != 0 && digits != s_shown) debug_logf("keys: ZXC, rows %02x %02x\n", rows.pressed[0], digits);
+    if (digits == 0 && s_shown != 0) debug_logf("keys: ZXC and a digit over, rows %02x %02x, fresh %02x\n", rows.pressed[0], rows.pressed[4], rows.fresh);
+    s_shown = digits;
+    if (a == Action::None) return;
+    static constexpr const char* kNames[] = {"", "reset", "NMI", "sound reset", "setup"};
+    debug_logf("keys: machine keyboard, %s\n", kNames[static_cast<uint32_t>(a)]);
+    // Как те же клавиши USB: машина ждёт обычную клавиатуру.
+    if (a != Action::SoundReset) devices::hid::usb_map_set_key_mode(devices::hid::KeyMode::Normal);
+    if (a == Action::Reset) devices::hal::host_reset_request();
+    if (a == Action::Nmi) devices::hal::host_nmi_request();
+    if (a == Action::Setup) devices::hal::host_configurator_request();
+    if (a == Action::SoundReset) machine::live::sound_reset();
+}
+
+} // namespace
+
 void SOUNDSINTH_HOT_PATH(host_signals_tick)() {
+    constexpr uint32_t kKeysPeriodUs = 10000;
+    static uint32_t s_keys_at        = 0;
+    if (const uint32_t now = platform::mono_us(); platform::period_elapsed(s_keys_at, now, kKeysPeriodUs)) machine_keys_tick(now);
     if (s_hard_armed && expired(s_hard_at)) {
-        // Перезапуск с нуля: загрузка приведёт эмуляторы в исходное; машину
-        // держит в сбросе, только если сброс разрешён.
-        if (s_hard_config) {
-            platform::BootRequest req;
-            req.configurator = true;
-            platform::boot_reboot(req); // не возвращается
-        }
-        watchdog_reboot(0, 0, 0);
+        restart_board();
         return;
     }
     if (s_reset_held && expired(s_reset_until)) {

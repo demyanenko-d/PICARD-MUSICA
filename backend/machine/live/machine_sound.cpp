@@ -81,4 +81,10 @@ void sound_after_program_change(MusicStop why) {
     }
 }
 
+void sound_reset() {
+    ay_live_machine_reset();
+    saa_live_machine_reset();
+    machine::music_stop_request(MusicStop::MachineReset);
+}
+
 } // namespace machine::live

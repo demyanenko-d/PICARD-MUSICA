@@ -20,7 +20,8 @@ inline constexpr uint8_t kTelemetryChannels = 4;
 inline constexpr uint32_t kSpectrumWords    = 4; // по 4 полосы в слове
 // Насколько движок режет голоса из-за перегрузки: 0..kVoiceCullLevelMax.
 inline constexpr uint32_t kVoiceCullLevelMax = 3;
-// Байт громкости клиента: шаг 1..7 и авторегулировка; 0 - не задана.
+// Байт громкости: шаг 1..7 на весь звук платы и авторегулировка треков из
+// файла. При старте - из настроек, дальше меняет клиент.
 inline constexpr uint8_t kUserVolumeStepMask = 0x07;
 inline constexpr uint8_t kUserVolumeAutoBit  = 0x08;
 
@@ -74,8 +75,8 @@ struct PlaybackStatus {
     // Авторегулировка громкости сейчас включена; потоку трека нечего играть.
     std::atomic<bool> auto_volume_on{false};
     std::atomic<bool> stream_starved{false};
-    // Байт громкости клиента (set_user_volume); исполняет цепочка звука.
-    std::atomic<uint8_t> user_volume{0};
+    // Байт громкости (set_user_volume); исполняет цепочка звука.
+    std::atomic<uint8_t> user_volume{kUserVolumeStepMask};
     // Перемотка вперёд: сколько отсчётов ещё проехать (seek_forward).
     std::atomic<uint32_t> seek_frames{0};
     // Выход приглушён по просьбе клиента (mute; меню поверх музыки).

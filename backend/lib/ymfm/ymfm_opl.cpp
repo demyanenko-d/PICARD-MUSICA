@@ -309,14 +309,19 @@ void opl_registers_base<Revision>::cache_operator_data(uint32_t choffs, uint32_t
 	cache.eg_rate[EG_SUSTAIN] = op_eg_sustain(opoffs) ? 0 : effective_rate(op_release_rate(opoffs) * 4, ksrval);
 	cache.eg_rate[EG_RELEASE] = effective_rate(op_release_rate(opoffs) * 4, ksrval);
 	cache.eg_rate[EG_DEPRESS] = 0x3f;
+	// attack rates from 60 are instant
+	if (cache.eg_rate[EG_ATTACK] >= 60)
+		cache.eg_rate[EG_ATTACK] = 63;
 }
 
 
 //-------------------------------------------------
-//  compute_phase_step - compute the phase step
+//  compute_phase_step - compute the phase step;
+//  pm_grid - the PM displacement is a multiple of
+//  it, in 1/4 of an FNUM, the rest dropped
 //-------------------------------------------------
 
-static uint32_t opl_compute_phase_step(uint32_t block_freq, uint32_t multiple, int32_t lfo_raw_pm)
+static uint32_t opl_compute_phase_step(uint32_t block_freq, uint32_t multiple, int32_t lfo_raw_pm, int32_t pm_grid)
 {
 	// OPL phase calculation has no detuning, but uses FNUMs like
 	// the OPN version, and computes PM a bit differently
@@ -326,7 +331,8 @@ static uint32_t opl_compute_phase_step(uint32_t block_freq, uint32_t multiple, i
 
 	// apply the phase adjustment based on the upper 3 bits
 	// of FNUM and the PM depth parameters
-	fnum += (lfo_raw_pm * bitfield(block_freq, 7, 3)) >> 1;
+	int32_t pm = lfo_raw_pm * int32_t(bitfield(block_freq, 7, 3));
+	fnum += (pm_grid == 1) ? pm >> 1 : pm / (2 * pm_grid) * pm_grid;
 
 	// keep fnum to 12 bits
 	fnum &= 0xfff;
@@ -342,7 +348,7 @@ static uint32_t opl_compute_phase_step(uint32_t block_freq, uint32_t multiple, i
 template<int Revision>
 uint32_t opl_registers_base<Revision>::compute_phase_step(uint32_t choffs, uint32_t opoffs, opdata_cache const &cache, int32_t lfo_raw_pm)
 {
-	return opl_compute_phase_step(cache.block_freq, cache.multiple, op_lfo_pm_enable(opoffs) ? lfo_raw_pm : 0);
+	return opl_compute_phase_step(cache.block_freq, cache.multiple, op_lfo_pm_enable(opoffs) ? lfo_raw_pm : 0, 4);
 }
 
 
@@ -651,7 +657,7 @@ uint32_t opll_registers::compute_phase_step(uint32_t choffs, uint32_t opoffs, op
 {
 	// phase step computation is the same as OPL but the block_freq has one
 	// more bit, which we shift in
-	return opl_compute_phase_step(cache.block_freq << 1, cache.multiple, op_lfo_pm_enable(opoffs) ? lfo_raw_pm : 0);
+	return opl_compute_phase_step(cache.block_freq << 1, cache.multiple, op_lfo_pm_enable(opoffs) ? lfo_raw_pm : 0, 1);
 }
 
 

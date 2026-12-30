@@ -41,7 +41,15 @@ static soundsinth::io::ByteSource g_loading_src{};
 static int32_t g_loading_bps     = 0;
 static uint64_t g_loading_budget = 0;
 
+// --vgm-loading у модуля: журнал дописывается по ходу игры, шаг перед куском рендера.
+static soundsinth::chiptune::Conversion* g_conversion = nullptr;
+
 static void loading_before_render(uint32_t n) {
+    if (g_conversion != nullptr && !soundsinth::chiptune::convert_step(*g_conversion)) {
+        std::printf("chiptune: converted during play, %u frames, log %u B\n", static_cast<unsigned>(g_conversion->track.frames),
+                    static_cast<unsigned>(g_conversion->track.log_bytes));
+        g_conversion = nullptr;
+    }
     if (g_loading == nullptr) return;
     if (g_loading_bps == 0) {
         while (soundsinth::vgm::loading_step(*g_loading, g_loading_src)) {
@@ -97,7 +105,8 @@ void play_chiptune(const AppArgs* args, soundsinth::memory::TrackMemory& mem, so
     const char* error = nullptr;
     soundsinth::chiptune::Track t;
     const soundsinth::chiptune::SongPick pick{args->song, args->song_seconds, args->song_fade};
-    if (!soundsinth::chiptune::load_track(src.as_byte_source(), mem, args->ay_stereo, args->ay_ym, t, &error, nullptr, nullptr, search, pick)) {
+    const auto load = args->vgm_loading_bps < 0 ? &soundsinth::chiptune::load_track : &soundsinth::chiptune::load_track_start;
+    if (!load(src.as_byte_source(), mem, args->ay_stereo, args->ay_ym, t, &error, nullptr, nullptr, search, pick)) {
         std::fprintf(stderr, "%s: %s\n", args->play_file_path, error != nullptr ? error : "no chip module inside the file");
         std::exit(1);
     }
@@ -112,7 +121,8 @@ void play_chiptune(const AppArgs* args, soundsinth::memory::TrackMemory& mem, so
             std::fclose(f);
         }
     }
-    g_tricks = t.tricks;
+    g_tricks     = t.tricks;
+    g_conversion = t.conversion;
     play_vgm_player(args, bus, pool, *t.player, static_cast<uint32_t>(file.size()));
 }
 

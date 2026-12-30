@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "core/cpu/m6502.h"
 
+#include <algorithm>
+
 namespace soundsinth::cpu {
 
 namespace {
@@ -117,6 +119,7 @@ void M6502::wb(uint16_t addr, uint8_t v) {
         bus.write(bus.self, addr, v);
     } else {
         mem[addr] = v;
+        if (port && addr < 2) bus.write(bus.self, addr, v);
     }
 }
 
@@ -145,10 +148,11 @@ void M6502::irq() {
 }
 
 void M6502::run(uint32_t until) {
-    while (t < until) {
+    end_ = until;
+    while (t < end_) {
         if (irq_line && !jammed) irq();
         if (jammed || (pc == stop_pc && stop_idles)) {
-            t = until;
+            t = end_;
             return;
         }
         if (pc == stop_pc) return;
@@ -235,15 +239,68 @@ uint8_t M6502::ror(uint8_t v) {
     return v;
 }
 
+// JMP на себя - ждать прерывания: целые витки до конца run разом.
+void M6502::jump(uint16_t to) {
+    if (to == static_cast<uint16_t>(pc - 3u) && t < end_ && !(irq_line && (p & kI) == 0)) t += (end_ - t + 2u) / 3u * 3u;
+    pc = to;
+}
+
 void M6502::branch(bool take) {
     const auto off = static_cast<int8_t>(fetch());
     if (!take) return;
-    const auto to  = static_cast<uint16_t>(pc + off);
-    t             += ((to ^ pc) & 0xff00u) != 0 ? 2u : 1u;
-    pc             = to;
+    const auto to    = static_cast<uint16_t>(pc + off);
+    const bool near  = ((to ^ pc) & 0xff00u) == 0;
+    t               += near ? 1u : 2u;
+    pc               = to;
+    if (off == -3 && near) delay();
+}
+
+// Пауза DEX или DEY с BNE или BPL на себя, pc - на её начале: целые витки по
+// 5 тактов до выхода или конца run разом.
+void M6502::delay() {
+    if (t >= end_ || io(pc) || (irq_line && (p & kI) == 0)) return;
+    const uint8_t* const code = window[pc / kWindow] + pc % kWindow;
+    if (code[0] != 0xca && code[0] != 0x88) return;
+    uint8_t& r    = code[0] == 0xca ? x : y;
+    uint32_t left = 0; // витков, после которых переход ещё сработает
+    if (code[1] == 0xd0) left = static_cast<uint8_t>(r - 1u);
+    if (code[1] == 0x10 && r < 0x80) left = r;
+    const uint32_t n = std::min(left, (end_ - t) / 5u);
+    if (n == 0) return;
+    r  = static_cast<uint8_t>(r - n);
+    t += 5u * n;
+    nz(r);
+}
+
+// Команда в регистрах: её байты читаются через bus, каждый в свой такт.
+// Второй читает и однобайтная команда.
+void M6502::fetch_io() {
+    const uint32_t from = t;
+    uint32_t n          = 2;
+    for (uint32_t i = 0; i < n; ++i) {
+        const auto at         = static_cast<uint16_t>(pc + i);
+        t                     = from + i + 1u;
+        io_code[at % kWindow] = io(at) ? bus.read(bus.self, at) : window[at / kWindow][at % kWindow];
+        const uint8_t am      = kModes.m[io_code[pc % kWindow]] & kModeMask;
+        if (am == kAbs || am == kAbx || am == kAby || am == kInd) n = 3;
+    }
+    t = from;
+}
+
+// Чтение команды "прочитать, изменить, записать": в регистры прежнее значение
+// пишется обратно тактом раньше нового.
+uint8_t M6502::rmw(uint16_t addr) {
+    if (io_code == nullptr || !io(addr)) return rb(addr);
+    t               -= 2;
+    const uint8_t v  = bus.read(bus.self, addr);
+    ++t;
+    bus.write(bus.self, addr, v);
+    ++t;
+    return v;
 }
 
 void M6502::step() {
+    if (io_code != nullptr && io(pc)) fetch_io();
     const uint8_t op   = fetch();
     const uint8_t mode = kModes.m[op];
     const uint8_t am   = mode & kModeMask;
@@ -337,12 +394,12 @@ void M6502::step() {
         case 0x4a: a = lsr(a); break;
         case 0x2a: a = rol(a); break;
         case 0x6a: a = ror(a); break;
-        case 0x06: case 0x16: case 0x0e: case 0x1e: wb(ea, asl(rb(ea))); break;
-        case 0x46: case 0x56: case 0x4e: case 0x5e: wb(ea, lsr(rb(ea))); break;
-        case 0x26: case 0x36: case 0x2e: case 0x3e: wb(ea, rol(rb(ea))); break;
-        case 0x66: case 0x76: case 0x6e: case 0x7e: wb(ea, ror(rb(ea))); break;
-        case 0xe6: case 0xf6: case 0xee: case 0xfe: { const auto v = static_cast<uint8_t>(rb(ea) + 1u); wb(ea, v); nz(v); break; }
-        case 0xc6: case 0xd6: case 0xce: case 0xde: { const auto v = static_cast<uint8_t>(rb(ea) - 1u); wb(ea, v); nz(v); break; }
+        case 0x06: case 0x16: case 0x0e: case 0x1e: wb(ea, asl(rmw(ea))); break;
+        case 0x46: case 0x56: case 0x4e: case 0x5e: wb(ea, lsr(rmw(ea))); break;
+        case 0x26: case 0x36: case 0x2e: case 0x3e: wb(ea, rol(rmw(ea))); break;
+        case 0x66: case 0x76: case 0x6e: case 0x7e: wb(ea, ror(rmw(ea))); break;
+        case 0xe6: case 0xf6: case 0xee: case 0xfe: { const auto v = static_cast<uint8_t>(rmw(ea) + 1u); wb(ea, v); nz(v); break; }
+        case 0xc6: case 0xd6: case 0xce: case 0xde: { const auto v = static_cast<uint8_t>(rmw(ea) - 1u); wb(ea, v); nz(v); break; }
         case 0xe8: ++x; nz(x); break;
         case 0xc8: ++y; nz(y); break;
         case 0xca: --x; nz(x); break;
@@ -357,7 +414,8 @@ void M6502::step() {
         case 0xb0: branch((p & kC) != 0); break;
         case 0xd0: branch((p & kZ) == 0); break;
         case 0xf0: branch((p & kZ) != 0); break;
-        case 0x4c: case 0x6c: pc = ea; break;
+        case 0x4c: jump(ea); break;
+        case 0x6c: pc = ea; break;
         case 0x20: push16(static_cast<uint16_t>(pc - 1u)); pc = ea; break;
         case 0x60: pc = static_cast<uint16_t>(pull16() + 1u); break;
         case 0x40: p = static_cast<uint8_t>((pull() & ~kB) | kU); pc = pull16(); break;
@@ -376,12 +434,12 @@ void M6502::step() {
         case 0xf8: p |= kD; break;
 
         // Недокументированные: чтение-изменение-запись с действием над A.
-        case 0x07: case 0x17: case 0x0f: case 0x1f: case 0x1b: case 0x03: case 0x13: { const uint8_t v = asl(rb(ea)); wb(ea, v); a |= v; nz(a); break; }
-        case 0x27: case 0x37: case 0x2f: case 0x3f: case 0x3b: case 0x23: case 0x33: { const uint8_t v = rol(rb(ea)); wb(ea, v); a &= v; nz(a); break; }
-        case 0x47: case 0x57: case 0x4f: case 0x5f: case 0x5b: case 0x43: case 0x53: { const uint8_t v = lsr(rb(ea)); wb(ea, v); a ^= v; nz(a); break; }
-        case 0x67: case 0x77: case 0x6f: case 0x7f: case 0x7b: case 0x63: case 0x73: { const uint8_t v = ror(rb(ea)); wb(ea, v); adc(v); break; }
-        case 0xc7: case 0xd7: case 0xcf: case 0xdf: case 0xdb: case 0xc3: case 0xd3: { const auto v = static_cast<uint8_t>(rb(ea) - 1u); wb(ea, v); cmp(a, v); break; }
-        case 0xe7: case 0xf7: case 0xef: case 0xff: case 0xfb: case 0xe3: case 0xf3: { const auto v = static_cast<uint8_t>(rb(ea) + 1u); wb(ea, v); sbc(v); break; }
+        case 0x07: case 0x17: case 0x0f: case 0x1f: case 0x1b: case 0x03: case 0x13: { const uint8_t v = asl(rmw(ea)); wb(ea, v); a |= v; nz(a); break; }
+        case 0x27: case 0x37: case 0x2f: case 0x3f: case 0x3b: case 0x23: case 0x33: { const uint8_t v = rol(rmw(ea)); wb(ea, v); a &= v; nz(a); break; }
+        case 0x47: case 0x57: case 0x4f: case 0x5f: case 0x5b: case 0x43: case 0x53: { const uint8_t v = lsr(rmw(ea)); wb(ea, v); a ^= v; nz(a); break; }
+        case 0x67: case 0x77: case 0x6f: case 0x7f: case 0x7b: case 0x63: case 0x73: { const uint8_t v = ror(rmw(ea)); wb(ea, v); adc(v); break; }
+        case 0xc7: case 0xd7: case 0xcf: case 0xdf: case 0xdb: case 0xc3: case 0xd3: { const auto v = static_cast<uint8_t>(rmw(ea) - 1u); wb(ea, v); cmp(a, v); break; }
+        case 0xe7: case 0xf7: case 0xef: case 0xff: case 0xfb: case 0xe3: case 0xf3: { const auto v = static_cast<uint8_t>(rmw(ea) + 1u); wb(ea, v); sbc(v); break; }
         case 0x87: case 0x97: case 0x8f: case 0x83: wb(ea, static_cast<uint8_t>(a & x)); break;
         case 0xa7: case 0xb7: case 0xaf: case 0xbf: case 0xa3: case 0xb3: a = x = rb(ea); nz(a); break;
         case 0xab: a = x = static_cast<uint8_t>((a | 0xee) & rb(ea)); nz(a); break;

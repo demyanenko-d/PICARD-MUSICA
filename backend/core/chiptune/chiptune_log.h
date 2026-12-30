@@ -6,6 +6,7 @@
 // машин с подачей по ходу игры (chiptune_emu.cpp); только для каталога
 // chiptune.
 
+#include <atomic>
 #include <cstdint>
 
 #include "platform/compiler.h"
@@ -20,6 +21,8 @@ namespace soundsinth::chiptune::detail {
 constexpr uint32_t kFadeSeconds = vgm::kFadeFrames / vgm::kRate;
 constexpr uint32_t kMaxSeconds  = 30u * 60u; // длиннее модуль в журнал не пишется
 constexpr uint32_t kLogHeader   = 0x100;
+// Отсчётов журнала до начала игры, когда он дописывается по ходу.
+constexpr uint32_t kStartSamples = 3u * vgm::kRate;
 // Длина названия и автора: как у SAP и SNDH.
 constexpr uint32_t kTextBytes = 72;
 // Разряд 31 частоты бипера и DMA STE: чип показывается, только когда
@@ -87,10 +90,10 @@ bool fail(const char** error, const char* why);
 // у подачи конца нет.
 void vgm_header(Writer& w, uint32_t gd3_at, uint32_t data_at, uint32_t samples, uint32_t rate, bool whole);
 // Плеер журнала в постоянной памяти трека: feed.self == nullptr - журнал
-// целиком, иначе подача кусками в буфер cap байт. nullptr - плеер в
-// out.player, иначе причина отказа.
+// целиком, иначе подача кусками в буфер cap байт. ready - журнал дописывается:
+// готово *ready байт из bytes. nullptr - плеер в out.player, иначе причина отказа.
 // ram - память чипов (Player::ram_need), выделенная до заморозки данных трека.
 const char* make_player(Track& out, uint8_t* log, uint32_t bytes, uint32_t cap, const vgm::Feed& feed, uint8_t layout, memory::TrackMemory& mem, uint8_t* ram,
-                        size_t ram_bytes);
+                        size_t ram_bytes, const std::atomic<uint32_t>* ready = nullptr);
 
 } // namespace soundsinth::chiptune::detail

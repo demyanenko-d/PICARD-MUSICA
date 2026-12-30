@@ -738,6 +738,21 @@ void fm_operator<RegisterType>::clock_envelope(uint32_t env_counter)
 	// fetch the appropriate 6-bit rate value from the cache
 	uint32_t rate = m_cache.eg_rate[m_env_state];
 
+	// SoundSinth: the 9-bit envelope of OPL, kept here in even values: the
+	// rates below 48 step half as often by two, 48-51 as 44-47 every sample
+	if (RegisterType::EG_9BIT)
+	{
+		uint32_t shift = (rate >> 2) >= 12 ? 0 : 12 - (rate >> 2);
+		if ((env_counter & ((1u << shift) - 1)) != 0)
+			return;
+		uint32_t inc = attenuation_increment((rate >> 2) == 12 ? rate - 4 : rate, (env_counter >> shift) & 7) << ((rate >> 2) <= 12);
+		if (m_env_state != EG_ATTACK)
+			m_env_attenuation = (m_env_attenuation + inc >= 0x3fe) ? 0x3ff : m_env_attenuation + inc;
+		else if (rate < 62)
+			m_env_attenuation = uint16_t((m_env_attenuation & ~1u) + (((~(m_env_attenuation | 1u) * inc) >> 4) & ~1u));
+		return;
+	}
+
 	// compute the rate shift value; this is the shift needed to
 	// apply to the env_counter such that it becomes a 5.11 fixed
 	// point number
@@ -1037,7 +1052,7 @@ void fm_channel<RegisterType>::output_4op(output_data &output, uint32_t rshift, 
 
 	// now that the feedback has been computed, skip the rest if all volumes
 	// are clear; no need to do all this work for nothing
-	if (m_regs.ch_output_any(m_choffs) == 0)
+	if (m_regs.ch_output_any(m_choffs + (RegisterType::DYNAMIC_OPS ? 3 : 0)) == 0)
 		return;
 
 	// OPM/OPN offer 8 different connection algorithms for 4 operators,
@@ -1120,7 +1135,7 @@ void fm_channel<RegisterType>::output_4op(output_data &output, uint32_t rshift, 
 		result = clamp(result + (opout[3] >> rshift), clipmin, clipmax);
 
 	// add to the output
-	add_to_output(m_choffs, output, result);
+	add_to_output(m_choffs + (RegisterType::DYNAMIC_OPS ? 3 : 0), output, result);
 }
 
 
@@ -1150,7 +1165,8 @@ void fm_channel<RegisterType>::output_rhythm_ch6(output_data &output, uint32_t r
 	int32_t opout1 = m_feedback_in = m_op[0]->compute_volume(m_op[0]->phase() + opmod, am_offset);
 
 	// compute the 14-bit volume/value of operator 2, which is the result
-	opmod = bitfield(m_regs.ch_algorithm(m_choffs), 0) ? 0 : (opout1 >> 1);
+	int32_t mod = !RegisterType::EG_HAS_DEPRESS && modulator_delay() ? m_feedback[1] : opout1;
+	opmod = bitfield(m_regs.ch_algorithm(m_choffs), 0) ? 0 : (mod >> 1);
 	int32_t result = m_op[1]->compute_volume(m_op[1]->phase() + opmod, am_offset) >> rshift;
 
 	// add to the output
@@ -1900,7 +1916,13 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 
 	uint16_t const *power = ctx.frame.tables->power;
 	feedback_kernel base{out, power, m_regs.ch_feedback(m_choffs), m_feedback[0], m_feedback[1], m_feedback_in};
-	bool any = (m_regs.ch_output_any(m_choffs) != 0);
+	// the serial 2-op channel with the carrier released to silence is heard no
+	// more before a key on: only its modulator goes on, for the feedback
+	bool const mute = active && !rhythm && m_op[2] == nullptr && RegisterType::OPERATORS / RegisterType::CHANNELS == 2
+		&& bitfield(m_regs.ch_algorithm(m_choffs), 0) == 0 && m_op[1]->m_env_state == EG_RELEASE
+		&& m_op[1]->m_env_attenuation >= fm_operator<RegisterType>::EG_QUIET;
+	// a 4-op pair is panned by its second channel (OPL3)
+	bool any = !mute && (m_regs.ch_output_any(m_choffs + (is4op() && RegisterType::DYNAMIC_OPS ? 3 : 0)) != 0);
 	auto store = [this](feedback_kernel const &k)
 	{
 		m_feedback[0] = int16_t(k.fb0);
@@ -1910,10 +1932,10 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 
 	if (rhythm && chnum == 6)
 	{
-		// bass drum: the 2-op serial connection without the modulator
-		// delay, CNT takes the modulator off the carrier phase; the output
+		// bass drum: the 2-op serial connection (OPLL: without the modulator
+		// delay), CNT takes the modulator off the carrier phase; the output
 		// is doubled
-		kernel_2op k{base, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, any, true, false, rshift, clipmax, bitfield(m_regs.ch_algorithm(m_choffs), 0) ? 0 : -1};
+		kernel_2op k{base, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, any, true, !RegisterType::EG_HAS_DEPRESS && modulator_delay(), rshift, clipmax, bitfield(m_regs.ch_algorithm(m_choffs), 0) ? 0 : -1};
 		render_ops<2>(&m_op[0], ctx, from, to, active, k);
 		store(k);
 		if (out != nullptr)
@@ -1946,7 +1968,7 @@ bool fm_channel<RegisterType>::render(batch_context const &ctx, uint32_t chnum, 
 	kernel_2op k{base, m_op[0]->m_cache.waveform, m_op[1]->m_cache.waveform, any, bitfield(m_regs.ch_algorithm(m_choffs), 0) == 0, modulator_delay(), rshift, clipmax, -1};
 	render_ops<2>(&m_op[0], ctx, from, to, active, k);
 	store(k);
-	return active;
+	return active && !mute;
 }
 
 // register classes with a settable noise state (OPM)
@@ -2055,7 +2077,7 @@ uint32_t fm_engine_base<RegisterType>::generate_channels(uint32_t chanmask, int1
 	uint16_t chips[MAX_BATCH + 1];
 	uint8_t owner[2 * MAX_BATCH];
 	assert(m_tables != nullptr);
-	typename fm_channel<RegisterType>::batch_context ctx{{{m_env_counter >> 2, m_env_counter & 3, RegisterType::EG_CLOCK_DIVIDER}, chips, owner, am, pm, noise, frac, ratio, m_tables, cf},
+	typename fm_channel<RegisterType>::batch_context ctx{{{m_env_counter >> 2, m_env_counter & 3, RegisterType::EG_CLOCK_DIVIDER, RegisterType::EG_9BIT}, chips, owner, am, pm, noise, frac, ratio, m_tables, cf},
 		pm_chip, am_chip, noise_chip, rshift, clipmax, m_channel[8 % CHANNELS].get()};
 	uint32_t chip = 0;
 	uint32_t start = 0;

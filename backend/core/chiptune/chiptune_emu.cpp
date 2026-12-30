@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/chiptune/chiptune_emu.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
 #include <cstring>
@@ -18,12 +19,14 @@
 #include "core/chiptune/kss.h"
 #include "core/chiptune/nsf.h"
 #include "core/chiptune/sap.h"
+#include "core/chiptune/sid.h"
 #include "core/chiptune/sndh.h"
 #include "core/chiptune/ym_fx.h"
 
 namespace soundsinth::chiptune::detail {
 
-static_assert(Sap::kTextBytes == kTextBytes && Sndh::kTextBytes == kTextBytes && Nsf::kTextBytes == kTextBytes, "one text length for every format");
+static_assert(Sap::kTextBytes == kTextBytes && Sndh::kTextBytes == kTextBytes && Nsf::kTextBytes == kTextBytes && Sid::kTextBytes == kTextBytes,
+              "one text length for every format");
 
 namespace {
 
@@ -95,6 +98,34 @@ struct Tricks {
     }
 };
 
+// Вторая машина .ay Dual Core. Обе исполняют кадр по очереди: записи первой
+// копятся в events, записи второй ложатся в журнал вперемежку с ними по
+// времени.
+struct AyDual {
+    // Куда идут записи AY и бипера машины: номер чипа приёмника ay_write.
+    static constexpr uint8_t kNone    = 0xff;
+    static constexpr uint32_t kEvents = 5000; // записей первой за кадр: у цифры по замеру до 700
+    struct Event {
+        uint16_t sample;
+        uint16_t chip_phase;
+        uint8_t reg;
+        uint8_t val;
+    };
+    AyEmul ay;
+    Event* events      = nullptr;
+    uint32_t count     = 0;
+    uint32_t next      = 0;
+    uint8_t ay_to[2]   = {0, kNone};
+    uint8_t beep_to[2] = {2, kNone};
+
+    // Номер чипа и фаза записи машины part; kNone - запись не звучит.
+    uint32_t route(uint32_t part, uint32_t chip_phase) const {
+        const uint32_t chip = chip_phase & 0xffu;
+        const uint8_t to    = chip == 2 ? beep_to[part] : chip == 0 ? ay_to[part] : kNone;
+        return (chip_phase & ~0xffu) | to;
+    }
+};
+
 // Поток .ay, KSS, SAP и SNDH: процессор исполняется по ходу игры, кадр
 // машины - кусок журнала в буфере подачи плеера VGM. Живёт в арене трека.
 struct EmuStream {
@@ -111,6 +142,7 @@ struct EmuStream {
         Sndh sn;
         YmFx ym;
         Nsf ns;
+        Sid sd;
     };
     EmuStream() {}
     uint8_t prev[3][kSaaRegs] = {}; // AY, SAA и второй AY: записанное, для записи изменений
@@ -118,6 +150,7 @@ struct EmuStream {
     uint32_t frames           = 0;
     uint32_t fade             = 0;       // кадров затухания внутри frames; 0 - плеер считает сам
     uint8_t* mem              = nullptr; // NSF: память машины
+    AyDual* dual              = nullptr; // .ay Dual Core: вторая машина
     // Кусок кадра: куда, сколько занято, предел, отсчёт последней записи.
     uint8_t* out = nullptr;
     uint32_t at  = 0;
@@ -163,17 +196,18 @@ struct EmuStream {
         put(b, encode_wait(b, n));
     }
     // .ay: повтор значения не пишется, кроме R13 AY и огибающих и сброса SAA;
-    // бипер - переключение: фаза (reg) и уровень (val).
+    // бипер - переключение: фаза (reg) и уровень (val). Чип 3 - второй AY, 4 -
+    // второй бипер.
     // Окно Z80: приёмник AySink есть только у трека .ay.
     SOUNDSINTH_HOT_SWAP("z80.ay")
     static void ay_write(void* self, uint32_t sample, uint32_t chip_phase, uint8_t reg, uint8_t val) {
         auto& e              = *static_cast<EmuStream*>(self);
         const uint32_t chip  = chip_phase & 0xffu;
         const uint32_t phase = chip_phase >> 8;
-        if (chip == 2) {
+        if (chip == 2 || chip == 4) {
             if (!e.room(2)) return;
             e.wait_to(sample);
-            const uint8_t b[2] = {kCmdBeeper, static_cast<uint8_t>((val != 0 ? 0x80u : 0u) | reg)};
+            const uint8_t b[2] = {kCmdBeeper, static_cast<uint8_t>((chip == 4 ? kSecondChip : 0u) | (val != 0 ? kBeeperHigh : 0u) | reg)};
             e.put(b, sizeof(b));
             return;
         }
@@ -194,6 +228,37 @@ struct EmuStream {
         }
         const uint8_t b[3] = {ay ? kCmdAy : kCmdSaa, r, val};
         e.put(b, 3);
+    }
+    // Записи первой машины до отсчёта sample включительно - в журнал.
+    void dual_flush(uint32_t sample) {
+        AyDual& d = *dual;
+        for (; d.next < d.count && d.events[d.next].sample <= sample; ++d.next) {
+            const AyDual::Event& v = d.events[d.next];
+            ay_write(this, v.sample, v.chip_phase, v.reg, v.val);
+        }
+    }
+    SOUNDSINTH_NOINLINE void dual_frame() {
+        AyDual& d = *dual;
+        d.count = d.next = 0;
+        ay.frame(AySink{this, [](void* self, uint32_t sample, uint32_t chip_phase, uint8_t reg, uint8_t val) {
+                            auto& e           = *static_cast<EmuStream*>(self);
+                            AyDual& q         = *e.dual;
+                            const uint32_t to = q.route(0, chip_phase);
+                            if ((to & 0xffu) == AyDual::kNone) return;
+                            if (q.count >= AyDual::kEvents) {
+                                ++e.dropped;
+                                return;
+                            }
+                            q.events[q.count++] = {static_cast<uint16_t>(sample), static_cast<uint16_t>(to), reg, val};
+                        }});
+        d.ay.frame(AySink{this, [](void* self, uint32_t sample, uint32_t chip_phase, uint8_t reg, uint8_t val) {
+                              auto& e           = *static_cast<EmuStream*>(self);
+                              const uint32_t to = e.dual->route(1, chip_phase);
+                              if ((to & 0xffu) == AyDual::kNone) return;
+                              e.dual_flush(sample);
+                              ay_write(self, sample, to, reg, val);
+                          }});
+        dual_flush(UINT32_MAX);
     }
     SOUNDSINTH_HOT_PATH_ATTR("z80_feed")
     static void log_write(void* self, uint32_t sample, const uint8_t* bytes, uint32_t n) {
@@ -227,9 +292,14 @@ struct EmuStream {
         // Сравнения, не switch: таблица переходов длиннее в SRAM; приёмник
         // записей KSS, SAP и SNDH один.
         uint32_t period = 0;
+        bool whole      = true; // SID отдаёт кадр частями
         if (e.machine == Machine::Ay) {
             period = e.ay.period_samples();
-            e.ay.frame(AySink{&e, &EmuStream::ay_write});
+            if (e.dual != nullptr) {
+                e.dual_frame();
+            } else {
+                e.ay.frame(AySink{&e, &EmuStream::ay_write});
+            }
         } else {
             const CmdSink sink{&e, &EmuStream::log_write};
             if (e.machine == Machine::Kss) {
@@ -241,6 +311,10 @@ struct EmuStream {
             } else if (e.machine == Machine::Nsf) {
                 period = e.ns.period_samples();
                 e.ns.frame(sink);
+            } else if (e.machine == Machine::Sid) {
+                period = e.sd.part(sink);
+                whole  = e.sd.whole();
+                if (e.sd.over()) e.frame = e.frames;
             } else if (e.machine == Machine::Ym) {
                 e.ym.frame(sink);
                 period = e.ym.period_samples();
@@ -251,14 +325,14 @@ struct EmuStream {
         }
         e.wait_to(period);
         e.tricks.advance(period);
-        ++e.frame;
+        if (whole) ++e.frame;
 #if PICO_ON_DEVICE
         // Замер на плате: время кадра процессора со всеми записями.
         const uint32_t dt  = platform::mono_us() - t0;
         e.busy_us         += dt;
         e.worst_us         = dt > e.worst_us ? dt : e.worst_us;
-        if (e.frame % kReportEvery == 0) {
-            debug_logf("emu: cpu %" PRIu32 " us per frame, worst %" PRIu32 " us, frame %" PRIu32 ", dropped %" PRIu32 ", tricks %" PRIx32 "\n",
+        if (whole && e.frame % kReportEvery == 0) {
+            debug_logf("emu: cpu %" PRIu32 " us per frame, longest run %" PRIu32 " us, frame %" PRIu32 ", dropped %" PRIu32 ", tricks %" PRIx32 "\n",
                        e.busy_us / kReportEvery, e.worst_us, e.frame, e.dropped, e.tricks.found.load(std::memory_order_relaxed));
             e.busy_us = e.worst_us = 0;
         }
@@ -347,10 +421,69 @@ uint32_t emu_rate(const EmuStream& e) {
             return e.ym.dump().rate();
         case Machine::Nsf:
             return e.ns.rate();
+        case Machine::Sid:
+            return e.sd.rate();
         case Machine::Ay:
             break;
     }
     return 50u;
+}
+
+// Чипов AY и биперов в журнале .ay. Пара AY - у TurboSound и у Dual Core, где
+// слышны оба: у немого второго громкость первого делилась бы зря.
+struct AyChips {
+    bool ay2, beeper, beeper2;
+    explicit AyChips(const Probe& p)
+        : ay2(p.dual ? p.part[0].heard && p.part[1].heard : p.part[0].ts)
+        , beeper(p.dual || (!p.part[0].saa && !p.part[0].cpc))
+        , beeper2(p.dual && p.part[0].beeper && p.part[1].beeper) {}
+    // Машина, чей AY - первый в журнале.
+    static const AyPart& first(const Probe& p) { return p.part[p.dual && !p.part[0].heard && p.part[1].heard ? 1 : 0]; }
+};
+
+uint32_t ay_clock(const AyPart& p) {
+    return p.cpc ? 1000000u : p.ay_hz;
+}
+
+// Вторая машина Dual Core: своя память Z80, кадр - как у первой.
+SOUNDSINTH_COLD const char* open_dual(EmuStream& e, const Probe& p, const uint8_t* file, uint32_t len, memory::TrackMemory& mem) {
+    AyDual* const d = memory::arena_new<AyDual>(mem.resident);
+    auto* const ram = memory::psram_resident_new<uint8_t>(mem.psram, AyEmul::kMemBytes);
+    if (d == nullptr || ram == nullptr) return "no memory for the second machine";
+    d->events = memory::psram_resident_new<AyDual::Event>(mem.psram, AyDual::kEvents);
+    if (d->events == nullptr) return "no memory for the second machine";
+    d->ay.open(file, len, ram, static_cast<int32_t>(p.song + 1u));
+    d->ay.set_beeper(!p.part[1].cpc);
+    d->ay.set_frame_ticks(e.ay.frame_ticks());
+    const AyChips chips(p);
+    if (chips.ay2) {
+        d->ay_to[1] = 3;
+    } else if (&AyChips::first(p) == &p.part[1]) {
+        d->ay_to[0] = AyDual::kNone;
+        d->ay_to[1] = 0;
+    }
+    if (chips.beeper2) {
+        d->beep_to[1] = 4;
+    } else if (!p.part[0].beeper && p.part[1].beeper) {
+        d->beep_to[0] = AyDual::kNone;
+        d->beep_to[1] = 2;
+    }
+    e.dual = d;
+    return nullptr;
+}
+
+// Прогон песни SID вперёд: замолчала - длина известна.
+SOUNDSINTH_COLD void sid_length(Sid& sid, Probe& p, util::ServiceFn service, void* user) {
+    constexpr uint32_t kScanSecs = 8; // девять из десяти коротких песен HVSC стихают раньше
+    const CmdSink sink{nullptr, [](void*, uint32_t, const uint8_t*, uint32_t) {}};
+    // Стихла к концу прогона - дождаться решения.
+    for (uint32_t i = 0; !sid.over() && (i < kScanSecs * sid.rate() || i > sid.heard_to() + sid.rate()); ++i) {
+        if (service != nullptr) service(user);
+        sid.frame(sink);
+    }
+    if (!sid.over()) return;
+    p.fade   = 1;
+    p.length = sid.heard_to() + sid.rate() / 2u;
 }
 
 // Эмулятор заново в постоянной памяти трека; число кадров с затуханием.
@@ -362,6 +495,7 @@ SOUNDSINTH_COLD const char* open_emulator(EmuStream& e, Probe& p, const uint8_t*
                       : p.machine == Machine::Sap ? Sap::kMemBytes
                       : p.machine == Machine::Kss ? Kss::kMemBytes
                       : p.machine == Machine::Nsf ? Nsf::kMemBytes
+                      : p.machine == Machine::Sid ? Sid::kMemBytes
                       : p.machine == Machine::Ym  ? YmFx::need(file, len)
                                                   : AyEmul::kMemBytes;
     // SNDH - 4 МБ, как у psgplay, если PSRAM хватает; уходят вместе с треком.
@@ -401,6 +535,19 @@ SOUNDSINTH_COLD const char* open_emulator(EmuStream& e, Probe& p, const uint8_t*
             e.ns.start(zmem);
             e.mem = zmem;
             break;
+        case Machine::Sid:
+            new (&e.sd) Sid();
+            if (const char* why = e.sd.open(file, len, static_cast<int32_t>(p.song)); why != nullptr) return why;
+            platform::hot_code_load(platform::HotCode::Sid);
+            e.sd.start(zmem);
+            // Длины в файле нет, а рядом с музыкой лежат звуки в пару секунд.
+            if (e.sd.songs() > 1 && p.pick_seconds == 0) {
+                sid_length(e.sd, p, service, user);
+                new (&e.sd) Sid();
+                e.sd.open(file, len, static_cast<int32_t>(p.song));
+                e.sd.start(zmem);
+            }
+            break;
         case Machine::Ym: {
             auto* const work = memory::psram_temp_new<Lh5Work>(mem.psram, 1);
             if (work == nullptr) return "no memory for the emulated machine";
@@ -412,8 +559,11 @@ SOUNDSINTH_COLD const char* open_emulator(EmuStream& e, Probe& p, const uint8_t*
         case Machine::Ay:
             new (&e.ay) AyEmul();
             e.ay.open(file, len, zmem, static_cast<int32_t>(p.song));
-            e.ay.set_beeper(!p.saa && !p.cpc);
-            e.ay.set_frame_ticks(p.pentagon ? AyEmul::kPentagonTicks : AyEmul::kFrameTicks);
+            e.ay.set_beeper(!p.part[0].saa && !p.part[0].cpc);
+            e.ay.set_frame_ticks(p.part[0].pentagon ? AyEmul::kPentagonTicks : AyEmul::kFrameTicks);
+            if (p.dual) {
+                if (const char* why = open_dual(e, p, file, len, mem); why != nullptr) return why;
+            }
             break;
     }
     // Длина из плейлиста: затухание - за ней, внутри длины трека.
@@ -422,15 +572,25 @@ SOUNDSINTH_COLD const char* open_emulator(EmuStream& e, Probe& p, const uint8_t*
         p.fade              = p.pick_fade != 0 ? p.pick_fade * rate : 1u;
         p.length            = p.pick_seconds * rate + p.fade;
     }
-    // FadeLength .ay или плейлист - затухание внутри длины, как у ZXTune;
+    // FadeLength .ay, плейлист или замолчавшая песня SID - затухание внутри длины, как у ZXTune;
     // иначе своё затухание за концом песни.
-    if ((p.machine == Machine::Ay || p.pick_seconds != 0) && p.fade != 0 && p.fade < p.length) {
+    if ((p.machine == Machine::Ay || p.machine == Machine::Sid || p.pick_seconds != 0) && p.fade != 0 && p.fade < p.length) {
         e.frames = p.length;
         e.fade   = p.fade;
     } else {
         e.frames = p.length + kFadeSeconds * emu_rate(e);
     }
     return nullptr;
+}
+
+// Дополнительный заголовок: частота второго AY, у пары на разных машинах.
+SOUNDSINTH_COLD void second_ay_clock(Writer& w, uint32_t hz) {
+    w.le32(kHdrExtra, w.at - kHdrExtra);
+    const uint8_t extra[] = {
+        12, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1, kChipIdAy, static_cast<uint8_t>(hz), static_cast<uint8_t>(hz >> 8), static_cast<uint8_t>(hz >> 16), 0};
+    for (const uint8_t b : extra) {
+        w.put(b);
+    }
 }
 
 // Дополнительный заголовок: VRC7 на 7.3 дБ и 5B на 2.2 дБ громче, чем в
@@ -450,6 +610,9 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
     w.at = kLogHeader;
     gd3(w, p.title, p.system, p.author);
     if (e.machine == Machine::Nsf) nsf_volumes(w);
+    const AyPart& part = AyChips::first(p);
+    const AyChips chips(p);
+    if (e.machine == Machine::Ay && p.dual && chips.ay2 && ay_clock(p.part[0]) != ay_clock(p.part[1])) second_ay_clock(w, ay_clock(p.part[1]));
     const uint32_t data = w.at;
     // Начальные записи - состояние чипа после сброса: плеер заводит только
     // чипы, в которые журнал пишет.
@@ -463,6 +626,11 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
             w.put3(kCmdNes, 0x15, 0);
             if ((e.ns.chips() & Nsf::kVrc7) != 0) w.put3(kCmdOpll, 0x0e, 0);
             if ((e.ns.chips() & Nsf::k5b) != 0) w.put3(kCmdAy, 8, 0);
+            if ((e.ns.chips() & Nsf::kCart) != 0) w.put3(kCmdNesCart, chips::NesCart::kRegN163Level, e.ns.n163_level());
+            break;
+        case Machine::Sid:
+            w.put3(kCmdSid, 0x18, 0);
+            w.put(0);
             break;
         case Machine::Sap:
             w.put3(kCmdPokey, 0x08, 0);
@@ -482,9 +650,9 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
             }
             break;
         case Machine::Ay:
-            if (p.ay) w.put3(kCmdAy, 8, 0);
-            if (p.ts) w.put3(kCmdAy, kSecondChip | 8u, 0);
-            if (p.saa) w.put3(kCmdSaa, 0x1c, 0);
+            if (part.ay) w.put3(kCmdAy, 8, 0);
+            if (chips.ay2) w.put3(kCmdAy, kSecondChip | 8u, 0);
+            if (part.saa) w.put3(kCmdSaa, 0x1c, 0);
             break;
     }
     uint32_t samples = 0;
@@ -501,6 +669,9 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
         case Machine::Nsf:
             samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * e.ns.period_cycles() * vgm::kRate / e.ns.clock());
             break;
+        case Machine::Sid:
+            samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * e.sd.period_cycles() * vgm::kRate / e.sd.clock());
+            break;
         case Machine::Ym:
             samples = static_cast<uint32_t>(static_cast<uint64_t>(e.frames) * vgm::kRate / e.ym.dump().rate());
             break;
@@ -513,6 +684,8 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
         w.le32(kHdrTrackFade, static_cast<uint32_t>(static_cast<uint64_t>(e.fade) * e.ay.frame_ticks() * AyEmul::kSampleMul / AyEmul::kSampleDiv));
     } else if (e.fade != 0 && e.machine == Machine::Kss) {
         w.le32(kHdrTrackFade, e.fade * e.ks.period_samples());
+    } else if (e.fade != 0 && e.machine == Machine::Sid) {
+        w.le32(kHdrTrackFade, static_cast<uint32_t>(static_cast<uint64_t>(e.fade) * e.sd.period_cycles() * vgm::kRate / e.sd.clock()));
     }
     switch (e.machine) {
         case Machine::Sndh:
@@ -526,8 +699,14 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
             w.le32(kHdrNesClock, e.ns.clock() | ((e.ns.chips() & Nsf::kFds) != 0 ? kClockBit31 : 0u));
             if ((e.ns.chips() & Nsf::kVrc7) != 0) w.le32(kHdrOpllClock, 3579545u | kClockBit31);
             if ((e.ns.chips() & Nsf::k5b) != 0) w.le32(kHdrAyClock, 1789773);
-            feed[kHdrAyType]  = kAyTypeYm2149;
-            feed[kHdrAyFlags] = kAyFlagLegacy | kAyFlagPin26;
+            if ((e.ns.chips() & Nsf::kCart) != 0) w.le32(kHdrNesCartClock, e.ns.clock());
+            feed[kHdrNesCartChips] = e.ns.chips() & Nsf::kCart;
+            feed[kHdrAyType]       = kAyTypeYm2149;
+            feed[kHdrAyFlags]      = kAyFlagLegacy | kAyFlagPin26;
+            break;
+        case Machine::Sid:
+            w.le32(kHdrSidClock, e.sd.clock());
+            feed[kHdrSidKind] = static_cast<uint8_t>((e.sd.chips() - 1u) | e.sd.old_chips() << 2);
             break;
         case Machine::Ym:
             w.le32(kHdrAyClock, e.ym.dump().clock());
@@ -553,9 +732,10 @@ SOUNDSINTH_COLD void emu_header(Writer& w, const EmuStream& e, const Probe& p, b
         case Machine::Ay:
             // AY у CPC - 1 МГц; бипер ZX - отдельный чип с kStandby:
             // порт мог молчать в пробном прогоне. TurboSound - пара AY.
-            if (p.ay) w.le32(kHdrAyClock, (p.cpc ? 1000000u : p.ay_hz) | (p.ts ? kClockDual : 0u));
-            if (!p.saa && !p.cpc) w.le32(kHdrBeeperClock, 3500000u | kStandby); // частота Z80: в телеметрии рядом с именем
-            if (p.saa) w.le32(kHdrSaaClock, kSaaClockHz);
+            if (part.ay) w.le32(kHdrAyClock, ay_clock(part) | (chips.ay2 ? kClockDual : 0u));
+            // Частота Z80: в телеметрии рядом с именем.
+            if (chips.beeper) w.le32(kHdrBeeperClock, 3500000u | kStandby | (chips.beeper2 ? kClockDual : 0u));
+            if (part.saa) w.le32(kHdrSaaClock, kSaaClockHz);
             feed[kHdrAyType]  = ym ? kAyTypeYm2149 : kAyTypeAy8910;
             feed[kHdrAyFlags] = kAyFlagLegacy;
             break;
@@ -566,11 +746,12 @@ constexpr uint32_t kProbeFrames = 150;
 
 } // namespace
 
-SOUNDSINTH_COLD void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, void* user) {
-    constexpr uint32_t kTuneFrames = 1500; // 30 с
-    constexpr uint32_t kTuneNotes  = 300;
-    constexpr uint32_t kTuneMin    = 30;  // нот меньше - строй не решает
-    constexpr uint32_t kTuneFocus  = 495; // тысячных: разброс шире - таблица не равномерная
+SOUNDSINTH_COLD void probe_ay(AyEmul& ay, AyPart& p, util::ServiceFn service, void* user) {
+    constexpr uint32_t kTuneFrames       = 1500; // 30 с
+    constexpr uint32_t kTuneNotes        = 300;
+    static constexpr uint32_t kBeeperMin = 16;  // переключений меньше - не бипер, а щелчки
+    constexpr uint32_t kTuneMin          = 30;  // нот меньше - строй не решает
+    constexpr uint32_t kTuneFocus        = 495; // тысячных: разброс шире - таблица не равномерная
     // Таблицы нот при 1.75 МГц: SoundTracker, PT2, ASC, PT3 "ST" - около -25
     // центов (под 1.7734 МГц), PT3.4 ASM - около 0 (Пентагон); основная и
     // "Real" PT3 - около +29, ни под одну машину. По коллекции .ay: -38..-22 и 0.
@@ -580,22 +761,24 @@ SOUNDSINTH_COLD void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, voi
     const AySink sink{nullptr, [](void*, uint32_t, uint32_t, uint8_t, uint8_t) {}};
     Tuning tuning;
     // Строй - дольше пробы, пока не наберётся нот: вступление бывает тихим.
-    // Не нужен он у SAA и CPC и у бипера без единой записи в AY - там проба
-    // кончается на kProbeFrames.
-    auto tune_needed = [&ay] { return !ay.saa_used() && !ay.cpc() && !(ay.beeper_toggles() >= 16 && !ay.ay_used()); };
+    // Не нужен он у SAA и CPC и у бипера без нот AY - там проба кончается на
+    // kProbeFrames: кадр бипера считается до 4 мс.
+    auto beeper_only = [&ay, &tuning] { return ay.beeper_toggles() >= kBeeperMin && tuning.n == 0; };
+    auto tune_needed = [&ay, &beeper_only] { return !ay.saa_used() && !ay.cpc() && !beeper_only(); };
     for (uint32_t i = 0; i < kProbeFrames || (i < kTuneFrames && tuning.n < kTuneNotes && tune_needed()); ++i) {
         if (service != nullptr) service(user);
         ay.frame(sink);
         tuning.frame(ay.regs(0));
+        const uint8_t* const r  = ay.regs(0) + kAyRegVolumeA;
+        p.heard                |= ((r[0] | r[1] | r[2]) & 0x1fu) != 0;
     }
-    p.beeper = ay.beeper_toggles() >= 16;
+    p.beeper = ay.beeper_toggles() >= kBeeperMin;
     p.saa    = ay.saa_used();
     p.ts     = ay.ts_used();
     p.ay     = ay.ay_used() || p.beeper || !p.saa;
     p.cpc    = ay.cpc();
     p.length = ay.length();
     p.fade   = ay.fade();
-    p.system = p.saa ? "SAM Coupe" : p.cpc ? "Amstrad CPC" : p.system;
     // ZX: машина по строю нот; неясный строй - 1.75 МГц и 50 Гц.
     int32_t off    = 0;
     uint32_t focus = 0;
@@ -603,12 +786,29 @@ SOUNDSINTH_COLD void probe_ay(AyEmul& ay, Probe& p, util::ServiceFn service, voi
     if (!p.saa && !p.cpc && tuning.n >= kTuneMin && focus >= kTuneFocus) {
         if (off >= -kTuneNear && off <= kTuneNear) {
             p.pentagon = true;
-            p.system   = "Pentagon";
         } else if (off >= kTune128 - kTune128Near && off <= kTune128 + kTune128Near) {
-            p.ay_hz  = chips::kZx128AyHz;
-            p.system = "ZX Spectrum 128";
+            p.ay_hz = chips::kZx128AyHz;
         }
+    } else if (beeper_only() && p.heard) {
+        p.ay_hz = chips::kZx128AyHz; // бипер и ударные AY вместе - Spectrum 128
     }
+}
+
+SOUNDSINTH_COLD void describe_ay(Probe& p) {
+    AyPart& a = p.part[0];
+    AyPart& b = p.part[1];
+    p.length  = a.length;
+    p.fade    = a.fade;
+    if (p.dual) {
+        // Длина - большая: короткая половина играет дальше. Кадр у машин
+        // общий: Пентагона - только когда другая не против.
+        p.length   = std::max(a.length, b.length);
+        p.fade     = std::max(a.fade, b.fade);
+        a.pentagon = (a.pentagon || !a.heard) && (b.pentagon || !b.heard) && (a.pentagon || b.pentagon) && !a.cpc && !b.cpc;
+        p.system   = a.cpc != b.cpc ? "Amstrad CPC + ZX Spectrum" : a.cpc ? "2 x Amstrad CPC" : "2 x ZX Spectrum";
+        return;
+    }
+    p.system = a.saa ? "SAM Coupe" : a.cpc ? "Amstrad CPC" : a.pentagon ? "Pentagon" : a.ay_hz == chips::kZx128AyHz ? "ZX Spectrum 128" : p.system;
 }
 
 SOUNDSINTH_COLD void probe_kss(Kss& kss, Probe& p, util::ServiceFn service, void* user) {
@@ -658,7 +858,7 @@ SOUNDSINTH_COLD bool load_emulated(Probe& p, const uint8_t* file, uint32_t len, 
     out.log_bytes = EmuStream::kFeedBytes;
     out.tricks    = &e->tricks.found;
     // Частота кадров с сотыми: у Пентагона 48.83, у SAP - по строкам кадра.
-    out.frame_centi_hz = p.pentagon ? (3500000u * 100u + AyEmul::kPentagonTicks / 2u) / AyEmul::kPentagonTicks
+    out.frame_centi_hz = p.part[0].pentagon ? (3500000u * 100u + AyEmul::kPentagonTicks / 2u) / AyEmul::kPentagonTicks
                          : p.machine == Machine::Sap
                              ? static_cast<uint32_t>((static_cast<uint64_t>(e->sp.clock()) * 100u + e->sp.period_cycles() / 2u) / e->sp.period_cycles())
                              : emu_rate(*e) * 100u;

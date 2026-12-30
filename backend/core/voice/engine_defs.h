@@ -63,10 +63,24 @@ using soundsinth::model::kVolumeMax;
 
 // Срез фильтра - 0..127, 127 - фильтр открыт.
 inline constexpr uint8_t kFilterCutoffOpen = 127;
+
+// Фильтр канала MIDI (Effect::SetChannelFilter). Единица CC74 - 150 центов, 2
+// деления шкалы .mid (16 на октаву); ступень резонанса - 34 сБ. Открытый срез
+// отсчитывается от 20 кГц (верх шкалы SF2, 116 делений); сдвинутый выше
+// 18 кГц не слышен и не считается.
+inline constexpr uint8_t kChannelCutoffCenter  = 64;
+inline constexpr int32_t kChannelCutoffStep    = 2;
+inline constexpr int32_t kChannelResonanceStep = 18;
+inline constexpr int32_t kOpenCutoffUnits      = 116;
+inline constexpr int32_t kInaudibleCutoffUnits = 114;
 // Точки огибающих - 0..64. Без сдвига: у огибающей громкости 64 (множитель
 // 1), у панорамы и питча 32.
 inline constexpr uint8_t kEnvelopeNeutral = 64;
 inline constexpr uint8_t kEnvelopeCenter  = 32;
+// Огибающая высоты .mid: точка 0..255, 128 - без сдвига, шаг 1/4 полутона
+// (25 центов) в единицах linear_pitch. Ход +-3175 центов.
+inline constexpr int32_t kMidiPitchEnvelopeCenter = 128;
+inline constexpr int32_t kMidiPitchEnvelopeStep   = 16;
 // Модификатор среза от огибающей фильтра - -256..+256; +256 - открытый
 // срез, как без огибающей.
 inline constexpr int16_t kFilterEnvNeutral = 256;

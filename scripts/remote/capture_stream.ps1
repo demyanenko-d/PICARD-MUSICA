@@ -77,7 +77,8 @@ function Upload([string]$local, [string]$vol, [string]$path) {
     $t0 = Get-Date
     $script:rx = ""
     $sp.Write("fput $vol $path $($d.Length)`n")
-    if (-not (WaitFor 'remote: fput ok' 4000)) { Note "upload fail fput $path"; return }
+    $m = WaitFor 'remote: fput (ok|fail)' 30000   # первая запись на флешку - до 10 с
+    if ($m -eq $null -or $m.Groups[1].Value -ne 'ok') { Note "upload fail fput $path"; return }
     $seq = 0
     $wait = [int](1500 + $BlockBytes * 10000 / $sp.BaudRate * 2)
     for ($off = 0; $off -lt $d.Length; $off += $BlockBytes) {
@@ -113,14 +114,18 @@ while ((Get-Date) -lt $deadline) {
             $fast = $false
             foreach ($l in $lines) {
                 if ($l.StartsWith('@upload ')) {
-                    if (-not $fast -and $UploadBaud -gt $Baud -and $sp.BaudRate -eq $Baud) { $fast = SetBaud $UploadBaud }
-                    $w = $l.Substring(8).Split(' ', 3); Upload $w[0] $w[1] $w[2]; continue
+                    $w = $l.Substring(8).Split(' ', 3)
+                    if (-not $fast -and $UploadBaud -gt $Baud -and $sp.BaudRate -eq $Baud) {
+                        $fast = SetBaud $UploadBaud
+                    }
+                    Upload $w[0] $w[1] $w[2]; continue
                 }
                 $sp.Write($l + "`n")
                 $m = [System.Text.Encoding]::ASCII.GetBytes("## remote sent: $l`n"); $fs.Write($m, 0, $m.Length); $fs.Flush()
                 Start-Sleep -Milliseconds 30
             }
-            if ($fast) { [void](SetBaud $Baud) }
+            # Без подтверждения - тоже на $Baud: плата вернётся сама через 10 с.
+            if ($fast -and -not (SetBaud $Baud)) { $sp.BaudRate = $Baud }
         } catch {
             $m = [System.Text.Encoding]::ASCII.GetBytes("## remote send failed: $($_.Exception.Message)`n"); $fs.Write($m, 0, $m.Length); $fs.Flush()
         }

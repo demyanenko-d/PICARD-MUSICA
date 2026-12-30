@@ -84,11 +84,11 @@ private:
     uint32_t next_event() const;
     void events();
     void run_to(uint32_t until);
-    bool call(uint32_t addr, uint32_t budget);
+    bool call(uint32_t addr, uint32_t budget, util::ServiceFn service, void* user);
     void play_timer(uint32_t which, uint32_t hz);
     void emit(uint8_t reg, uint8_t v);
     void boot_tos(uint32_t ram_bytes, uint32_t size);
-    bool run_init();
+    bool run_init(util::ServiceFn service, void* user);
     void setup_play();
     uint32_t gemdos(uint16_t fn, uint32_t args);
     uint32_t bios(uint16_t fn, uint32_t args);

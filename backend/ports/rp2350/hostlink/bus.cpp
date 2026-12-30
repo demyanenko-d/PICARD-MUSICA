@@ -954,7 +954,7 @@ void port_answer_page(uint8_t port, const uint8_t* page) {
 
 // Снимается запись: обнуление ячейки порт не отключило бы, склейщик отдал
 // бы адрес, а канал выдачи - ноль.
-void port_release(uint8_t port) {
+void __not_in_flash_func(port_release)(uint8_t port) {
     tab_set(port, 0u);
 }
 

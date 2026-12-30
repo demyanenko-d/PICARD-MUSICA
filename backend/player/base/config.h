@@ -68,6 +68,12 @@ static_assert(SOUNDSINTH_AUDIO_BUFFER_COUNT >= SOUNDSINTH_RENDERED_QUEUE_DEPTH +
 #define SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS 5000u
 #endif
 
+// То же, пока звучит хоть один голос: выдержанный аккорд - не тишина, а нота,
+// зависшая при обрыве потока, вечно держать режим не должна.
+#ifndef SOUNDSINTH_LIVE_MIDI_HOLD_MS
+#define SOUNDSINTH_LIVE_MIDI_HOLD_MS 30000u
+#endif
+
 // Звук: опустошения буфера и тайминг движка.
 //   0 - выключено.
 //   1 - строка сразу при росте счётчика опустошений; bg - сколько из них

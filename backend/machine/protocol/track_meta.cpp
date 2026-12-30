@@ -47,6 +47,7 @@ constexpr uint32_t kTrickMask = (1u << kTricks) - 1u;
 constexpr uint32_t kTrickRecalcIndex = 3;
 static_assert((1u << kTrickRecalcIndex) == soundsinth::chiptune::kTrickRecalc, "RECALC is the fourth trick bit");
 constexpr const char* kTrickNames[kTricks] = {"ESID", "DIGI", "SYNCBUZZER", "RECALC", "SPEAKER"};
+constexpr uint32_t kMidiBankTag            = 3; // банк .mid - на месте системы, 0x13
 constexpr uint8_t kSlotTags                = kSlotTricks + kTricks;
 
 #if SOUNDSINTH_WITH_VGM
@@ -193,6 +194,7 @@ bool tag_record(const TrackMeta& t, uint32_t i, Record& r) {
         return bytes_record(r, static_cast<uint8_t>(kMetaTagFirst + i), t.text[i], kTextMax, true);
     }
     if (t.vgm == nullptr) {
+        if (t.klass == kClassMidi && i == kMidiBankTag) return bytes_record(r, static_cast<uint8_t>(kMetaTagFirst + i), t.found, sizeof(t.found), false);
         if (t.song == nullptr || i != 0) return false;
         return bytes_record(r, kMetaTagFirst, t.song->title, sizeof(t.song->title), false);
     }
@@ -218,8 +220,10 @@ bool record_at(const TrackMeta& t, uint8_t slot, Record& r) {
         return true;
     }
     if (slot == kSlotParams) return params_record(t, r);
+    if (slot >= kSlotFound && t.klass == kClassMidi) return false; // found и chip_line - под строки 0x13 и 0x17
     if (slot == kSlotLine) return bytes_record(r, kMetaChipLine, t.chip_line, sizeof(t.chip_line), true);
     if (slot == kSlotFound) return bytes_record(r, kMetaFound, t.found, sizeof(t.found), true);
+    if (slot == kSlotProgram && t.klass == kClassMidi) return bytes_record(r, kMetaProgram, t.chip_line, sizeof(t.chip_line), true);
     if (slot == kSlotProgram) return t.song != nullptr && bytes_record(r, kMetaProgram, t.song->program, sizeof(t.song->program), false);
     if (slot < kSlotTricks) return chip_record(t, slot - kSlotChips, r);
     if (slot < kSlotTags) return trick_record(t, slot - kSlotTricks, r);
@@ -408,6 +412,34 @@ void compose_chip_line(TrackMeta& t) {
 #endif
 }
 
+// Строка 0x17 у .mid: стандарт файла и расширения, которые в нём звучат.
+void compose_midi_line(TrackMeta& t) {
+    using soundsinth::model::MidiStandard;
+    static constexpr const char* kStandards[] = {"", " GM", " GM2", " GS", " XG"};
+    static_assert(sizeof(kStandards) / sizeof(kStandards[0]) == static_cast<uint32_t>(MidiStandard::Count), "a name for every MIDI standard");
+    // По порядку разрядов model::MidiUse.
+    static constexpr const char* kUses[] = {" REVERB", " CHORUS", " FILTER", " BANKS", " SFX", " GLIDE", " ECHO"};
+    static_assert(sizeof(kUses) / sizeof(kUses[0]) == soundsinth::model::kMidiUses, "a name for every MidiUse bit");
+    static_assert(sizeof("MIDI SSB GM2 REVERB CHORUS FILTER BANKS SFX GLIDE ECHO") <= sizeof(t.chip_line), "the longest line fits");
+    const bool external = t.song->midi_bank_external;
+    // t уже обнулён - конец строки на месте.
+    char* d         = t.chip_line;
+    char* const end = d + sizeof(t.chip_line) - 1;
+    const auto put  = [&](const char* s) {
+        while (*s != 0 && d < end) {
+            *d++ = *s++;
+        }
+    };
+    put(external ? "MIDI SSB" : "MIDI");
+    put(kStandards[static_cast<uint32_t>(t.song->midi_standard)]);
+    for (uint32_t i = 0; i < soundsinth::model::kMidiUses; ++i) {
+        if ((t.song->midi_used >> i) & 1u) put(kUses[i]);
+    }
+    if (t.song->midi_bank == nullptr) return;
+    const uint32_t n = trimmed(t.song->midi_bank, soundsinth::model::Song::kMidiBankName);
+    std::snprintf(t.found, sizeof(t.found), "%.*s%s", static_cast<int>(n), t.song->midi_bank, external ? " (SSB)" : " (FLASH)");
+}
+
 // Метаданные текущего трека - user у track_meta_frame.
 TrackMeta s_track_meta;
 
@@ -476,6 +508,7 @@ SOUNDSINTH_NOINLINE void publish_track_meta(HostProtocol& host, player::load::Tr
     if (track != nullptr) m.hidden_chips = hidden_chip_mask(*track);
 #endif
     compose_chip_line(m);
+    if (m.klass == kClassMidi && song != nullptr) compose_midi_line(m);
     host.set_track_meta(&track_meta_frame, &m);
 }
 

@@ -97,18 +97,18 @@ enum class Effect : uint8_t {
     // SlideRate (x1, x4, x16, x64).
     SetPitchOffset,
 
-    // Посыл канала в общий ревербератор, 0..127 в param. Только из
-    // конвертера MIDI (CC91). В SF2 reverbEffectsSend - посыл в общий
-    // ревербератор, а не эффект на канал.
-    SetReverbSend,
-
-    // Посыл канала в общий хорус, 0..127 в param. Только из конвертера MIDI
-    // (CC93), как SetReverbSend.
-    SetChorusSend,
-
     // Параметр общего эффекта: номер FxParam в rate, значение 0..127 в param
     // (64 - умолчание GS и XG). Только из конвертера MIDI (SysEx GS и XG).
     SetEffectParam,
+
+    // Фильтр канала MIDI поверх фильтра инструмента: сдвиг среза в битах 6:0
+    // param (64 - без сдвига), подъём резонанса 0..7 - бит 7 param и rate.
+    // Только из конвертера MIDI (CC74 и CC71).
+    SetChannelFilter,
+
+    // То же и бенд MIDI в ноль: на строке ноты канал трекера бывает чужим и по
+    // фильтру, и по бенду, а колонка эффекта одна.
+    SetChannelFilterNoBend,
 
     Count // только для static_assert на ширину битового поля, в EffectCommand не хранится
 };

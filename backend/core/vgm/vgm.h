@@ -67,7 +67,9 @@ enum class Chip : uint8_t {
     Pokey,
     Beeper,
     SteDma,
-    PokeyHw // POKEY ближе к чипу: SAP (поле 0xEC)
+    PokeyHw, // POKEY ближе к чипу: SAP (поле 0xEC)
+    NesCart, // звук картриджа NES: VRC6, MMC5, N163 (поле 0xF4)
+    Sid      // один, два или три SID (поле 0xFC)
 };
 
 // Кусок образа памяти чипа из блока данных журнала: адрес в образе, длина,
@@ -110,6 +112,8 @@ struct Blocks {
         uint32_t base  = 0;
     };
     const uint8_t* data = nullptr; // файл
+    void* spare         = nullptr; // память под готовые таблицы чипов (spare_want)
+    size_t spare_bytes  = 0;
     uint32_t pcm_count  = 0;
     Pcm pcm[kPcm]{};
     uint32_t rom_count = 0;
@@ -239,6 +243,13 @@ public:
         ram_       = ram;
         ram_bytes_ = bytes;
     }
+    // Память сверх memory_need(), с которой чипы считаются быстрее; дают
+    // сколько есть, до open().
+    static size_t spare_want(const Info& info);
+    void set_spare(void* mem, size_t bytes) {
+        blocks_.spare       = mem;
+        blocks_.spare_bytes = bytes;
+    }
     // data - файл целиком, живёт дольше плеера. mem - память чипов, не
     // меньше memory_need(). loops - сколько раз играть петлю, 0 - без конца.
     // false - не VGM, в файле нет играемых чипов или памяти мало. Чип
@@ -270,6 +281,8 @@ public:
     void skip(uint32_t n);
 
     const Info& info() const { return info_; }
+    // Длина журнала, который дописывался по ходу игры; рендер её не читает.
+    void set_total_samples(uint32_t samples) { info_.total_samples = samples; }
     const uint8_t* data() const { return data_; }
     bool tag(uint32_t index, char* out, uint32_t cap) const { return gd3_text(data_, size_, index, out, cap); }
     bool tag_field(uint32_t index, const uint8_t** text, uint32_t* units) const { return gd3_field(data_, size_, index, text, units); }

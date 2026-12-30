@@ -1,4 +1,4 @@
-/* songs.h - файл с несколькими песнями (.ay, SAP, SNDH, NSF) каталогом. */
+/* songs.h - файл с несколькими песнями (.ay, SAP, SNDH, NSF, SID) каталогом. */
 
 #ifndef SONGS_H
 #define SONGS_H

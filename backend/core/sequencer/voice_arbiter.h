@@ -64,6 +64,18 @@ public:
     // SOUNDSINTH_VOICE_CULL_RISE_TICKS тиков низкой нагрузки.
     void update_budget(uint32_t load_q8);
 
+    // Фильтр канала MIDI у голоса, чей инструмент фильтра не имеет: можно ли
+    // считать его при срезе cutoff. Под перегрузкой предел опускается раньше,
+    // чем бюджет голосов: снимаются сперва высокие срезы - они слышны меньше.
+    // Срезы ниже SOUNDSINTH_FILTER_SHED_FLOOR не снимаются: без них звук другой.
+    bool allow_filter(uint8_t cutoff) {
+        if (cutoff >= kFilterCutoffOpen) return false;
+        if (cutoff > filter_limit_) return false;
+        if (cutoff > filter_top_) filter_top_ = cutoff;
+        return true;
+    }
+    uint8_t filter_limit() const { return filter_limit_; }
+
     // Гасит лишние голоса списка, пока их больше бюджета. Усиления голосов
     // этого тика уже стоят. Жертва - по ярусам (фоновый NNA, тихий живой,
     // основной), внутри яруса - по отношению цены голоса к его слышимости.
@@ -105,9 +117,11 @@ private:
     // Сколько голосов разрешено держать активными. Опускается под перегрузкой
     // и поднимается, когда отпустило. При выключенном сбросе равен
     // SOUNDSINTH_MAX_VOICES и ни на что не влияет.
-    uint8_t budget_    = SOUNDSINTH_MAX_VOICES;
-    uint32_t culled_   = 0;
-    bool cull_enabled_ = false;
+    uint8_t budget_       = SOUNDSINTH_MAX_VOICES;
+    uint32_t culled_      = 0;
+    bool cull_enabled_    = false;
+    uint8_t filter_limit_ = kFilterCutoffOpen; // срез выше - фильтр канала снят
+    uint8_t filter_top_   = 0;                 // самый высокий срез фильтров этого тика
     // Тики низкой нагрузки с последней перегрузки или подъёма.
     uint8_t budget_rise_ticks_ = 0;
 };

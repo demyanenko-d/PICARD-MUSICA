@@ -70,6 +70,20 @@ void test_auto_volume() {
         CHECK(peak >= c.out_lo && peak <= c.out_hi);
         CHECK_EQ(bus.clipped_frames(), 0u);
     }
+    // Завязка атаки в первом блоке почти молчит: сама атака за ней не громче
+    // своего уровня.
+    {
+        soundsinth::audio::MixBus bus;
+        Tone tone{250};
+        soundsinth::audio::SoundSource src{&tone, &Tone::render_add};
+        bus.add_source(&src);
+        bus.start_track();
+        bus.set_auto_volume(true);
+        bus.set_limiter(true);
+        run(bus, 0.006);
+        tone.amplitude = 8000;
+        CHECK(run(bus, 0.1) <= 8200);
+    }
     // Тишина усиление не двигает; без настройки шина сигнал не трогает.
     soundsinth::audio::MixBus bus;
     Tone tone{0};
@@ -436,10 +450,41 @@ void test_track_gain() {
     CHECK(again > full);
 }
 
+// Громкость платы - последний шаг: и трек, и живой звук; новая приходит за
+// буфер, без ступеньки, полная буфер не трогает.
+void test_master_gain() {
+    std::printf("test_master_gain\n");
+    soundsinth::audio::MixBus bus;
+    int16_t buf[kBlock * 2];
+    const auto fill = [&buf] {
+        for (uint32_t i = 0; i < kBlock; ++i) {
+            buf[2 * i]     = 32767;
+            buf[2 * i + 1] = -32768;
+        }
+    };
+    fill();
+    bus.apply_master(buf, kBlock);
+    CHECK(buf[0] == 32767 && buf[1] == -32768);
+    bus.set_master_gain(2048);
+    bus.apply_master(nullptr, kBlock);
+    bus.apply_master(buf, kBlock);
+    int32_t jump = 32767 - buf[0];
+    for (uint32_t i = 1; i < kBlock; ++i) {
+        jump = std::max(jump, std::abs(buf[2 * i] - buf[2 * i - 2]));
+    }
+    std::printf("  step to a half: %d a frame at most\n", jump);
+    CHECK(jump <= 16384 / static_cast<int32_t>(kBlock) + 8);
+    CHECK_EQ(buf[2 * kBlock - 2], 16384);
+    fill();
+    bus.apply_master(buf, kBlock);
+    CHECK(buf[0] == 16384 && buf[1] == -16384 && buf[2 * kBlock - 1] == -16384);
+}
+
 } // namespace
 
 void run_mixbus_level_tests() {
     test_track_gain();
+    test_master_gain();
     test_auto_volume();
     test_end_fade();
     test_machine_source();

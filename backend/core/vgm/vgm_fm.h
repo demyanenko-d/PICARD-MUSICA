@@ -3,6 +3,7 @@
 
 // Обвязка чипов плеера VGM: YM2413, YM2151, OPL2, OPL3, Y8950.
 
+#include "core/chips/opl3_chip.h"
 #include "core/vgm/vgm_unit.h"
 
 namespace soundsinth::vgm {
@@ -42,22 +43,19 @@ struct Ym2151Unit : Unit {
     uint32_t heard() const { return fm.engine.heard_channels(OpmEngine::ALL_CHANNELS, kHeard); }
 };
 
-// OPL2 (YM3812, YM3526) и OPL3 на движке OPL3, на частоте чипа: отсчёт
-// выхода - среднее отсчётов чипа (Box). На сетке выхода модулятор с
-// сильной обратной связью (почти шум) доходил до несущей интерполяцией -
-// хрип вместо тона.
+// OPL2 (YM3812, YM3526) и OPL3.
 struct Opl3Unit : Unit {
-    Fm<Opl3Engine> fm;
-    const bool opl3;
-    const uint32_t channels;
-    Box<2> fmbox;      // стороны L и R на частоте чипа
-    bool wave = false; // OPL2: формы волны разрешены регистром 1
+    static constexpr uint32_t kCrowdCost = 144; // кусков на звучащие каналы в пачке
+    static constexpr uint32_t kCrowdGap  = 16;  // отсчётов в куске дальше этого
+    chips::Opl3Chip chip;
+    uint32_t cost = 0;
 
     Opl3Unit(const Unit& u, const Blocks&);
     void write(uint32_t at, uint8_t cmd, uint8_t a, uint8_t b, uint8_t /*d*/);
-    // Не встраивается: один на OPL и Y8950.
-    SOUNDSINTH_NOINLINE void run(int32_t* l, int32_t* r, uint32_t n);
-    uint32_t heard() const { return fm.engine.heard_channels((1u << channels) - 1u, kHeard); }
+    void run(int32_t* l, int32_t* r, uint32_t n);
+    uint32_t heard() const { return chip.fm.engine.heard_channels((1u << chip.channels) - 1u, kHeard); }
+
+    bool crowded(uint32_t at); // запись не режет пачку
 };
 
 // Y8950: OPL без форм волны и ADPCM-B - движок ymfm с памятью из блоков 0x88.

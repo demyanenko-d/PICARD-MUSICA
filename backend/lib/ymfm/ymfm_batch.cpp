@@ -60,7 +60,8 @@ wave_ref batch_wave(uint16_t const (*tables)[0x400], uint32_t waveform)
 		{ 0x400, 0x3ff, 0x000, 0 },
 	};
 	uint16_t const *l = s_lookup[waveform & 7];
-	return wave_ref{tables[0] + l[0], l[1], l[2], l[3], tables[0][0]};
+	// the muted half is silence: 15 octaves down at any envelope
+	return wave_ref{tables[0] + l[0], l[1], l[2], l[3], 0xf00};
 }
 
 uint32_t batch_algorithm(uint32_t algorithm)

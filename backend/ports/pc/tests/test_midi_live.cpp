@@ -131,14 +131,14 @@ void test_midi_live_matches_file_loader() {
         return;
     }
     std::vector<std::string> files;
-    for (const char* dir : {"SD/test_music/midi", "music/src/midi"}) {
+    for (const char* dir : {"SD/test_music/midi", "music/src"}) {
         std::error_code ec;
         uint32_t n = 0;
         for (const auto& de : std::filesystem::recursive_directory_iterator(dir, ec)) {
             const std::string ext = de.path().extension().string();
             if (ext != ".mid" && ext != ".MID") continue;
             // Из большого набора - каждый пятый: тест идёт в каждой проверке.
-            if (std::string(dir) == "music/src/midi" && (n++ % 5) != 0) continue;
+            if (std::string(dir) == "music/src" && (n++ % 5) != 0) continue;
             files.push_back(de.path().string());
         }
     }
@@ -182,8 +182,6 @@ void test_midi_live_matches_file_loader() {
                                       &Requests::on_request, &Requests::on_retire, &req);
         CHECK(why == nullptr);
         if (why) return;
-        for (uint8_t ch = 0; ch < 16; ++ch)
-            live->set_drum_channel(ch, (trace.hook.drum_mask >> ch) & 1u);
         const uint32_t row_count = static_cast<uint32_t>(trace.cells.size() / kChannels);
         uint32_t file_bad_rows   = 0;
         for (uint32_t r = 0; r < row_count; ++r) {
@@ -374,9 +372,10 @@ void test_midi_live_prefetch_matches() {
     uint32_t requested_before_note = 0, cells_differ = 0;
     for (const Hit& h : hits) {
         // Упреждение: программа берётся та, что будет к ноте.
-        const uint8_t bank_no = h.ch == 9 ? 128 : 0;
+        midi::ProgramChoice choice;
+        choice.select(h.program);
         const uint32_t before = with.req.count;
-        with.live->prefetch_note(bank_no, h.program, h.note, h.velocity);
+        with.live->prefetch_note(choice, h.ch == 9, midi::ResetKind::None, h.ch, h.note, h.velocity);
         if (with.req.count > before) ++requested_before_note;
 
         for (Side* s : {&with, &without}) {

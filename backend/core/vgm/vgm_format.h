@@ -12,18 +12,21 @@ namespace soundsinth::vgm::fmt {
 inline constexpr uint32_t kLogRate = 44100;
 
 // Команды записи в чипы.
-inline constexpr uint8_t kCmdSn2   = 0x30; // второй SN76489
-inline constexpr uint8_t kCmdGg2   = 0x3f; // стерео Game Gear второго SN76489
-inline constexpr uint8_t kCmdGg    = 0x4f; // стерео Game Gear
-inline constexpr uint8_t kCmdSn    = 0x50;
-inline constexpr uint8_t kCmdOpll  = 0x51; // YM2413
-inline constexpr uint8_t kCmdOpn   = 0x55; // YM2203
-inline constexpr uint8_t kCmdY8950 = 0x5c;
-inline constexpr uint8_t kCmdAy    = 0xa0;
-inline constexpr uint8_t kCmdNes   = 0xb4;
-inline constexpr uint8_t kCmdPokey = 0xbb;
-inline constexpr uint8_t kCmdSaa   = 0xbd;
-inline constexpr uint8_t kCmdScc   = 0xd2;
+inline constexpr uint8_t kCmdSn2        = 0x30; // второй SN76489
+inline constexpr uint8_t kCmdGg2        = 0x3f; // стерео Game Gear второго SN76489
+inline constexpr uint8_t kCmdGg         = 0x4f; // стерео Game Gear
+inline constexpr uint8_t kCmdSn         = 0x50;
+inline constexpr uint8_t kCmdOpll       = 0x51; // YM2413
+inline constexpr uint8_t kCmdOpn        = 0x55; // YM2203
+inline constexpr uint8_t kCmdOpl2Second = 0xaa;
+inline constexpr uint8_t kCmdOpl2       = 0x5a; // YM3812
+inline constexpr uint8_t kCmdY8950      = 0x5c;
+inline constexpr uint8_t kCmdOpl3       = 0x5e; // первый банк YMF262, второй - код на 1 больше
+inline constexpr uint8_t kCmdAy         = 0xa0;
+inline constexpr uint8_t kCmdNes        = 0xb4;
+inline constexpr uint8_t kCmdPokey      = 0xbb;
+inline constexpr uint8_t kCmdSaa        = 0xbd;
+inline constexpr uint8_t kCmdScc        = 0xd2;
 // Второй чип пары: у команд 0x51-0x5F код больше на 0x50, у команд
 // 0xA0-0xBF - разряд 7 первого байта.
 inline constexpr uint8_t kCmdSecondFm = 0x50;
@@ -31,12 +34,17 @@ inline constexpr uint8_t kSecondChip  = 0x80;
 // Регистр 408A FDS (скорость огибающих) в команде kCmdNes.
 inline constexpr uint8_t kNesFdsSpeed = 0x2a;
 // Свои коды журнала эмулятора, в формате свободны.
-inline constexpr uint8_t kCmdBeeper = 0x32; // уровень (разряд 7) и фаза ступеньки в отсчёте (разряды 0-4)
-inline constexpr uint8_t kCmdSteDma = 0xe2; // звук DMA Atari STE, пять байтов
+inline constexpr uint8_t kCmdBeeper = 0x32; // разряд 7 - второй бипер, kBeeperHigh - уровень, 0-4 - фаза ступеньки в отсчёте
+inline constexpr uint8_t kBeeperHigh = 0x40;
+inline constexpr uint8_t kChipIdAy   = 0x12; // номер AY8910 в дополнительном заголовке
+inline constexpr uint8_t kCmdSteDma  = 0xe2; // звук DMA Atari STE, пять байтов
+inline constexpr uint8_t kCmdNesCart = 0x42; // регистр NesCart и значение
 // Запись AY с фазой внутри отсчёта: регистр (разряд 7 - второй чип), значение,
 // фаза 0..31 в 1/32 отсчёта. Пишут эмуляторы (.ay, SNDH, KSS) для регистров
 // уровня: digi, SID-голоса и buzzer держатся на времени записи.
 inline constexpr uint8_t kCmdAyPhase = 0xd9;
+// SID: номер чипа << 5 | регистр, значение, такт внутри отсчёта журнала.
+inline constexpr uint8_t kCmdSid = 0xda;
 // Регистры AY, чья запись меняет уровень между кадрами: микшер, громкости,
 // форма огибающей.
 inline constexpr bool ay_level_reg(uint8_t reg) {
@@ -83,7 +91,9 @@ inline constexpr uint32_t kHdrSnFlags      = 0x2b;
 inline constexpr uint32_t kHdrData         = 0x34; // от самого поля
 inline constexpr uint32_t kHdrMinBytes     = 0x40; // заголовок до 1.50 и начало данных у него
 inline constexpr uint32_t kHdrOpnClock     = 0x44;
+inline constexpr uint32_t kHdrOpl2Clock    = 0x50; // YM3812
 inline constexpr uint32_t kHdrY8950Clock   = 0x58;
+inline constexpr uint32_t kHdrOpl3Clock    = 0x5c;
 inline constexpr uint32_t kHdrAyClock      = 0x74;
 inline constexpr uint32_t kHdrAyType       = 0x78;
 inline constexpr uint32_t kHdrAyFlags      = 0x79;
@@ -98,6 +108,10 @@ inline constexpr uint32_t kHdrSaaClock     = 0xc8;
 inline constexpr uint32_t kHdrBeeperClock  = 0xe4;
 inline constexpr uint32_t kHdrSteDmaClock  = 0xe8;
 inline constexpr uint32_t kHdrPokeyHwClock = 0xec;
+inline constexpr uint32_t kHdrNesCartClock = 0xf4;
+inline constexpr uint32_t kHdrNesCartChips = 0xf8; // байт: чипы, как в заголовке NSF
+inline constexpr uint32_t kHdrSidKind      = 0xf9; // байт: чипов SID - 1, с разряда 2 - какие из них 6581
+inline constexpr uint32_t kHdrSidClock     = 0xfc;
 // Журналы проекта (1.71): отсчётов затухания в конце трека; 0 - плеер считает сам.
 inline constexpr uint32_t kHdrTrackFade = 0xf0;
 

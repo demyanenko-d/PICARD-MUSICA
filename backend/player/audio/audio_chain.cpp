@@ -185,6 +185,7 @@ struct AudioChain {
     bool soft_clip    = false;
     bool file_track   = false;
     uint8_t user_seen = 0; // state::g_user_volume, по которому выставлены уровни
+    uint32_t end_seen = 0; // и state::g_track_end_frame
 };
 
 // Трек-поток (журнал VGM, MP3): объект из арены трека, источник шины и
@@ -229,16 +230,14 @@ void set_track_levels(soundsinth::audio::MixBus& mix, bool limiter, bool soft_cl
     mix.set_highpass_hz(soundsinth::audio::MixBus::kHighpassHz, soundsinth::kSampleRateHz);
 }
 
-// Громкость клиента по шагу 1..7, q12; шаг 0 - не задана.
-constexpr uint16_t kUserGain[state::kUserVolumeStepMask + 1u] = {4096, 205, 410, 819, 1434, 2048, 2867, 4096};
-
-uint16_t user_gain(uint8_t user) {
-    return kUserGain[user & state::kUserVolumeStepMask];
+// Громкость платы по шагу 1..7, q12; шага 0 не бывает.
+uint16_t master_gain() {
+    static constexpr uint16_t kGain[state::kUserVolumeStepMask + 1u] = {4096, 205, 410, 819, 1434, 2048, 2867, 4096};
+    return kGain[state::g_user_volume.load(std::memory_order_relaxed) & state::kUserVolumeStepMask];
 }
 
 // Уровни трека по полям цепочки. У трека из файла конец и затухание - из
-// загрузки, авторегулировка - от клиента, не задал - из настроек; у
-// остальных их нет.
+// загрузки, авторегулировка - из байта громкости; у остальных их нет.
 void apply_levels(AudioChain& chain) {
     const uint8_t user = state::g_user_volume.load(std::memory_order_relaxed);
     chain.user_seen    = user;
@@ -246,9 +245,16 @@ void apply_levels(AudioChain& chain) {
         set_track_levels(*chain.mix, chain.limiter, chain.soft_clip, false, 0, 0);
         return;
     }
-    const bool autov = user != 0 ? (user & state::kUserVolumeAutoBit) != 0 : player::settings().auto_volume != 0;
-    set_track_levels(*chain.mix, chain.limiter, chain.soft_clip, autov, state::g_track_end_frame.load(std::memory_order_relaxed),
-                     state::g_track_end_fade.load(std::memory_order_relaxed));
+    const bool autov = (user & state::kUserVolumeAutoBit) != 0;
+    chain.end_seen   = state::g_track_end_frame.load(std::memory_order_acquire);
+    set_track_levels(*chain.mix, chain.limiter, chain.soft_clip, autov, chain.end_seen, state::g_track_end_fade.load(std::memory_order_relaxed));
+}
+
+// Уровни пора выставить заново: AUTO VOLUME клиент сменил на ходу или длина
+// трека стала известна по ходу игры.
+bool levels_stale(const AudioChain& chain) {
+    const uint32_t end = state::g_track_end_frame.load(std::memory_order_relaxed);
+    return state::g_user_volume.load(std::memory_order_relaxed) != chain.user_seen || (end != 0 && end != chain.end_seen);
 }
 
 void set_levels(AudioChain& chain, bool limiter, bool soft_clip, bool file_track) {
@@ -258,12 +264,9 @@ void set_levels(AudioChain& chain, bool limiter, bool soft_clip, bool file_track
     apply_levels(chain);
 }
 
-// Усиление трека: громкость клиента (у движка - только трека из файла),
-// у движка ещё и усиление поставщиками звука.
+// Усиление трека движка - от поставщиков звука.
 uint16_t track_gain(const AudioChain& chain) {
-    const uint8_t user = state::g_user_volume.load(std::memory_order_relaxed);
-    if (chain.track == Track::Stream) return user_gain(user);
-    return static_cast<uint16_t>((providers_track_gain() * user_gain(chain.file_track ? user : 0u)) >> soundsinth::audio::kTrackGainShift);
+    return static_cast<uint16_t>(chain.track == Track::Stream ? soundsinth::audio::kTrackGainUnity : providers_track_gain());
 }
 
 // Паузы между проходами цикла. Потолок холостой паузы задаёт кольцо записей
@@ -433,11 +436,11 @@ SOUNDSINTH_NOINLINE void print_diag(const char* head, const AudioChain& chain, u
     uint32_t at = 0;
     auto grew   = [&at](int n) { at += n > 0 ? static_cast<uint32_t>(n) : 0u; };
     grew(std::snprintf(s_diag_text, sizeof(s_diag_text),
-                       "%s active_voices=%" PRIu32 " peak=%" PRIu32 " underrun=%" PRIu32 " (+%" PRIu32 ") load=%" PRIu32 "%% budget=%" PRIu32 " culled=%" PRIu32
-                       " nna_steals=%" PRIu32 " no_sample=%" PRIu32 " unlisted=%" PRIu32 " demand_peak=%" PRIu32 " ",
+                       "%s active_voices=%" PRIu32 " peak=%" PRIu32 " underrun=%" PRIu32 " (+%" PRIu32 ") load=%" PRIu32 "%% budget=%" PRIu32
+                       " filters<=%" PRIu32 " culled=%" PRIu32 " nna_steals=%" PRIu32 " no_sample=%" PRIu32 " unlisted=%" PRIu32 " demand_peak=%" PRIu32 " ",
                        head, engine.active_voice_count(), engine.peak_active_voice_count(), underrun_total, underrun_total - underrun_base,
-                       (engine.render_load_q8() * 100u) >> 8, uint32_t{engine.voice_budget()}, engine.voices_culled(), engine.nna_steals(),
-                       engine.triggers_without_sample(), engine.voices_unlisted(), engine.voice_demand_peak()));
+                       (engine.render_load_q8() * 100u) >> 8, uint32_t{engine.voice_budget()}, uint32_t{engine.filter_limit()}, engine.voices_culled(),
+                       engine.nna_steals(), engine.triggers_without_sample(), engine.voices_unlisted(), engine.voice_demand_peak()));
     if (at < sizeof(s_diag_text)) {
         grew(std::snprintf(s_diag_text + at, sizeof(s_diag_text) - at,
                            "clipped=%" PRIu32 " (run %" PRIu32 ") jumps=%" PRIu32 " (max %" PRIu32 ") max_tick_us=%" PRIu32 " ticks=%" PRIu32
@@ -753,7 +756,9 @@ void serve_live_session(AudioChain& chain) {
     // программами каналов.
     if (state::g_muted.load(std::memory_order_relaxed) || state::g_playback_paused.load(std::memory_order_relaxed)) chain.held_ms = ms;
     const bool loading = state::g_song_generation.load(std::memory_order_acquire) != chain.seen_generation;
-    const bool silent  = live::silent_ms(ms) >= SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS && ms - chain.held_ms >= SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS;
+    const bool sounds  = chain.track == Track::Engine && chain.engine->active_voice_count() != 0;
+    const uint32_t end = sounds ? SOUNDSINTH_LIVE_MIDI_HOLD_MS : SOUNDSINTH_LIVE_MIDI_TIMEOUT_MS;
+    const bool silent  = live::silent_ms(ms) >= end && ms - chain.held_ms >= end;
     if (!loading && !silent) return;
     debug_logf("live: output - %s\n", loading ? "track from bus" : "silence");
     if (has_track(chain)) teardown_engine(chain);
@@ -1019,8 +1024,11 @@ SOUNDSINTH_COLD void audio_chain_task([[maybe_unused]] void* user) {
             // Под генератором живые стоят: буфер у вывода целиком его, а
             // частота вывода может быть не 44100. После генератора живые
             // источники привязывают такты к часам шины заново, как после
-            // простоя рендера.
-            if (!test_tone_on()) static_cast<soundsinth::audio::MixBus*>(ctx)->mix_live(buf, n);
+            // простоя рендера. И громкость платы генератор не касается.
+            if (test_tone_on()) return;
+            auto& bus = *static_cast<soundsinth::audio::MixBus*>(ctx);
+            bus.mix_live(buf, n);
+            bus.apply_master(buf, n);
         },
         &mix);
     mix.set_meter(&s_meter);
@@ -1042,8 +1050,8 @@ SOUNDSINTH_COLD void audio_chain_task([[maybe_unused]] void* user) {
             if (!live::session_active()) build_engine_if_ready(chain);
             poll_live(chain);
         }
-        // AUTO VOLUME клиент сменил на ходу - уровни трека заново.
-        if (has_track(chain) && chain.file_track && state::g_user_volume.load(std::memory_order_relaxed) != chain.user_seen) apply_levels(chain);
+        chain.mix->set_master_gain(master_gain());
+        if (has_track(chain) && chain.file_track && levels_stale(chain)) apply_levels(chain);
         const uint32_t meter_wait = publish_meters(platform::mono_ms());
         if (has_track(chain)) {
             if (chain.track == Track::Engine) {

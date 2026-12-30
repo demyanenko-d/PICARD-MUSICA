@@ -31,16 +31,18 @@ constexpr uint32_t kRte      = 0xe000b8; // заглушка векторов в
 constexpr uint32_t kRom      = 0xe00000; // ПЗУ TOS: заголовок ОС
 // Начало заголовка ОС (OSHEADER): bra.s, версия TOS 1.62 (как у psgplay),
 // адрес сброса, начало ОС. Первые 8 байт ST видит и с адреса 0.
-constexpr uint8_t kRomHead[16] = {0x60, 0x2e, 0x01, 0x62, 0x00, 0xe0, 0x00, 0x30, 0x00, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-constexpr uint32_t kScreen     = 0xf8000;
-constexpr uint32_t kSsp        = Sndh::kLoad - 0x10;
-constexpr uint32_t kUsp        = Sndh::kLoad - 0x2000;
-constexpr uint32_t kInitSecs   = 4;      // INIT дольше - файл не играется
-constexpr uint32_t kVblCycles  = 160256; // 313 строк по 512 тактов
-constexpr uint32_t kPlayStub   = 0x780;  // обработчик прерывания PLAY в ОЗУ
-constexpr uint32_t kCookies    = 0x900;  // cookie jar на 16 записей
-constexpr uint32_t kVblQueue   = 0x980;  // очередь VBL на 4 записи (пустая)
-constexpr uint32_t kHzCycles   = Sndh::kCpuHz / 200;
+constexpr uint8_t kRomHead[16]    = {0x60, 0x2e, 0x01, 0x62, 0x00, 0xe0, 0x00, 0x30, 0x00, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+constexpr uint32_t kScreen        = 0xf8000;
+constexpr uint32_t kSsp           = Sndh::kLoad - 0x10;
+constexpr uint32_t kUsp           = Sndh::kLoad - 0x2000;
+constexpr uint32_t kInitSecs      = 4;      // INIT дольше - файл не играется
+constexpr uint32_t kMaxSecs       = 3600;   // длина из FRMS больше - испорченная
+constexpr uint32_t kServiceCycles = 65536;  // тактов INIT между обслуживаниями шины
+constexpr uint32_t kVblCycles     = 160256; // 313 строк по 512 тактов
+constexpr uint32_t kPlayStub      = 0x780;  // обработчик прерывания PLAY в ОЗУ
+constexpr uint32_t kCookies       = 0x900;  // cookie jar на 16 записей
+constexpr uint32_t kVblQueue      = 0x980;  // очередь VBL на 4 записи (пустая)
+constexpr uint32_t kHzCycles      = Sndh::kCpuHz / 200;
 // Порты: YM2149, звук DMA STE и Microwire (данные, маска), MFP 68901 (на
 // нечётных адресах), ACIA клавиатуры, видео.
 constexpr uint32_t kYmBase  = 0xff8800;
@@ -258,7 +260,7 @@ SOUNDSINTH_COLD bool Sndh::open(const uint8_t* d, uint32_t size, uint8_t* ram, u
     if (sub_ == 0 || sub_ > subs_) sub_ = 1;
     if (rate_ == 0 || rate_ > 1000) rate_ = 50;
     boot_tos(ram_bytes, size);
-    if (!run_init()) return false;
+    if (!run_init(service, user)) return false;
     setup_play();
     return true;
 }
@@ -329,9 +331,9 @@ SOUNDSINTH_COLD void Sndh::boot_tos(uint32_t ram_bytes, uint32_t size) {
 }
 
 // INIT подпесни (D0 - её номер) с ограничением по времени.
-SOUNDSINTH_COLD bool Sndh::run_init() {
+SOUNDSINTH_COLD bool Sndh::run_init(util::ServiceFn service, void* user) {
     cpu_.d[0] = sub_;
-    if (!call(kLoad, kCpuHz * kInitSecs)) return false;
+    if (!call(kLoad, kCpuHz * kInitSecs, service, user)) return false;
     base_  += cpu_.t;
     cpu_.t  = 0;
     return true;
@@ -348,16 +350,17 @@ SOUNDSINTH_COLD void Sndh::setup_play() {
     }
     cpu_.sr          = 0x2200;
     const uint32_t i = sub_ - 1u < 32u ? sub_ - 1u : 0u;
-    if (frames_[i] != 0) {
+    if (frames_[i] != 0 && frames_[i] <= kMaxSecs * rate_) {
         periods_ = frames_[i];
     } else {
         periods_ = (time_s_[i] != 0 ? time_s_[i] : kDefaultSecs) * rate_;
     }
 }
 
-SOUNDSINTH_COLD bool Sndh::call(uint32_t addr, uint32_t budget) {
+SOUNDSINTH_COLD bool Sndh::call(uint32_t addr, uint32_t budget, util::ServiceFn service, void* user) {
     cpu_.call(addr);
     const uint32_t end = cpu_.t + budget;
+    uint32_t served    = cpu_.t;
     while (cpu_.pc != kStop && cpu_.t < end && !cpu_.dead) {
         uint32_t nx = next_event();
         if (nx > end) nx = end;
@@ -366,6 +369,10 @@ SOUNDSINTH_COLD bool Sndh::call(uint32_t addr, uint32_t budget) {
         if (nx > cpu_.t + 4096u) nx = cpu_.t + 4096u;
         cpu_.run(nx);
         events();
+        if (service != nullptr && cpu_.t - served >= kServiceCycles) {
+            service(user);
+            served = cpu_.t;
+        }
     }
     return cpu_.pc == kStop && !cpu_.dead;
 }

@@ -6,8 +6,6 @@
 
 #include "platform/hot_path.h"
 
-#include "machine/events.h"
-
 // Весь файл в SRAM: read_fn и request_window крутят service() всю загрузку трека.
 
 namespace machine::protocol {
@@ -22,10 +20,9 @@ void BusByteSource::request_window(uint32_t offset, uint32_t n) {
     // Сброс машины и запуск другой программы - тот же обрыв, что RESET
     // хоста: программа, читавшая
     // файл, исчезла, и окна не будет никогда.
-    const uint32_t gone = g_host_gone.load(std::memory_order_relaxed);
-    uint16_t len        = 0;
+    uint16_t len = 0;
     while (!protocol_.take_received(len)) {
-        if (g_host_gone.load(std::memory_order_relaxed) != gone) aborted_ = true;
+        if (g_host_gone.load(std::memory_order_relaxed) != gone_seen_) aborted_ = true;
         if (aborted_) return;
         service_(service_user_);
     }

@@ -506,6 +506,35 @@ void test_bank_structure(const char* bank_path) {
     CHECK_EQ(bad_env, 0u);
     CHECK_EQ(bad_model, 0u);
     CHECK_EQ(inverted, 0u);
+
+    // У набора на каждой клавише свой звук: прореживание зон не ставит малый
+    // (38) на место бочки (35).
+    auto kit_pcm = [&](uint8_t program, uint8_t key) {
+        const midi::bank::BankPreset& p = midi::bank::bank_preset(b, midi::bank::kDrumBank, program);
+        for (uint32_t i = 0; i < midi::bank::preset_layer_count(p); ++i) {
+            const midi::bank::BankInstrument& inst = b.instruments[b.layers[p.first_layer + i].instrument];
+            const uint16_t s                       = midi::bank::bank_lookup_note(b, inst, key, nullptr);
+            if (s != midi::bank::kNoSample) return b.samples[s].pcm_offset;
+        }
+        return 0xffffffffu;
+    };
+    for (uint8_t program : {0, 1, 8, 16, 25})
+        CHECK(kit_pcm(program, 35) != kit_pcm(program, 38));
+
+    // Клавиша не сдвигает звук на октаву: scaleTuning пресета - число со знаком,
+    // прочитанное без знака упирается в 1200 центов на клавишу.
+    uint32_t steep = 0;
+    for (uint32_t i = 0; i < h.instrument_count; ++i) {
+        const midi::bank::BankInstrument& inst = b.instruments[i];
+        for (uint32_t k = 1; k < inst.keymap_count; ++k) {
+            const midi::bank::BankKeymapRange& prev = b.keymap[inst.keymap_first + k - 1];
+            const midi::bank::BankKeymapRange& cur  = b.keymap[inst.keymap_first + k];
+            if (cur.sample_index == prev.sample_index &&
+                static_cast<int8_t>(cur.note_offset_s8) - static_cast<int8_t>(prev.note_offset_s8) > cur.start_note - prev.start_note)
+                ++steep;
+        }
+    }
+    CHECK_EQ(steep, 0u);
 }
 
 } // namespace

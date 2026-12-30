@@ -17,6 +17,7 @@
 #include "devices/storage/storage.h"
 
 #include "player/settings.h"
+#include "player/status.h"
 
 #include "machine/config/config_service.h"
 #include "machine/config/config_store.h"
@@ -60,13 +61,13 @@ hid::ModRole role_of(uint8_t v) {
 void config_apply(const machine::config::Settings& s) {
     // Плееру - его часть, до первого трека.
     player::PlayerSettings p;
-    p.auto_volume       = s.auto_volume;
     p.mod_panning       = s.mod_panning;
     p.mod_interpolation = s.mod_interpolation;
     p.ay_stereo         = s.ay_stereo;
     p.chiptune_ym       = s.ay_emulation >= static_cast<uint8_t>(machine::config::AyEmulation::Ym2149);
     p.rhythm_rom        = machine::config::rom_image(platform::RomArea::Rhythm);
     player::set_settings(p);
+    player::set_user_volume(static_cast<uint8_t>(s.volume | (s.auto_volume != 0 ? player::kUserVolumeAutoBit : 0u)));
 
     hid::ModifierRoles roles;
     roles.right_shift = role_of(s.mod_right_shift);

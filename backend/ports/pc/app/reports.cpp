@@ -188,6 +188,8 @@ void report_track(const AppArgs& args, soundsinth::memory::TrackMemory& mem, con
     // Что уходит хосту в метаданных трека.
     std::printf("meta: title \"%.32s\", program \"%.20s\", orders %u, midi tracks %u, ppqn %u, bpm %u\n", song.title, song.program, (unsigned)song.order_count,
                 (unsigned)song.midi_header[0], (unsigned)song.midi_header[1], (unsigned)song.midi_header[2]);
+    if (song.midi_header[0] != 0)
+        std::printf("midi: standard %u, used %02x, bank %.28s\n", (unsigned)song.midi_standard, (unsigned)song.midi_used, song.midi_bank);
     if (!is_midi) {
         // Потери загрузки трекерного файла: разбор и полная загрузка.
         const auto& ls    = soundsinth::tracker::g_tracker_load_stats;

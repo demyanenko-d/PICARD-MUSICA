@@ -13,6 +13,7 @@ add_library(soundsinth_setup STATIC
     ui/file_dialog.cpp
     tools/info_view.cpp
     tools/tool_audio.cpp
+    tools/tool_bt.cpp
     tools/tool_check.cpp
     tools/tool_hid.cpp
     tools/tool_info.cpp

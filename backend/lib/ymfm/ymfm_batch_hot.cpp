@@ -19,25 +19,28 @@ namespace ymfm
 void envelope_stepper::prepare()
 {
 	rate = rates[state];
-	uint32_t rate_shift = rate >> 2;
-	period_mask = (rate_shift >= 11) ? 0 : (1u << (11 - rate_shift)) - 1;
-	index_shift = (rate_shift >= 11) ? 0 : 11 - rate_shift;
+	uint32_t rate_shift = rate >> 2, last = 11 + clock.coarse;
+	index_shift = (rate_shift >= last) ? 0 : last - rate_shift;
+	period_mask = (1u << index_shift) - 1;
+	scale = (rate_shift <= 12) ? clock.coarse : 0;
+	row = increment[(rate_shift == 12) ? rate - 4 * scale : rate];
 }
 
 // the envelope clock at chip sample chip with the argument at; one copy
 // for every caller
 BATCH_NOINLINE void envelope_stepper::apply(uint32_t chip, uint32_t at)
 {
-	uint32_t inc = (increment[rate] >> (4 * ((at >> index_shift) & 7))) & 15;
+	uint32_t inc = ((row >> (4 * ((at >> index_shift) & 7))) & 15) << scale;
+	uint32_t odd = clock.coarse;
 	if (state == EG_ATTACK)
 	{
 		if (rate < 62)
-			att += (~att * inc) >> 4;
+			att = uint16_t((att & ~odd) + (((~(att | odd) * inc) >> 4) & ~odd));
 	}
 	else
 	{
 		att += inc;
-		if (att >= 0x400)
+		if (att + 2 * odd >= 0x400)
 			att = 0x3ff;
 	}
 	// the transitions wait for the next envelope clock: past limit a

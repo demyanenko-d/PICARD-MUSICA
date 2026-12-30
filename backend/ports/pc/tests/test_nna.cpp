@@ -979,6 +979,31 @@ void setup_midi_like(Fixture& f) {
     f.song.quirks              = soundsinth::model::kQuirkEnvelopeDecibel;
 }
 
+// Усиление зоны банка вдвое (global_volume 128) при пределе 64: полная нота
+// играет на уровне сэмпла, нота в четверть громкости - усиленной вдвое.
+void test_midi_zone_gain_stops_at_sample_level() {
+    std::printf("test_midi_zone_gain_stops_at_sample_level\n");
+    const auto level = [](uint8_t gain, uint8_t cap, uint8_t volume) {
+        Fixture f;
+        setup_midi_like(f);
+        const uint16_t s           = f.add_constant_sample(8000, 20000);
+        f.samples[s].global_volume = gain;
+        f.samples[s].level_cap     = cap;
+        const uint16_t ins         = f.add_instrument(NewNoteAction::Cut, DuplicateCheckType::Off, DuplicateCheckAction::Cut, s);
+        PatternCell c              = note_cell(static_cast<uint8_t>(ins));
+        c.volume.type              = soundsinth::model::VolumeColumnType::SetVolume;
+        c.volume.param             = volume;
+        f.add_pattern({{c}, {empty_cell()}}, 1);
+        return max_abs(render_lr_chunked(f.finalize(1), 2 * kSamplesPerRow), kSamplesPerRow, 2 * kSamplesPerRow);
+    };
+    const float unit = level(64, 0, 64);
+    std::printf("  unit %.0f, gain without a cap %.0f, capped %.0f, quiet note %.0f\n", unit, level(128, 0, 64), level(128, 64, 64), level(128, 64, 16));
+    CHECK(unit > 1000.0f);
+    CHECK(std::fabs(level(128, 0, 64) - 2.0f * unit) < 0.01f * unit);
+    CHECK(std::fabs(level(128, 64, 64) - unit) < 0.01f * unit);
+    CHECK(std::fabs(level(128, 64, 16) - 0.5f * unit) < 0.01f * unit);
+}
+
 // (а) NoteCut посреди ноты: 220 отсчётов гасится продолжение синуса (переходы
 // через ноль, спад к нулю), а не замороженный отсчёт; дальше тишина.
 void test_midi_wave_tail_after_note_cut() {
@@ -1215,6 +1240,7 @@ void run_nna_tests() {
     test_dca_off_without_envelope_fades();
     test_midi_wave_tails_keep_samples_mapped_under_cull();
     test_midi_envelope_release_keeps_time_across_tempo();
+    test_midi_zone_gain_stops_at_sample_level();
     test_midi_wave_tail_after_note_cut();
     test_midi_background_keeps_wave_continuous();
     test_midi_wave_tail_runs_out_of_data();

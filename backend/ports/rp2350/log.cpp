@@ -44,6 +44,7 @@
 #include "machine/live/saa_live.h"
 
 #include "hostlink/bus.h"
+#include "hostlink/fe_watch.h"
 #include "hostlink/divmmc.h"
 #include "rtos/ticks.h"
 #include "stack_paint.h"
@@ -254,6 +255,7 @@ void log_storage() {
     rp2350::hostlink::divmmc_log_stats();
     devices::storage::storage_log_health();
     rp2350::usb::host_log_health();
+    rp2350::hostlink::fe_watch_log();
     // Нет банка: строка повторяется в каждом разборе - строку загрузки
     // застаёт не всякий. Банк с карты играет .mid файлом; флеш-банк нужен
     // живому MIDI и .mid у плеера GS.

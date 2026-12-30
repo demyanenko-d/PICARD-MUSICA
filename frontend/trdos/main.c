@@ -348,6 +348,18 @@ static void list_draw(void)
     plate_pos();
 }
 
+/* Окно (s_top) уже сдвинуто на n строк, вниз - больше нуля: сдвинуть экран
+   и нарисовать открывшиеся. */
+static void list_shift(i8 n)
+{
+    u8 k = (u8)(n < 0 ? -n : n);
+    u16 idx = n < 0 ? s_top : s_top + UI_LIST_ROWS - k;
+    ui_scroll_list(n);
+    do row_draw(idx++);
+    while (--k);
+    ui_scrollbar(s_top - s_first_shown, s_count - s_first_shown);
+}
+
 /* Курсор на запись idx. Окно стоит - перекрасить две строки; сдвинулось на
    строку - сдвинуть экран и нарисовать открывшуюся; иначе весь список. */
 static void cursor_to(u16 idx)
@@ -359,9 +371,7 @@ static void cursor_to(u16 idx)
     if (s_cursor < s_top) s_top = s_cursor;
     if (s_cursor >= s_top + UI_LIST_ROWS) s_top = s_cursor - UI_LIST_ROWS + 1;
     if (s_top == top + 1 || s_top + 1 == top) {
-        ui_scroll_list((bool_t)(s_top > top));
-        row_draw(s_top > top ? s_top + UI_LIST_ROWS - 1 : s_top);
-        ui_scrollbar(s_top - s_first_shown, s_count - s_first_shown);
+        list_shift((i8)(s_top - top));
     } else if (s_top != top) {
         list_draw();
         return;
@@ -393,6 +403,30 @@ static void page_move(bool_t down)
     s_top = t;
     s_cursor = c;
     list_draw();
+}
+
+/* Окно на запись t; курсор - на своей записи, пока она видна, иначе на
+   краю окна. До SHIFT_MAX строк экран сдвигается, дальше - весь список
+   заново. Каталог короче экрана стоит. */
+#define SHIFT_MAX 3
+static void window_to(u16 t)
+{
+    const u16 top = s_top;
+    if (s_count <= s_first_shown + UI_LIST_ROWS) return;
+    if (t > s_count - UI_LIST_ROWS) t = s_count - UI_LIST_ROWS;
+    if (t == top) return;
+    if (s_cursor < t) s_cursor = t;
+    if (s_cursor >= t + UI_LIST_ROWS) s_cursor = t + UI_LIST_ROWS - 1u;
+    if (t > top + SHIFT_MAX || top > t + SHIFT_MAX) {
+        s_top = t;
+        list_draw();
+        return;
+    }
+    /* Новую строку курсора красим до сдвига: на место приезжает цветной. */
+    row_attr(s_cursor);
+    s_top = t;
+    list_shift((i8)(t - top));
+    plate_pos();
 }
 
 /* -- Сортировка списка --
@@ -636,6 +670,7 @@ static void list_reload(void)
 static void list_shown(void)
 {
     s_lfsr_taps = 0;            /* круг шафла - по новому каталогу */
+    ui_click = 0;               /* нажатие - по прежнему списку */
     s_fake_updir = (u8)(s_depth == 0);
     s_count = fat_dir_count + s_fake_updir;
 
@@ -1153,37 +1188,6 @@ static void play_stop(void)
     row_attr(s_play_idx);
 }
 
-/* Буква по месту в матрице (полуряд * 5 + разряд), 0 - не буква. */
-static const char s_letter_at[40] = {
-    0,   'z', 'x', 'c', 'v', 'a', 's', 'd', 'f', 'g', 'q', 'w', 'e', 'r', 't', 0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   'p', 'o', 'i', 'u', 'y', 0,   'l', 'k', 'j', 'h', 0,   0,   'm', 'n', 'b',
-};
-static u8 s_ss_prev[8];
-static u8 s_ss_gen;             /* fw_kbd_gen последнего разбора */
-
-/** SS + буква: свежее нажатие буквы при удержанном SYMBOL SHIFT; 0 - нет.
-    Библиотека отдаёт такое нажатие знаком, а у SS+Q, W, E, I знака нет. */
-static char ss_letter(void)
-{
-    bool_t ss;
-    u8 r, b, now, fresh;
-    char c = 0;
-    /* Опроса не было - матрица та же, свежих букв нет. */
-    if (fw_kbd_gen == s_ss_gen) return 0;
-    s_ss_gen = fw_kbd_gen;
-    ss = (bool_t)FW_KBD_DOWN(FW_KBD_SS);
-    for (r = 0; r < 8; ++r) {
-        now = (u8)(~fw_kbd_matrix[r] & 0x1F);
-        fresh = (u8)(now & ~s_ss_prev[r]);
-        s_ss_prev[r] = now;
-        if (!ss) continue;
-        for (b = 0; b < 5; ++b, fresh >>= 1) {
-            if ((fresh & 1) && s_letter_at[r * 5u + b]) c = s_letter_at[r * 5u + b];
-        }
-    }
-    return c;
-}
-
 /** Курсор - на следующую за ним запись с буквы c, по кругу; ".." мимо. */
 static void jump_letter(char c)
 {
@@ -1198,23 +1202,7 @@ static void jump_letter(char c)
     if (k != FW_NOT_FOUND) cursor_to(k + s_fake_updir);
 }
 
-const char *board_ver;
 static bool_t s_board_volume; /* плата умеет громкость: версия 0.60 и новее */
-
-/** Номер платы из имени "PI-MUSICA V0.60" - один раз, после bus_ping. */
-static void board_version_parse(void)
-{
-    const char *p = bus_board_name;
-    u8 major = 0, minor = 0;
-    if (!bus_board_found) return;
-    while (*p && *p != 'V') ++p;
-    if (!*p) return;
-    board_ver = ++p;
-    for (; *p >= '0' && *p <= '9'; ++p) major = (u8)(major * 10u + (u8)(*p - '0'));
-    if (*p++ != '.') return;
-    for (; *p >= '0' && *p <= '9'; ++p) minor = (u8)(minor * 10u + (u8)(*p - '0'));
-    s_board_volume = (bool_t)(major || minor >= 60);
-}
 
 /** Пункт show строки инфо; режим V держится ещё VOL_FRAMES. */
 static void vol_show(u8 show)
@@ -1317,6 +1305,53 @@ static void vol_auto_follow(void)
         ui_vol_auto = bus_auto_volume;
         ui_volume(0);
     }
+}
+
+static void on_key(u8 key);
+
+/** Мышь: колесо листает список, нажатие - код клавиши, 0 - уже сделано. */
+static u8 mouse_key(void)
+{
+    const i8 w = ui_wheel;
+    const u8 k = ui_click;
+    u16 i;
+    static u8 s_frame;
+    if (w && s_frame != (u8)fw_ticks) {
+        /* Чем больше накручено, тем крупнее шаг. Он идёт два-три
+           кадра и начинается с начала кадра - ход ровный. */
+        const u8 n = (u8)(w < 0 ? -w : w), step = n > 8 ? 3 : n > 3 ? 2 : 1;
+        i = s_top;
+        if (w < 0) {
+            ui_wheel += step;
+            window_to(i + step);
+        } else {
+            ui_wheel -= step;
+            window_to(i > s_first_shown + step ? i - step : s_first_shown);
+        }
+        if (s_top == i) ui_wheel = 0; /* край списка */
+        s_frame = (u8)fw_ticks;
+    }
+    if (!k) return 0;
+    ui_click = 0;
+    if (k < UI_CLICK_VOL) return k;
+    if (k >= UI_CLICK_ROW) {
+        i = s_top + (k - UI_CLICK_ROW);
+        if (i == s_cursor) return FW_KEY_ENTER;
+        cursor_to(i);
+    } else if (k == UI_CLICK_BAR) {
+        window_to(s_first_shown + ui_scroll_at());
+    } else if (k == UI_CLICK_PLAY) {
+        if (!s_play_marked || bus_state > BUS_STATE_PLAYING) return FW_KEY_ENTER;
+        if (bus_state == BUS_STATE_PLAYING) bus_transport(BUS_TRANS_PAUSE);
+    } else {
+        /* Громкость - как клавишей V, стрелки дальше меняют её же. */
+        on_key('v');
+        if (!s_vol_mode) return 0;
+        if (k == UI_CLICK_AUTO) ui_vol_auto = (bool_t)!ui_vol_auto;
+        else ui_vol = (u8)(k - UI_CLICK_VOL);
+        vol_set(k == UI_CLICK_AUTO ? UI_SHOW_AUTO : UI_SHOW_VOLUME);
+    }
+    return 0;
 }
 
 /** Клавиша главного цикла. */
@@ -1454,14 +1489,15 @@ void main(void)
     /* Плата может и не отозваться - навигатор от этого работать не
        перестанет, просто играть будет нечему. */
     bus_ping();
-    board_version_parse();
+    s_board_volume = ui_board();
     ui_update();
 
     show_devices(FW_DEV_ZC);
 
     for (;;) {
         key = read_key();
-        letter = ss_letter();
+        if (!key) key = mouse_key();
+        letter = ui_letter();
         if (letter) jump_letter(letter);
         vol_mode_expire();
         if (vol_key(key)) key = 0;

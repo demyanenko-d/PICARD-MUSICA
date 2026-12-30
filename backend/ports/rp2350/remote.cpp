@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "remote.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <new>
 
 #include "ff.h"
 #include "hardware/uart.h"
 
+#include "platform/bluetooth.h"
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
 #include "platform/log.h"
@@ -17,6 +19,7 @@
 #include "devices/hal/host_signals.h"
 #include "devices/hal/z80_dos.h"
 #include "devices/hid/keyboard.h"
+#include "devices/hid/mouse.h"
 #include "devices/storage/volumes.h"
 #include "machine/nav/nav_page.h"
 
@@ -388,6 +391,17 @@ void cmd_fls(const char* p) {
     s_busy        = s_fs->listing;
 }
 
+// mouse DX DY WHEEL - прямо в счётчики Kempston, мимо отчётов HID.
+void cmd_mouse(char* arg) {
+    int8_t v[3]{};
+    for (int8_t& x : v) {
+        x = static_cast<int8_t>(std::strtol(arg, &arg, 10));
+    }
+    devices::hid::mouse_move(v[0], v[1]);
+    devices::hid::mouse_wheel(v[2]);
+    debug_logf("remote: mouse, port 0x%02X\n", devices::hid::mouse_page()[devices::hid::kMouseHiButtons]);
+}
+
 SOUNDSINTH_NOINLINE void run_line() {
     char* l      = s_st->line;
     l[s_st->len] = 0;
@@ -413,12 +427,21 @@ SOUNDSINTH_NOINLINE void run_line() {
         s_st->text_down  = false;
         s_st->release_at = platform::mono_us();
         s_busy           = true;
+    } else if (is("mouse")) {
+        cmd_mouse(arg);
     } else if (is("nmi")) {
         devices::hal::host_nmi_request();
         debug_log("remote: nmi\n");
     } else if (is("reset")) {
         devices::hal::host_reset_request();
         debug_log("remote: reset\n");
+    } else if (is("bt")) {
+        // off - перед прошивкой: адаптер сброшен и молчит до перезапуска.
+        if (std::strcmp(arg, "off") == 0) {
+            debug_log(platform::bt_shut_down() ? "remote: bt off\n" : "remote: bt closing, ask again\n");
+        } else {
+            debug_log(platform::bt_search() ? "remote: bt search\n" : "remote: bt no adapter or busy\n");
+        }
     } else if (is("nav")) {
         cmd_nav();
     } else if (is("config")) {
@@ -448,8 +471,10 @@ void receive() {
     while (uart_is_readable(uart0)) {
         const char c = static_cast<char>(uart_getc(uart0));
         if (c == '\r' || c == '\n') {
-            if (s_fs != nullptr && s_fs->baud_want == 0 && s_st->len != 0) s_fs->baud_at = platform::mono_us();
+            const bool any = s_st->len != 0;
             run_line();
+            // От конца команды: запись на флешку бывает дольше kBaudSilenceUs.
+            if (any && s_fs != nullptr && s_fs->baud_want == 0) s_fs->baud_at = platform::mono_us();
             s_st->len = 0;
         } else if (s_st->len + 1u < kLineMax) {
             s_st->line[s_st->len++] = c;

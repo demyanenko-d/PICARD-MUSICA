@@ -43,7 +43,7 @@ struct wave_ref
 	uint16_t imask;  // index bits kept after the shift
 	uint16_t mute;   // index bits that give zero
 	uint16_t shift;  // 1: two periods in the first half
-	uint16_t zero;   // the sine at index 0
+	uint16_t zero;   // the value of the muted half
 };
 wave_ref batch_wave(uint16_t const (*tables)[0x400], uint32_t waveform);
 
@@ -68,6 +68,7 @@ struct batch_clock
 {
 	uint32_t high, low;  // m_env_counter before the batch: >> 2 and & 3
 	uint32_t div;        // EG_CLOCK_DIVIDER: 1 or 3
+	uint32_t coarse;     // EG_9BIT: 1 - the envelope in even values, half the steps
 
 	bool at(uint32_t chip, uint32_t &arg) const
 	{
@@ -249,8 +250,8 @@ inline uint32_t batch_next_step(batch_op const &op, batch_clock const &clock, ui
 	uint32_t rate = op.rate[*op.state];
 	if (rate < 2 || from >= limit || batch_envelope_ended(*op.att, *op.state))
 		return limit;
-	uint32_t rate_shift = rate >> 2;
-	uint32_t at = clock.next(from, (rate_shift >= 11) ? 1 : 1u << (11 - rate_shift));
+	uint32_t rate_shift = rate >> 2, last = 11 + clock.coarse;
+	uint32_t at = clock.next(from, (rate_shift >= last) ? 1 : 1u << (last - rate_shift));
 	return (at < limit) ? at : limit;
 }
 
@@ -277,6 +278,7 @@ struct envelope_stepper
 	uint8_t ssg;
 	bool inverted;
 	uint32_t state, rate = 0, period_mask = 0, index_shift = 0;
+	uint32_t row = 0, scale = 0;  // increments of the rate, doubled below rate 52 with 9 bits
 	envelope_stepper(batch_op const &op, batch_frame const &f, uint32_t l) :
 		clock(f.clock), increment(f.tables->increment), rates(op.rate), sustain(op.sustain), shift(op.shift), limit(l), att(*op.att), ssg(op.ssg), inverted(*op.inverted != 0), state(*op.state) { prepare(); }
 	void prepare();

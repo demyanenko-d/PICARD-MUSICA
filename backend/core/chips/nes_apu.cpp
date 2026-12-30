@@ -12,8 +12,6 @@ namespace soundsinth::chips {
 
 namespace {
 
-constexpr uint8_t kLength[32]  = {0x0a, 0xfe, 0x14, 0x02, 0x28, 0x04, 0x50, 0x06, 0xa0, 0x08, 0x3c, 0x0a, 0x0e, 0x0c, 0x1a, 0x0e,
-                                  0x0c, 0x10, 0x18, 0x12, 0x30, 0x14, 0x60, 0x16, 0xc0, 0x18, 0x48, 0x1a, 0x10, 0x1c, 0x20, 0x1e};
 constexpr uint8_t kDuty[4][16] = {{0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
                                   {0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
                                   {0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0},
@@ -55,7 +53,7 @@ constexpr float kTndDmc   = 22638.0f;
 constexpr double kTndGain = 159.79;
 constexpr float kTndBias  = 100.0f;
 // Отсчёт FDS - столько тактов чипа.
-constexpr uint32_t kFdsClocks = 4;
+constexpr uint32_t kFdsClocks = 8;
 // Частота PAL; NTSC - всё, что дальше 1000 Гц от неё.
 constexpr uint32_t kPalClockHz = 1662607u;
 // Сдвиговый регистр DMC: 0x100 - пуст, 0x10000 - метка загруженного байта.
@@ -136,11 +134,11 @@ void NesApu::frame(int32_t step) {
         for (int32_t i = 0; i < 2; i++) {
             Pulse& p = sq_[i];
             if (!p.env.loop && p.length > 0) --p.length;
-            if (!p.sweep_on) continue;
+            // Делитель идёт и при выключенном свипе.
             if (--p.sweep_div <= 0) {
-                sweep(i);
-                if (!sweep_muted(p) && p.sweep_shift > 0) {
+                if (p.sweep_on && !sweep_muted(p) && p.sweep_shift > 0) {
                     p.freq = p.sfreq < 0 ? 0 : p.sfreq;
+                    sweep(i); // цель следующего шага глушит канал уже сейчас
                     if (p.counter > p.freq) p.counter = p.freq;
                 }
                 p.sweep_div = p.sweep_period + 1;
@@ -367,8 +365,12 @@ SOUNDSINTH_ALWAYS_INLINE uint32_t NesApu::run(uint32_t clocks) {
     pulse(sq_[0], clocks);
     pulse(sq_[1], clocks);
     triangle(clocks);
-    const uint32_t area = noise(clocks) * static_cast<uint32_t>(noise_volume());
-    dmc(clocks);
+    // Немой шум и пустой DMC стоят: на выход идёт 0, а сдвиг раз в 4 такта
+    // стоил бы 2.4% ядра.
+    const auto hiss = static_cast<uint32_t>(noise_volume());
+    uint32_t area   = 0;
+    if (hiss != 0) area = noise(clocks) * hiss;
+    if (dmc_active_ || dmc_data_ != kDmcShiftEmpty) dmc(clocks);
     fs_count_ += static_cast<int32_t>(clocks);
     if (fs_count_ > fs_length_) {
         frame(fs_step_);
@@ -514,7 +516,7 @@ void NesApu::write(uint8_t reg, uint8_t data) {
                 p.freq        = (p.freq & 0xffu) | ((data & 7) << 8);
                 p.phase       = 0;
                 p.env.restart = true;
-                if (p.enable) p.length = kLength[(data >> 3) & 0x1fu];
+                if (p.enable) p.length = kNesLength[(data >> 3) & 0x1fu];
                 sweep(ch);
                 if (p.counter > p.freq) p.counter = p.freq;
                 break;
@@ -534,7 +536,7 @@ void NesApu::write(uint8_t reg, uint8_t data) {
             tri_freq_ = (tri_freq_ & 0xffu) | ((data & 7u) << 8);
             if (tri_counter_ > tri_freq_) tri_counter_ = tri_freq_;
             lin_halt_ = true;
-            if (enable_[0]) tri_length_ = kLength[(data >> 3) & 0x1fu];
+            if (enable_[0]) tri_length_ = kNesLength[(data >> 3) & 0x1fu];
             break;
         case 0x0c: // NOISE_VOL
             noise_env_.load(data);
@@ -545,7 +547,7 @@ void NesApu::write(uint8_t reg, uint8_t data) {
             if (noise_counter_ > noise_freq_) noise_counter_ = noise_freq_;
             break;
         case 0x0f: // NOISE_HI
-            if (enable_[1]) noise_length_ = kLength[(data >> 3) & 0x1fu];
+            if (enable_[1]) noise_length_ = kNesLength[(data >> 3) & 0x1fu];
             noise_env_.restart = true;
             break;
         case 0x10: // DMC_FREQ

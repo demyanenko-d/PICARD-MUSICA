@@ -12,6 +12,15 @@
 
 namespace soundsinth::engine {
 
+// Цель TonePorta канала.
+enum class PortaTarget : uint8_t {
+    None, // TonePorta без ноты стоит
+    Set,
+    // Нота с портаменто на инструменте AdLib: на следующей строке без ноты
+    // высота встаёт на цель (kQuirkS3mOplPortaJumps).
+    OplJump,
+};
+
 struct ChannelState {
     uint8_t last_note = soundsinth::model::kNoteNone;
     // Нота с применённым relative_note, из неё на Note-Trigger посчитан period.
@@ -27,9 +36,12 @@ struct ChannelState {
     // громкости канала поверх cs.volume, применяется при сведении. Начальное
     // значение ставит channels_init из Song::channel_volume. Note-Trigger его
     // не трогает, держится до явной установки.
-    uint8_t channel_volume              = kVolumeMax;
-    uint8_t channel_volume_slide_memory = 0;
-    bool channel_volume_slide_active    = false;
+    uint8_t channel_volume = kVolumeMax;
+    union {
+        uint8_t channel_volume_slide_memory = 0;
+        uint8_t xm_porta_down_memory; // XM, где Nxy нет: память 2xx, у FT2 она отдельно от 1xx
+    };
+    bool channel_volume_slide_active = false;
 
     // Instrument::global_volume (IT, 0..128): статический множитель
     // инструмента поверх cs.volume и огибающей, кэш на Note-Trigger. 128
@@ -56,13 +68,12 @@ struct ChannelState {
     // linear_pitch и linear_tone_porta_target. porta_memory, porta_active,
     // porta_delta и tone_porta_active общие: porta_delta - период (Amiga) или
     // 1/64 полутона (Linear) по Song::frequency_model, модель одна на песню.
-    // Память скорости PortaUp/PortaDown/TonePorta, 00 повторяет последний
-    // ненулевой, в единицах высоты: Amiga - param*64, Linear - param*4.
-    // Раздельная память FT2 (kQuirkXmFt2SeparatePortaMemory) не реализована.
+    // Скорость TonePorta, 00 повторяет последнюю ненулевую, в единицах высоты:
+    // Amiga - param*64, Linear - param*4.
     uint16_t porta_memory = 0;
-    // S3M/IT: сырой байт последнего PortaUp/PortaDown. Тонкий (xF?) и
-    // сверхтонкий (xE?) вариант спрятан в параметре, и решается это уже после
-    // памяти: E00 после EF3 - снова тонкий слайд.
+    // Сырой байт последнего PortaUp/PortaDown, у XM - только PortaUp. S3M/IT:
+    // тонкий (xF?) и сверхтонкий (xE?) вариант спрятан в параметре, и решается
+    // это уже после памяти: E00 после EF3 - снова тонкий слайд.
     uint8_t porta_raw_memory = 0;
     bool porta_active = false; // портаменто активно на этой строке, сбрасывается на каждой новой строке
     // Высота канала, двигается портаменто тик за тиком. Модель у песни одна,
@@ -77,8 +88,8 @@ struct ChannelState {
     // GlissandoControl (MOD E3x, S3M/IT S1x): режим, построчно не
     // сбрасывается. С ним TonePorta звучит ступенями по полутонам.
     bool glissando_enabled = false;
-    // Цель TonePorta в единицах высоты канала; построчно не сбрасывается,
-    // держится до новой ноты на строке с TonePorta.
+    // Цель TonePorta в единицах высоты канала; построчно не сбрасывается.
+    // Есть ли цель - porta_target.
     union {
         uint32_t tone_porta_target = 0;
         int32_t linear_tone_porta_target;
@@ -125,8 +136,11 @@ struct ChannelState {
     int16_t bend_step   = 0;
     // XM: память E1x/E2x и X1x/X2x, своя у каждой пары: старший нибл - вверх,
     // младший - вниз; с 1xx/2xx/3xx не общая.
-    uint8_t xm_fine_porta_memory       = 0;
-    uint8_t xm_extra_fine_porta_memory = 0;
+    uint8_t xm_fine_porta_memory = 0;
+    union {
+        uint8_t xm_extra_fine_porta_memory = 0;
+        uint8_t sample_level_cap; // .mid: SampleDescriptor::level_cap взятого сэмпла
+    };
 
     // Arpeggio: нота по кругу из трёх тиков: база, +arpeggio_x, +arpeggio_y
     // полутонов. Пишет тот же pitch_offset, что Vibrato.
@@ -171,12 +185,11 @@ struct ChannelState {
     uint8_t panbrello_phase    = 0;
     uint8_t panbrello_waveform = 0;     // значения как у vibrato_waveform, память отдельная
     bool panbrello_active      = false; // сбрасывается на каждой новой строке
-    uint8_t retrig_memory = 0; // IT/S3M: последний ненулевой Qxy, его повторяет Q00; здесь - в дырке выравнивания
+    union {
+        uint8_t retrig_memory = 0; // IT/S3M: последний ненулевой Qxy, его повторяет Q00
+        uint8_t channel_resonance; // .mid: подъём резонанса 0..7 (SetChannelFilter)
+    };
     int16_t pan_offset = 0; // смещение панорамы от Panbrello; TrackerEngine прибавляет к pan при сведении
-
-    // Посыл в ревербератор 0..127 (SetReverbSend). У трекерных форматов ноль,
-    // шина тогда не накапливается.
-    uint8_t reverb_send = 0;
 
     // SampleOffset действует только вместе с реальным Note-Trigger на этой
     // строке. sample_offset_memory - память (00 повторяет последний ненулевой)
@@ -271,8 +284,12 @@ struct ChannelState {
     uint8_t filter_cutoff                              = kFilterCutoffOpen;
     uint8_t filter_resonance                           = 0;
     int16_t filter_env_modifier                        = kFilterEnvNeutral;
-    // Выбранный параметрический макрос для Zxx < 0x80 (S3M/IT SFx), 0..15.
-    uint8_t active_macro = 0;
+    union {
+        // Выбранный параметрический макрос для Zxx < 0x80 (S3M/IT SFx), 0..15.
+        uint8_t active_macro = 0;
+        // .mid: сдвиг среза каналом MIDI (SetChannelFilter), держится через ноты.
+        int8_t channel_cutoff;
+    };
     // Автовибрато сэмпла: фаза (позиция волны, заворот через 256) и
     // накопленная развёрткой глубина (1/256 шага). Сбрасываются на
     // Note-Trigger, с копией ChannelState уезжают в фон NNA.
@@ -285,6 +302,7 @@ struct ChannelState {
     // ячейки нет: EDx с параметром 0 обрабатывается сразу.
     soundsinth::model::PatternCell delayed_cell;
     uint8_t delayed_cell_tick = 0;
+    PortaTarget porta_target  = PortaTarget::None;
 };
 // 96 слотов в SRAM, рост ловит static_assert; размер проверяется только при
 // 4-байтовом указателе.

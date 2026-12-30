@@ -40,7 +40,7 @@ void mouse_reset();
 void mouse_move(int8_t dx, int8_t dy);
 // Кнопки мыши source (интерфейс USB): разряды kMouseButton*, ноль - нажата.
 // Порт видит нажатое у любой: отчёт второй мыши не отпускает кнопку первой.
-inline constexpr uint8_t kMouseSources = 8;
+inline constexpr uint8_t kMouseSources = 12;
 void mouse_set_buttons(uint8_t mask, uint8_t source = 0);
 // Кнопки от геймпадов, единица - нажата: складываются с кнопками мыши USB.
 void mouse_set_pad_buttons(uint8_t pressed);

@@ -54,9 +54,9 @@ static_assert(kConfigBytes <= kResidentMetadataBytes, "the startup config buffer
 // держит static_assert у прохода; меньше kPlayScratchBytes, пик пула тот же.
 inline constexpr uint32_t kDurationPassBytes = 8192 + 6144 + 1024;
 
-// Ревербератор движка (12620 Б при половинной частоте), хорус (2060 Б) и
-// их шины (по кадру буфера на int32). Размер держит static_assert у движка.
-inline constexpr uint32_t kPlayScratchBytes = 12620 + 2060 + 2 * 1024;
+// Ревербератор движка (12620 Б при половинной частоте), хорус (2060 Б), эхо
+// (40 Б, линия в PSRAM) и их шины (по кадру буфера на int32). Размер держит static_assert у движка.
+inline constexpr uint32_t kPlayScratchBytes = 12620 + 2060 + 40 + 3 * 1024;
 static_assert(kDurationPassBytes <= kPlayScratchBytes, "the duration pass must not raise the peak of the metadata pool");
 
 // Проигрыватели модулей чиптюна (Modules), пока модуль переводится в

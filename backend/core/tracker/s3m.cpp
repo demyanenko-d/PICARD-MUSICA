@@ -57,6 +57,7 @@ constexpr uint32_t kParagraphBytes        = 16; // единица парапои
 constexpr uint16_t kTrackerMask          = 0xf000u;
 constexpr uint16_t kTrackerScreamTracker = 0x1000u;
 constexpr uint16_t kCwtvSt300            = 0x1300u; // Scream Tracker 3.00: адресов GUS ещё не писал
+constexpr uint16_t kCwtvSt301            = 0x1301u;
 constexpr uint16_t kFlagAmigaLimits      = 0x10u;
 constexpr uint16_t kFlagFastVolSlides    = 0x40u;
 constexpr uint8_t kMasterVolumeStereo    = 0x80u;
@@ -80,6 +81,8 @@ constexpr uint32_t kSampleFlagsOffset       = 31;
 constexpr uint32_t kSampleC5SpeedOffset     = 32;
 constexpr uint32_t kSampleGusAddressOffset  = 40; // адрес в памяти GUS, пишет ST3
 constexpr uint8_t kSampleTypePcm            = 1;
+constexpr uint8_t kSampleTypeAdlib          = 2;  // мелодический; ударные 3..7 не играют
+constexpr uint32_t kSampleOplOffset         = 16; // D00..D0B - регистры OPL
 constexpr uint8_t kSampleLoop               = 0x01u;
 constexpr uint8_t kSampleStereo             = 0x02u;
 constexpr uint8_t kSample16Bit              = 0x04u;
@@ -147,12 +150,22 @@ uint8_t decode_note(uint8_t note_raw) {
 // выключенного канала ST3 (dropped_channels). false - файл оборвался.
 // Отдельной функцией во флеше: встроенная растит s3m::load на 398 байт.
 // Память параметров канала в пределах паттерна, как у OpenMPT: S00 берёт
-// последний ненулевой параметр любого эффекта (kST3EffectMemory), T00 -
-// прошлый Txx.
+// последний ненулевой параметр любого эффекта (shared) или прошлый Sxy, T00 -
+// прошлый Txx. Память прочих эффектов ведёт диспетчер, но после Cxx, Vxx и Sxy
+// байт файла знает только загрузчик: их нули заменяются здесь.
 struct ParamMemory {
+    bool shared       = false; // kQuirkS3mSharedEffectMemory
+    uint32_t recoded  = 0;     // каналы, где последним был Cxx, Vxx или Sxy
     uint8_t any[32]   = {};
     uint8_t tempo[32] = {};
 };
+
+constexpr uint32_t command_bit(char letter) {
+    return 1u << (letter - '@');
+}
+constexpr uint32_t kSharedCommands = command_bit('D') | command_bit('E') | command_bit('F') | command_bit('I') | command_bit('J') | command_bit('K') |
+                                     command_bit('L') | command_bit('Q') | command_bit('R');
+constexpr uint32_t kRecodedCommands = command_bit('C') | command_bit('V') | command_bit('S');
 
 SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count, uint32_t dropped_channels, ParamMemory& memo, PatternCell* cells) {
     for (uint32_t ch = 0; ch < channel_count; ++ch) {
@@ -184,7 +197,10 @@ SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count,
         if (info & kCellEffect) {
             const uint8_t command = r.u8();
             uint8_t param         = r.u8();
-            if (param == 0 && command == kCommandS) param = memo.any[channel];
+            const uint32_t bit    = command < 32u ? 1u << command : 0u;
+            if (param == 0 && (command == kCommandS || (memo.shared && (bit & kSharedCommands) != 0 && ((memo.recoded >> channel) & 1u) != 0))) {
+                param = memo.any[channel];
+            }
             if (command == kCommandT) {
                 if (param == 0) {
                     param = memo.tempo[channel];
@@ -192,7 +208,10 @@ SOUNDSINTH_NOINLINE bool read_packed_row(BinaryReader& r, uint8_t channel_count,
                     memo.tempo[channel] = param;
                 }
             }
-            if (param != 0) memo.any[channel] = param;
+            if (param != 0 && (memo.shared || command == kCommandS)) {
+                memo.any[channel] = param;
+                memo.recoded      = (memo.recoded & ~(1u << channel)) | ((bit & kRecodedCommands) != 0 ? 1u << channel : 0u);
+            }
             decode_effect(command, param, cell.effect);
         }
         if (!r.ok()) return false;
@@ -391,21 +410,30 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         out.sample_preamp = std::max<uint8_t>(master_volume_raw & ~kMasterVolumeStereo, 0x10);
     }
     if (!is_stereo) out.sample_preamp = static_cast<uint8_t>((out.sample_preamp * 8u + 5u) / 11u);
+    // Schism Tracker: в версии дни от 2009-10-31, у 0x4FFF - в reserved2.
+    constexpr uint32_t kSchismDays2018_11_12 = 3299;
+    constexpr uint32_t kSchismDays2021_05_02 = 4201;
+    const uint32_t schism_days               = cwtv == 0x4fffu ? reserved2 : cwtv - 0x4050u;
+    const bool schism                        = (cwtv & kTrackerMask) == 0x4000u && cwtv != 0x4100u;
+    // Чип AdLib - как у OpenMPT: 36, у Schism до 2018-11-12 - 64, моно - *8/11.
+    out.opl_volume = schism && schism_days < kSchismDays2018_11_12 ? 64 : 36;
+    if (!is_stereo) out.opl_volume = static_cast<uint8_t>((out.opl_volume * 8u + 5u) / 11u);
 
     set_channel_panning(channels_raw, channel_count, is_stereo, genuine_st3, panning_table, out);
 
     out.frequency_model = model::FrequencyModel::Amiga; // у S3M питч по периодам, как у MOD, с приведением к c5speed сэмпла
-    out.quirks = model::kQuirkS3mSharedEffectMemory | model::kQuirkS3mVolSlideDownPriority | model::kQuirkFineSlideInParam | model::kQuirkS3mRetrigOnZero |
-                 model::kQuirkS3mArpeggioMemory | model::kQuirkS3mOffsetWrapInLoop | model::kQuirk7BitPanning; // Xxx: 0..0x80, A4 - surround
+    out.quirks = model::kQuirkS3mVolSlideDownPriority | model::kQuirkFineSlideInParam | model::kQuirkS3mRetrigOnZero | model::kQuirkS3mArpeggioMemory |
+                 model::kQuirkS3mOffsetWrapInLoop | model::kQuirk7BitPanning; // Xxx: 0..0x80, A4 - surround
     // amigaLimits: период в границах 113..856, как у OpenMPT. Без него ноты вне
     // C-3..B-5 не режутся.
     if (header_flags & kFlagAmigaLimits) out.quirks |= model::kQuirkAmigaLimits;
     if (cwtv == kCwtvSt300 || (header_flags & kFlagFastVolSlides) != 0) out.quirks |= model::kQuirkS3mFastVolSlides;
-    // Высота в герцах у Impulse Tracker и Schism Tracker с 2021-05-02 (дни от
-    // 2009-10-31, у 0x4FFF - в reserved2), как у OpenMPT.
-    constexpr uint32_t kSchismDays2021_05_02 = 4201;
-    const uint32_t schism_days               = cwtv == 0x4fffu ? reserved2 : cwtv - 0x4050u;
-    const bool schism_hertz                  = (cwtv & kTrackerMask) == 0x4000u && cwtv != 0x4100u && cwtv >= 0x4050u && schism_days >= kSchismDays2021_05_02;
+    if (!schism && cwtv > kCwtvSt301) out.quirks |= model::kQuirkS3mOplPortaJumps;
+    // Общая память ST3: не у ModPlug, Schism, IT, Imago Orpheus и PlayerPRO.
+    const uint32_t tracker = cwtv >> 12;
+    if (!modplug_or_schism && (tracker < 2 || tracker > 4)) out.quirks |= model::kQuirkS3mSharedEffectMemory;
+    // Высота в герцах у Impulse Tracker и Schism Tracker с 2021-05-02, как у OpenMPT.
+    const bool schism_hertz = schism && cwtv >= 0x4050u && schism_days >= kSchismDays2021_05_02;
     if ((cwtv & kTrackerMask) == 0x3000u || schism_hertz) out.quirks |= model::kQuirkPeriodsInHertz;
     out.flow_mode        = model::kFlowLoopGlobalTarget | model::kFlowLoopEndAdvancesRow | model::kFlowLoopResetOnPattern;
     out.restart_position = 0; // отдельного байта restart у S3M нет, повтор через order-таблицу (0xFF/0xFE)
@@ -434,6 +462,20 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
     bool any_samples       = false;
     uint16_t gus_addresses = 0;
     uint8_t shdr[kSampleHeaderBytes];
+    model::OplPatch* opl_patches = nullptr;
+    // Общее у сэмплов и инструментов AdLib.
+    const auto set_instrument = [&](uint32_t i, uint32_t c5, uint8_t volume) {
+        SampleDescriptor& sd      = samples[i];
+        sd.c5_speed               = (c5 == 0) ? 8363 : std::max<uint32_t>(c5, 1024);
+        sd.relative_note          = 0;
+        sd.finetune               = 0; // у S3M нет поля finetune, питч целиком из c5speed
+        sd.default_volume         = (volume > kVolumeMax) ? kVolumeMax : volume;
+        sd.default_panning        = -1; // панорама в S3M - свойство канала, не сэмпла
+        Instrument& ins           = instruments[i];
+        ins.global_volume         = kGlobalVolumeMax;
+        ins.default_sample_index  = static_cast<uint16_t>(i);
+        ins.note_to_sample_ranges = nullptr; // S3M: инструмент == сэмпл, как MOD
+    };
     for (uint32_t i = 0; i < sample_count; ++i) {
         SampleDescriptor& sd = samples[i];
         const uint32_t pp    = sd.file_offset; // парапоинтер из таблицы
@@ -449,7 +491,20 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
             gus_addresses |= le16(shdr + kSampleGusAddressOffset);
         }
 
-        if (shdr[kSampleTypeOffset] != kSampleTypePcm) continue; // AdLib/FM - слот пустой
+        if (shdr[kSampleTypeOffset] == kSampleTypeAdlib) {
+            if (opl_patches == nullptr) {
+                opl_patches = memory::psram_resident_init<model::OplPatch>(mem.psram, sample_count);
+                if (opl_patches == nullptr) return fail("PSRAM track data overflowed (AdLib instruments)");
+                out.opl_patches = opl_patches;
+            }
+            std::memcpy(opl_patches[i].reg, shdr + kSampleOplOffset, sizeof(opl_patches[i].reg));
+            sd.encoding = SampleEncoding::Opl;
+            // ST3 берёт у AdLib младшие 16 разрядов частоты.
+            const uint32_t c5 = le32(shdr + kSampleC5SpeedOffset) & (genuine_st3 ? 0xffffu : 0xffffffffu);
+            set_instrument(i, c5, shdr[kSampleVolumeOffset]);
+            continue;
+        }
+        if (shdr[kSampleTypeOffset] != kSampleTypePcm) continue; // пустой слот
         const uint32_t data_offset    = sample_data_offset(shdr);
         const uint32_t length_samples = le32(shdr + kSampleLengthOffset);
         const uint8_t volume          = shdr[kSampleVolumeOffset];
@@ -489,19 +544,9 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         sd.signed_pcm         = (ffi != 2); // ffi - на весь файл
         // c5 у ST3 не выше 65535, у всех не ниже 1024 - как у OpenMPT.
         const uint32_t c5_limited = (genuine_st3 && c5speed > 0xffff) ? 0xffff : c5speed;
-        sd.c5_speed               = (c5_limited == 0) ? 8363 : std::max<uint32_t>(c5_limited, 1024);
-        sd.relative_note          = 0;
-        sd.finetune               = 0; // у S3M нет поля finetune, питч целиком из c5speed
-
         // Кодек и прореживание - после паттернов (choose_resident_encoding).
         sd.source_length_samples = length_samples;
-        sd.default_volume        = (volume > kVolumeMax) ? kVolumeMax : volume;
-        sd.default_panning       = -1; // панорама в S3M - свойство канала, не сэмпла
-
-        Instrument& ins           = instruments[i];
-        ins.global_volume         = kGlobalVolumeMax;
-        ins.default_sample_index  = static_cast<uint16_t>(i);
-        ins.note_to_sample_ranges = nullptr; // S3M: инструмент == сэмпл, как MOD
+        set_instrument(i, c5_limited, volume);
     }
 
     const bool st3_saved = genuine_st3 && !(any_samples && gus_addresses == 0 && cwtv != kCwtvSt300);
@@ -519,6 +564,7 @@ bool load(io::ByteSource src, memory::TrackMemory& mem, Song& out, const char** 
         // +2: поле длины упакованных данных пропускается, ему не доверяют (как OpenMPT).
         if (pp != 0 && !r.seek(pp * kParagraphBytes + 2)) return fail("file truncated inside pattern data");
         ParamMemory memo;
+        memo.shared    = (out.quirks & model::kQuirkS3mSharedEffectMemory) != 0;
         bool truncated = false; // данные паттерна кончились с файлом: дальше пустые строки, как у OpenMPT
         const char* e  = pack_pattern(mem, kRowsPerPattern, channel_count, cells, patterns[p], [&](uint32_t) -> const char* {
             if (pp == 0 || truncated) {

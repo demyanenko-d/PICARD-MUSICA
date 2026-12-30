@@ -242,7 +242,7 @@ void test_porta_up_per_tick_under_linear_frequency_model() {
 
     CHECK_EQ(f.channels[0].linear_pitch, static_cast<int32_t>(0)); // тик 0 ещё не сдвинул
     CHECK(f.channels[0].porta_active);
-    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(40)); // param*4 под Linear (10*4)
+    CHECK_EQ(f.channels[0].porta_raw_memory, static_cast<uint8_t>(10));
 
     f.tick(1);
     CHECK_EQ(f.channels[0].linear_pitch, static_cast<int32_t>(40)); // PortaUp -> выше, значит linear_pitch растёт (в отличие от period у Amiga)
@@ -1558,7 +1558,7 @@ void test_xm_fine_and_extra_fine_porta() {
     CHECK_EQ(f.channels[0].linear_pitch, base + 24);
     f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0, SlideRate::Fine)); // у "вниз" своя половина памяти - пусто
     CHECK_EQ(f.channels[0].linear_pitch, base + 24);
-    CHECK_EQ(f.channels[0].porta_memory, static_cast<uint16_t>(0)); // 1xx/3xx памяти тонкие не трогают
+    CHECK_EQ(f.channels[0].porta_raw_memory, static_cast<uint8_t>(0)); // 1xx/3xx памяти тонкие не трогают
     Fixture a(FrequencyModel::Amiga);
     a.song.quirks = soundsinth::model::kQuirkXmVolColumnBeforeEffect;
     a.dispatch_row(a.note_on(48));
@@ -1779,7 +1779,7 @@ void test_volume_column_portamento_up_amiga_and_linear_signs() {
     Fixture amiga(FrequencyModel::Amiga);
     amiga.dispatch_row(amiga.note_on(48));
     amiga.dispatch_row(amiga.empty_with_volcol(VolumeColumnType::PortamentoUp, 4)); // 4<<2=16
-    CHECK_EQ(amiga.channels[0].porta_memory, static_cast<uint16_t>(P(16)));
+    CHECK_EQ(amiga.channels[0].porta_raw_memory, static_cast<uint8_t>(16));
     CHECK(amiga.channels[0].porta_active);
     const uint32_t period_before = amiga.channels[0].period;
     amiga.tick(1);
@@ -1788,7 +1788,7 @@ void test_volume_column_portamento_up_amiga_and_linear_signs() {
     Fixture linear(FrequencyModel::Linear);
     linear.dispatch_row(linear.note_on(48));
     linear.dispatch_row(linear.empty_with_volcol(VolumeColumnType::PortamentoUp, 4)); // 4<<2=16, *4 под Linear = 64
-    CHECK_EQ(linear.channels[0].porta_memory, static_cast<uint16_t>(64));
+    CHECK_EQ(linear.channels[0].porta_raw_memory, static_cast<uint8_t>(16));
     const int32_t linear_pitch_before = linear.channels[0].linear_pitch;
     linear.tick(1);
     CHECK_EQ(linear.channels[0].linear_pitch, linear_pitch_before + 64); // Linear: PortaUp увеличивает linear_pitch
@@ -2667,7 +2667,7 @@ void test_panning_envelope_advances_independently_of_volume_envelope() {
     CHECK_EQ(f.channels[0].pan_envelope_value, static_cast<uint8_t>(64));
 }
 
-// Pitch envelope (только IT, ChannelState::pitch_envelope_offset): та же
+// Pitch envelope (IT, ChannelState::pitch_envelope_offset): та же
 // шкала хранения 0..64 с 32=нейтрально, что у pan, во всю шкалу +-16
 // полутонов, как у OpenMPT и libxmp. raw=40 -> +4 полутона, 256 единиц
 // linear_pitch (64 на полутон); raw=64 -> предел 255 шагов по 1/16 полутона,
@@ -2700,6 +2700,19 @@ void test_pitch_envelope_applies_under_linear_model_only() {
     for (int i = 0; i < 4; ++i)
         top.tick(0);
     CHECK_EQ(top.channels[0].pitch_envelope_offset, static_cast<int16_t>(1020));
+
+    // .mid: 128 - нейтрально, шаг 25 центов (16 единиц).
+    Fixture midi(FrequencyModel::Linear);
+    midi.song.quirks                |= soundsinth::model::kQuirkFadeoutExponential;
+    midi.pitch_envelope.enabled      = true;
+    midi.pitch_envelope.point_count  = 2;
+    midi.pitch_envelope.points[0]    = soundsinth::model::EnvelopePoint{0, 128};
+    midi.pitch_envelope.points[1]    = soundsinth::model::EnvelopePoint{4, 80};
+    midi.instrument.pitch_envelope   = &midi.pitch_envelope;
+    midi.dispatch_row(midi.note_on(48));
+    for (int i = 0; i < 4; ++i)
+        midi.tick(0);
+    CHECK_EQ(midi.channels[0].pitch_envelope_offset, static_cast<int16_t>(-768)); // -12 полутонов
 
     Fixture amiga(FrequencyModel::Amiga);
     amiga.pitch_envelope.enabled     = true;
@@ -2749,7 +2762,101 @@ void test_set_envelope_position_moves_both_volume_and_pan_tick() {
 
 } // namespace
 
+// Память скорости TonePorta отдельна от PortaUp/PortaDown, у XM отдельны и
+// направления; общая она только у IT без Compatible Gxx.
+void test_porta_memories_are_separate() {
+    std::printf("test_porta_memories_are_separate\n");
+    const auto run = [](soundsinth::model::QuirkFlags quirks, Effect second, uint8_t second_param) {
+        Fixture f(FrequencyModel::Amiga);
+        f.song.quirks = quirks;
+        f.dispatch_row(f.note_on(48));
+        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 9));
+        f.dispatch_row(f.empty_with_effect(second, second_param));
+        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 0));
+        return f.channels[0];
+    };
+    using namespace soundsinth::model;
+    constexpr QuirkFlags kIt = kQuirkItEffectBeforeVolColumn | kQuirkFineSlideInParam;
+    CHECK_EQ(run(0, Effect::TonePorta, 0).porta_memory, static_cast<uint16_t>(0));
+    CHECK_EQ(run(0, Effect::TonePorta, 3).porta_delta, static_cast<int16_t>(-P(9)));
+    CHECK_EQ(run(kIt, Effect::TonePorta, 0).porta_memory, static_cast<uint16_t>(0));
+    CHECK_EQ(run(kIt | kQuirkGxxSharesPortaMemory, Effect::TonePorta, 0).porta_memory, static_cast<uint16_t>(P(9)));
+    CHECK_EQ(run(kIt | kQuirkGxxSharesPortaMemory, Effect::TonePorta, 3).porta_delta, static_cast<int16_t>(-P(3)));
+    CHECK_EQ(run(0, Effect::PortaDown, 3).porta_delta, static_cast<int16_t>(-P(3)));
+    CHECK_EQ(run(kQuirkXmVolColumnBeforeEffect, Effect::PortaDown, 3).porta_delta, static_cast<int16_t>(-P(9)));
+}
+
+// IT: слайд в колонке громкости не затирает память Exx той же строки.
+void test_it_porta_in_both_columns() {
+    std::printf("test_it_porta_in_both_columns\n");
+    using namespace soundsinth::model;
+    Fixture f(FrequencyModel::Amiga);
+    f.song.quirks = kQuirkItEffectBeforeVolColumn | kQuirkFineSlideInParam;
+    f.dispatch_row(f.note_on(48));
+    PatternCell cell = f.empty_with_effect(Effect::PortaDown, 7);
+    cell.volume      = {VolumeColumnType::PortamentoDown, 5};
+    f.dispatch_row(cell);
+    f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 0));
+    CHECK_EQ(f.channels[0].porta_delta, static_cast<int16_t>(P(7)));
+}
+
+// Gxx без ноты после обычной ноты: у S3M возвращает к ней, у IT цели нет.
+void test_tone_porta_target_after_plain_note() {
+    std::printf("test_tone_porta_target_after_plain_note\n");
+    using namespace soundsinth::model;
+    for (const bool it : {false, true}) {
+        Fixture f(FrequencyModel::Amiga);
+        f.song.quirks = kQuirkFineSlideInParam | (it ? kQuirkItEffectBeforeVolColumn : 0);
+        f.dispatch_row(f.note_on(48));
+        const uint32_t start = f.channels[0].period;
+        f.dispatch_row(f.empty_with_effect(Effect::PortaUp, 8));
+        f.tick(1);
+        f.tick(2);
+        const uint32_t up = f.channels[0].period;
+        CHECK_EQ(up, start - P(16));
+        f.dispatch_row(f.empty_with_effect(Effect::TonePorta, 8));
+        f.tick(1);
+        CHECK_EQ(f.channels[0].period, it ? up : start - P(8));
+    }
+    // MOD: достигнутая цель снята, 3xx без ноты больше не скользит; XM - держит.
+    for (const bool xm : {false, true}) {
+        Fixture f(FrequencyModel::Amiga);
+        f.song.quirks = xm ? kQuirkXmVolColumnBeforeEffect : 0;
+        f.dispatch_row(f.note_on(48));
+        f.dispatch_row(f.note_on(49, Effect::TonePorta, 255));
+        f.tick(1);
+        const uint32_t target = f.channels[0].period;
+        CHECK_EQ(target, note_p(49));
+        f.dispatch_row(f.empty_with_effect(Effect::PortaDown, 8));
+        f.tick(1);
+        f.dispatch_row(f.empty_with_effect(Effect::TonePorta, 0));
+        f.tick(1);
+        CHECK_EQ(f.channels[0].period, xm ? target : target + P(8));
+    }
+}
+
+// ST3: нулевой параметр берёт последний ненулевой любого эффекта канала.
+void test_s3m_shared_effect_memory() {
+    std::printf("test_s3m_shared_effect_memory\n");
+    using namespace soundsinth::model;
+    for (const bool shared : {true, false}) {
+        Fixture f(FrequencyModel::Amiga);
+        f.song.quirks = kQuirkFineSlideInParam | kQuirkS3mVolSlideDownPriority | (shared ? kQuirkS3mSharedEffectMemory : 0);
+        f.dispatch_row(f.note_on(48));
+        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 3));
+        f.dispatch_row(f.empty_with_effect(Effect::SetSpeed, 8));
+        f.dispatch_row(f.empty_with_effect(Effect::VolumeSlide, 0));
+        const uint8_t before = f.channels[0].volume;
+        f.tick(1);
+        CHECK_EQ(before - f.channels[0].volume, shared ? 8 : 3);
+    }
+}
+
 void run_effect_dispatch_porta_tests() {
+    test_porta_memories_are_separate();
+    test_it_porta_in_both_columns();
+    test_tone_porta_target_after_plain_note();
+    test_s3m_shared_effect_memory();
     test_fine_slides_in_param();
     test_combined_volume_slides_by_format();
     test_it_lfo();

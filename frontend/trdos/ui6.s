@@ -327,6 +327,109 @@ sh7:    sla     a
 
 sh_tab: .dw     sh0, sh1, sh2, sh3, sh4, sh5, sh6, sh7
 
+;; void ui_chips_shift(char c, u8 mask) - A = символ, L = бит его столбца:
+;; строка чипов (CHIP_ROW, CHIP_COL, CHIP_COLS в ui.c) на пиксель влево,
+;; справа, в x = 221, входит столбец символа. Около 3000 тактов.
+CHIPS_LAST .equ 0x4100 + 3 * 32 + 27    ; строка точек 1, последнее знакоместо
+CHIPS_COLS .equ 19
+_ui_chips_shift::
+        ld      e, a
+        ld      d, #>_fw_font
+        ld      c, l
+        ld      hl, #CHIPS_LAST
+        ld      b, #FONT_LINES
+cs_line:
+        ld      l, #<CHIPS_LAST
+        ld      a, (de)
+        inc     d
+        and     c
+        sla     (hl)                    ; перенос - точка в знакоместо левее
+        inc     a
+        dec     a                       ; Z по A, перенос прежний
+        jr      z, cs_roll
+        set     2, (hl)
+cs_roll:
+        .rept   CHIPS_COLS - 1
+        dec     l
+        rl      (hl)
+        .endm
+        inc     h
+        djnz    cs_line
+        ret
+
+;; void row_copy(u8 dst, u8 src) - A = dst, L = src, строки знакомест: точки
+;; строк 1..7 и цвет знакомест 1..30. Цвет строки один на всю: пишется,
+;; только если другой. Около 4000 тактов.
+_row_copy::
+        ld      h, a
+        ld      a, l
+        call    row_line
+        ld      a, h
+        ld      h, d
+        ld      l, e                    ; HL - src
+        call    row_line                ; DE - dst
+        push    hl
+        push    de
+        ld      a, h
+        call    row_attr_hi
+        ld      h, a
+        ld      a, d
+        call    row_attr_hi
+        ld      d, a
+        ld      c, (hl)
+        ld      a, (de)
+        cp      c
+        jr      z, rc_dots
+        ld      a, c
+        ld      b, #LINE_BYTES
+rc_attr:
+        ld      (de), a
+        inc     e
+        djnz    rc_attr
+rc_dots:
+        pop     de
+        pop     hl
+rc_line:
+        .rept   LINE_BYTES
+        ldi
+        .endm
+        ld      a, l
+        sub     #LINE_BYTES
+        ld      l, a
+        ld      a, e
+        sub     #LINE_BYTES
+        ld      e, a
+        inc     h
+        inc     d
+        ld      a, h
+        and     #7
+        jp      nz, rc_line
+        ret
+
+;; A - строка знакомест: DE - её строка точек 1, знакоместо 1.
+row_line:
+        ld      e, a
+        and     #0x18
+        or      #0x41
+        ld      d, a
+        ld      a, e
+        and     #7
+        rrca
+        rrca
+        rrca
+        or      #LINE_COL
+        ld      e, a
+        ret
+
+;; A - старший байт адреса точек: старший байт атрибутов, младший тот же.
+row_attr_hi:
+        rrca
+        rrca
+        rrca
+        and     #3
+        or      #0x58
+        ret
+
 ;; void ui_line6(u8 row, u8 n) - A = строка знакомест, L = сколько символов
 ;; в ui6_buf (до 40). Строки точек 1..7 знакомест 1..30, текст с x = 8.
 ;;

@@ -41,6 +41,9 @@ add_library(soundsinth_devices STATIC
     hid/report_map.cpp
     hid/pad_layouts.cpp
     hid/pad_file.cpp
+    hid/logitech_fn.cpp
+    hid/fkey_map.cpp
+    hid/host_keys.cpp
 )
 
 # Корень включений - родительский каталог: пути вида
@@ -73,4 +76,4 @@ set_source_files_properties(bdi/disk.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COM
 # FAT - вне горячего пути. keyboard.cpp - нет: страницу клавиатуры читает
 # автомат шины во время перезаписи; diskio.cpp - путь секторов.
 set_source_files_properties(hid/pad_profile.cpp hid/usb_map.cpp hid/report_map.cpp hid/pad_layouts.cpp hid/pad_file.cpp hid/joystick.cpp hid/mouse.cpp
-                            storage/fat_check.cpp storage/partition.cpp storage/volumes.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")
+                            hid/logitech_fn.cpp hid/fkey_map.cpp hid/host_keys.cpp storage/fat_check.cpp storage/partition.cpp storage/volumes.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Os>")

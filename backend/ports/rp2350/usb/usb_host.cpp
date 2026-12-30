@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // USB-хост: подъём стека, виток, повтор подъёма, подключения устройств.
 //
-// Классы - отдельными файлами: HID, геймпад, Xbox, флешка. Ядру от класса нужна только строка таблицы kUsbModules.
+// Классы - отдельными файлами: HID, геймпад, Xbox, флешка, Bluetooth. Ядру от класса нужна только строка таблицы kUsbModules.
 
 #include "usb/usb_host.h"
 
@@ -17,11 +17,17 @@
 #include "pico.h"
 #include "tusb.h"
 // После tusb.h: сам он конфигурацию стека не подключает.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#include "host/hcd.h"
+#pragma GCC diagnostic pop
+#include "host/hub.h"
 #include "host/usbh_pvt.h"
 #include "host/soundsinth_diag.h"
 
 #include "platform/compiler.h"
 #include "platform/hot_path.h"
+#include "platform/bluetooth.h"
 #include "platform/log.h"
 #include "platform/mono_time.h"
 #include "platform/usb_host.h"
@@ -30,6 +36,7 @@
 #include "hw_config.h" // kIrqPrioUsb
 #include "hal/host_signals.h"
 #include "remote.h"
+#include "usb/bt_host.h"
 #include "usb/usb_internal.h"
 #include "usb/usb_msc.h"
 #include "usb/xbox_host.h"
@@ -62,7 +69,7 @@ util::ServiceFn s_wait_service = nullptr;
 void* s_wait_user              = nullptr;
 
 // Классы хоста. Новый класс - строка.
-const UsbModule* const kUsbModules[] = {&kHidModule, &kPadModule, &kXboxModule, &kMscModule};
+const UsbModule* const kUsbModules[] = {&kHidModule, &kPadModule, &kXboxModule, &kMscModule, &kBtModule};
 
 // Тёплый перезапуск. Перезапуск сторожем (вход в конфигуратор, выход из
 // него) CHIP_RESET не обновляет, и HAD_POR от включения держится через все
@@ -157,6 +164,7 @@ uint32_t s_attach_us = 0;     // последнее подключение ус�
 // Окно ожидания идёт. Снимается по истечении: метки 32-разрядные, и без
 // признака разность снова попала бы в окно через 71.6 мин.
 bool s_settle_open = false;
+bool s_ports_asked = false; // состояние портов концентратора спрошено
 // Чего ждут настройки (usb_host_expect): клавиатура на шине и флешка-носитель.
 bool s_expect_keyboard = false;
 bool s_expect_medium   = false;
@@ -198,6 +206,7 @@ void host_init() {
     bus_reset();
     s_up_us       = platform::mono_us();
     s_settle_open = true;
+    s_ports_asked = false;
     // Повтор сторожим только после тёплого перезапуска.
     s_retry_armed = warm_restart();
     // Метка времени: от сброса до готовности хоста - это наша загрузка, а
@@ -245,6 +254,59 @@ void enum_watch(uint32_t now) {
     e.seq = e.seq + 1;
 }
 
+// Устройство на порту концентратора включено, но не опознано. Так зависает
+// адаптер Bluetooth, которого перезапуск платы застал с соединениями: до снятия
+// питания он не отвечает. Проверка одна, после подъёма.
+constexpr uint32_t kPortsAfterUs = 15000000; // дольше повторов опознания
+constexpr uint8_t kHubAddr       = CFG_TUH_DEVICE_MAX + 1;
+constexpr uint8_t kHubPorts      = 4;
+
+bool port_known(uint8_t port) {
+    for (uint8_t a = 1; a <= CFG_TUH_DEVICE_MAX; ++a) {
+        tuh_bus_info_t bus{};
+        if (tuh_mounted(a) && tuh_bus_info_get(a, &bus) && bus.hub_addr == kHubAddr && bus.hub_port == port) return true;
+    }
+    return false;
+}
+
+void ask_port(uint8_t port);
+
+void port_answer(tuh_xfer_t* x) {
+    if (x->result != XFER_RESULT_SUCCESS || x->actual_len < 4u) return;
+    const uint8_t port   = static_cast<uint8_t>(x->setup->wIndex);
+    const bool connected = (x->buffer[0] & 1u) != 0;
+    if (connected && !port_known(port)) {
+        debug_logf("usb: device on hub port %u does not answer, status %02X%02X - unplug it and plug it back\n", port, x->buffer[1], x->buffer[0]);
+    }
+    ask_port(static_cast<uint8_t>(port + 1u));
+}
+
+void ask_port(uint8_t port) {
+    if (port <= kHubPorts) hub_port_get_status(kHubAddr, port, nullptr, port_answer, 0);
+}
+
+void ports_tick(uint32_t now) {
+    if (s_ports_asked || now - s_up_us < kPortsAfterUs) return;
+    s_ports_asked = true;
+    if (tuh_mounted(kHubAddr)) ask_port(1);
+}
+
+} // namespace
+
+// Стек сам отключает прежнее устройство порта и сбрасывает порт.
+void usb_reattach(uint8_t addr) {
+    tuh_bus_info_t bus{};
+    if (!tuh_bus_info_get(addr, &bus)) return;
+    hcd_event_t e{};
+    e.rhport              = bus.rhport;
+    e.event_id            = HCD_EVENT_DEVICE_ATTACH;
+    e.connection.hub_addr = bus.hub_addr;
+    e.connection.hub_port = bus.hub_port;
+    hcd_event_handler(&e, false);
+}
+
+namespace {
+
 // Задачи классов - по сроку, а не каждым витком: виток при работающем
 // плагине просыпается на каждом прерывании шины, а задачам классов (сторож
 // заказов, смена признака флешки) задержка в миллисекунды не мешает.
@@ -256,6 +318,7 @@ SOUNDSINTH_NOINLINE void modules_tick(uint32_t now) {
     // Low Speed прямо в разъёме: SOF нет, опрос прерывающих точек - отсюда.
     soundsinth_hcd_no_sof_tick();
     enum_watch(now);
+    ports_tick(now);
     for (const UsbModule* m : kUsbModules) {
         if (m->tick != nullptr) m->tick(now);
     }
@@ -309,10 +372,21 @@ SOUNDSINTH_ALWAYS_INLINE void retry_host_if_armed() {
 // из этого не выходит. Перезапуск отключает и исправные устройства, поэтому
 // не больше kDiskRestartLimit раз за работу.
 constexpr uint8_t kDiskRestartLimit = 2;
+constexpr uint32_t kBluetoothWaitUs = 3000000;
 SOUNDSINTH_NOINLINE void restart_host_for_disk() {
-    g_msc_restart_wanted           = false;
     static uint8_t s_disk_restarts = 0;
-    if (s_disk_restarts >= kDiskRestartLimit) return;
+    static uint32_t s_bt_us        = 0; // с какого времени закрывается Bluetooth, 0 - ещё нет
+    if (s_disk_restarts >= kDiskRestartLimit) {
+        g_msc_restart_wanted = false;
+        return;
+    }
+    // Адаптер с живыми соединениями после сброса шины зависает: сначала их
+    // закрыть.
+    const uint32_t now = platform::mono_us();
+    if (s_bt_us == 0) s_bt_us = now | 1u;
+    if (!platform::bt_shut_down() && now - s_bt_us < kBluetoothWaitUs) return;
+    s_bt_us              = 0;
+    g_msc_restart_wanted = false;
     ++s_disk_restarts;
     debug_logf("usb: disk does not answer after reset recovery, restarting the host stack, attempt %u\n", s_disk_restarts);
     tuh_deinit(0);
@@ -450,6 +524,7 @@ namespace {
 const usbh_class_driver_t kAppDrivers[] = {
     {"XBOX", rp2350::usb::xbox_init, rp2350::usb::xbox_deinit, rp2350::usb::xbox_open, rp2350::usb::xbox_set_config, rp2350::usb::xbox_xfer_cb,
      rp2350::usb::xbox_close},
+    {"BT", rp2350::usb::bt_init, rp2350::usb::bt_deinit, rp2350::usb::bt_open, rp2350::usb::bt_set_config, rp2350::usb::bt_xfer_cb, rp2350::usb::bt_close},
 };
 } // namespace
 

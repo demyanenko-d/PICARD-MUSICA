@@ -374,6 +374,7 @@ bool SOUNDSINTH_HOT_PATH(serve_requests)() {
             worked = true;
         }
     }
+    if (s_state.live.wants_delay_line()) s_state.live.take_delay_line(state::g_track_memory);
     // Отказ по памяти - первым, как только отдача записи что-то вернула.
     uint16_t index = 0;
     bool again     = s_state.retry_armed && s_state.stats.retired != s_state.retry_after;

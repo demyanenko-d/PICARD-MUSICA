@@ -22,7 +22,7 @@ constexpr uint32_t kSectorBytesMin = 128;
 // без нуля, добито пробелами: это байты на шину, а не C-строка.
 constexpr char kBoardText[]        = "PI-MUSICA V" SOUNDSINTH_VERSION_NUM_STR;
 constexpr uint32_t kBoardNameBytes = 16;
-static_assert(sizeof(kBoardText) - 1u <= kBoardNameBytes, "the board name with the version fits 16 characters");
+static_assert(sizeof(kBoardText) - 1u < kBoardNameBytes, "the board name with the version leaves the last byte to the volume");
 struct BoardName {
     uint8_t bytes[kBoardNameBytes];
 };
@@ -196,10 +196,16 @@ void HostProtocol::poll() {
 SOUNDSINTH_HOT_PATH_ATTR("hp_dispatch_host_command")
 void HostProtocol::dispatch_host_command() {
     switch (cmd_[0]) {
-        case kHcReset:
+        case kHcReset: {
             reset();
-            arm(kStResetDone, kBoardName.bytes, sizeof(kBoardName.bytes));
+            uint8_t name[kBoardNameBytes];
+            for (uint32_t i = 0; i < kBoardNameBytes - 1u; ++i) {
+                name[i] = kBoardName.bytes[i];
+            }
+            name[kBoardNameBytes - 1u] = volume_;
+            arm(kStResetDone, name, sizeof(name));
             return;
+        }
 
         case kHcStart:
             start_session();

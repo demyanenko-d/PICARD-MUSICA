@@ -13,6 +13,13 @@ namespace {
 
 ParkedTask s_task;
 
+// Трек тяжелее ядра: рендер не ждёт вывод и не пускает задачи ниже, плеер не
+// слышит команд. Столько работы без ожидания - и пауза; звук при такой
+// нагрузке всё равно с пропусками.
+constexpr uint32_t kBusyLimitUs = 100000;
+constexpr uint32_t kRestMs      = 5;
+constexpr uint32_t kWaitedUs    = 50; // ожидание длиннее обычного вызова очереди
+
 } // namespace
 
 RenderTask::RenderTask(soundsinth::audio::MixBus& bus, BufferPool& pool) : bus_(bus), pool_(pool) {
@@ -33,6 +40,7 @@ void RenderTask::run() {
     // нынешний промежуток, а замеряется в конце прошлого оборота.
     uint32_t prev_push_us = 0;
     bool have_prev        = false;
+    uint32_t busy_from_us = platform::time_us();
     while (!s_task.stop_requested()) {
         const uint32_t wait0   = platform::time_us();
         int16_t* w             = pool_.begin_write(); // ожидание, это не занятость ядра
@@ -70,6 +78,12 @@ void RenderTask::run() {
         have_prev    = true;
         pool_.end_write(w);
         prev_push_us = platform::time_us() - done_us;
+        if (wait_us > kWaitedUs || prev_push_us > kWaitedUs) {
+            busy_from_us = done_us;
+        } else if (done_us - busy_from_us > kBusyLimitUs) {
+            platform::os_task_delay_ms(kRestMs);
+            busy_from_us = platform::time_us();
+        }
     }
 }
 

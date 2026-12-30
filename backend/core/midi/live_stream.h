@@ -64,12 +64,12 @@ public:
         lead_min_ms_   = kLeadNotMeasured;
         lead_tight_    = 0;
         last_event_ms_ = 0;
-        have_event_    = false;
+        ticking_       = false;
         for (uint32_t c = 0; c < kChannels; ++c) {
-            ahead_program_[c] = 0;
-            ahead_bank_[c]    = 0;
-            ahead_drum_[c]    = live->drum_channel(static_cast<uint8_t>(c));
+            ahead_[c]      = ProgramChoice{};
+            ahead_drum_[c] = live->drum_channel(static_cast<uint8_t>(c));
         }
+        ahead_mode_ = ResetKind::None;
     }
 
     // --- Писатель ---
@@ -99,6 +99,10 @@ public:
     // проход по ещё не сыгранным: их инструменты и сэмплы заказываются сейчас.
     const model::PatternCell* tick(uint32_t now_ms) {
         now_ms_ = now_ms;
+        if (!ticking_) {
+            last_event_ms_ = now_ms;
+            ticking_       = true;
+        }
         prefetch_ahead();
         live_->begin_row();
         const uint32_t w = write_.load(std::memory_order_acquire);
@@ -110,7 +114,6 @@ public:
             if (static_cast<int32_t>(now_ms - e.at_ms) < static_cast<int32_t>(lookahead_ms_)) break;
             live_->event(e.status, e.d1, e.d2, /*delay=*/0);
             last_event_ms_ = now_ms;
-            have_event_    = true;
             ++r;
         }
         read_.store(r, std::memory_order_release);
@@ -118,12 +121,12 @@ public:
         return live_->row();
     }
 
-    // Сколько миллисекунд не было ни одного сыгранного события. Пока не было
-    // ни одного - 0: режим только начался. Отметку ставит читатель, а спрашивают
+    // Сколько миллисекунд не было ни одного сыгранного события; до первого - от
+    // первого тика: режим включает и SysEx, а он события не кладёт. Отметку ставит читатель, а спрашивают
     // из другой задачи: её время бывает свежее спрошенного, и беззнаковая
     // разность дала бы четыре миллиарда вместо нуля.
     uint32_t silent_ms(uint32_t now_ms) const {
-        if (!have_event_) return 0;
+        if (!ticking_) return 0;
         const int32_t d = static_cast<int32_t>(now_ms - last_event_ms_);
         return d > 0 ? static_cast<uint32_t>(d) : 0;
     }
@@ -173,12 +176,20 @@ private:
                 if (e.d1 < kChannels) ahead_drum_[e.d1] = e.d2 != 0;
                 continue;
             }
+            if (e.status == midi::kResetStatus) {
+                for (ProgramChoice& c : ahead_) {
+                    c = ProgramChoice{};
+                }
+                gm_drum_default(ahead_drum_);
+                ahead_mode_ = static_cast<ResetKind>(e.d1);
+                continue;
+            }
             const uint8_t kind = e.status & kKindMask;
             const uint8_t ch   = e.status & kChannelMask;
             if (kind == kStatusProgram) {
-                ahead_program_[ch] = e.d1;
+                ahead_[ch].select(e.d1);
             } else if (kind == kStatusControl && e.d1 == cc::kBankSelect) {
-                ahead_bank_[ch] = e.d2;
+                ahead_[ch].next_bank = e.d2;
             } else if (kind == kStatusNoteOn && e.d2 != 0) {
                 // Запас ноты: сколько ещё ждать её форы. Знаковая разность -
                 // событие бывает и старше форы, если подготовка отстала.
@@ -187,8 +198,7 @@ private:
                 const uint32_t lead_ms = lead > 0 ? static_cast<uint32_t>(lead) : 0u;
                 if (lead_ms < lead_min_ms_) lead_min_ms_ = lead_ms;
                 if (lead_ms < kLeadTightMs) ++lead_tight_;
-                const uint8_t bank_no = ahead_drum_[ch] ? 128u : ahead_bank_[ch];
-                live_->prefetch_note(bank_no, ahead_program_[ch], e.d1, e.d2);
+                live_->prefetch_note(ahead_[ch], ahead_drum_[ch], ahead_mode_, ch, e.d1, e.d2);
                 if (live_->instruments_built() - built0 >= kLiveBuildsPerRow) {
                     ++prefetched_; // это событие уже подготовлено
                     ++deferred_;
@@ -209,13 +219,13 @@ private:
     uint32_t lead_min_ms_   = 0; // kLeadNotMeasured ставит begin: объект с нулями ложится в .bss
     uint32_t lead_tight_    = 0;
     uint32_t last_event_ms_ = 0;
-    bool have_event_        = false;
+    bool ticking_           = false; // был хоть один тик
     uint32_t lookahead_ms_  = 0;
     midi::LiveMidi* live_   = nullptr;
     // Программа, банк и ударность канала на конец очереди, а не на сыгранное.
-    uint8_t ahead_program_[kChannels] = {};
-    uint8_t ahead_bank_[kChannels]    = {};
-    bool ahead_drum_[kChannels]       = {};
+    ProgramChoice ahead_[kChannels] = {};
+    bool ahead_drum_[kChannels]     = {};
+    ResetKind ahead_mode_           = ResetKind::None;
 };
 
 } // namespace soundsinth::midi

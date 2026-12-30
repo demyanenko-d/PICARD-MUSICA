@@ -96,6 +96,10 @@ auto visit(Chip kind, P* p, F&& f) {
             return f(static_cast<SteDmaUnit*>(p));
         case Chip::PokeyHw:
             return f(static_cast<PokeyHwUnit*>(p));
+        case Chip::NesCart:
+            return f(static_cast<NesCartUnit*>(p));
+        case Chip::Sid:
+            return f(static_cast<SidUnit*>(p));
     }
     return f(static_cast<Sn76489Unit*>(p));
 }
@@ -114,6 +118,12 @@ template <class C, class = void>
 struct OwnHeard : std::false_type {};
 template <class C>
 struct OwnHeard<C, std::void_t<decltype(&C::heard)>> : std::true_type {};
+
+// Память узла вида: своя bytes(spec), если она зависит от файла.
+template <class C, class = void>
+struct OwnBytes : std::false_type {};
+template <class C>
+struct OwnBytes<C, std::void_t<decltype(&C::bytes)>> : std::true_type {};
 
 template <class C>
 void unit_end(C& c, uint32_t n) {

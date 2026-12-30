@@ -1,7 +1,6 @@
 # SF2
 
-Оригинальные банки SoundFont, из которых печётся всё, что уходит в релиз,
-и их лицензии.
+Исходные банки SoundFont, из которых собираются банки релиза, и их лицензии.
 
 | Файл | Банк | Автор |
 |---|---|---|
@@ -9,8 +8,8 @@
 | `SGM-V2.01.sf2` | SGM-V2.01 | Shan |
 | `Timbres of Heaven (XGM) 4.00(G).sf2` | Timbres of Heaven | Don Allen |
 
-Сами `.sf2` в репозиторий не идут - качаются отдельно. Коммитятся только
-лицензии и этот файл.
+Сами `.sf2` в репозиторий не входят, их нужно скачать отдельно. В репозитории
+только лицензии и этот файл.
 
 ## Что из них получается
 
@@ -18,7 +17,7 @@
 node scripts/tools/bake_banks.js
 ```
 
-Кладёт в `release/banks/`: `GeneralUser-GS.ssb` (вшивается в образ
+Результат - в `release/banks/`: `GeneralUser-GS.ssb` (вшивается в образ
 прошивки), `SGM.ssb` и `Timbres-of-Heaven.ssb` (для SD-карты). Параметры
 конвертации заданы кодом там же, в `scripts/tools/bake_banks.js`.
 
@@ -34,4 +33,4 @@ node scripts/tools/bake_banks.js
 | SGM-V2.01 | David Shan 2002-2007 |
 | Timbres of Heaven | GNU GPL 2.0 |
 
-Эти файлы `scripts/build.bat` кладёт в `release/banks/` рядом с банками.
+Эти файлы `scripts/build.bat` копирует в `release/banks/` рядом с банками.

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "core/chiptune/chiptune_track.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iterator>
 #include <new>
 #include <type_traits>
 
 #include "platform/compiler.h"
+#include "platform/log.h"
 #include "core/chips/ay_chip.h"
 #include "core/memory/arena.h"
 #include "core/memory/psram_store.h"
@@ -21,6 +23,8 @@
 #include "core/chiptune/kss.h"
 #include "core/chiptune/mtc.h"
 #include "core/chiptune/nsf.h"
+#include "core/chiptune/sid.h"
+#include "core/chiptune/opl_track.h"
 #include "core/chiptune/psc.h"
 #include "core/chiptune/psm.h"
 #include "core/chiptune/pt1.h"
@@ -48,6 +52,7 @@ namespace {
 constexpr uint32_t kServiceEveryFrames = 256;
 // Шина при поиске модуля в файле - раз на столько смещений (степень двойки).
 constexpr uint32_t kSearchServeEvery = 512;
+constexpr uint32_t kMaxEmptyBlocks   = 64; // распакованных блоков без модуля в поиске
 static_assert(Kss::kNtscSamples == vgm::kRate / 60 && Kss::kPalSamples == vgm::kRate / 50, "KSS frame in samples");
 
 using namespace vgm::fmt;
@@ -59,8 +64,12 @@ constexpr uint8_t kSaaWritten[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x08, 0x0
 constexpr uint8_t kSaaEnv0      = 0x18; // огибающие SAA: пишутся каждый кадр
 constexpr uint8_t kSaaEnv1      = 0x19;
 
-// Подвал пары 02TS: метки с '!', длины модулей; подвал сразу за вторым
-// модулем. false - подвала нет.
+// Подвал пары 02TS; пара PT3 - до 65534 байт перед ним.
+constexpr uint32_t kTailBytes = 16;
+constexpr uint32_t kTsFileMax = kTailBytes + 65534u;
+
+// Подвал: метки с '!', длины модулей; стоит сразу за вторым модулем.
+// false - подвала нет.
 bool ts_footer(const uint8_t* tail, uint32_t size, uint32_t& s1, uint32_t& s2) {
     if (size < kTailBytes || std::memcmp(tail + 12, "02TS", 4) != 0) return false;
     auto id = [](const uint8_t* p) { return p[0] < 0x80 && p[1] < 0x80 && p[2] < 0x80 && p[3] == '!'; };
@@ -161,6 +170,7 @@ struct Modules {
         Sap,
         Sndh,
         Nsf,
+        Sid,
         SqtPair,
         StcPair,
         Mtc
@@ -192,6 +202,7 @@ struct Modules {
         Kss kss;
         Sap sap;
         Nsf nsf;
+        chiptune::Sid sid;
     };
     Modules() {}
     uint8_t prev[Multi::kMaxAy][kSaaRegs] = {};      // записанное в журнал - для записи изменений
@@ -262,6 +273,7 @@ struct Modules {
             case Kind::Sap:
             case Kind::Sndh:
             case Kind::Nsf:
+            case Kind::Sid:
             case Kind::Mtc:
                 return false;
         }
@@ -461,14 +473,20 @@ bool open_sndh(Modules& m, uint32_t size) {
 bool open_sap(Modules& m, const uint8_t* file, uint32_t size) {
     if (!grow(m, Sap::kMemBytes)) return false;
     m.kind = Modules::Kind::Sap;
-    return fresh(m.sap).open(file, size, m.big, m.pick.song != SongPick::kAuto ? m.pick.song : -1);
+    return fresh(m.sap).open(file, size, m.big, m.pick.song != SongPick::kAuto ? m.pick.song : -1, m.service, m.user);
 }
 
 // NSF: только разбор заголовка - память машины нужна уже треку.
 SOUNDSINTH_COLD const char* open_nsf(Modules& m, const uint8_t* file, uint32_t size) {
     m.kind = Modules::Kind::Nsf;
     if (!fresh(m.nsf).open(file, size, m.pick.song != SongPick::kAuto ? m.pick.song : -1)) return "the NSF file is damaged";
-    return (m.nsf.chips() & ~Nsf::kPlayed) == 0 ? nullptr : "the NSF file needs VRC6, MMC5 or N163, which are not supported";
+    return nullptr;
+}
+
+// PSID и RSID: только разбор заголовка.
+SOUNDSINTH_COLD const char* open_sid(Modules& m, const uint8_t* file, uint32_t size) {
+    m.kind = Modules::Kind::Sid;
+    return fresh(m.sid).open(file, size, m.pick.song != SongPick::kAuto ? m.pick.song : -1);
 }
 
 // Машина по частоте AY/YM из файла (до 0.5%: MSX и ZX - 0.9%): Atari ST 2 МГц,
@@ -615,6 +633,7 @@ SOUNDSINTH_COLD const char* open_modules(Modules& m, const uint8_t* file, uint32
     if (Sap::sniff(file, size)) return open_sap(m, file, size) ? nullptr : "the SAP file is damaged or of type D or S, which are not supported";
     if (Sndh::sniff(file, size)) return open_sndh(m, size) ? nullptr : "the SNDH file needs more than 4 MB of Atari ST memory";
     if (Nsf::sniff(file, size)) return open_nsf(m, file, size);
+    if (Sid::sniff(file, size)) return open_sid(m, file, size);
     if (Tfd::sniff(file, size)) {
         m.kind = Modules::Kind::Tfd;
         return fresh(m.tfd).open(file, size) ? nullptr : "the TFD stream is damaged";
@@ -739,13 +758,17 @@ bool find_module(Modules& m, uint8_t*& file, uint32_t& len, Track& out) {
     }
     uint8_t* const unpacked = memory::psram_temp_new<uint8_t>(*m.psram, kUnpackMax);
     if (unpacked == nullptr) return false;
-    for (at = 0; at < len; ++at) {
+    uint32_t empty = 0; // распакованных блоков без модуля
+    for (at = 0; at < len && empty < kMaxEmptyBlocks; ++at) {
         serve_search(m, at);
         const char* packer = nullptr;
         const uint32_t n   = unpack(file + at, len - at, unpacked, &packer);
         if (n == 0) continue;
         const uint32_t s = find_any(m, unpacked, n);
-        if (s >= n) continue;
+        if (s >= n) {
+            ++empty;
+            continue;
+        }
         file       = unpacked + s;
         len        = n - s;
         out.at     = at;
@@ -761,7 +784,7 @@ bool find_module(Modules& m, uint8_t*& file, uint32_t& len, Track& out) {
 SOUNDSINTH_COLD uint32_t render(Modules& m, Writer& w) {
     const uint32_t rate = m.rate();
     uint32_t samples = 0, frames = 0, rest = 0, fade = kFadeSeconds * rate;
-    while (samples < kMaxSeconds * vgm::kRate) {
+    while (samples < kMaxSeconds * vgm::kRate && w.at <= w.cap) {
         if (m.service != nullptr && frames % kServiceEveryFrames == 0) m.service(m.user);
         if (m.loops() >= vgm::kTrackLoops) {
             if (fade == 0) break;
@@ -781,7 +804,7 @@ SOUNDSINTH_COLD uint32_t render(Modules& m, Writer& w) {
 
 // Описание трека .ay, KSS, SAP и SNDH и пробный прогон в проигрывателях
 // загрузки; метка формата - сразу в out.
-SOUNDSINTH_COLD Probe probe_emulated(Modules& m, Track& out) {
+SOUNDSINTH_COLD Probe probe_emulated(Modules& m, const uint8_t* file, uint32_t len, Track& out) {
     Probe p;
     p.pick_seconds = m.pick.seconds;
     p.pick_fade    = m.pick.fade;
@@ -811,6 +834,15 @@ SOUNDSINTH_COLD Probe probe_emulated(Modules& m, Track& out) {
             copy_text(p.author, sizeof(p.author), m.nsf.author());
             std::memcpy(out.format, "NSF", 4);
             break;
+        case Modules::Kind::Sid:
+            p.machine = Machine::Sid;
+            p.length  = m.sid.periods();
+            p.song    = m.sid.song();
+            p.system  = "Commodore 64";
+            copy_text(p.title, sizeof(p.title), m.sid.title());
+            copy_text(p.author, sizeof(p.author), m.sid.author());
+            std::memcpy(out.format, "SID", 4);
+            break;
         case Modules::Kind::Kss: {
             p.machine = Machine::Kss;
             p.system  = m.kss.gg() ? "Game Gear" : m.kss.sega() ? "Sega Master System" : "MSX";
@@ -837,7 +869,14 @@ SOUNDSINTH_COLD Probe probe_emulated(Modules& m, Track& out) {
             m.ayemul.text(true, p.author, sizeof(p.author));
             std::memcpy(out.format, "AY", 3);
             p.song = m.ayemul.song();
-            probe_ay(m.ayemul, p, m.service, m.user);
+            p.dual = AyEmul::dual(file, p.song);
+            if (p.dual && (p.song & 1u) != 0) fresh(m.ayemul).open(file, len, m.big, static_cast<int32_t>(--p.song));
+            probe_ay(m.ayemul, p.part[0], m.service, m.user);
+            if (p.dual) {
+                p.dual = fresh(m.ayemul).open(file, len, m.big, static_cast<int32_t>(p.song + 1u));
+                if (p.dual) probe_ay(m.ayemul, p.part[1], m.service, m.user);
+            }
+            describe_ay(p);
             break;
     }
     return p;
@@ -917,17 +956,27 @@ SOUNDSINTH_COLD void vgm_header(Writer& w, uint32_t gd3_at, uint32_t data_at, ui
 }
 
 SOUNDSINTH_COLD const char* make_player(Track& out, uint8_t* log, uint32_t bytes, uint32_t cap, const vgm::Feed& feed, uint8_t layout, memory::TrackMemory& mem,
-                                        uint8_t* ram, size_t ram_bytes) {
+                                        uint8_t* ram, size_t ram_bytes, const std::atomic<uint32_t>* ready) {
     vgm::Info info;
     if (!vgm::parse(log, bytes, info) || info.count == 0) return "the module log is broken";
     const size_t need         = vgm::Player::memory_need(info);
     void* const chip_mem      = memory::arena_alloc(mem.resident, need, 8);
     vgm::Player* const player = memory::arena_new<vgm::Player>(mem.resident);
-    if (chip_mem == nullptr || player == nullptr) return "no memory for the module chips";
+    if (chip_mem == nullptr || player == nullptr) {
+        debug_logf("vgm: chips need %u B, the arena has %u\n", static_cast<unsigned>(need), static_cast<unsigned>(memory::arena_free(mem.resident)));
+        return "no memory for the module chips";
+    }
     player->set_chip_ram(ram, ram_bytes);
+    if (const size_t want = vgm::Player::spare_want(info); want != 0) {
+        constexpr size_t kLeave = 1024;
+        const size_t have       = memory::arena_free(mem.resident);
+        const size_t bytes      = std::min(want, have > kLeave ? have - kLeave : 0u) & ~size_t{7};
+        player->set_spare(bytes != 0 ? memory::arena_alloc(mem.resident, bytes, 8) : nullptr, bytes);
+    }
     player->set_ay_layout(layout);
-    const bool opened =
-        feed.self != nullptr ? player->open_feed(log, bytes, cap, feed, chip_mem, need) : player->open(log, bytes, chip_mem, need, vgm::looped(info) ? 0 : 1);
+    const bool opened = feed.self != nullptr ? player->open_feed(log, bytes, cap, feed, chip_mem, need)
+                        : ready != nullptr   ? player->open_loading(log, bytes, ready, chip_mem, need, 1)
+                                             : player->open(log, bytes, chip_mem, need, vgm::looped(info) ? 0 : 1);
     if (!opened) return "no memory for the module chips";
     out.player = player;
     return nullptr;
@@ -959,21 +1008,31 @@ SOUNDSINTH_COLD bool load_s98(const uint8_t* file, uint32_t len, memory::TrackMe
 
 } // namespace
 
-SOUNDSINTH_COLD bool sniff(const uint8_t* head, uint32_t head_bytes, const uint8_t* tail, uint32_t size) {
+SOUNDSINTH_COLD bool sniff(const uint8_t* head, uint32_t head_bytes, uint32_t size) {
     if (size > kMaxFile) return false;
     const uint32_t avail     = size < head_bytes ? size : head_bytes;
     const bool signed_format = Mtc::sniff(head, avail) || Tfd::sniff(head, avail) || Tfc::sniff(head, avail) || ETracker::sniff(head, avail, size) >= 0 ||
                                Dump::sniff(head, avail, size) || AyEmul::sniff(head, avail) || Kss::sniff(head, avail) || Sap::sniff(head, avail) ||
-                               Sndh::sniff(head, avail) || Nsf::sniff(head, avail) || s98_sniff(head, avail) ||
-                               (avail >= 4 && std::memcmp(head, "ICE!", 4) == 0);
-    if (signed_format) return true;
-    uint32_t s1 = size, s2 = 0;
-    if (ts_footer(tail, size, s1, s2)) size = s1;
-    return Pt3::sniff(head, size < head_bytes ? size : head_bytes);
+                               Sndh::sniff(head, avail) || Nsf::sniff(head, avail) || Sid::sniff(head, avail) || s98_sniff(head, avail) ||
+                               opl_sniff(head, avail, size) || (avail >= 4 && std::memcmp(head, "ICE!", 4) == 0);
+    // У пары 02TS в начале - первый её модуль.
+    return signed_format || Pt3::sniff(head, avail);
 }
 
 SOUNDSINTH_COLD bool load_track(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error, util::ServiceFn service,
                                 void* user, bool search, const SongPick& pick) {
+    if (!load_track_start(src, mem, layout, ym, out, error, service, user, search, pick)) return false;
+    if (Conversion* const c = out.conversion; c != nullptr) {
+        while (convert_step(*c)) {
+            if (service != nullptr) service(user);
+        }
+        out = c->track;
+    }
+    return true;
+}
+
+SOUNDSINTH_COLD bool load_track_start(io::ByteSource src, memory::TrackMemory& mem, uint8_t layout, bool ym, Track& out, const char** error,
+                                      util::ServiceFn service, void* user, bool search, const SongPick& pick) {
     memory::track_memory_reset_for_new_track(mem);
     // Ядро Z80 - в окно сменного кода раньше проигрывателей загрузки: они
     // встают на вершину пула, а пробный прогон .ay и KSS исполняет Z80.
@@ -997,6 +1056,7 @@ SOUNDSINTH_COLD bool load_track(io::ByteSource src, memory::TrackMemory& mem, ui
     }
 
     if (s98_sniff(file, len)) return load_s98(file, len, mem, layout, out, error, service, user);
+    if (opl_sniff(file, len, len)) return load_opl(file, len, mem, layout, out, error, service, user);
 
     void* const room = memory::scratch_take(mem.scratch, memory::Scratch::AyModule, sizeof(Modules));
     if (room == nullptr) return fail(error, "no room for the module players");
@@ -1019,9 +1079,9 @@ SOUNDSINTH_COLD bool load_track(io::ByteSource src, memory::TrackMemory& mem, ui
     }
     const Modules::Kind kind = m->kind;
     const bool fed           = kind == Modules::Kind::AyEmul || kind == Modules::Kind::Kss || kind == Modules::Kind::Sap || kind == Modules::Kind::Sndh ||
-                     kind == Modules::Kind::Nsf || (kind == Modules::Kind::Dump && m->dump.fx());
+                     kind == Modules::Kind::Nsf || kind == Modules::Kind::Sid || (kind == Modules::Kind::Dump && m->dump.fx());
     if (fed) {
-        Probe probe = probe_emulated(*m, out);
+        Probe probe = probe_emulated(*m, file, len, out);
         leave();
         return load_emulated(probe, file, len, mem, layout, ym, out, error, service, user);
     }
@@ -1154,6 +1214,7 @@ SOUNDSINTH_COLD bool load_track(io::ByteSource src, memory::TrackMemory& mem, ui
         case Modules::Kind::Sap:
         case Modules::Kind::Sndh:
         case Modules::Kind::Nsf:
+        case Modules::Kind::Sid:
             break; // описаны в probe_emulated, сюда не доходят
     }
     // Один проход: журнал пишется прямо в данные трека до временной зоны

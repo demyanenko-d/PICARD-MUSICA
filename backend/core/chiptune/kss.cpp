@@ -49,6 +49,13 @@ constexpr uint32_t kSccModeReg    = 0xbffe; // и 0xBFFF
 // Подбор песни: звучит ли она в кадрах kProbeFrom..kProbeTo.
 constexpr uint32_t kProbeFrom = Kss::kProbeFrames;
 constexpr uint32_t kProbeTo   = 180;
+// Песню не первую в подборе бросают раньше: ни разу не звучала к кадру
+// kProbeSilent или молчит kProbeFaded кадров подряд.
+constexpr uint32_t kProbeSilent = 60;
+constexpr uint32_t kProbeFaded  = 90;
+// Кадров, занятых процессором целиком, на весь подбор: у целых файлов до 180,
+// больше - INIT испорченного файла не возвращается.
+constexpr uint32_t kMaxBusyFrames = 600;
 using namespace vgm::fmt;
 
 using util::le16;
@@ -328,20 +335,26 @@ bool Kss::audible() const {
 SOUNDSINTH_COLD bool Kss::open_auto(const uint8_t* d, uint32_t size, uint8_t* mem, util::ServiceFn service, void* user) {
     if (!open(d, size, mem, 0)) return false;
     const uint32_t preferred = first_song_;
-    for (uint32_t k = 0; k < kTries; ++k) {
+    uint32_t busy            = 0;
+    for (uint32_t k = 0; k < kTries && busy < kMaxBusyFrames; ++k) {
         const uint32_t song = song_order(k, preferred);
         if (song > 255 || !open(d, size, mem, song)) break;
         uint8_t at_probe = 0;
+        uint32_t heard   = 0; // кадр после последнего звучащего
         for (uint32_t f = 0; f < kProbeTo; ++f) {
             if (service != nullptr) service(user);
             frame(kDiscard);
             if (f + 1u == kProbeFrames) at_probe = static_cast<uint8_t>(used_ | flagged());
-            if (f >= kProbeFrom && audible()) {
+            const bool sounds = audible();
+            if (f >= kProbeFrom && sounds) {
                 if (!reopen(d, size, mem, song)) return false;
                 probe_chips_ = at_probe;
                 probe_ready_ = true;
                 return true;
             }
+            if (cpu_.pc != kIdle && !cpu_.halted) ++busy;
+            if (sounds) heard = f + 1u;
+            if (k != 0 && f + 1u - heard >= (heard == 0 ? kProbeSilent : kProbeFaded)) break;
         }
     }
     return reopen(d, size, mem, preferred);

@@ -52,6 +52,7 @@ add_executable(soundsinth_tests
     test_loop_unroll.cpp
     test_progressive_loader.cpp
     test_track_transition_stress.cpp
+    test_midi_ext.cpp
     test_midi_loader.cpp
     test_midi_live.cpp
     test_live_stream.cpp
@@ -83,6 +84,8 @@ add_executable(soundsinth_tests
     test_test_tone.cpp
     test_pad_layouts.cpp
     test_chiptune.cpp
+    test_sid.cpp
+    test_opl_track.cpp
     test_z80.cpp
     test_inflate.cpp
     test_log_history.cpp
@@ -104,6 +107,11 @@ add_executable(soundsinth_tests
     vg93_ref/disk_image.cpp
     vg93_ref/mfm.cpp
     test_zxart.cpp
+    test_bridge.cpp
+    test_bt.cpp
+    test_bt_host.cpp
+    test_at_modem.cpp
+    ${PROJECT_SOURCE_DIR}/../../../esp32bridge/at/at_modem.cpp
     third_party/libxmp_itsex.cpp
 )
 target_link_libraries(soundsinth_tests PRIVATE platform_pc_host soundsinth_net libxmp::xmp_static)
@@ -114,4 +122,5 @@ target_link_libraries(soundsinth_tests PRIVATE platform_pc_host soundsinth_net l
 target_sources(soundsinth_tests PRIVATE test_sd_spi_emu.cpp
                ${CMAKE_CURRENT_SOURCE_DIR}/rp2350_stub/platform_impl.cpp)
 target_include_directories(soundsinth_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/rp2350_stub ${CMAKE_CURRENT_SOURCE_DIR}/../../rp2350)
+target_include_directories(soundsinth_tests PRIVATE ${PROJECT_SOURCE_DIR}/../../../esp32bridge)
 target_compile_features(soundsinth_tests PRIVATE cxx_std_17)

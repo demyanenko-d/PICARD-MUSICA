@@ -31,11 +31,12 @@ namespace {
 using soundsinth::kSampleRateHz;
 using soundsinth::chips::AyChip;
 
-TapReader s_tap;           // свой хвост в кольце отвода, пишет рендер
-uint32_t s_writes     = 0; // записей AY принято, пишет рендер
-uint32_t s_late       = 0; // пишет рендер
-uint32_t s_ts_selects = 0; // выборов чипа TurboSound (#FE/#FF), пишет рендер
-TapReset s_reset;          // сброс машины
+TapReader s_tap;               // свой хвост в кольце отвода, пишет рендер
+uint32_t s_writes     = 0;     // записей AY принято, пишет рендер
+uint32_t s_late       = 0;     // пишет рендер
+uint32_t s_ts_selects = 0;     // выборов чипа TurboSound (#FE/#FF), пишет рендер
+bool s_pair           = false; // второй чип выбирали после сброса или настройки
+TapReset s_reset;              // сброс машины
 
 // TurboSound: два чипа на одних портах, запись 1111xxxx в #FFFD выбирает
 // чип младшим разрядом: единица (#FF) - первый, ноль (#FE) - второй;
@@ -168,6 +169,7 @@ void apply(TapPort port, uint8_t data, uint64_t tick) {
         if (s_ts && ms_is_control(data)) {
             s_chip = ms_chip_of(data);
             ++s_ts_selects;
+            s_pair     = s_pair || s_chip != 0;
             s_fm_sound = (data & kMsFmOffBit) == 0;
         }
         if (s_fm != nullptr) {
@@ -228,6 +230,7 @@ void machine_reset() {
         if (s_fm != nullptr) s_fm[c].engine.reset();
     }
     s_chip     = 0;
+    s_pair     = false;
     s_fm_sound = false;
 }
 
@@ -281,9 +284,9 @@ void render_add(void*, int32_t* mix_l, int32_t* mix_r, uint32_t n) {
         machine_reset();
         drain(now, stale);
         stale = false;
-        // С первого выбора чипа TurboSound оба чипа - на две трети, и доля не
+        // С первого выбора второго чипа TurboSound оба чипа - на две трети, и доля не
         // меняется от батча к батчу: смена была бы ступенькой громкости.
-        const int32_t both = s_ts_selects != 0 ? kGainTwoThirdsQ8 : kGainUnityQ8;
+        const int32_t both = s_pair ? kGainTwoThirdsQ8 : kGainUnityQ8;
         for (uint32_t c = 0; c < s_count; ++c) {
             if (s_fm != nullptr) mix_fm(c, k, both, mix_l + at, mix_r + at);
             mix_ssg(c, k, both, mix_l + at, mix_r + at);
@@ -406,6 +409,7 @@ void ay_live_configure(uint8_t mode, uint32_t clock_hz, uint8_t stereo, soundsin
     }
     s_ts            = mode >= 3;
     s_chip          = 0;
+    s_pair          = false;
     s_time.anchored = false;
     s_reg_ok[0]     = false;
     s_reg_ok[1]     = false;

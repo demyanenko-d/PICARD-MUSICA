@@ -109,30 +109,51 @@ struct TrackCursor {
     Event head{}; // ближайшее событие дорожки, тик уже со сдвигом lead
 };
 
-// Проход разбора при загрузке: карта темпа, ударные каналы по SysEx, края
-// трека и имя. Разборщик у загрузки и воспроизведения один; при игре
+// Проход разбора при загрузке: карта темпа, края трека, стандарт и имя. Разборщик у загрузки и воспроизведения один; при игре
 // наблюдателя нет.
 struct Scan {
-    uint32_t* tempo_ticks   = nullptr;
-    uint32_t* tempo_us      = nullptr;
-    uint32_t tempo_count    = 0;
-    bool* drum_channel      = nullptr;
-    uint32_t lead_tick      = 0xffffffffu; // первая нота
-    uint32_t last_note_tick = 0;
-    bool has_note           = false;
-    uint32_t max_tick       = 0; // последнее сообщение канала
-    uint32_t events         = 0;
+    uint32_t* tempo_ticks = nullptr;
+    uint32_t* tempo_us    = nullptr;
+    uint32_t tempo_count  = 0;
+    // Для хоста: сброс GS или XG важнее GM, который часто стоит рядом.
+    model::MidiStandard standard = model::MidiStandard::Plain;
+    uint32_t lead_tick           = 0xffffffffu; // первая нота
+    uint32_t last_note_tick      = 0;
+    bool has_note                = false;
+    uint32_t max_tick            = 0; // последнее сообщение канала
+    uint32_t events              = 0;
     // Имя первой дорожки (meta 0x03) - по обычаю название песни.
     const uint8_t* name = nullptr;
     uint32_t name_len   = 0;
 
     SOUNDSINTH_NOINLINE void tempo(uint32_t tick, uint32_t us);
-    SOUNDSINTH_NOINLINE void sysex(const uint8_t* data, uint32_t len);
+    SOUNDSINTH_NOINLINE void sysex(const SysexEvent& e);
     SOUNDSINTH_NOINLINE void track_name(const uint8_t* data, uint32_t len);
     // Все сообщения канала, и отобранные, и нет: длина трека считается по
     // любому из них. kind - старшая тетрада статуса (status & kKindMask).
     SOUNDSINTH_NOINLINE void channel(uint32_t tick, uint8_t kind, uint8_t d2, bool wanted);
 };
+
+// Голова дорожки - сообщение SysEx: события из него достаёт шаг строки, здесь
+// только место в файле. Сброс и ударность каналов на равном тике идут раньше
+// сообщений канала других дорожек: сброс в последней дорожке стёр бы программы
+// первых.
+constexpr uint8_t kSysexHead      = kSysex;
+constexpr uint8_t kSysexFirstHead = kSysexEnd;
+constexpr uint32_t kMaxFileBytes  = 1u << 24; // место - в 24 разрядах события
+
+// События SysEx, лежащего в файле с pos (длина и тело); pos - за сообщение.
+uint32_t sysex_at(const uint8_t* file, uint32_t& pos, uint32_t end, SysexEvent* out) {
+    uint32_t len        = read_varint(file, pos, end);
+    const uint8_t* body = file + pos;
+    if (len > end - pos) {
+        pos = end;
+        return 0;
+    }
+    pos += len;
+    if (len != 0 && body[len - 1u] == kSysexEnd) --len;
+    return sysex_events(body, len, out);
+}
 
 // Слияние дорожек по тику поверх курсоров. В поток идёт только то, что
 // влияет на звук; остальное видит наблюдатель.
@@ -182,24 +203,18 @@ struct EventSource {
                 continue;
             }
             if (status == kSysex || status == kSysexEnd) {
-                const uint32_t slen  = read_varint(file, c.pos, c.end);
-                const uint8_t* body  = file + c.pos;
-                const bool whole     = c.pos + slen <= c.end;
-                c.pos               += slen;
-                if (!whole) continue;
-                if (scan != nullptr) scan->sysex(body, slen);
-                uint8_t master = 0;
-                if (sysex_master_volume(body, slen, master)) {
-                    set_head(c, kMasterVolumeStatus, master, 0);
-                    return;
+                const uint32_t at = c.pos;
+                SysexEvent ev[kMaxSysexEvents];
+                const uint32_t n = sysex_at(file, c.pos, c.end, ev);
+                if (n == 0) continue;
+                if (scan != nullptr) scan->sysex(ev[0]);
+                bool first = false;
+                for (uint32_t i = 0; i < n; ++i) {
+                    first = first || ev[i].status == kResetStatus || ev[i].status == kDrumChannelStatus;
                 }
-                uint8_t fx_param = 0;
-                uint8_t fx_value = 0;
-                if (sysex_effect_param(body, slen, fx_param, fx_value)) {
-                    set_head(c, kEffectParamStatus, fx_param, fx_value);
-                    return;
-                }
-                continue;
+                set_head(c, first ? kSysexFirstHead : kSysexHead, static_cast<uint8_t>(at), static_cast<uint8_t>(at >> 8));
+                c.head.pad = static_cast<uint8_t>(at >> 16);
+                return;
             }
             const uint8_t kind = status & kKindMask;
             if (c.pos >= c.end) return;
@@ -230,14 +245,17 @@ struct EventSource {
         }
     }
 
-    // Ближайшее событие по тику; при равенстве - по номеру дорожки, как у
-    // OpenMPT.
+    // Ближайшее событие по тику файла (у срезанной паузы тик события - ноль);
+    // при равенстве - сброс и ударность, затем по номеру дорожки, как у OpenMPT.
     bool pull(Event& out_ev) {
         uint32_t best      = 0xffffffffu;
         uint32_t best_tick = 0xffffffffu;
         for (uint32_t t = 0; t < track_count; ++t) {
-            if (cur[t].has_head && cur[t].head.tick < best_tick) {
-                best_tick = cur[t].head.tick;
+            if (!cur[t].has_head) continue;
+            const uint32_t tick = cur[t].tick;
+            const bool first    = cur[t].head.status == kSysexFirstHead;
+            if (tick < best_tick || (tick == best_tick && first && cur[best].head.status != kSysexFirstHead)) {
+                best_tick = tick;
                 best      = t;
             }
         }
@@ -273,8 +291,15 @@ void Scan::tempo(uint32_t tick, uint32_t us) {
     ++tempo_count;
 }
 
-void Scan::sysex(const uint8_t* data, uint32_t len) {
-    sysex_drum_channels(data, len, drum_channel);
+void Scan::sysex(const SysexEvent& e) {
+    if (e.status != kResetStatus) return;
+    const auto kind = static_cast<ResetKind>(e.d1);
+    using model::MidiStandard;
+    const MidiStandard found = kind == ResetKind::Xg   ? MidiStandard::Xg
+                               : kind == ResetKind::Gs ? MidiStandard::Gs
+                               : e.d2 != 0             ? MidiStandard::Gm2
+                                                       : MidiStandard::Gm;
+    if (found > standard) standard = found;
 }
 
 void Scan::track_name(const uint8_t* data, uint32_t len) {
@@ -357,6 +382,21 @@ struct RowStepper {
         aim_tempo();
     }
 
+    // SysEx строки: его события исполняются по порядку.
+    SOUNDSINTH_NOINLINE void handle_sysex(uint8_t delay) {
+        uint32_t pos = e.d1 | e.d2 << 8 | e.pad << 16;
+        SysexEvent ev[kMaxSysexEvents];
+        const uint32_t n = sysex_at(src->file, pos, kMaxFileBytes, ev);
+        for (uint32_t i = 0; i < n; ++i) {
+            handle(Event{e.tick, ev[i].status, ev[i].d1, ev[i].d2, 0}, delay);
+        }
+    }
+
+    void handle(const Event& x, uint8_t delay) {
+        if (s_trace && s_trace->event) s_trace->event(s_trace->user, x.status, x.d1, x.d2, delay);
+        cv->handle(x, ev_mt, delay);
+    }
+
     // Собрать строку row_abs в cv->cells.
     void step(uint32_t row_abs) {
         cv->begin_row();
@@ -364,8 +404,11 @@ struct RowStepper {
         while (have_event) {
             if (ev_row > row_abs) break;
             const uint8_t delay = static_cast<uint8_t>(ev_mt - ev_row * grid.ticks_per_row);
-            if (s_trace && s_trace->event) s_trace->event(s_trace->user, e.status, e.d1, e.d2, delay);
-            cv->handle(e, ev_mt, delay);
+            if (e.status == kSysexHead || e.status == kSysexFirstHead) {
+                handle_sysex(delay);
+            } else {
+                handle(e, delay);
+            }
             fetch_event();
         }
 
@@ -576,6 +619,7 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
     s_replay = nullptr;
     if (!bank.valid()) return fail("instrument bank not loaded");
     if (file_length < 14) return fail("file shorter than the MThd header");
+    if (file_length > kMaxFileBytes) return fail("the .mid file does not fit PSRAM");
 
     // Файл целиком кладётся в PSRAM: разбор снуёт по дорожкам, а через шину
     // это были бы сотни мелких перемоток. Резидентно, а не во временное:
@@ -606,15 +650,7 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
     for (uint32_t t = 0; t < kMaxTracks; ++t) {
         tracks[t] = TrackCursor{};
     }
-    // Ударные каналы: по умолчанию десятый (индекс 9), как в GM; GS и XG
-    // объявляют ударным любой - без этого канал сыграет мелодическую программу.
-    // Назначение статическое на весь трек: сообщение назначения есть у 1.14%
-    // файлов набора из 126 тысяч .mid, и лишь 2.3% из них меняют его после первой ноты.
-    bool drum_channel[kChannels];
-    gm_drum_default(drum_channel);
-
-    // Проход разбора: границы чанков, карта темпа, ударные каналы по SysEx,
-    // первая и последняя нота. События потом читает курсор из того же файла,
+    // Проход разбора: границы чанков, карта темпа, стандарт файла, первая и последняя нота. События потом читает курсор из того же файла,
     // со сдвигом на первую ноту. Настройки и темп до первой ноты прижимаются
     // к тику 0, на нём - по номеру дорожки; карта темпа сдвигается после
     // сортировки по сырым тикам, чтобы побеждал последний темп перед нотой.
@@ -662,10 +698,9 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
     events.track_count = chunk_count;
 
     Scan scan;
-    scan.tempo_ticks  = tempo_ticks;
-    scan.tempo_us     = tempo_us;
-    scan.drum_channel = drum_channel;
-    events.scan       = &scan;
+    scan.tempo_ticks = tempo_ticks;
+    scan.tempo_us    = tempo_us;
+    events.scan      = &scan;
     events.rewind();
     {
         Event ev;
@@ -759,6 +794,10 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
         out.midi_header[0]          = events.track_count;
         out.midi_header[1]          = raw_division & 0x8000u ? 0 : raw_division;
         out.midi_header[2]          = static_cast<uint16_t>(start_bpm + 0.5);
+        out.midi_standard           = scan.standard;
+        static_assert(sizeof(bank.header->name) == Song::kMidiBankName, "the bank name length is shared with the host strings");
+        out.midi_bank          = bank.header->name;
+        out.midi_bank_external = bank.pcm == nullptr; // PCM не в памяти - банк с карты
         copy_title(out, scan.name, scan.name_len);
     }
     // Тиков в секунду с округлением: перевод огибающих и затухания из
@@ -806,13 +845,7 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
     cv.bank       = bank;
     cv.stats      = &s_stats;
     cv.grid       = grid;
-    std::memcpy(cv.drum_channel, drum_channel, sizeof(cv.drum_channel));
-    if (s_trace) {
-        s_trace->drum_mask = 0;
-        for (uint32_t ch = 0; ch < kChannels; ++ch) {
-            if (drum_channel[ch]) s_trace->drum_mask = static_cast<uint16_t>(s_trace->drum_mask | (1u << ch));
-        }
-    }
+    gm_drum_default(cv.drum_channel);
     cv.held                = held;
     cv.pending             = pending;
     cv.layer_cache         = layer_cache;
@@ -907,8 +940,14 @@ SOUNDSINTH_COLD bool load(io::ByteSource src, uint32_t file_length, memory::Trac
 
     // Ревербератор включает конвертер: посыл выписывается на строке, а флаг
     // песни читает движок при создании.
-    if (cv.reverb_used) out.reverb_enabled = true;
-    if (cv.chorus_used) out.chorus_enabled = true;
+    if (cv.used & model::kMidiReverb) out.reverb_enabled = true;
+    if (cv.used & model::kMidiChorus) out.chorus_enabled = true;
+    out.midi_used     = cv.used;
+    out.channel_sends = cv.sends;
+    // Не влезла - трек играет без эха.
+    if (cv.used & model::kMidiDelay) out.delay_line = memory::psram_resident_new<int16_t>(mem.psram, model::kDelayLineLen);
+    out.delay_enabled = out.delay_line != nullptr;
+    out.delay         = cv.delay;
 
     // Состояние выдачи строк при игре: само оно в PSRAM, здесь слепок
     // указателей и курсоров.

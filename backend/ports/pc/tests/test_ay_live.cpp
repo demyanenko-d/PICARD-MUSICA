@@ -182,6 +182,12 @@ void live_turbosound_keeps_chips_apart() {
     CHECK_EQ(l.back(), want);
     CHECK_EQ(r.back(), want);
     CHECK(stats_say("turbosound selects 2"));
+    // После сброса машины одиночный чип - снова на полной громкости.
+    machine::live::ay_live_machine_reset();
+    ev.clear();
+    reg(ev, kBase + 100, 7, 0x3f);
+    reg(ev, kBase + 200, 8, 15);
+    CHECK_EQ(run(ev, kRate / 4, 0).back(), 16384 * 256);
     machine::live::ay_live_configure(0, 1750000, 0, player::track_memory().resident);
 }
 
@@ -211,7 +217,7 @@ void live_machine_reset_silences() {
     }
     CHECK_EQ(a.back(), 0);
     CHECK_EQ(b.back(), 0);
-    CHECK(stats_say("resets 1"));
+    CHECK(stats_say("resets 2")); // и один - в тесте TurboSound
     // После сброса чип принимает записи как обычно.
     push(static_cast<uint32_t>(now), soundsinth::midi::kAyWriteSelect | 8u);
     push(static_cast<uint32_t>(now + 24), 15);

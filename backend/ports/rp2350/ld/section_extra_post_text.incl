@@ -46,11 +46,12 @@ SECTIONS
         .hot_z80 { *(.hotswap.z80*) }
         .hot_opm { *libymfm.a:ymfm_opm.cpp.obj(.text*) *(.hotswap.opm*) }
         .hot_m68k { *(.hotswap.m68k*) }
+        .hot_sid { *(.hotswap.sid*) }
     } > RAM AT> FLASH
     /* Счётчик RAM - за конец окна: последние 8 байт окна занимает эта
        секция, код окна в них не заходит. */
     .hot_window_end (__hot_window_end__ - 8) (NOLOAD) : {
         . += 8;
     } > RAM
-    ASSERT(SIZEOF(.hot_z80) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_opm) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_m68k) <= HOT_WINDOW_BYTES - 8, "a tenant of the swap-code window is larger than the window")
+    ASSERT(SIZEOF(.hot_z80) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_opm) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_m68k) <= HOT_WINDOW_BYTES - 8 && SIZEOF(.hot_sid) <= HOT_WINDOW_BYTES - 8, "a tenant of the swap-code window is larger than the window")
 }
